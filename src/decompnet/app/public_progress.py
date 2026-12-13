@@ -275,9 +275,47 @@ def global_rows(net, slug: str, names: bool) -> dict:
         for r in listed["rows"][:MAP_ROWS]]}
 
 
-def details(net, slug: str, published: set[str], names: bool) -> dict[str, str]:
+def details(net, slug: str, published: set[str], names: bool, others: list[str] = ()) -> dict[str, str]:
+    rows = function_rows(net, slug, published, names)
+    for other in others:  # another project of the same ROM: its matches fill the addresses this one hasn't matched
+        try:
+            theirs = {r[1]: r for r in function_rows(net, other, published, names)["rows"] if r[0] in "mp"}
+        except (NetworkError, OSError, ValueError):
+            continue
+        for row in rows["rows"]:
+            if row[0] not in "mp" and row[1] in theirs:
+                row[0], row[6] = theirs[row[1]][0], theirs[row[1]][6]
     return {kind: json.dumps(data, separators=(",", ":")) for kind, data in
-            (("functions", function_rows(net, slug, published, names)), ("globals", global_rows(net, slug, names)))}
+            (("functions", rows), ("globals", global_rows(net, slug, names)))}
+
+
+def _matched_at(net, slug: str) -> dict[str, object]:
+    """A project's published-match keys and where each is: its address, else (no address) its name."""
+    proj = net._project(slug)
+    return {hashlib.sha256(f"{r['unit'] or ''}\0{r['name']}".encode()).hexdigest()[:24]:
+            r["vram"] if r["vram"] is not None else r["name"]
+            for r in net.project_store(proj["id"]).all(
+                f"SELECT name, unit, vram FROM functions WHERE project_id=? AND status='matched' AND NOT {SET_ASIDE}",
+                proj["id"])}
+
+
+def _remember_rom(home: Path, slug: str, sha1: str) -> tuple[dict, dict]:
+    with _lock:
+        data = settings(home)
+        project = data["projects"].setdefault(slug, {"id": uuid.uuid4().hex})
+        if sha1 and project.get("rom") != sha1:
+            project["rom"] = sha1
+            _write(Path(home) / "public-progress.json", data)
+    return data, project
+
+
+def _retire(home: Path, data: dict, slug: str, project: dict, post, log) -> None:
+    """A project merged into another's page: its own page, if it had one, comes down."""
+    old = Path(home) / "public-progress" / f"{project['id']}.json"
+    if old.exists():
+        post(data["url"] + "/api/remove", data["session"], {"id": project["id"]})
+        old.unlink(missing_ok=True)
+        log("  Its own page was taken down: it is part of the other project's page now.")
 
 
 def _ask(request: urllib.request.Request, who: str) -> dict:
@@ -393,13 +431,33 @@ def _batches(changed: list[dict], gone: list[str]):
     yield upsert, remove
 
 
-def _rom_id(home: Path, data: dict, slug: str, cfg: dict, log, post) -> dict:
-    """A ROM project's page is named by the ROM's SHA-1, so anyone can find a game's page from the ROM they have.
-    Projects with no ROM (forks of public decomps), and a second project of the same ROM, keep their random id.
-    A page already up under the old id is renamed on the site, not sent again."""
-    project = data["projects"][slug]
+def rom_sha1(net, proj: dict, cfg: dict) -> str:
+    """The SHA-1 of the game a project decompiles: a ROM project's own record of it, else (a fork) the original the
+    project reads, as placed in its folder (a disc's folder: its largest file). "" when there's none yet."""
     sha1 = str((cfg.get("rom") or {}).get("sha1") or "").lower()
-    if not re.fullmatch(r"[0-9a-f]{40}", sha1) or project["id"] == sha1:
+    forks = getattr(net, "forks", net)  # (the app's network reaches forks through its fork engine)
+    if not sha1 and cfg.get("kind") == "fork" and hasattr(forks, "needs"):
+        try:
+            need = forks.needs(proj["slug"])
+            path = Path(proj["root"]) / need["path"] if need.get("path") else None
+            if path and path.is_dir():
+                path = max((f for f in path.iterdir() if f.is_file()), key=lambda f: f.stat().st_size, default=None)
+            if path and path.is_file():
+                from ..forks.project import _file_sha1
+                sha1 = _file_sha1(path)
+            else:
+                sha1 = str(need.get("sha1") or "").lower()
+        except (NetworkError, OSError, KeyError, TypeError, ValueError):
+            sha1 = ""
+    return sha1 if re.fullmatch(r"[0-9a-f]{40}", sha1) else ""
+
+
+def _rom_id(home: Path, data: dict, slug: str, sha1: str, log, post) -> dict:
+    """A project's page is named by its game's SHA-1, so anyone can find a game's page from the ROM they have.
+    A project with no ROM yet keeps its random id. A page already up under the old id is renamed on the site, not
+    sent again."""
+    project = data["projects"][slug]
+    if not sha1 or project["id"] == sha1:
         return project
     if any(p.get("id") == sha1 for other, p in data["projects"].items() if other != slug):
         return project
@@ -426,10 +484,32 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     if not (data["session"] and project.get("published")):
         raise NetworkError("Sign in with GitHub and publish this project first.")
     proj = net._project(slug)
+    sha1 = rom_sha1(net, proj, net.cfg(proj))
+    data, project = _remember_rom(home, slug, sha1)
+    group = sorted(s for s, p in data["projects"].items() if sha1 and p.get("rom") == sha1)
+    primary = next((s for s in group if data["projects"][s].get("id") == sha1), slug)
+    if primary != slug:
+        # Two projects of one ROM are one page: the first to take the ROM's address publishes both.
+        _retire(home, data, slug, project, post, log)
+        log(f"Published with {data['projects'][primary].get('title') or primary}, the same ROM.")
+        configure(home, primary, published=True)
+        return publish(net, home, primary, log, post=post, is_public=is_public)
+    others = [s for s in group if s != slug]
     log("Checking the project's repository…")
     repo = repository(_folders(net, proj, net.cfg(proj)), is_public)
     game, functions = collect(net, slug, project.get("names", True), repo)
-    project = _rom_id(home, data, slug, net.cfg(proj), log, post)
+    for other in others:
+        try:
+            other_repo = repository(_folders(net, net._project(other), net.cfg(net._project(other))), is_public)
+            _, theirs = collect(net, other, project.get("names", True), other_repo)
+        except (NetworkError, OSError, ValueError) as error:
+            log(f"  {other}'s matches weren't added: {error}")
+            continue
+        taken = set(_matched_at(net, slug).values())
+        for key, at in _matched_at(net, other).items():
+            if key in theirs and at not in taken and key not in functions:
+                functions[key] = theirs[key]
+    project = _rom_id(home, data, slug, sha1, log, post)
     game["id"] = project["id"]
     sent_path = Path(home) / "public-progress" / f"{project['id']}.json"
     remembered = _read(sent_path)
@@ -466,7 +546,7 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
             _write(sent_path, {"url": data["url"], "functions": sent, "details": kept})
         log("Today's limit is reached: the rest go up on later days, until the page's owner verifies your account.")
     # The maps and the globals: sent whole, in parts, when they changed.
-    for kind, text in details(net, slug, set(sent), project.get("names", True)).items():
+    for kind, text in details(net, slug, set(sent), project.get("names", True), others).items():
         digest = hashlib.sha256(text.encode()).hexdigest()[:16]
         if kept.get(kind) == digest:
             continue

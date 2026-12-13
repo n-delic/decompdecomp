@@ -221,11 +221,68 @@ def test_a_rom_projects_page_is_named_by_the_roms_sha1(tmp_path):
     calls = []
     post = lambda url, token, body: calls.append((url.rsplit("/", 1)[1], body))
     cfg = {"rom": {"sha1": sha1.upper()}}
-    project = public_progress._rom_id(tmp_path, data, "g", cfg, print, post)
+    assert public_progress.rom_sha1(None, {}, cfg) == sha1
+    project = public_progress._rom_id(tmp_path, data, "g", sha1, print, post)
     assert project["id"] == sha1 and calls == [("rename", {"from": old, "to": sha1})]
     assert (sent.parent / f"{sha1}.json").exists() and not sent.exists()
     assert public_progress.settings(tmp_path)["projects"]["g"]["id"] == sha1
     data = public_progress.settings(tmp_path)
     keep = data["projects"]["h"]["id"]
-    assert public_progress._rom_id(tmp_path, data, "h", cfg, print, post)["id"] == keep
-    assert public_progress._rom_id(tmp_path, data, "h", {}, print, post)["id"] == keep  # no ROM: a fork
+    assert public_progress._rom_id(tmp_path, data, "h", sha1, print, post)["id"] == keep  # the address is taken
+    assert public_progress._rom_id(tmp_path, data, "h", "", print, post)["id"] == keep  # no ROM yet
+
+
+def test_a_forks_page_is_named_by_the_rom_in_its_folder(tmp_path):
+    import hashlib
+    (tmp_path / "baserom.z64").write_bytes(b"rom")
+    net = types.SimpleNamespace(needs=lambda slug: {"path": "baserom.z64", "sha1": None})
+    proj = {"slug": "f", "root": str(tmp_path)}
+    assert public_progress.rom_sha1(net, proj, {"kind": "fork"}) == hashlib.sha1(b"rom").hexdigest()
+
+
+def test_two_projects_of_one_rom_are_one_page(tmp_path, monkeypatch):
+    """The second project's matches join the first's page at the addresses it hasn't matched; its own page comes down."""
+    sha1 = "cd" * 20
+    stores = {}
+    for slug, rows in {"a": [("f1", 0x100), ("f2", 0x200)], "b": [("x1", 0x100), ("x3", 0x300)]}.items():
+        store = Store(tmp_path / f"{slug}.db")
+        with store.tx() as db:
+            for name, at in rows:
+                db.execute("INSERT INTO functions (project_id, name, unit, vram, size, meta, status) "
+                           "VALUES (1, ?, '', ?, 4, '{}', 'matched')", (name, at))
+        stores[slug] = store
+    projs = {s: {"id": 1, "slug": s, "name": s.upper(), "root": str(tmp_path)} for s in stores}
+    net = types.SimpleNamespace(_project=projs.__getitem__, cfg=lambda p: {"platform": "n64", "rom": {"sha1": sha1}},
+                                project_store=lambda pid: None, is_rom=lambda p: True)
+    current = {}
+    net.project_store = lambda pid: stores[current["slug"]]
+    real_project = net._project
+    def project(slug):
+        current["slug"] = slug
+        return real_project(slug)
+    net._project = project
+    def collect(net_, slug, names, repo):
+        rows = stores[slug].all("SELECT name, unit FROM functions")
+        import hashlib
+        return {"title": slug, "functions": 3, "bytes": 12}, {
+            hashlib.sha256(f"\0{r['name']}".encode()).hexdigest()[:24]: {"key": hashlib.sha256(f"\0{r['name']}".encode()).hexdigest()[:24], "name": r["name"], "size": 4, "link": "", "code": ""} for r in rows}
+    monkeypatch.setattr(public_progress, "collect", collect)
+    monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
+    monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
+    monkeypatch.setattr(public_progress, "details", lambda *a: {})
+    _signed_in(tmp_path)
+    for slug in ("a", "b"):
+        public_progress.configure(tmp_path, slug, published=True)
+    data = public_progress.settings(tmp_path)
+    old_b = data["projects"]["b"]["id"]
+    (tmp_path / "public-progress").mkdir(exist_ok=True)
+    (tmp_path / "public-progress" / f"{old_b}.json").write_text("{}")
+    sent = []
+    post = lambda url, token, body: sent.append((url.rsplit("/", 1)[1], body)) or {}
+    public_progress.publish(net, tmp_path, "a", print, post=post)
+    sent.clear()
+    public_progress.publish(net, tmp_path, "b", print, post=post)
+    assert ("remove", {"id": old_b}) in sent
+    names = {f["name"] for kind, body in sent if kind == "sync" for f in body["upsert"]}
+    assert names == {"x3"}  # f1/f2 were sent already; x1 is at f1's address; x3 is new
+    assert all(body["game"]["id"] == sha1 for kind, body in sent if kind == "sync")
