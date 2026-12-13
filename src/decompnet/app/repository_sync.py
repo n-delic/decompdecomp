@@ -304,7 +304,7 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False, p
                     found[0] if len(found) == 1 else None)
     if rows is None:
         rows = store.all("SELECT * FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL ORDER BY vram",proj['id'])
-    skipped=[];accepted=[];files=set();rollbacks={};crashes=[];completed=False;waiting=[];claimed=set()
+    skipped=[];accepted=[];files=set();rollbacks={};crashes=[];completed=False;waiting=[];claimed=set();moved={}
     for index,row in enumerate(rows):
         progress=getattr(log,'progress',None)
         if progress:progress({'phase':'Reading matched C','finished':index,'total':len(rows),'accepted':0})
@@ -312,6 +312,13 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False, p
         if not fn:
             skipped.append({'function':row['name'],'reason':'No corresponding repository function boundary.'});continue
         relative=fn.get('c') or f"src/{fn['seg']}/{fn['name']}.c"
+        # filed in a folder (app/source_folders.py): it moves there, as the original source would have it
+        filed=dict(row).get('source_folder')
+        if filed and relative.endswith(('.c','.cpp')):
+            wanted=f"src/{filed}/{fn['name']}{Path(relative).suffix}"
+            if wanted!=relative:
+                moved[fn['name']]=relative
+                relative=wanted
         if not relative.startswith('src/') or not relative.endswith(('.c','.cpp')):
             raise NetworkError('Unsupported source layout: sync only manages source files under src/.')
         target=inside(stage,relative)
@@ -381,7 +388,7 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False, p
             old_source=target.read_bytes() if target.exists() else None
             inside(stage,header).parent.mkdir(parents=True,exist_ok=True);inside(stage,header).write_text(context,encoding='utf-8')
             target.parent.mkdir(parents=True,exist_ok=True);target.write_text(rendered,encoding='utf-8')
-            if cpp:  # (build.py only finds a .c file by itself)
+            if cpp or fn['name'] in moved:  # (build.py only finds a .c file by itself, in its segment's folder)
                 entries[fn['name'],fn['vram'],fn.get('rom')]['c']=relative
             # A build.py that looks up each source's function also reads that function's own compiler profile.
             scoped=fn.get('rom') is not None and re.search(r'\bfunction_of\b',script) is not None
@@ -417,6 +424,11 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False, p
             skipped.append({'function':row['name'],'reason':text[-1200:]});log(row['name']+': kept the repository version; standalone check failed.');continue
         rollbacks[name]=rollback
         files.update((relative,header));accepted.append(row['name'])
+        old=moved.get(name)
+        if old and old!=relative and old in owned and digest(inside(root,old))==owned[old]:
+            # its file before it was filed: the sync wrote it and nobody edited it, so it goes (a move in Git)
+            inside(stage,old).unlink(missing_ok=True)
+            files.add(old);rollback['moved_from']=old
     if stop_if_broken and crashes and not completed:
         raise NetworkError('The repository’s `build.py check` stopped with an error instead of checking any function: '
                            f'{crashes[-1][:500]} Update build.py and export_entry.py together from a current export. '
@@ -524,7 +536,8 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                         'committed':None}
             for name in files:
                 if name.startswith('src/'):
-                    owned[name]=digest(inside(stage,name))
+                    if inside(stage,name).is_file():owned[name]=digest(inside(stage,name))
+                    else:owned.pop(name,None)  # (a filed function's file before it moved)
             previous=json.loads((stage/STATE).read_text(encoding='utf-8')) if (stage/STATE).exists() else {}
             report={'format':1,'owned':owned,'accepted':sorted(set(previous.get('accepted',[])+accepted)),'skipped':skipped,
                     'verified_build':bool(accepted) or previous.get('verified_build',False),'matched_app':store.one("SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched'",proj['id'])['n']}

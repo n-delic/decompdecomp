@@ -926,3 +926,34 @@ def test_first_bytematch_report_can_publish_without_new_matches(project, monkeyp
     assert text(root, 'show', 'bytematch-report:report.json') == '{"units": []}'
     assert (root / bytematch.WORKFLOW_PATH).read_bytes() != original
     assert automatic(project, monkeypatch)['committed'] is None
+
+
+def test_a_function_filed_in_a_folder_moves_there_in_the_repository(project):
+    """app/source_folders.py: a filed function's C leaves its segment's folder for its own, as the original
+    source would have it, and the build reads it there; the move is one change in Git."""
+    root,net,rows=project
+    # (this build.py, like the exported one, reads a function's file from its build.json entry)
+    script=(root/'build.py').read_text().replace("p='src/'+f['seg']","p=f.get('c') or 'src/'+f['seg']")
+    (root/'build.py').write_text(script);commit(root)
+    run(project);commit(root)
+    assert (root/'src/game/f.c').is_file()
+    rows[0]['source_folder']='audio/sfx'
+    result=run(project)
+    assert result['accepted']==['f']
+    assert (root/'src/audio/sfx/f.c').read_text().endswith('void f(void) {}\n')
+    assert not (root/'src/game/f.c').exists() and (root/'src/game/curated.c').is_file()
+    entry=next(f for f in json.loads((root/'build.json').read_text())['functions'] if f['name']=='f')
+    assert entry['c']=='src/audio/sfx/f.c'
+    owned=json.loads((root/sync.STATE).read_text())['owned']
+    assert 'src/audio/sfx/f.c' in owned and 'src/game/f.c' not in owned
+    commit(root)
+    assert run(project)['accepted']==[]  # settled: nothing moves again
+
+
+def test_a_hand_edited_file_is_not_removed_when_its_function_is_filed(project):
+    root,net,rows=project
+    run(project);commit(root)
+    (root/'src/game/f.c').write_text('void f(void) { mine(); }\n');commit(root)
+    rows[0]['source_folder']='audio'
+    run(project)
+    assert 'mine' in (root/'src/game/f.c').read_text()

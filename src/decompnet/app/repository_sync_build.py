@@ -137,6 +137,9 @@ def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, 
         remove(manifest,failed)
         (stage/'build.json').write_text(json.dumps(manifest,indent=1)+'\n',encoding='utf-8')
         files.discard(relative);accepted.remove(failed['app_name'])
+        if (moved:=failed.get('moved_from')):  # filed in a folder: its file stays where it was
+            if inside(root,moved).is_file():inside(stage,moved).write_bytes(inside(root,moved).read_bytes())
+            files.discard(moved)
         skipped.append({'function':failed['app_name'],'reason':reason+' Repository source retained. '+text[-800:]})
         log(failed['app_name']+': full-build verification rejected the addition; retrying the remaining candidates.')
         retry=True
@@ -147,7 +150,8 @@ def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, 
 
 def remove_unused_headers(stage, files):
     """Do not publish a generated header when every candidate using it was rejected."""
-    sources=[(stage/name).read_text(encoding='utf-8') for name in files if name.startswith('src/')]
+    # (a filed function's old file is listed to be removed, and is gone: repository_sync.integrate)
+    sources=[(stage/name).read_text(encoding='utf-8') for name in files if name.startswith('src/') and (stage/name).is_file()]
     for name in list(files):
         if name.startswith('include/') and not any('"'+Path(name).name+'"' in source for source in sources):
             files.remove(name)
