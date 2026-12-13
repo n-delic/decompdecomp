@@ -306,7 +306,8 @@ def refine(config, workdir, image, console, log=print, *, visited=None):
         config.write_text(yaml.safe_dump(cfg,sort_keys=False,default_flow_style=None),encoding='utf-8')
         kind = 'called entries' if any(start in leaves for start, _, _ in accepted) else 'framed entries'
         message=f'Recovered {len(accepted)} {kind} with call evidence from raw disassembler output; unmatched code still needs normal exact judging.'
-        log(message);notes.append(message)
+        # Only a log line: coverage notes become a banner, and this needs nothing from the user.
+        log(message)
     if len(probes)>MAX_CANDIDATES:
         notes.append(f'Mixed-code recovery reached its {MAX_CANDIDATES}-candidate pass limit; coverage remains incomplete.')
     if changed or len(probes)>MAX_CANDIDATES:

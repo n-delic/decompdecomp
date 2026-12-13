@@ -136,7 +136,7 @@ def test_only_called_unowned_text_gets_new_source_boundaries(tmp_path,console_id
     cfg=yaml.safe_load(path.read_text());subs=cfg['segments'][0]['subsegments']
     assert [s[0] for s in subs]==[0,0x20,0x40,0x58]
     assert subs[0]==[0,'c','unit']
-    assert len(json_notes(tmp_path))==1
+    assert len(json_notes(tmp_path))==0
     # The unchanged old raw file cannot keep adding boundaries.
     assert not mixed_code.refine(path,tmp_path,'rom.bin',console,log=lambda _:None)
 
@@ -255,7 +255,7 @@ def test_the_real_split_pipeline_recovers_code_after_invalid_words(tmp_path,monk
     assert [line.word for line in fn.lines]==BODY
     known=next(f for f in result.functions if f.vram==BASE)
     assert [line.word for line in known.lines]==[0x03E00008,0x24020003]
-    assert any('Recovered 1 framed entries with call evidence' in note for note in result.coverage_notes)
+    assert not any('call evidence' in note for note in result.coverage_notes)
     assert (tmp_path/'rom.z64').read_bytes()==image
 
 
