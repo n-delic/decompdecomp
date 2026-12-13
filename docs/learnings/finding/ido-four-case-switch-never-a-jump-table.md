@@ -28,9 +28,19 @@ Controlled snippets (`compile_snippet.py ido-7.1`): 4 contiguous cases never giv
 In this game 25 functions end in an `sltiu ...,4` range check before a table; none is matched, while functions with
 5-7 entry tables are. The game's own compiler build evidently tables four cases; the pinned one cannot.
 
+Every installable build, checked 2026-12-13 on a second 4-case dispatcher of the same game (cases 0..3 on a `u8`
+field, the target `sltiu $at,$t6,4` + table; app judge, read-only): ido-7.1, ido-6.0, ido-5.3 and ido-5.2 all emit
+the same `beq` chain (1645); ido-4.1 does not compile the C. Flags on ido-7.1, all still a chain: `-mips1` (2195),
+`-mips3 -32` (1840), `-Olimit 3000`, `-g3`, `-cckr`, `-signed`, `-KPIC`, `-fullwarn`, `-Wo,-nosched`,
+`-Wo,-loopunroll,0`, `-Wb,-O1`, `-Wb,-O3`. GCC is further off (KMC 2.7.2 and GCC 2.8.1: 3257, SN 2.8.1: 4206).
+The game's 55 open functions scoring 60 or less score exactly the same under ido-6.0 as under ido-7.1; ido-5.2 matches
+ido-5.3's few gains (32 -> 2, 57 -> 7, 25 -> 20), none exact. So the build that tables four cases is none the app
+pins (perhaps a 7.0 or a patched 7.1); a new pinned build is the only way to these functions.
+
 Failed experiments that would otherwise be repeated:
 
-Selector casts and local copies, `default:` arms, `return` arms, every optimisation level, IDO 5.3, NCC as C++.
+Selector casts and local copies, `default:` arms, `return` arms, every optimisation level, IDO 4.1/5.2/5.3/6.0, the
+flags above, GCC, NCC as C++.
 Do not spend attempts on the source of a four-entry IDO table: release it with this as the blocker.
 
 What is controlled evidence and what is one function:
