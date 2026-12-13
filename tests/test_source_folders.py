@@ -83,7 +83,7 @@ def test_the_function_list_carries_a_filed_functions_folder(tmp_path):
     set_folder(net, 'game', 'f', 'audio/sfx')
     for quick in (False, True):
         rows = {r['name']: r for r in net.function_map('game', quick=quick)}
-        assert rows['f']['folder'] == 'audio/sfx' and 'folder' not in rows['g']
+        assert rows['f']['folder'] == 'audio/sfx' and rows['g']['folder'] is None
 
 
 def test_a_filing_helpers_card_counts_the_functions_it_filed(tmp_path):
@@ -97,3 +97,12 @@ def test_a_filing_helpers_card_counts_the_functions_it_filed(tmp_path):
     filing_agents.set_many(net, agent, 'game', '{"f": "audio", "g": "player"}')
     row = agent_metrics.results(net, 'game', [SimpleNamespace(agent_name=agent.name, options={})])[agent.name]
     assert row['polished'] == 2 and row['last_polish'] is not None and row['matched'] == 0
+
+
+def test_the_function_list_keeps_the_folder_when_the_first_function_is_not_filed(tmp_path):
+    """The map's columns are its first row's keys (view_snapshots): an unfiled first function hid every folder."""
+    net, pid = _game(tmp_path, [('f', 20, 'matched'), ('g', 20, 'matched')])
+    set_folder(net, 'game', 'g', 'audio')
+    rows = net.function_map('game')
+    assert all('folder' in row for row in rows)
+    assert [row['folder'] for row in rows] == [None, 'audio']

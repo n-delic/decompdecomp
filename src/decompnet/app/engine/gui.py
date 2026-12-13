@@ -509,7 +509,9 @@ class GuiMixin:
         proofs={r['id']:assembly_detail(proj,self._function(r['name'],slug)) for r in rows if r['status']=='asm' and 'verified_assembly' in (r['meta'] or '')}
         return [{"id": r["id"], "cross_project": r["id"] in cross_project, **name_state(r), **{k: recency.get(r["id"], {}).get(k) for k in ("last_checked", "last_improved")}, "sdk": sdk.get(r["id"]), "display_name": display_name(sdk.get(r["id"]),r["name"]), "assembly_verification":proofs.get(r["id"]), "name": r["name"], "vram": r["vram"], "size": r["size"], "insns": r["n_insns"], "unit": r["unit"],
                  # the folder its C is exported to (app/source_folders.py): the list shows it where a fork shows its file
-                 **({"folder": r["source_folder"]} if r["source_folder"] else {}),
+                 # Always present: the map's columns are the first row's keys (view_snapshots), so a game whose first
+                 # function wasn't filed lost the column for every function.
+                 "folder": r["source_folder"] or None,
                  "status": r["status"] if r["status"] in ("matched", "asm") else "working" if (r["agent"] or key(r) in remote or r["name"] in searching) else "open",
                  "best": r["best_score"], "attempts": r["attempts"], "agent": r["agent"] or remote.get(key(r)) or searching.get(r["name"]),
                  "matched_at": r["matched_at"], "matched_by": r["matched_by"],
