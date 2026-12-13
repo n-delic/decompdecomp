@@ -140,6 +140,33 @@ def checkout(folder, *, clean=True, blocking=None):
     return root
 
 
+def keep_existing(root, blocking, log):
+    """Commit leftover build-file changes (an interrupted sync's new C file, a hand edit) so the sync can go on.
+
+    "Commit or move the checkout's existing changes" stopped every click on a file the app itself had left behind;
+    committing it keeps the work (nothing is overwritten or lost) and the user still reviews it before pushing.
+    Conflicts and an already staged index are left alone: `checkout` still reports those."""
+    raw = git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
+    if not raw or git(root, 'diff', '--cached', '--name-only'):
+        return
+    records, paths = iter(raw.split(b'\0')), set()
+    for record in records:
+        if not record:
+            continue
+        code, names = record[:2].decode('ascii', errors='replace'), {record[3:].decode('utf-8', errors='replace')}
+        if 'R' in code or 'C' in code:
+            names.add(next(records).decode('utf-8', errors='replace'))
+        if 'U' in code or code in {'DD', 'AA'}:
+            return
+        if blocking(names):
+            paths |= names
+    if not paths:
+        return
+    log(f"Committing {len(paths)} existing change{'s' if len(paths) != 1 else ''} in the checkout before syncing.")
+    repository_git.commit_files(root, paths, log, 'Keep existing checkout changes before a decompdecomp sync\n\n'
+                                'These build files were changed or added in the checkout outside a sync.')
+
+
 def project_checkout(proj, cfg):
     """Recover the checkout bound at import, including a progress save inside a repository."""
     for folder in (cfg.get('progress_folder'), dict(proj).get('root')):
@@ -435,6 +462,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
         if progress_checkout(net, slug, root):
             from . import repository_progress
             return repository_progress.run(net, slug, root, log, commit_push=commit_push)
+        keep_existing(root, blocking, log)
         checkout(root, blocking=blocking)
         head=git(root,'rev-parse','HEAD')
         upstream = None
