@@ -347,6 +347,11 @@ def _ask(request: urllib.request.Request, who: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+class OutOfAllowance(NetworkError):
+    """The page's database has used its day (Cloudflare D1's free allowance): nothing goes up until tomorrow, so a
+    Publish all stops instead of failing each remaining game."""
+
+
 RETRY = (429, 500, 502, 503, 504)  # the page's rate limit, or Cloudflare/D1 busy: wait, then send again
 WAITS = (5, 15, 30, 60, 60, 120)
 
@@ -363,6 +368,8 @@ def _post(url: str, session: str, data: dict, *, wait=time.sleep) -> dict:
             return _ask(urllib.request.Request(url, data=body, method="POST", headers=headers), "The progress page")
         except NetworkError as error:
             code = getattr(error.__cause__, "code", None)
+            if code == 507:
+                raise OutOfAllowance(str(error)) from error
             if pause is None or code not in RETRY:
                 raise
             wait(pause)
@@ -672,6 +679,10 @@ def publish_all(net, home: Path, log, *, publish_one=None) -> dict:
         try:
             publish_one(p["slug"])
             done += 1
+        except OutOfAllowance:
+            log(f"The page's database has used today's allowance. What was sent stays; run Publish all again "
+                f"tomorrow (after midnight UTC) and it goes on from {p['name']}.")
+            break
         except (NetworkError, OSError, ValueError) as error:
             failed.append(p["name"])
             log(f"  {p['name']} wasn't published: {error}")

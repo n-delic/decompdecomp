@@ -184,6 +184,15 @@ def test_publish_all_publishes_every_project_and_reports_failures(tmp_path):
     assert tried == ["p1", "p0"] and result == {"published": 1, "failed": ["B game"]}
     assert public_progress.status(tmp_path, "p0")["published"] and public_progress.status(tmp_path, "p1")["published"]
 
+    tried.clear()
+
+    def full(slug):  # the page's database used its day: Publish all stops at the first game, not every game
+        tried.append(slug)
+        raise public_progress.OutOfAllowance("used")
+
+    result = public_progress.publish_all(net, tmp_path, lambda line: None, publish_one=full)
+    assert tried == ["p1"] and result == {"published": 0, "failed": []}
+
 
 def test_a_busy_page_is_waited_out_not_given_up(monkeypatch):
     """Publish all hit the page's rate limit halfway through games, which then showed 0%."""
@@ -211,6 +220,24 @@ def test_a_busy_page_is_waited_out_not_given_up(monkeypatch):
         assert "Another account" in str(error)
     else:
         raise AssertionError("a refusal is not retried")
+
+
+def test_the_pages_used_up_day_is_not_retried(monkeypatch):
+    import io
+    import urllib.error
+    calls = []
+
+    def urlopen(request, **_):
+        calls.append(request)
+        raise urllib.error.HTTPError(request.full_url, 507, "full", {}, io.BytesIO(b"today's allowance"))
+
+    monkeypatch.setattr(public_progress.urllib.request, "urlopen", urlopen)
+    try:
+        public_progress._post("https://x/api/sync", "s", {}, wait=lambda s: None)
+    except public_progress.OutOfAllowance:
+        assert len(calls) == 1
+    else:
+        raise AssertionError("507 is the day's end")
 
 
 def test_a_rom_projects_page_is_named_by_the_roms_sha1(tmp_path):
