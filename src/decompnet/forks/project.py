@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import platform
+import platform as platform_module  # (run() has a parameter named platform)
 import re
 import shlex
 import shutil
@@ -57,7 +58,7 @@ _DOCKER_SETUP_LOCK = threading.Lock()
 # Use the amd64 manifest so Docker also selects x86 packages when its daemon runs on ARM.
 _MULTILIB_DOCKERFILE = r"""FROM debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    binutils-mips-linux-gnu bison ca-certificates gcc-multilib git gperf make python3-venv \
+    binutils-mips-linux-gnu bison ca-certificates curl gcc-multilib git gperf make python3-venv \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/decomp-requirements.txt
 RUN python3 -m venv /opt/decomp-venv && /opt/decomp-venv/bin/pip install -r /tmp/decomp-requirements.txt
@@ -1067,11 +1068,17 @@ class ForkProject:
                 and bool(re.search(r"--host=i[3-6]86-[\w.-]*linux", script))
                 and bool(re.search(r'\bCFLAGS=["\'](?:[^"\']*\s)?-m32\b', script)))
 
+    def _linux_image(self) -> bool:
+        """Builds in the app's own Linux image: a 32-bit compiler build, or a Decompkit project's Linux compilers."""
+        from . import decompkit
+
+        return self._needs_linux_multilib() or decompkit.linux_toolchain(self.root)
+
     def _docker_only_macos(self) -> bool:
         """Use the project's documented Docker build or supply Linux for a 32-bit compiler build."""
         if sys.platform != "darwin":
             return False
-        if self._needs_linux_multilib():
+        if self._linux_image():
             return True
         readme = self.root / "README.md"
         return (self.root / "Dockerfile").is_file() and readme.is_file() and bool(re.search(
@@ -1079,9 +1086,10 @@ class ForkProject:
             re.I | re.S))
 
     def _docker_image(self) -> str:
-        if self._needs_linux_multilib():
+        if self._linux_image():
             digest = hashlib.sha256(_MULTILIB_DOCKERFILE.encode())
-            digest.update((self.root / "requirements.txt").read_bytes())
+            requirements = self.root / "requirements.txt"
+            digest.update(requirements.read_bytes() if requirements.is_file() else b"")
             return f"decompdecomp-multilib-{digest.hexdigest()[:16]}"
         paths = (self.root / "Dockerfile", self.root / "packages.txt")
         digest = hashlib.sha1(str(self.root.resolve()).encode())
@@ -1103,6 +1111,11 @@ class ForkProject:
             if not shutil.which("docker"):
                 raise ForkError("this project builds on macOS through Docker, but Docker is not installed. "
                                 "Install Docker or a Docker-compatible runtime, then retry setup.")
+            if self._linux_image():
+                from . import build_vm
+
+                # (Rosetta runs the Linux compilers QEMU crashes: forks/build_vm.py)
+                self._docker_host = build_vm.ensure(self.root, log=log)
             ok, tail = self.run(["docker", "info", "--format", "{{.ServerVersion}}"], log=log, timeout=15)
             if not ok:
                 raise ForkError("this project needs a running Docker engine on macOS. Start it, then retry setup.\n" + tail)
@@ -1112,11 +1125,15 @@ class ForkProject:
                 arch = ["--platform", "linux/amd64"] if platform.machine() == "arm64" else []
                 log("building the project's Docker image with its MIPS toolchain")
                 cmd = ["docker", "build", *arch, "--tag", image]
-                if self._needs_linux_multilib():
+                if self._linux_image():
                     # The image needs dependency metadata only. The ROM and sources are mounted at build time.
                     with tempfile.TemporaryDirectory(prefix="decomp-multilib-") as context:
                         (Path(context) / "Dockerfile").write_text(_MULTILIB_DOCKERFILE, encoding="utf-8")
-                        shutil.copyfile(self.root / "requirements.txt", Path(context) / "requirements.txt")
+                        requirements = Path(context) / "requirements.txt"
+                        if (self.root / "requirements.txt").is_file():
+                            shutil.copyfile(self.root / "requirements.txt", requirements)
+                        else:
+                            requirements.write_text("", encoding="utf-8")
                         ok, tail = self.run([*cmd, context], log=log, timeout=3600)
                 else:
                     ok, tail = self.run([*cmd, "."], log=log, timeout=3600)
@@ -1450,6 +1467,20 @@ class ForkProject:
         are added to `failed`. `platform`: its console, for a project whose manifest isn't written yet (its import's
         first build: a game built with Visual C++ 2017 then built without wine's settings)."""
         code, out, hints = self._execute(cmd, log, timeout, failed, platform)
+        retries, crashed = 0, None
+        while (code and retries < 40 and sys.platform == "darwin" and platform_module.machine() == "arm64"
+               and Path(cmd[0]).name in ("make", "gmake")
+               and any("Segmentation fault" in line or "SIGSEGV" in line for line in out[-80:])
+               and self._docker_only_macos() and self._linux_image()):
+            # x86 emulation in the Linux container crashes a compiler now and then (an N64 project's 1,500 units
+            # crashed every few hundred); the build keeps what it made, so running it again goes on from there
+            # the same step crashing twice in a row crashes every time (a program the emulation can't run): stop there
+            target = frozenset(m[1] for line in out if (m := re.search(r"\[[^\]]*?:\d+: ([^\]]+\.o)\]", line))) or None
+            if target is not None and target == crashed:
+                break
+            retries, crashed = retries + 1, target
+            log("x86 emulation crashed a build step; running it again")
+            code, out, hints = self._execute(cmd, log, timeout, failed, platform)
         # what failed, not the warnings after it: dsd's hundreds of "[WARN ] No module for relocation" lines came after
         # a compiler's error and pushed it out of the tail agents and the user read
         said = [ln for ln in out if not _NOISE.match(ln) and not ln.lstrip().startswith("[WARN")] or out
@@ -1477,6 +1508,9 @@ class ForkProject:
         if Path(cmd[0]).name == "make" and sys.platform == "darwin" and (gnu := shutil.which("gmake")):
             cmd = [gnu, *cmd[1:]]  # macOS's make is 3.81: public Makefiles use what GNU make 4 added
         env = dict(os.environ)
+        if Path(cmd[0]).name == "docker" and (docker_host := getattr(self, "_docker_host", None)):
+            env.pop("DOCKER_CONTEXT", None)
+            env["DOCKER_HOST"] = docker_host
         # Existing project environments carry its pinned extractor dependencies. Do not install into the app.
         python = next((folder / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python3')
                        for folder in (self.root / '.venv', self.root / 'venv')
@@ -1907,6 +1941,9 @@ class ForkProject:
         self.fetch_pinned_tool_repos(log=log)
         self.build_setup_script_host_tools(log=log)
         self._drop_stale_splat_cache()
+        from . import decompkit
+
+        decompkit.prepare(self.root, log=log)  # (its units' build rules, before `make` builds them)
         for cmd in self.setup_commands(version):
             seen: list[str] = []
 

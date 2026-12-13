@@ -998,6 +998,21 @@ on Apple Silicon; physical Intel Mac and retail-game checks remain planned.
 - Resident N64 directory copy loops now establish overlay ROM bounds and instruction-cache
   ranges. Banks that reuse a RAM range keep separate symbols and function boundaries.
 
+## Decompkit public imports
+
+A public N64 decomp checked by Decompkit manifests (`config/decompkit.toml`, a verifier instead of a per-file build)
+now imports: `forks/decompkit.py` writes a `GNUmakefile` that gives each manifest unit its own object through the
+project's verifier, and on an Apple Silicon Mac the build runs in the app's Linux image on its own Colima VM with
+Rosetta (`forks/build_vm.py`), started by the app itself. What's left:
+- Units compiled by SN GCC (through wibo) can't build on an Apple Silicon Mac: neither Rosetta nor QEMU runs wibo's
+  32-bit code segments. They're measured as code with no source and named in the project's coverage notes. Run them
+  on the Mac itself (wibo's macOS build, with the Linux object parser in the VM), or on an Intel or Linux machine.
+- On a complete N64 game objdiff measured 93.8% where the project's verifier says 100%: splat's disassembly splits
+  some functions the catalogue keeps whole (a `func_` at a label inside a catalogued function), and the project's
+  hand-written assembly units have no C. Derive the references' function boundaries from the catalogue
+  (`recomp_function_boundaries.toml`) and set the assembly units aside as assembly.
+- The feature table below hasn't been run on such a project; audit it before claiming support.
+
 ## ROM-backed public imports
 
 An imported public project without a matching build can use an existing exported ROM analysis as a local workspace. The selected game's SHA-1 must match the export's image directly; compressed analysis images are not supported yet. The public checkout stays separate and new matches remain in the local analysis. The N64 class and struct readers do not yet read these generated reference objects. A whole-game rebuild with those matches, portable save and reimport, and the remaining project features have not yet been verified for this workspace. Add those capabilities and audit the feature table on a real project before claiming them as supported. Setup retains and validates copied files across interruption and preserves the prepared workspace before measurement. Resuming target preparation and measurement still repeats those phases; add durable checkpoints for them.

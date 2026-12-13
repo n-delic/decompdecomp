@@ -319,7 +319,8 @@ def resolve_auto_offsets(entries: list) -> list:
     return resolved
 
 
-def plan(root: Path, config: dict, *, independent: bool = False, prefer: tuple[str, ...] = ()) -> list[dict]:
+def plan(root: Path, config: dict, *, independent: bool = False, prefer: tuple[str, ...] = (),
+         unbuilt: frozenset[str] = frozenset()) -> list[dict]:
     """Accept linear code mappings; C units have candidates, assembly units remain source-less targets."""
     options = config.get('options', {})
     source_root = options.get('src_path', 'src')
@@ -404,6 +405,14 @@ def plan(root: Path, config: dict, *, independent: bool = False, prefer: tuple[s
                     built = sorted({path for folder in folders for path in (
                         *folder.glob(f'*/{relative.with_suffix(".o").as_posix()}'),
                         *folder.glob(f'*/{relative.as_posix()}.o')) if path.is_file()})
+                if source.is_file() and not built and relative.as_posix() in unbuilt:
+                    # (a Decompkit unit whose compiler can't run here, forks/decompkit.py: measured as code with no
+                    # source yet, not refused for the whole project)
+                    unit = {'name': name, 'source': None, 'base': None, 'offset': offset, 'unbuilt': True,
+                            'vram': segment['vram'] + offset - segment['start'],
+                            'delta': segment['start'] - segment['vram']}
+                    units.append(unit)
+                    continue
                 if not source.is_file() or not built:
                     raise ForkError("automatic objdiff setup needs the project's C objects built first; follow its README")
                 if len(built) > 1 and prefer:  # (a build folder per release: the one the project verifies this ROM in)
@@ -650,8 +659,11 @@ def generate(project, config_path: Path, config: dict, console, log=print) -> bo
     original_base = inside(root, str(config_path.parent / options.get('base_path', '.')))
     if original_base != root:
         raise ForkError("automatic objdiff setup needs the splat base_path to identify this checkout's root")
+    from . import decompkit
+
+    unbuilt = frozenset(decompkit.sources(root)) if decompkit.detect(root) else frozenset()
     try:
-        units = plan(root, config, prefer=verified_build_folders(root, sha1))
+        units = plan(root, config, prefer=verified_build_folders(root, sha1), unbuilt=unbuilt)
     except ForkError as error:
         if ("compressed or overlay code segments" not in str(error)
                 and "subsegment 'pad'" not in str(error)
@@ -665,7 +677,7 @@ def generate(project, config_path: Path, config: dict, console, log=print) -> bo
             if ('numeric start and vram' in str(error) or "subsegment 'lib'" in str(error)
                     or 'exactly one ELF' not in str(rebuilt)):
                 raise
-            units = plan(root, config, independent=True, prefer=verified_build_folders(root, sha1))
+            units = plan(root, config, independent=True, prefer=verified_build_folders(root, sha1), unbuilt=unbuilt)
     configured_elf = inside(root, options.get('elf_path', 'build/project.elf'))
     candidates = ([configured_elf] if configured_elf.is_file()
                   else list(inside(root, 'build').rglob('*.elf')) or sorted(root.glob('*.elf')))  # (a link in the root)
@@ -687,6 +699,8 @@ def generate(project, config_path: Path, config: dict, console, log=print) -> bo
         definitions = symbols(candidates[0]) if candidates else {}
     except ELFError:
         raise ForkError('automatic objdiff setup needs a readable linked ELF for unresolved symbols') from None
+    for symbol, address in (decompkit.catalogue(root) if unbuilt else {}).items():
+        definitions.setdefault(symbol, address)  # (a Decompkit project's names for its functions, with no linked ELF)
     if True:  # (the project's own symbol lists give addresses with no linked ELF, and for names the ELF lacks, e.g. a
         # bss symbol its C declares extern but a reference unit's asm still uses; ELF addresses win)
         listed = options.get('symbol_addrs_path') or []
@@ -796,7 +810,10 @@ def generate(project, config_path: Path, config: dict, console, log=print) -> bo
                                        'units': entries,
                                        'coverage_notes': ([] if matching else [
                                            'The source rebuild has not passed the whole-image checksum. Function '
-                                           'progress uses independently byte-verified original sections.']) + binary_code_coverage(config)},
+                                           'progress uses independently byte-verified original sections.']) + ([
+                                           'These units have source but no object: their compiler does not run on '
+                                           'this computer (' + ', '.join(sorted(u['name'] for u in units if u.get('unbuilt')))
+                                           + ').'] if any(u.get('unbuilt') for u in units) else []) + binary_code_coverage(config)},
                                       indent=2) + '\n', encoding='utf-8')
         # All outputs stay private to the project. Never overwrite a hand-written configuration or expected/.
         if (root / 'objdiff.json').exists():
