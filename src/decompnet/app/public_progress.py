@@ -296,12 +296,26 @@ def _ask(request: urllib.request.Request, who: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _post(url: str, session: str, data: dict) -> dict:
+RETRY = (429, 500, 502, 503, 504)  # the page's rate limit, or Cloudflare/D1 busy: wait, then send again
+WAITS = (5, 15, 30, 60, 60, 120)
+
+
+def _post(url: str, session: str, data: dict, *, wait=time.sleep) -> dict:
+    """Publish all sends hundreds of requests a minute; a 429 halfway through a game left it with its first batch
+    only, and at 0% on the page. A refusal the page means as "later" is waited out instead."""
     headers = {"Content-Type": "application/json", "User-Agent": "decompdecomp"}
     if session:
         headers["Authorization"] = f"Bearer {session}"
-    return _ask(urllib.request.Request(url, data=json.dumps(data).encode(), method="POST", headers=headers),
-                "The progress page")
+    body = json.dumps(data).encode()
+    for pause in (*WAITS, None):
+        try:
+            return _ask(urllib.request.Request(url, data=body, method="POST", headers=headers), "The progress page")
+        except NetworkError as error:
+            code = getattr(error.__cause__, "code", None)
+            if pause is None or code not in RETRY:
+                raise
+            wait(pause)
+    return {}
 
 
 def _github(url: str, form: dict) -> dict:
