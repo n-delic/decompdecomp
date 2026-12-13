@@ -129,7 +129,8 @@ def test_coverage_review_and_results_belong_to_collapsible_project_settings():
     settings = html.index('data-pane="settings"')
     coverage = html.index('id="codeCoveragePanel"')
     results = html.index('id="codeAuditResult"')
-    assert settings < coverage < results < html.index('id="sourcePrepPanel"')
+    assert settings < coverage < results
+    assert html.index('data-pane="matching"') < html.index('id="sourcePrepPanel"') < settings
     assert '<details class="panel settings-disclosure" id="codeCoveragePanel"' in html
     assert '<details id="coverageAuditTechnical"' in html
 

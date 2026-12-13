@@ -1100,43 +1100,6 @@
         </div>
       </div>
     </section>
-  </section>
-
-  <section class="ptab" data-pane="settings">
-          <details class="panel settings-disclosure" id="dataRegionReviews"><summary class="panel-head"><h2>Data region review <span class="disclosure-context" id="dataRegionContext">— Loading</span></h2><button class="disclosure-action" type="button" id="dataRegionRefresh">↻ Refresh</button></summary><div class="pad"><p class="small muted">Agent reports of data mistaken for code. Regions belong to one unit and original image. Pausing prevents new claims; existing work and saved matches continue. No entry is classified as data automatically.</p><div id="dataRegionItems" class="profile-failure-cards"></div><div id="dataRegionWork" role="status"></div></div></details>
-    <details class="panel settings-disclosure" id="publicProgressPanel">
-      <summary class="panel-head"><h2>Public progress page</h2><span class="disclosure-context small muted">Publish matched functions</span></summary>
-      <div class="pad" id="publicProgressBody"></div>
-    </details>
-    <details class="panel settings-disclosure" id="codeCoveragePanel" hidden>
-      <summary class="panel-head"><h2>Code coverage review</h2><span class="disclosure-context small muted" id="coverageReviewContext">Find missing code</span></summary>
-      <div class="pad coverage-review">
-        <p class="small muted coverage-intro">Look for code missing from the function list, then review the evidence before recovering it. A full scan may run the game briefly to check overlays.</p>
-        <div id="codeCoverageSummary" aria-live="polite"></div>
-        <div class="coverage-actions">
-          <button class="primary small-btn" type="button" id="coverageAuditBtn">Scan for missing code</button>
-          <button class="ghost small-btn" type="button" id="coverageAuditStop" hidden>Stop scan</button>
-          <button class="ghost small-btn" type="button" id="boundaryReviewBtn">Review &amp; repair boundaries</button>
-          <button class="ghost small-btn" type="button" id="coverageReviewBtn" hidden>Review candidates</button>
-          <button class="ghost small-btn" type="button" id="missedFunctionsBtn" hidden title="Adds the functions a fresh import would now find in bytes the split left as data, including addresses Play saw the game run. Matches, attempts and notes stay as they are.">Add missed functions</button>
-          <button class="ghost small-btn" type="button" id="missedFunctionsStop" hidden>Stop adding functions</button>
-          <label class="small" id="missedFunctionsCalledField" hidden title="Also adds the code-coverage scan's candidates that a detected function calls on its own mapping and whose flow closes, without runtime evidence. Dismissed candidates are skipped; each body still has to pass the staged split."><input type="checkbox" id="missedFunctionsCalled"> Include called scan candidates</label>
-          <button class="ghost small-btn" type="button" id="donorCodeBtn" hidden>Review code from imported decomp</button>
-          <span class="small muted">CPU only · no AI tokens · does not change code</span>
-        </div>
-        <p class="small coverage-audit-status" id="coverageAuditStatus" role="status" hidden></p>
-        <p class="small coverage-audit-status" id="missedFunctionsStatus" role="status" hidden></p>
-        <pre class="joblog" id="missedFunctionsLog" hidden></pre>
-        <details id="codeAuditPanel" class="coverage-findings" hidden>
-          <summary>Raw-region candidates <span class="muted small">— inspect evidence and save your review</span></summary>
-          <p class="small muted">These regions may contain code, data or microcode. Save a review and notes for each lead; confirming code does not import it.</p>
-          <button id="codeAuditBtn" type="button" hidden>Scan again</button><pre id="codeAuditLog" hidden></pre>
-          <div id="codeAuditResult" aria-live="polite"></div>
-        </details>
-        <details class="coverage-help"><summary>What these results mean</summary><p>Progress percentages cover detected functions. A clean scan, an empty queue or an identical rebuild does not prove every function has been found. Raw-byte totals are unclassified space, not confirmed missing code.</p></details>
-        <details id="coverageAuditTechnical" class="coverage-help"><summary>Technical output</summary><pre class="joblog" id="coverageAuditLog" hidden></pre></details>
-      </div>
-    </details>
 
     <details class="panel settings-disclosure" id="sourcePrepPanel">
       <summary class="panel-head"><h2>Local source preparation</h2><span class="muted small">optional · no AI tokens</span></summary>
@@ -1188,6 +1151,44 @@
         <button id="sourcePrepAnalysisRefresh" class="ghost" type="button">Source leads & experiment results</button><div id="sourcePrepAnalysisLog"></div><div id="sourcePrepAnalysis"></div>
       </div>
     </details>
+  </section>
+
+  <section class="ptab" data-pane="settings">
+          <details class="panel settings-disclosure" id="dataRegionReviews"><summary class="panel-head"><h2>Data region review <span class="disclosure-context" id="dataRegionContext">— Loading</span></h2><button class="disclosure-action" type="button" id="dataRegionRefresh">↻ Refresh</button></summary><div class="pad"><p class="small muted">Agent reports of data mistaken for code. Regions belong to one unit and original image. Pausing prevents new claims; existing work and saved matches continue. No entry is classified as data automatically.</p><div id="dataRegionItems" class="profile-failure-cards"></div><div id="dataRegionWork" role="status"></div></div></details>
+    <details class="panel settings-disclosure" id="publicProgressPanel">
+      <summary class="panel-head"><h2>Public progress page</h2><span class="disclosure-context small muted">Publish matched functions</span></summary>
+      <div class="pad" id="publicProgressBody"></div>
+    </details>
+    <details class="panel settings-disclosure" id="codeCoveragePanel" hidden>
+      <summary class="panel-head"><h2>Code coverage review</h2><span class="disclosure-context small muted" id="coverageReviewContext">Find missing code</span></summary>
+      <div class="pad coverage-review">
+        <p class="small muted coverage-intro">Look for code missing from the function list, then review the evidence before recovering it. A full scan may run the game briefly to check overlays.</p>
+        <div id="codeCoverageSummary" aria-live="polite"></div>
+        <div class="coverage-actions">
+          <button class="primary small-btn" type="button" id="coverageAuditBtn">Scan for missing code</button>
+          <button class="ghost small-btn" type="button" id="coverageAuditStop" hidden>Stop scan</button>
+          <button class="ghost small-btn" type="button" id="boundaryReviewBtn">Review &amp; repair boundaries</button>
+          <button class="ghost small-btn" type="button" id="coverageReviewBtn" hidden>Review candidates</button>
+          <button class="ghost small-btn" type="button" id="missedFunctionsBtn" hidden title="Adds the functions a fresh import would now find in bytes the split left as data, including addresses Play saw the game run. Matches, attempts and notes stay as they are.">Add missed functions</button>
+          <button class="ghost small-btn" type="button" id="missedFunctionsStop" hidden>Stop adding functions</button>
+          <label class="small" id="missedFunctionsCalledField" hidden title="Also adds the code-coverage scan's candidates that a detected function calls on its own mapping and whose flow closes, without runtime evidence. Dismissed candidates are skipped; each body still has to pass the staged split."><input type="checkbox" id="missedFunctionsCalled"> Include called scan candidates</label>
+          <button class="ghost small-btn" type="button" id="donorCodeBtn" hidden>Review code from imported decomp</button>
+          <span class="small muted">CPU only · no AI tokens · does not change code</span>
+        </div>
+        <p class="small coverage-audit-status" id="coverageAuditStatus" role="status" hidden></p>
+        <p class="small coverage-audit-status" id="missedFunctionsStatus" role="status" hidden></p>
+        <pre class="joblog" id="missedFunctionsLog" hidden></pre>
+        <details id="codeAuditPanel" class="coverage-findings" hidden>
+          <summary>Raw-region candidates <span class="muted small">— inspect evidence and save your review</span></summary>
+          <p class="small muted">These regions may contain code, data or microcode. Save a review and notes for each lead; confirming code does not import it.</p>
+          <button id="codeAuditBtn" type="button" hidden>Scan again</button><pre id="codeAuditLog" hidden></pre>
+          <div id="codeAuditResult" aria-live="polite"></div>
+        </details>
+        <details class="coverage-help"><summary>What these results mean</summary><p>Progress percentages cover detected functions. A clean scan, an empty queue or an identical rebuild does not prove every function has been found. Raw-byte totals are unclassified space, not confirmed missing code.</p></details>
+        <details id="coverageAuditTechnical" class="coverage-help"><summary>Technical output</summary><pre class="joblog" id="coverageAuditLog" hidden></pre></details>
+      </div>
+    </details>
+
 
       <section class="panel" id="releasePanel" hidden>
         <header class="panel-head"><h2>Other releases of this game <span class="disclosure-context" id="releaseContext"></span></h2><span class="transfer-local-badge">Local CPU · no AI tokens</span></header>
