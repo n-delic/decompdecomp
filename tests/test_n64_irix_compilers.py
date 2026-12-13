@@ -14,7 +14,7 @@ from decompnet.project import compiler_config
 from decompnet.rom.match import RomTarget, link
 from decompnet.rom.symbols import Symbol, SymbolTable
 
-SGI = ['ido-4.1', 'ido-5.2', 'ido-5.3-cxx', 'ido-6.0', 'mipspro-7.4.4']
+SGI = ['ido-4.1', 'ido-5.2', 'ido-5.3-cxx', 'ido-6.0', 'ido-6.0-tables4', 'mipspro-7.4.4']
 GNU = ['gcc-egcs-1.1.2-4', 'gcc-4.4.0-n64']
 
 
@@ -178,3 +178,60 @@ def test_installed_sgi_cxx_frontend_accepts_a_class(tmp_path):
     result = compile_source(cfg, '', 'class Value { public: int x; }; extern "C" int probe(Value *v) { return v->x; }')
     assert result.ok, result.log
     assert extract_function(result.obj, 'probe').big_endian
+
+
+
+def _cfe_edit():
+    (part,) = toolchains.get('ido-6.0-tables4').parts
+    (edit,) = part['edits']
+    return part, edit
+
+
+def test_four_case_profile_is_pinned_ido_6_with_two_immediates_changed():
+    """A game's IDO tabled four cases; the profile is IDO 6.0's pinned archive with both
+    `sltiu $at, n, 5` in cfe's case grouping changed to 4, and nothing else."""
+    part, edit = _cfe_edit()
+    assert {k: v for k, v in part.items() if k != 'edits'} == toolchains.get('ido-6.0').parts[0]
+    assert edit['file'] == 'usr/lib/cfe' and edit['before'] != edit['after']
+    assert [(old, new) for _, old, new in edit['at']] == [('05', '04'), ('05', '04')]
+    assert toolchains.fingerprint(toolchains.get('ido-6.0-tables4'), linux=True) != toolchains.fingerprint(
+        toolchains.get('ido-6.0'), linux=True)
+
+
+def test_edits_refuse_a_file_that_is_not_the_pinned_build(tmp_path):
+    from decompnet.linuxvm_worker import edit_files
+
+    part, edit = _cfe_edit()
+    cfe = tmp_path / 'usr/lib/cfe'
+    cfe.parent.mkdir(parents=True)
+    data = bytearray(0x71000)
+    for offset, old, _ in edit['at']:
+        data[offset] = int(old, 16)
+    cfe.write_bytes(bytes(data))
+    with pytest.raises(ValueError, match='not the pinned build'):
+        edit_files(tmp_path, part)
+    assert cfe.read_bytes() == bytes(data)  # refused whole, never half-changed
+
+
+def test_edits_change_bytes_and_check_both_digests(tmp_path):
+    import hashlib
+
+    from decompnet.linuxvm_worker import edit_files
+
+    original = bytes(range(256)) * 4
+    changed = bytearray(original)
+    changed[0x10] = 0xAA
+    target = tmp_path / 'bin/tool'
+    target.parent.mkdir()
+    target.write_bytes(original)
+    target.chmod(0o755)
+    digest = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
+    part = {'edits': [{'file': 'bin/tool', 'before': digest(original), 'after': digest(bytes(changed)),
+                       'at': [[0x10, '10', 'aa']]}]}
+    edit_files(tmp_path, part)
+    assert target.read_bytes() == bytes(changed) and target.stat().st_mode & 0o111
+    with pytest.raises(ValueError, match='not the pinned build'):
+        edit_files(tmp_path, part)  # already changed: its digest is no longer the "before"
+    bad = {'edits': [{**part['edits'][0], 'before': digest(bytes(changed)), 'at': [[0x10, '11', 'aa']]}]}
+    with pytest.raises(ValueError, match='differs at 0x10'):
+        edit_files(tmp_path, bad)

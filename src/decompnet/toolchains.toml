@@ -2429,6 +2429,28 @@ url = "https://raw.githubusercontent.com/LLONSIT/qemu-irix-helpers/n/qemu/ido6.0
 sha256 = "c56d4be020bdaf76310ceec455ebc0d443fb7a46c740491f74898b04f6a60356"
 platforms = ["linux-x86_64"]
 
+["ido-6.0-tables4"]
+case_sensitive = true
+linux_vm = true
+name = "IDO 6.0, four-case jump tables (IRIX emulation)"
+platform = "N64"
+arch = "mips"
+family = "ido"
+license = "proprietary"
+source = "https://raw.githubusercontent.com/LLONSIT/qemu-irix-helpers/n/qemu/ido6.0.tar.xz, with two bytes of cfe changed (its part's edits)"
+description = "IDO 6.0 whose C front end makes a jump table from four cases instead of five, as a 1990s N64 game's compiler did (docs/learnings/finding/ido-four-case-switch-never-a-jump-table.md). Per-function profile only. Linux, WSL or macOS VM; install only after license acceptance."
+requires = ["runtime-irix-host"]
+driver = "consoles/n64/irix.py"
+flags = ["-O2", "-mips2", "-G", "0", "-32", "-non_shared", "-Xcpluscomm", "-woff", "649,838,712"]
+cmd = ["/usr/bin/env", "LD_LIBRARY_PATH={tc:runtime-irix-host}", "{python}", "{driver}", "--root", "{tc}", "--profile", "ido-6.0-tables4", "{src}", "{obj}", "{include}", "{flags}"]
+[["ido-6.0-tables4".parts]]
+url = "https://raw.githubusercontent.com/LLONSIT/qemu-irix-helpers/n/qemu/ido6.0.tar.xz"
+sha256 = "c56d4be020bdaf76310ceec455ebc0d443fb7a46c740491f74898b04f6a60356"
+platforms = ["linux-x86_64"]
+# cfe makes a jump table only for a run of at least five cases: `sltiu $at, count, 5`, twice in the function at
+# 0x470834. Both immediates become 4. linuxvm_worker.edit_files checks the digests before and after.
+edits = [{file = "usr/lib/cfe", before = "a0c755f20e8cb990ba41bacb4ed213e8887c9b68538b8092512e4a9cb4163e71", after = "823af4200137232477eab11f4524f2a1811fdb1f95441c80e6bef6389d0186be", at = [[0x70b97, "05", "04"], [0x70de7, "05", "04"]]}]
+
 ["mipspro-7.2.1-cxx"]
 name = "MIPSpro 7.2.1 C++ frontend"
 kind = "tool"

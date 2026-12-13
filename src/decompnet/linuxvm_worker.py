@@ -69,6 +69,26 @@ def deb_tar(path: Path) -> bytes:
     raise ValueError('The Debian runtime has no data archive.')
 
 
+def edit_files(destination: Path, part: dict) -> None:
+    """A part's `edits`: bytes changed in a file it unpacked, each file checked against its digest before and after,
+    so only the pinned build is changed and only into the pinned result (the four-case IDO, toolchains.toml)."""
+    for edit in part.get('edits', ()):
+        target = work_path(destination, edit['file'])
+        data = bytearray(target.read_bytes())
+        if hashlib.sha256(data).hexdigest() != edit['before']:
+            raise ValueError(f"{edit['file']} is not the pinned build these edits are for; reinstall its pack.")
+        for offset, old, new in edit['at']:
+            old, new = bytes.fromhex(old), bytes.fromhex(new)
+            if len(old) != len(new) or data[offset:offset + len(old)] != old:
+                raise ValueError(f"{edit['file']} differs at 0x{offset:x}; reinstall its pack.")
+            data[offset:offset + len(new)] = new
+        if hashlib.sha256(data).hexdigest() != edit['after']:
+            raise ValueError(f"Editing {edit['file']} gave unexpected bytes.")
+        mode = target.stat().st_mode
+        target.write_bytes(bytes(data))
+        target.chmod(mode)
+
+
 def unpack_part(directory: Path, part: dict) -> None:
     archive = work_path(directory, part['archive'])
     if hashlib.sha256(archive.read_bytes()).hexdigest() != part['sha256']:
@@ -80,6 +100,7 @@ def unpack_part(directory: Path, part: dict) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(archive, target)
         target.chmod(0o755)
+        edit_files(destination, part)
         return
     with tempfile.TemporaryDirectory(prefix='unpack-', dir=directory.parent) as temporary:
         root = Path(temporary)
@@ -105,6 +126,7 @@ def unpack_part(directory: Path, part: dict) -> None:
                 for file in output.rglob('*') if output.is_dir() else [output]:
                     if file.is_file() and not file.is_symlink():
                         file.chmod(file.stat().st_mode | 0o111)
+    edit_files(destination, part)
 
 
 def hydrate(stage: Path, final: Path, runtime_index: str) -> None:

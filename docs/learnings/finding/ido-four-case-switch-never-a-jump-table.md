@@ -1,5 +1,5 @@
 ---
-title: The pinned IDO 7.1 never builds a jump table for a four-case switch
+title: The pinned IDO 7.1 never builds a jump table for a four-case switch; a cfe changed to four does
 kind: finding
 compiler: ido-7.1 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul
 evidence: controlled
@@ -61,16 +61,26 @@ directly):
   register. The selector is loaded into `$v0`; the target and every C switch load it into `$t6`, at 4 and 5 cases
   alike, and 23 Pascal spellings (casts, a local, `with`, subranges, `-O1`/`-O3`, ido-5.3's upas) keep `$v0`.
 
-So the game's code has C's register pattern with Pascal's threshold: most likely C compiled by a `cfe` build that
-tables four cases, which none of the pinned or downloadable IDO builds is. Pascal is ruled out by the register.
+So the game's code has C's register pattern with Pascal's threshold: C compiled by a `cfe` that tables four cases.
+
+Found (2026-12-13): the threshold is a constant in `cfe`. In IDO 6.0's `cfe` the function at 0x470834 groups the
+case labels into runs and keeps a run as a table only when `sltiu $at, count, 5` (0x470b94 and 0x470de4; the ucode
+`Uxjp`, opcode 0x8c, is written by the function at 0x46fa04 that it calls). With both immediates changed to 4 and
+nothing else, the toolchain `ido-6.0-tables4` (IDO 6.0's pinned archive, its part's `edits`) builds the game's
+dispatchers byte for byte: six of the 22 open functions with four-entry tables matched through the app's own compile
+path (the plain four-case switch, and five whose saved C had gained a fifth case label to force a table, with that
+label deleted). Stock IDO 6.0 misses all six by 26 to 631 instructions. No released IDO is known to have the 4.
 
 Failed experiments that would otherwise be repeated:
 
 Selector casts and local copies, `default:` arms, `return` arms, every optimisation level, IDO 4.1/5.2/5.3/6.0/6.2,
-MIPSpro 7.4.4, the flags above, GCC, NCC and cfront as C++.
-Do not spend attempts on the source of a four-entry IDO table: release it with this as the blocker.
+MIPSpro 7.4.4, the flags above, GCC, NCC and cfront as C++. The IDO driver's `-t`/`-h`/`-B` do not swap in another
+`cfe`; `TOOLROOT` does, but the guest's `/work` cannot execute a copied pass, so the change is made at install.
+For an IDO game whose four-case switches table: try `ido-6.0-tables4` as the function's compiler profile, and delete
+any case label that was added only to force the table.
 
 What is controlled evidence and what is one function:
 
-The threshold (4 cases: chain, 5: table) is controlled, by snippets, on every SGI build above. What produced the
-game's four-entry tables is open: a different compiler was the first guess and is now unlikely.
+The threshold (4 cases: chain, 5: table) is controlled, by snippets, on every SGI build above, and so is the changed
+`cfe` (4 cases: table). Six functions of one game match with it; the other 16 with four-entry tables have rough
+saved C and still differ for other reasons.

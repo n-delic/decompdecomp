@@ -885,6 +885,13 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
                             os.chmod(f, 0o755)
                 if part.get("build") == "ghidra-decompiler":
                     _build_ghidra_decompiler(into, log)
+                if part.get("edits"):  # bytes changed after unpacking, digests checked (the four-case IDO)
+                    from .linuxvm_worker import edit_files
+
+                    try:
+                        edit_files(into, part)
+                    except ValueError as error:
+                        raise ToolchainError(str(error)) from None
             pinned.append({"url": part["url"], "sha256": digest})
         for into in dict.fromkeys(part.get("into", "") for part in parts) if tc.headers else ():
             folder = dest / into
