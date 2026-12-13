@@ -35,15 +35,23 @@ the same `beq` chain (1645); ido-4.1 does not compile the C. Flags on ido-7.1, a
 `-Wo,-loopunroll,0`, `-Wb,-O1`, `-Wb,-O3`. GCC is further off (KMC 2.7.2 and GCC 2.8.1: 3257, SN 2.8.1: 4206).
 The game's 55 open functions scoring 60 or less score exactly the same under ido-6.0 as under ido-7.1; ido-5.2 matches
 ido-5.3's few gains (32 -> 2, 57 -> 7, 25 -> 20), none exact. So the build that tables four cases is none the app
-pins (perhaps a 7.0 or a patched 7.1); a new pinned build is the only way to these functions.
+pins (perhaps a 7.0 or a patched 7.1).
+
+Later the same day the remaining SGI builds were tried on the same switch: IDO 6.2 (ido-static-recomp v1.5, native
+macOS) emits code identical to IDO 7.1, and MIPSpro 7.4.4 (`mipspro-7.4.4`, IRIX emulation; `-O2 -mips2`, with and
+without `-32`) emits the same `beq` chain; IDO 5.3 cfront with the source compiled as C++ also chains (1540). So
+every SGI compiler known to be available, IDO 4.1 through MIPSpro 7.4.4, keeps the 4-case threshold, and an unknown
+compiler build is now the less likely explanation. More likely the game's source is not a plain `switch` on these
+values (another construct that the back end lowers to a bounds check and a four-word table, not yet found) or the
+objects were altered after compiling. The next step is to compare the 22 functions for a shared source shape.
 
 Failed experiments that would otherwise be repeated:
 
-Selector casts and local copies, `default:` arms, `return` arms, every optimisation level, IDO 4.1/5.2/5.3/6.0, the
-flags above, GCC, NCC as C++.
+Selector casts and local copies, `default:` arms, `return` arms, every optimisation level, IDO 4.1/5.2/5.3/6.0/6.2,
+MIPSpro 7.4.4, the flags above, GCC, NCC and cfront as C++.
 Do not spend attempts on the source of a four-entry IDO table: release it with this as the blocker.
 
 What is controlled evidence and what is one function:
 
-The threshold (4 cases: chain, 5: table) is controlled, by snippets. That the game's compiler differs is inferred
-from the one dispatcher and the 25 unmatched four-entry tables.
+The threshold (4 cases: chain, 5: table) is controlled, by snippets, on every SGI build above. What produced the
+game's four-entry tables is open: a different compiler was the first guess and is now unlikely.
