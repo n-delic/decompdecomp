@@ -1024,3 +1024,15 @@ assert.equal(writes,1);})();
 """
     subprocess.run([NODE, '-e', script], check=True, capture_output=True, text=True, timeout=GUI_TIMEOUT_SECONDS)
 
+
+
+def test_local_matching_settings_panels_fill_when_local_matching_opens():
+    static = Path(__file__).resolve().parent.parent / "src" / "decompnet" / "app" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    matching, settings = html.split('data-pane="matching"', 1)[1].split('data-pane="settings"', 1)
+    for panel in ["sdkPanel", "sourcePrepPanel"]:
+        assert f'id="{panel}"' in matching and f'id="{panel}"' not in settings
+    assert matching.index('id="sdkPanel"') < matching.index('id="sourcePrepPanel"')
+    project = (static / "js" / "project.js").read_text(encoding="utf-8")
+    assert 'if (tab === "matching") {' in project
+    assert "renderLocalMatchingSettings()" in project.split('if (tab === "matching") {', 1)[1].split("}", 1)[0]

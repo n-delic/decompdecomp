@@ -1705,6 +1705,13 @@ async function renderProjectSettings(keepRemoved = false) {
     renderCompilerWaiting(ov);
     loadCompilerAnswer();
   }
+  await renderLocalMatchingSettings(ov);
+}
+
+/* Local Matching's settings panels (Local source preparation, Libraries for this game): filled when Local
+   Matching or Settings opens, so a save from Local Matching never sends empty fields. */
+async function renderLocalMatchingSettings(ov = S.ov) {
+  if (!ov) return;
   const prep = ov.source_preparation || {};
   $("sourcePrepEnabled").checked = !!prep.enabled;
   $("sourcePrepAutoExact").checked = !!prep.auto_exact;

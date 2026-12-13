@@ -1110,6 +1110,31 @@
       </div>
     </section>
 
+    <section class="panel" id="sdkPanel">
+      <header class="panel-head"><h2>Libraries for this game</h2></header>
+      <div class="pad">
+        <p class="muted small">Libraries are indexed once in <a href="#/settings">Settings → Local SDK libraries</a> and detected from this game's function signatures. GameCube and Wii also detect public decomp-toolkit SDK patterns automatically after target objects are built. Shared code can match several releases; detection is evidence, not proof of one version.</p>
+        <label class="field"><span>Library selection</span><select id="sdkMode"><option value="auto">Automatic — use matching local libraries</option><option value="manual">Choose libraries for this game</option></select></label>
+        <div id="sdkDetected" class="muted small"></div><div id="sdkChoices"></div>
+        <div id="sdkSetAsideC" hidden>
+          <label class="check"><input type="checkbox" id="sdkSetAsideCOn"><span>Set aside library code that library detection finds</span></label>
+          <p class="muted small">Library functions found by detection (the built-in libultra signatures, your SDK folders, functions you confirmed) are set aside from C matching (on unless you turn it off): a port replaces that code and the rebuild uses its assembly. Where your SDK archive has a function, its bytes are linked and compared too. Code the port builds from C (libultra's math and synthesizer) is set aside too once you install libultra source (ultralib) in <a href="#/tools">Compilers &amp; tools</a>: the port then compiles ultralib's C for it. Without it, and for names the port doesn't know, it keeps its C work. A library no public source builds (the N64's n_audio) is set aside on detection: the port runs its original code. So is the SDK's sample scheduler (sched.c): the port runs the game's own copy. Turning it off gives them back to the agents. <span id="sdkSetAsideCCount"></span></p>
+        </div>
+        <div class="row"><button class="ghost small-btn" id="sdkSelectionSave" type="button">Save selection</button><button class="ghost small-btn" id="sdkSetAsideCStop" type="button" hidden>Stop</button></div>
+        <pre class="joblog" id="sdkSelectionLog" hidden></pre>
+      </div>
+      <details class="pad"><summary>Advanced: import an individual archive or C source</summary>
+      <div class="pad"><p class="muted small">Choose a local SDK .a or .o file. The app indexes function signatures and names on this computer; it never uploads or bundles the file. A signature suggests a name, while C still needs a byte match.</p>
+        <label class="field"><span>SDK name and version</span><input id="sdkCorpus" placeholder="libultra 2.0L"></label>
+        <label class="field"><span>Object archive</span><span class="pick-row"><input id="sdkPath" class="mono" placeholder="/path/to/libultra.a"><button class="ghost small-btn" type="button" data-pick="file" data-for="sdkPath" data-title="Choose a local SDK object archive">Choose…</button></span></label>
+        <label class="field"><span>C source file or folder (optional, for matching)</span><input id="sdkSourcePath" placeholder="/path/to/sdk/src"></label>
+        <label class="field"><span>Declarations header (optional)</span><input id="sdkHeaderPath" placeholder="/path/to/declarations.h"></label>
+        <p class="muted small">Source definitions are tried with this project's compiler settings during Run again. Supply self-contained declarations for any SDK types they need. No SDK build scripts run.</p>
+        <div class="row"><button class="ghost small-btn" id="sdkImport" type="button">Index signatures</button></div>
+        <pre class="joblog" id="sdkLog" hidden></pre>
+      </div></details>
+    </section>
+
     <details class="panel settings-disclosure" id="sourcePrepPanel">
       <summary class="panel-head"><h2>Local source preparation</h2><span class="muted small">optional · no AI tokens</span></summary>
       <div class="pad">
@@ -1402,30 +1427,6 @@
           <div id="pullRequestsTable"></div>
           <pre class="joblog" id="pullRequestsLog" hidden></pre>
         </div></details>
-        <section class="panel" id="sdkPanel">
-          <header class="panel-head"><h2>Libraries for this game</h2></header>
-          <div class="pad">
-            <p class="muted small">Libraries are indexed once in <a href="#/settings">Settings → Local SDK libraries</a> and detected from this game's function signatures. GameCube and Wii also detect public decomp-toolkit SDK patterns automatically after target objects are built. Shared code can match several releases; detection is evidence, not proof of one version.</p>
-            <label class="field"><span>Library selection</span><select id="sdkMode"><option value="auto">Automatic — use matching local libraries</option><option value="manual">Choose libraries for this game</option></select></label>
-            <div id="sdkDetected" class="muted small"></div><div id="sdkChoices"></div>
-            <div id="sdkSetAsideC" hidden>
-              <label class="check"><input type="checkbox" id="sdkSetAsideCOn"><span>Set aside library code that library detection finds</span></label>
-              <p class="muted small">Library functions found by detection (the built-in libultra signatures, your SDK folders, functions you confirmed) are set aside from C matching (on unless you turn it off): a port replaces that code and the rebuild uses its assembly. Where your SDK archive has a function, its bytes are linked and compared too. Code the port builds from C (libultra's math and synthesizer) is set aside too once you install libultra source (ultralib) in <a href="#/tools">Compilers &amp; tools</a>: the port then compiles ultralib's C for it. Without it, and for names the port doesn't know, it keeps its C work. A library no public source builds (the N64's n_audio) is set aside on detection: the port runs its original code. So is the SDK's sample scheduler (sched.c): the port runs the game's own copy. Turning it off gives them back to the agents. <span id="sdkSetAsideCCount"></span></p>
-            </div>
-            <div class="row"><button class="ghost small-btn" id="sdkSelectionSave" type="button">Save selection</button><button class="ghost small-btn" id="sdkSetAsideCStop" type="button" hidden>Stop</button></div>
-            <pre class="joblog" id="sdkSelectionLog" hidden></pre>
-          </div>
-          <details class="pad"><summary>Advanced: import an individual archive or C source</summary>
-          <div class="pad"><p class="muted small">Choose a local SDK .a or .o file. The app indexes function signatures and names on this computer; it never uploads or bundles the file. A signature suggests a name, while C still needs a byte match.</p>
-            <label class="field"><span>SDK name and version</span><input id="sdkCorpus" placeholder="libultra 2.0L"></label>
-            <label class="field"><span>Object archive</span><span class="pick-row"><input id="sdkPath" class="mono" placeholder="/path/to/libultra.a"><button class="ghost small-btn" type="button" data-pick="file" data-for="sdkPath" data-title="Choose a local SDK object archive">Choose…</button></span></label>
-            <label class="field"><span>C source file or folder (optional, for matching)</span><input id="sdkSourcePath" placeholder="/path/to/sdk/src"></label>
-            <label class="field"><span>Declarations header (optional)</span><input id="sdkHeaderPath" placeholder="/path/to/declarations.h"></label>
-            <p class="muted small">Source definitions are tried with this project's compiler settings during Run again. Supply self-contained declarations for any SDK types they need. No SDK build scripts run.</p>
-            <div class="row"><button class="ghost small-btn" id="sdkImport" type="button">Index signatures</button></div>
-            <pre class="joblog" id="sdkLog" hidden></pre>
-          </div></details>
-        </section>
       </div>
     </div>
     <section class="panel danger-zone">
