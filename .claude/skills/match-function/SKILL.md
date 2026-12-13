@@ -70,6 +70,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   (`do { v = i + 1; } while (0);`) above a later guard leaves a USE that marks its register live at the earlier
   branch's target; write the copy once after the label it feeds (`label_copy_sink`,
   docs/learnings/finding/reorg-use-of-slot-copy-makes-target-live.md).
+- **One missing `lw` of a spilled value just after a store to it (ours reuses the spill register):** reload inherits a
+  stored spill until a label; write the `if` before the reload as an `if`/`else` whose `else` starts the use
+  (`default_expression_into_then`; docs/learnings/function/spilled-limit-reload-after-else-label.md).
 - **Two calls where the target has one:** one call per branch (cross-jumping merges the tail).
 - **Jump table one entry larger than the cases:** an empty `case`. A switch on a call's result inside a switch: an inner switch.
 - **A few stores or loads in the wrong order:** a store-order grid (`grid.py`). More than 8 statements: a move-one-line hill
