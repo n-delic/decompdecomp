@@ -43,3 +43,14 @@ def test_a_save_carries_the_folders(tmp_path):
     net, pid = _game(tmp_path, [('f', 20, 'matched'), ('g', 20, 'matched')])
     set_folder(net, 'game', 'f', 'audio')
     assert saves.source_folders(net.project_store(pid), pid) == {'f': 'audio'}
+
+
+def test_agents_see_the_folders_already_in_use(tmp_path):
+    from decompnet.app.source_folders import listing
+    net, pid = _game(tmp_path, [('f', 20, 'matched'), ('g', 20, 'matched'), ('h', 20, 'matched')])
+    assert 'No source folders yet' in listing(net.project_store(pid), pid)
+    set_folder(net, 'game', 'f', 'audio')
+    answer = set_folder(net, 'game', 'g', 'audio')
+    set_folder(net, 'game', 'h', 'player')
+    assert 'audio (2)' in answer
+    assert listing(net.project_store(pid), pid).endswith('audio (2), player (1).')

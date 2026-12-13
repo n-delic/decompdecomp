@@ -113,6 +113,14 @@ EXTERN_DATA = re.compile(r"^[ \t]*extern\s+(?!\"C\")[^;(){}=]*?\b([A-Za-z_]\w*)\
 DATA_READ, DATA_SHOWN = 32, 40  # bytes read of each, globals listed at most
 
 
+def _folder_line(net, fn) -> str:
+    """ROM projects: the folders already chosen, so helpers file a function with its kind instead of inventing a
+    new folder each time (app/source_folders.py)."""
+    from .source_folders import listing
+    return ("- once you know what it belongs to, set_source_folder files it in the exported source. "
+            + listing(net.project_store(fn["project_id"]), fn["project_id"]) + "\n")
+
+
 class Readability:
     def __init__(self, net):
         self.net = net
@@ -441,6 +449,7 @@ class Readability:
                 "- give parameters and locals meaningful names; write one comment saying what the function does;\n"
                 "- keep the statement order, casts and temporaries that matching requires.\n"
                 + polish_scaffolding.brief(source)
+                + ("" if fork else _folder_line(self.net, fn))
                 + steering_checklist(self.net, fn, source)
                 + ("- it's a big function: rename and comment in place, statement for statement; don't restructure it "
                    "(one slip anywhere in it and the rewrite is refused).\n" if fn["n_insns"] > BIG_INSNS else "") +
