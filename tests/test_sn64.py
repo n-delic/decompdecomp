@@ -2,6 +2,8 @@
 import re
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -873,3 +875,48 @@ def test_sn281_round_store_intrinsic_rounds_in_place_into_the_stored_register(tm
     assert fs == fd == (moves[0] >> 11) & 0x1F   # rounded in place, moved out from the same register
     rt = (moves[0] >> 16) & 0x1F
     assert any(w >> 26 == 0x29 and (w >> 16) & 0x1F == rt for w in words)   # sh of the moved register
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='the stub tools are shell scripts')
+def test_a_hanging_native_cc1_gives_up_in_time_for_the_original(tmp_path, monkeypatch):
+    """cc1-native hangs on input cc1n64.exe compiles in under a second: it must not use up the caller's limit."""
+    cc, native, runner = (tmp_path / name for name in ('cc1n64.exe', 'cc1-native', 'wibo'))
+    cc.write_bytes(b'preserved compiler')
+    native.write_text('#!/bin/sh\nexec sleep 60\n')
+    runner.write_text('#!/bin/sh\nfor last; do :; done\necho assembly > "$last"\n')
+    for tool in (native, runner):
+        tool.chmod(0o755)
+    monkeypatch.setattr(sn64, 'native_cc1', lambda *_: native)
+    monkeypatch.setenv(sn64.CALLER_TIMEOUT, '5')
+    assembly = tmp_path / 'candidate.sn.s'
+    started = time.monotonic()
+
+    sn64.compile_assembly(cc, runner, tmp_path / 'candidate.c', assembly, ['-o', assembly], sn64.step_runner())
+
+    assert 2.5 < time.monotonic() - started < 5
+    assert assembly.read_text() == 'assembly\n'
+
+
+@pytest.mark.parametrize(('budget', 'program', 'expected'), [
+    ('20', 'cc1-native', 12), ('300', 'cc1-native', 30), (None, 'cc1-native', 30), ('20', 'wibo', 30),
+])
+def test_a_native_tool_gets_a_share_of_the_callers_time(monkeypatch, budget, program, expected):
+    """A slow large function keeps most of the limit; an exported build, with no caller, keeps the step limit."""
+    seen = []
+    monkeypatch.setattr(sn64.subprocess, 'run', lambda argv, **options: seen.append(options['timeout']))
+    if budget is None:
+        monkeypatch.delenv(sn64.CALLER_TIMEOUT, raising=False)
+    else:
+        monkeypatch.setenv(sn64.CALLER_TIMEOUT, budget)
+    sn64.step_runner()([program])
+    assert seen == [pytest.approx(expected, abs=0.5)]
+
+
+def test_the_compiler_tells_its_driver_the_time_limit(tmp_path):
+    from decompnet import compiler
+
+    cfg = compiler.CompilerConfig(cmd=[], sandbox='none')
+    code = 'import os; print(os.environ[%r])' % sn64.CALLER_TIMEOUT
+    result = compiler.run_in(cfg, tmp_path, [sys.executable, '-c', code], timeout=17)
+    assert compiler.CALLER_TIMEOUT == sn64.CALLER_TIMEOUT
+    assert float(result.stdout) == 17

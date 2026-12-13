@@ -8,11 +8,22 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import platform
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+STEP_TIMEOUT = 30
+# The seconds the caller gives this whole driver before it kills it (compiler.py sets it). Without it (an exported
+# build) nobody kills the driver, and a native tool gets STEP_TIMEOUT like every other step.
+CALLER_TIMEOUT = 'DECOMP_COMPILE_TIMEOUT'
+# A native tool's part of the time left; the rest is for running the original after it. cc1-native hangs on some
+# input cc1n64.exe compiles in under a second, so waiting out the caller's whole limit lost a good candidate. The
+# original under wibo was several times faster than cc1-native on generated functions of up to 19,000 instructions.
+NATIVE_SHARE = 0.6
 
 CPP272_0001_SHA256 = 'fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7'
 
@@ -72,6 +83,22 @@ def native_tool(original: Path, companion: str, *expected: str) -> Path | None:
     except OSError:
         pass
     return None
+
+
+def step_runner():
+    """Runs one step of a compile. A native tool gives up early enough for its fallback to finish in the caller's
+    time limit."""
+    try:
+        end = time.monotonic() + float(os.environ[CALLER_TIMEOUT])
+    except (KeyError, ValueError):
+        end = None
+
+    def run(argv):
+        timeout = STEP_TIMEOUT
+        if end is not None and Path(argv[0]).name.endswith('-native'):
+            timeout = max(0, min(timeout, (end - time.monotonic()) * NATIVE_SHARE))
+        subprocess.run([str(a) for a in argv], check=True, timeout=timeout)
+    return run
 
 
 def compile_assembly(cc: Path, runner: Path, source: Path, assembly: Path, arguments: list, run) -> None:
@@ -205,8 +232,7 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     for tool in (cc, cpp, assembler, converter, runner):
         if not tool.is_file():
             raise ValueError(f'Missing {tool.name}: reinstall the SN64 toolchain and its converter in Compilers & tools.')
-    def run(argv):
-        subprocess.run([str(a) for a in argv], check=True, timeout=30)
+    run = step_runner()
 
     # ASN under wibo misreads relative paths in exported repository builds.
     source, output, include = source.resolve(), output.resolve(), include.resolve()
@@ -266,9 +292,7 @@ def compile_gcc_source(gcc: Path, assembler: Path, converter: Path, runner: Path
     # ASN under wibo must receive absolute host/guest paths in exported relative builds.
     source, output, include = source.resolve(), output.resolve(), include.resolve()
     assembly, obj = output.with_suffix('.sn.s'), output.with_suffix('.sn.obj')
-    def run(argv):
-        subprocess.run([str(a) for a in argv], check=True, timeout=30)
-
+    run = step_runner()
     run([gcc, '-B' + str(gcc.parent) + '/', '-S', *flags, '-I' + str(include), source, '-o', assembly])
     assembly.write_bytes(assembler_input(assembly.read_text(encoding='utf-8')).encode('utf-8'))
     assemble(assembler, runner, assembly, obj, include, run)

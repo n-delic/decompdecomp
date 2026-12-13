@@ -236,6 +236,10 @@ def check_source(source: str, *, max_bytes: int = MAX_SOURCE_BYTES) -> None:
             raise SourceRejected(why)
 
 
+# What a compiler driver reads to fit its own fallbacks inside our time limit (consoles/n64/sn64.py)
+CALLER_TIMEOUT = "DECOMP_COMPILE_TIMEOUT"
+
+
 @dataclass
 class CompilerConfig:
     cmd: list[str]
@@ -345,6 +349,7 @@ def _exec_driver(cfg: CompilerConfig, work: Path, argv: list[str], timeout: floa
         try:
             proc = spawner.Popen(wrapped, cwd=cwd or work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                                env={**os.environ, CALLER_TIMEOUT: str(timeout)},
                                 start_new_session=os.name != "nt")
         except OSError as error:
             from .spawn_diagnostics import record
@@ -729,6 +734,7 @@ def compile_sources_batch(
                     cwd=str(work_i),
                     source_file=candidate_runner.SourceFile(path=str(work_i / name), content=src_content),
                     timeout_ms=timeout_ms,
+                    env={CALLER_TIMEOUT: str(timeout_s)},
                 )
             )
             work_dirs.append((idx, source, work_i, root_i))

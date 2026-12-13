@@ -17,6 +17,18 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// The seconds the caller gives the whole driver before it kills it (compiler.py sets it). `sn64.py`'s
+/// `CALLER_TIMEOUT`; the in-process judge passes its own deadline instead.
+const CALLER_TIMEOUT: &str = "DECOMP_COMPILE_TIMEOUT";
+
+/// A native tool's limit: 3/5 of the time left, so that the original it falls back to still has time to run when
+/// the native one hangs. `sn64.py`'s `NATIVE_SHARE`.
+fn native_timeout(deadline: Option<Instant>) -> Duration {
+    match deadline {
+        Some(d) => STEP_TIMEOUT.min(d.saturating_duration_since(Instant::now()) * 3 / 5),
+        None => STEP_TIMEOUT,
+    }
+}
 
 const CPP272_0001_SHA256: &str = "fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7";
 
@@ -658,9 +670,16 @@ fn run_with_fallback(
     if let Some(native) = native {
         remove_output(output)?;
         let runner = std::mem::replace(&mut argv[0], native.into_os_string());
-        match run_step(argv, STEP_TIMEOUT, opts) {
+        match run_step(argv, native_timeout(opts.deadline), opts) {
             Ok(()) if valid_native_output(output, magic) => return Ok(()),
-            Err(error @ StepError::Aborted(_)) => return Err(error),
+            // Only a stop or the whole compile's deadline ends it here: a native tool out of its own share of the
+            // time falls back like one that failed.
+            Err(error @ StepError::Aborted(_))
+                if opts.stopped.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                    || opts.deadline.is_some_and(|d| Instant::now() >= d) =>
+            {
+                return Err(error)
+            }
             _ => {}
         }
         argv[0] = runner;
@@ -1239,13 +1258,18 @@ pub(crate) fn prepare_prelude(
     Some(crate::deep_judge::PreprocessedPrelude::new(prelude_bytes, None, macros, !parsed.native))
 }
 
+fn caller_deadline() -> Option<Instant> {
+    let seconds: f64 = std::env::var(CALLER_TIMEOUT).ok()?.parse().ok()?;
+    Instant::now().checked_add(Duration::try_from_secs_f64(seconds).ok()?)
+}
+
 pub fn serve(args: &[String]) -> i32 {
     match parse_args(args) {
         Ok(ParseOutcome::Help) => {
             print!("{HELP_TEXT}");
             0
         }
-        Ok(ParseOutcome::Run(parsed)) => match dispatch(&parsed, &StepOpts::default()) {
+        Ok(ParseOutcome::Run(parsed)) => match dispatch(&parsed, &StepOpts { deadline: caller_deadline(), ..StepOpts::default() }) {
             Ok(_) => 0,
             Err(error) => {
                 eprintln!("SN64 compilation failed: {}", error.into_message());
@@ -1262,6 +1286,32 @@ pub fn serve(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_native_tool_falls_back_within_the_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("decomp_sn64_hang_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let native = script("cc1-native", "exec sleep 60");
+        let runner = script("wibo", "echo assembly > \"$2\"");
+        let output = dir.join("out.s");
+        let mut argv = vec![runner.into_os_string(), output.clone().into_os_string()];
+        // The original is called as `runner original args...`; the native one as `native original args...`.
+        argv.insert(1, "cc1n64.exe".into());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let opts = StepOpts { deadline: Some(deadline), ..StepOpts::default() };
+        let result = run_with_fallback(&mut argv, Some(native), &output, Some(b""), &opts);
+        assert!(result.is_ok());
+        assert!(Instant::now() < deadline);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|v| (*v).to_string()).collect()
