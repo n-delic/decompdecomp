@@ -601,6 +601,11 @@ class Console:
         """Exact SDK library identities bound to their linked analysis image."""
         return None
 
+    def sdk_entry_cuts(self, image: bytes) -> tuple[int, ...]:
+        """Image offsets where reviewed SDK entries start and end in this exact image: an existing project whose
+        function swallowed them is split there (boundary_repairs.entry_findings), as a new import is."""
+        return ()
+
     sdk_shape_sizes: tuple[int, int] = (0, 0)  # (smallest, largest) function size sdk_shape_identity may name
 
     def sdk_shape_identity(self, code: bytes, big_endian: bool = True) -> dict | None:

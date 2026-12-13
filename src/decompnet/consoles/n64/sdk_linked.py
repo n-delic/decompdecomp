@@ -362,6 +362,15 @@ def reviewed_spans(image: bytes):
             yield start, end
 
 
+def entry_cuts(image: bytes) -> tuple[int, ...]:
+    """Where the reviewed entries start and end, inside the reviewed blocks whose bytes this image has. A project
+    imported before an entry was reviewed kept the merged function (an N64 racing game's 516-byte dispatcher held
+    __osCleanupThread and osInitRdb, the C after it); its entry fixes cut it here."""
+    spans = tuple(reviewed_spans(image))
+    return tuple(sorted({bound for start, end, *_ in _REVIEWED_ENTRIES for bound in (start, end)
+                         if any(lo <= start and end <= hi for lo, hi in spans)}))
+
+
 def split_reviewed_entries(result, image: bytes) -> None:
     """Separate the reviewed SDK entry points when the disassembler merged them."""
     spans = tuple(reviewed_spans(image))

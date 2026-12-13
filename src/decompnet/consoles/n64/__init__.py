@@ -318,6 +318,9 @@ class Nintendo64(Console):
     def sdk_linked_identity(self, code: bytes, image_sha1: str) -> dict | None:
         return sdk_linked.identify(code, image_sha1)
 
+    def sdk_entry_cuts(self, image: bytes) -> tuple[int, ...]:
+        return sdk_linked.entry_cuts(image)
+
     def import_table_ranges(self, image, segments):
         from .code import relocated_switch_ranges
 

@@ -1095,6 +1095,28 @@ class _Stored:
         return self.seen[address]
 
 
+def _known_entries(console, image, live, found):
+    """A function that swallowed SDK entries the console knows for this exact image (`Console.sdk_entry_cuts`) is
+    split at the first one inside it; the next round cuts the tail at the next. Only what a new import splits too."""
+    cuts=console.sdk_entry_cuts(image)
+    if not cuts:return
+    from .entry_fixes import Fix
+    for row in live:
+        lo=row['rom_offset']
+        if row['name'] in found or row['status']=='matched' or lo is None:continue
+        inside=[cut for cut in cuts if lo<cut<lo+row['size']]
+        if not inside:
+            # the alignment zeros between a reviewed end and the next entry, left over by the cuts: padding
+            if (row['status']=='open' and lo in cuts and lo+row['size'] in cuts and not any(row['target'] or b'1')):
+                found[row['name']]=Fix(row['name'],row['vram'],'padding',row['vram'],'auto',
+                                       ['Alignment zeros between two library entries this image is known to have.'])
+            continue
+        at=row['vram']+inside[0]-lo
+        found[row['name']]=Fix(row['name'],row['vram'],'split_end',at,'auto',
+                               [f'0x{at:08X} starts or ends a library entry this image is known to have: the same '
+                                'bytes, reviewed instruction by instruction against the SDK, are split there at import.'])
+
+
 def entry_findings(net, proj, *, layout=None, mapped=None, check=lambda: None):
     """{name: entry_fixes.Fix} for the project's live functions. Only open functions nobody decided on may be
     fixed automatically, and those set aside by their shape alone (`asm_code` from asm_reason, no verdict): on an N64
@@ -1130,6 +1152,7 @@ def entry_findings(net, proj, *, layout=None, mapped=None, check=lambda: None):
     if found is None:
         found=entry_fixes.decide(entries,big_endian=bool(proj['big_endian']),word_at=word_at,stored=_Stored(image,proj['big_endian'],check),reviewed=reviewed)
     rows={r['name']:r for r in live}
+    _known_entries(net.console(proj),image,live,found)
     for name,fix in found.items():
         row=rows[name];meta=json.loads(row['meta'] or '{}')
         shape_only=row['status']=='asm' and meta.get('asm_code') and not meta.get('not_c')
