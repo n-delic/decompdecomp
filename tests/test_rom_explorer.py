@@ -1009,3 +1009,63 @@ def test_rescan_retains_stronger_capture_and_combines_texture_choices():
     assert {x['preview_settings']['offset'] for x in assets[0]['textures']} == {1, 2}
     assert assets[0]['texture_count'] == 2
     assert assets[0]['truncated'] is True
+
+
+
+TABLE_AT=0x100
+
+
+def _offset_table_image(layout, files=20):
+    """A table of `files`+1 offsets at TABLE_AT, then files of nonzero random bytes, each followed by zero padding."""
+    import random
+    rng=random.Random(7);blobs=[]
+    for _ in range(files):
+        blob=bytes(rng.randrange(1,256) for _ in range(rng.randrange(6000,9000)))
+        blobs.append(blob+bytes(8+(-len(blob))%8))
+    offsets=[0]
+    for blob in blobs:offsets.append(offsets[-1]+len(blob))
+    table_end=TABLE_AT+4*len(offsets)
+    data=table_end if layout=='table start' else 0x2000
+    words={'absolute':[data+o for o in offsets],'loader base':offsets,
+           'table start':[0]+[data-TABLE_AT+o for o in offsets[1:]]}[layout]
+    image=bytearray(data+offsets[-1]+256)
+    struct.pack_into(f'>{len(words)}I',image,TABLE_AT,*words)
+    image[data:data+offsets[-1]]=b''.join(blobs)
+    return bytes(image),data,offsets
+
+
+@pytest.mark.parametrize('layout',['absolute','loader base','table start'])
+def test_offset_tables_name_the_files_they_divide_the_image_into(layout):
+    # An N64 puzzle game's resources sit behind tables of plain offsets: absolute, counted from a base its loader keeps
+    # in code (0xBDBF0), or from the table's own start. Without them, 1.9 MB showed as unknown high-entropy slices.
+    image,data,offsets=_offset_table_image(layout)
+    rows=analyse(image,[],[],[])['regions']
+    files={}  # a file can span several rows: display pages and signatures inside it cut it
+    for r in rows:
+        if r['archive_path']:
+            assert r['kind']=='archive file' and r['confidence']=='tentative'
+            lo,hi=files.get(r['archive_path'],(r['start'],r['end']))
+            files[r['archive_path']]=(min(lo,r['start']),max(hi,r['end']))
+    name=f'offset table {TABLE_AT:#x}'
+    assert [files[f'{name}/{i}'] for i in range(20)]==[(data+a,data+b) for a,b in zip(offsets,offsets[1:])]
+    assert any(e['label']=='Offset table (20 files)' for r in rows if r['start']==TABLE_AT for e in r['evidence'])
+    assert not [r for r in rows if data<=r['start']<data+offsets[-1] and r['kind']=='unknown']
+
+
+def test_rising_numbers_that_are_not_files_stay_unknown():
+    # Coordinates and counters rise too: odd values, a file inside code, a small span, files past the image's end
+    # and a loader base the padding doesn't single out are refused.
+    image,data,offsets=_offset_table_image('absolute')
+    small=bytearray(0x3000);struct.pack_into('>12I',small,TABLE_AT,*range(0x1000,0x1000+12*64,64))
+    odd=bytearray(image)
+    for i in range(2,len(offsets),5):struct.pack_into('>I',odd,TABLE_AT+4*i,data+offsets[i]+1)  # 16-bit pairs, say
+    unpadded,_,_=_offset_table_image('loader base')
+    unpadded=unpadded.replace(bytes(8),b'\1'*8)
+    for label,case,functions in (('small',bytes(small),[]),('odd',bytes(odd),[]),
+                                 ('code',image,[function('loader',data+offsets[3])]),
+                                 ('short',image[:data+offsets[5]-1],[])):
+        rows=analyse(case,[],functions,[])['regions']
+        assert not any(r['kind']=='archive file' for r in rows),label
+    # Without padding, offsets from 0 are only read from the table itself, never from a guessed base.
+    rows=analyse(unpadded,[],[],[])['regions']
+    assert not any(r['kind']=='archive file' and r['start']==data for r in rows)

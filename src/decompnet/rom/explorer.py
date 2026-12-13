@@ -24,6 +24,9 @@ HEADERS = re.compile(b'\x1f\x8b\x08|\x78[\x01\x5e\x9c\xda]|Yaz0|Yay0|MIO0|RNC[\x
 STRINGS = re.compile(rb'[\x20-\x7e]{8,}\x00')
 FILL = re.compile(rb'\x00{256,}|\xff{256,}')
 MAX_FILL_CUTS = 200_000  # a bound on rows for a huge, mostly empty image
+MIN_TABLE_FILES = 8  # fewer rising offsets are too easily a coincidence
+MIN_TABLE_BYTES = 64 * 1024  # what the files of one table must span, at least
+MAX_BASE_SEARCHES = 4  # tables per scan whose base is looked for in the image
 
 
 def _clue(image, offset, budget):
@@ -110,6 +113,98 @@ def _archive_clues(image, check):
             else:clue.update(confidence='validated',reason='Listed in a ZIP central directory; its data expanded to the declared size and checksum.')
         clues.append(clue)
     return clues
+
+
+def _offset_table_clues(image, functions, big_endian, check):
+    """Name the files a run of rising offsets divides the image into.
+
+    An N64 puzzle game keeps ~210 compressed resources behind a plain table of offsets and a second archive behind a
+    table of offsets from its own start; with no header to recognise, the scan showed 1.9 MB of them as hundreds of
+    unknown high-entropy slices. A table is a run of more than MIN_TABLE_FILES word-aligned, strictly rising words,
+    each a multiple of four, whose files lie outside the table, inside the image and in no function, and span at
+    least MIN_TABLE_BYTES. Offsets are absolute, or, when the first is 0, counted from the table's start or from a
+    base the loader keeps in its code (that game's counts from 0xBDBF0, found by _padded_base). Each entry ends where
+    the next begins, so the last word is the end of the last file. Contents are not checked: the files stay tentative.
+    """
+    size=len(image);fmt='>' if big_endian else '<'
+    words=struct.unpack_from(f'{fmt}{size//4}I',image)
+    code=sorted((f['rom_offset'],f['rom_offset']+f['size']) for f in functions if f.get('rom_offset') is not None)
+    code_starts=[c[0] for c in code];code_ends=[]
+    for c in code:code_ends.append(max(code_ends[-1] if code_ends else 0,c[1]))
+
+    def in_code(lo,hi):
+        i=bisect.bisect_left(code_starts,hi)-1
+        return i>=0 and code_ends[i]>lo
+
+    def files_at(start,values,base):
+        """The files these words describe counted from `base`, or None when they can't be files."""
+        end=start+4*len(values)
+        files=[(base+a,base+b) for a,b in zip(values,values[1:])]
+        if base==start:files[0]=(max(files[0][0],end),files[0][1])  # a table counted from itself is in its first file
+        files=[f for f in files if f[0]<f[1]]
+        if len(files)<MIN_TABLE_FILES or files[-1][1]>size or files[-1][1]-files[0][0]<MIN_TABLE_BYTES:return None
+        if any(lo<end and start<hi for lo,hi in files) or any(in_code(lo,hi) for lo,hi in files):return None
+        return files
+
+    searches=[MAX_BASE_SEARCHES];claimed=[]
+
+    def padded(files):
+        return sum(1 for lo,_ in files[1:] if not image[lo-1])
+
+    def table(start,values):
+        """The table's clues, or [] when these words don't describe files."""
+        # A leading 0 is the first file counted from a base, or a word of padding before an absolute table: of the
+        # readings that make files, keep the one whose files most often begin right after padding.
+        readings=[(start,values,0)] if values[0] else [(start+4,values[1:],0),(start,values,start)]
+        found=[(padded(f),-n,s,v,b,f) for n,(s,v,b) in enumerate(readings) if (f:=files_at(s,v,b)) is not None]
+        # Dropping the 0 is the speculative reading: it needs the padding to back it.
+        found=[c for c in found if c[2]==start or c[0]>=0.6*len(c[5])]
+        if not values[0] and searches[0] and max((c[0]/len(c[5]) for c in found),default=0)<0.6:
+            searches[0]-=1  # each search reads the whole image: a few per scan
+            if (base:=_padded_base(image,values,check)) is not None and (f:=files_at(start,values,base)):
+                found.append((padded(f),-len(readings),start,values,base,f))
+        if not found:return []
+        _,_,start,values,base,files=max(found,key=lambda c:c[:2])
+        if any(files[0][0]<hi and lo<files[-1][1] for lo,hi in claimed):return []
+        claimed.append((files[0][0],files[-1][1]))  # several tables into the same data (sub-indexes) name it once
+        origin='ROM 0' if not base else 'the table itself' if base==start else f'{base:#x}, where most files begin after padding'
+        name=f'offset table {start:#x}'
+        clues=[dict(offset=start,size=4*len(values),kind='container',label=f'Offset table ({len(files):,} files)',
+                    confidence='tentative',reason=f'{len(values):,} rising, aligned offsets, counted from {origin}, that '
+                    'divide the image into files outside the table and any function. Inferred from the words alone: '
+                    'the code that reads the table has not been found.')]
+        return clues+[dict(offset=lo,size=hi-lo,kind='archive file',label=f'{name}, file {i}',archive_path=f'{name}/{i}',
+                           confidence='tentative',reason=f'Entry {i} of the offset table at {start:#x} begins this file and '
+                           'the next entry ends it. Its format is unidentified (often compressed).')
+                      for i,(lo,hi) in enumerate(files)]
+
+    clues=[];run=0
+    for i,v in enumerate(words):
+        if i%65536==0:check()
+        if v%4 or v>size or run and v<=words[i-1]:
+            if run>MIN_TABLE_FILES:clues+=table(4*(i-run),words[i-run:i])
+            run=0 if v%4 or v>size else 1
+        else:run+=1
+    if run>MIN_TABLE_FILES:clues+=table(4*(len(words)-run),words[len(words)-run:])
+    return clues
+
+
+def _padded_base(image,values,check):
+    """Where offsets counted from 0 most likely start: the 8-aligned base at which most files begin right after a zero
+    byte. It must hold for at least 60% of the files and twice as many as any base more than 16 bytes away; random
+    rising numbers often fit several bases about equally, real files fit one. Mostly empty images are refused."""
+    size=len(image);starts=values[1:-1]
+    if len(starts)<2*MIN_TABLE_FILES or image.count(0)>size*0.6:return None
+    probe=sorted(starts)[-4:]  # a cheap filter before every file is checked
+    scores=[]
+    for n,base in enumerate(range(8,size-values[-1]+1,8)):
+        if n%65536==0:check()
+        if any(image[base+v-1] for v in probe):continue
+        scores.append((sum(1 for v in starts if not image[base+v-1]),base))
+    if not scores:return None
+    score,base=max(scores)
+    rival=max((s for s,b in scores if abs(b-base)>16),default=0)
+    return base if score>=0.6*len(starts) and score>=2*rival else None
 
 
 def analyse(image, segments, functions, symbols, *, big_endian=True, progress=lambda _: None, check=lambda: None, ranges=(), assets=(),
@@ -208,6 +303,9 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
                     cuts.add(clue['offset']+clue['size'])
                     if clue['confidence']=='validated':contained_end=max(contained_end,clue['offset']+clue['size'])
         progress(dict(phase='Reading image',done=min(size,lo+PAGE_BYTES),total=size))
+    # After the signature scan, so a format header inside a table's file is still found and preferred.
+    for clue in _offset_table_clues(image, functions, big_endian, check):
+        clues.append(clue);cuts.update((clue['offset'],clue['offset']+clue['size']))
     for i,c in enumerate(clues):
         span(c['offset'],min(size,c['offset']+c.get('size',16)),'clue',i)
     # Runs of fill nothing else claims become their own rows, so padding inside an unexplained page is counted as
