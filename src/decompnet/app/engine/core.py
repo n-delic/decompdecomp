@@ -237,6 +237,12 @@ class Core(Network):
         if restored:
             done.append(restored_said)
         if self.is_rom(row):
+            # matches whose settings lost the compiler they matched with: back first, as the boundary fixes below
+            # recheck matches and one that no longer reproduces stops them all
+            from ..recorded_profiles import restore as restore_profiles
+            profiles = restore_profiles(self, slug, log)
+            if profiles:
+                done.append(f"{profiles} match{'' if profiles == 1 else 'es'} given back the compiler {'it' if profiles == 1 else 'they'} matched with")
             # A start or end the bytes prove wrong, in a project imported before the importer fixed them.
             from ..boundary_repairs import apply_entry_fixes
             try:
