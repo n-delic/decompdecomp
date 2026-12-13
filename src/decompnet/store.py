@@ -331,6 +331,7 @@ MIGRATIONS = [
     ("functions", "gone_mark", "TEXT"),                        # meta's gone (network.IN_BUILD)
     ("functions", "last_checked", "REAL"),                    # latest attempt, including failed compiles
     ("functions", "last_improved", "REAL"),                   # latest compiled attempt that improved the score
+    ("functions", "description", "TEXT"),                     # what it does, from its polished C's comment (readable.py)
     ("symbols", "c_type", "TEXT"),                            # a data symbol's C type, once known (app/globals_view.py)
     ("symbols", "type_source", "TEXT"),                       # who said so: "agent", "emulator", ...
     ("symbols", "description", "TEXT"),                       # plain-English meaning of a data symbol (app/global_polish.py)

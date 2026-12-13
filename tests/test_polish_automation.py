@@ -762,3 +762,49 @@ def test_a_function_is_handed_out_only_when_its_own_compiler_can_run(game, monke
     assert [r['detail'] for r in net.store.all("SELECT detail FROM events WHERE kind='polish'")] == ['f']
     down.clear()
     assert net.readability.claim(agent, 'game').startswith('MAKE READABLE: g')
+
+
+def test_a_description_becomes_a_block_comment_and_the_functions_recorded_description(game):
+    net,agent,calls = game
+    text = 'Triples the value it is given and returns it, for the score multiplier.'
+    assert auto.structured(net.readability,agent,'game','f','{"arg0":"value"}',description=text).startswith('✅')
+    row = net._function('f','game')
+    assert row['description'] == text
+    assert '/**\n * '+text+'\n */\n' in row['matched_source'] and 'value' in row['matched_source']
+    # describing again replaces the block rather than stacking a second one
+    again = edits.describe(row['matched_source'],'f','Multiplies the value by three.')
+    assert again.count('/**') == 1 and 'Multiplies' in again and text not in again
+    assert edits.read_description(again,'f') == 'Multiplies the value by three.'
+
+
+def test_a_description_alone_is_a_polish_and_falls_back_to_one_line_when_lines_matter(game,monkeypatch):
+    net,agent,calls = game
+    # a compiler that records line numbers: the block's extra lines change its bytes
+    monkeypatch.setattr(net,'_evaluate',lambda *a:(object(),'/**' not in calls[-1],[]))
+    monkeypatch.setattr('decompnet.app.readable.scoring.diff',
+                        lambda *a:SimpleNamespace(score=4,bytes_match=False,render=lambda:''))
+    answer = auto.structured(net.readability,agent,'game','f',description='Triples the value.')
+    assert answer.startswith('✅'), answer
+    row = net._function('f','game')
+    assert row['description'] == 'Triples the value.'
+    assert '/* Triples the value. */ ' in row['matched_source']
+    assert row['matched_source'].count('\n') == SOURCE.count('\n')
+
+
+@pytest.mark.parametrize('text',['bad */ end','short','a \\ backslash here'])
+def test_descriptions_that_would_break_the_comment_are_refused(text):
+    with pytest.raises(NetworkError):
+        edits.description_text(text)
+
+
+def test_a_make_readable_block_comment_is_read_as_the_description():
+    source = 'extern int x;\n/*\n * Resets the player state\n * before a level.\n */\nvoid f(void) {\n}\n'
+    assert edits.read_description(source,'f') == 'Resets the player state before a level.'
+    assert edits.read_description('void f(void) {\n}\n','f') == ''
+
+
+def test_a_one_line_description_is_read_and_replaced():
+    source = 'int x;\n/* Old words here. */ int f(int a) {\n return a;\n}\n'
+    assert edits.read_description(source,'f') == 'Old words here.'
+    again = edits.describe(source,'f','New words for it.',one_line=True)
+    assert again == 'int x;\n/* New words for it. */ int f(int a) {\n return a;\n}\n'

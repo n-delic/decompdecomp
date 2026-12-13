@@ -177,12 +177,15 @@ functions, then stop:
    Follow the game's optional polishing checklist when the claim includes it.
 2. Read the function, and get_function on the functions it calls, until you understand what it does.
 3. {names}
-4. Prefer polish_function(function, renames='{{"arg0":"value"}}', comment="What it does") for local names and comments.
+4. Prefer polish_function(function, renames='{{"arg0":"value"}}', description="What it does and why") for local
+   names and the function's description. Always give a description: one to three plain-English sentences on the
+   function's purpose (what it does, what it returns, where it fits in the game); it becomes a block comment above
+   the function and its recorded description.
    renames/types are JSON objects. Existing header type aliases can be substituted with types. The app applies the
    plan without shifting physical lines, judges it, and learns verified patterns for identical helpers. reuse=true
    tests a suggested pattern. Shared names still use rename_symbol. For complex scopes or restructuring use
    make_readable(function, source): the same function with meaningful parameter and local names, the header's
-   types and names, and one comment saying what it does. Preserve the original behavior and the code shape that
+   types and names, and a /** ... */ block comment right above the function describing its purpose. Preserve the original behavior and the code shape that
    matching requires: keep the m2c prelude (#ifndef M2C_DEFINES ... #endif) and the declarations above the
    function, and the constructs the claim lists as there for the match (do {{ }} while (0), goto loops, register,
    volatile, __repair_* locals). Each rewrite is judged again and must still match byte for byte, or it's refused and the matching C stays. Refused? Undo
@@ -856,7 +859,7 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "search_flags": lambda net, agent, slug, function, compiler="", source="", flags="":
         net.search_flags(agent, slug, function, compiler, source, flags),
     "claim_readable": lambda net, agent, slug: net.readability.claim(agent, slug),
-    "polish_function": lambda net, agent, slug, function, renames="{}", comment="", types="{}", reuse=False: polish_automation.structured(net.readability, agent, slug, function, renames, comment, types, reuse),
+    "polish_function": lambda net, agent, slug, function, renames="{}", comment="", types="{}", reuse=False, description="": polish_automation.structured(net.readability, agent, slug, function, renames, comment, types, reuse, description),
     "tidy_file": lambda net, agent, slug, path: polish_automation.tidy(net.readability, agent, slug, path),
     "make_readable": lambda net, agent, slug, function, source: net.readability.submit(agent, slug, function, source),
     "tidy_done": lambda net, agent, slug, unit, summary: net.readability.tidy_done(agent, slug, unit, summary),
@@ -2115,12 +2118,16 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         return await run(ctx, "claim_readable")
 
     @tool
-    async def polish_function(ctx: Context, function: str, renames: str = "{}", comment: str = "", types: str = "{}", reuse: bool = False) -> str:
+    async def polish_function(ctx: Context, function: str, renames: str = "{}", comment: str = "", types: str = "{}",
+                              reuse: bool = False, description: str = "") -> str:
         """Apply a small polish plan, judged byte for byte. renames and types are JSON objects mapping old to new
-        identifiers. Renames cover simple parameters/locals only; types must already exist in the header. comment
-        is one line. Physical source lines stay intact. reuse=true tests the unique verified identical-helper plan.
+        identifiers. Renames cover simple parameters/locals only; types must already exist in the header.
+        description: one to three plain-English sentences on the function's purpose (what it does, for whom, what it
+        returns), written as a block comment above the function and recorded as its description; give it every
+        time. comment is an older one-line alternative. reuse=true tests the unique verified identical-helper plan.
         Use rename_symbol for shared names, make_readable for complex scopes or larger edits."""
-        return await run(ctx, "polish_function", function=function, renames=renames, comment=comment, types=types, reuse=reuse)
+        return await run(ctx, "polish_function", function=function, renames=renames, comment=comment, types=types,
+                         reuse=reuse, description=description)
 
     @tool
     async def tidy_file(ctx: Context, path: str) -> str:

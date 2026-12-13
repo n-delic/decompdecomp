@@ -223,17 +223,17 @@ def pattern(net, proj, fn, source, context):
     return next(iter(plans.values())) if len(plans) == 1 else None
 
 
-def structured(readability, agent, slug, function, renames='{}', comment='', types='{}', reuse=False):
+def structured(readability, agent, slug, function, renames='{}', comment='', types='{}', reuse=False, description=''):
     net = readability.net
     with compiler.cancellable(lambda:check_stopped(net,agent,slug)), net.progress.judging(slug):
         check_stopped(net,agent,slug)
         proj = net._project(slug)
         fn = net._function(function, slug)
         with readability._polish_locks.setdefault(fn['id'], threading.RLock()):
-            return _structured_locked(readability,agent,slug,fn,proj,renames,comment,types,reuse)
+            return _structured_locked(readability,agent,slug,fn,proj,renames,comment,types,reuse,description)
 
 
-def _structured_locked(readability, agent, slug, fn, proj, renames, comment, types, reuse):
+def _structured_locked(readability, agent, slug, fn, proj, renames, comment, types, reuse, description=''):
     net = readability.net
     function = fn['name']
     original = readability._matching_c(proj, fn)
@@ -244,8 +244,17 @@ def _structured_locked(readability, agent, slug, fn, proj, renames, comment, typ
         _, plan = found
         renames, comment, types = plan['renames'], plan['comment'], plan['types']
     renames, types = polish_edits.mapping(renames), polish_edits.mapping(types)
-    source = polish_edits.apply(original,fn['name'],renames,comment,types,context)
+    description = polish_edits.description_text(description)
+    if description and (comment.strip() or not (renames or types)):
+        comment = ''  # the description is the function's comment: one, not two
+    edited = (polish_edits.apply(original,fn['name'],renames,comment,types,context)
+              if renames or types or comment.strip() or not description else original)
+    source = polish_edits.describe(edited,fn['name'],description)
     answer = readability._submit(agent,slug,function,source)
+    if description and answer.startswith('❌ It no longer matches'):
+        # A compiler that records line numbers (debug info, __LINE__) sees the block's extra lines: the same
+        # description on the function's first line keeps every line where it was.
+        answer = readability._submit(agent,slug,function,polish_edits.describe(edited,fn['name'],description,one_line=True))
     if answer.startswith('✅'):
         save_pattern(net,proj,fn,original,source,context,renames,types,comment)
     return answer

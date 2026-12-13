@@ -30,7 +30,7 @@ from .. import scoring
 from ..forks.csource import _blank, find
 from ..forks.project import ForkProject
 from ..network import GAME_CODE, IN_BUILD, Agent, NetworkError
-from . import polish_checklist, polish_scaffolding
+from . import polish_checklist, polish_edits, polish_scaffolding
 from .function_names import needs_name
 
 
@@ -590,9 +590,10 @@ class Readability:
                 raise NetworkError("The matching source changed while polishing. Read the function again and retry.")
             if needs_name(latest) and polish_checklist.requires_name(self.net, proj["id"]):
                 raise NetworkError(f"Give {latest['name']} a descriptive function name with rename_symbol before polishing it.")
+            description = polish_edits.read_description(source, fn["name"]) or None
             db.execute("UPDATE functions SET unpolished_source=COALESCE(unpolished_source, ?), "
-                       "matched_source=?, best_source=?, readable=1 WHERE id=?",
-                       (baseline, source, source, fn["id"]))
+                       "matched_source=?, best_source=?, readable=1, description=COALESCE(?, description) WHERE id=?",
+                       (baseline, source, source, description, fn["id"]))
             db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
             self.net._event(db, proj["id"], agent.id, "readable", fn["name"])
             if self.net.is_rom(proj):

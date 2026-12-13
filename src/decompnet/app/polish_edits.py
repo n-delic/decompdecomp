@@ -91,6 +91,62 @@ def locals_in(source, function, header=''):
     return [name for name in names if name not in outside]
 
 
+MAX_DESCRIPTION = 600
+# A description block this module wrote: `/**`, ` * ` lines, ` */`, right above the function's first line.
+DESCRIPTION_BLOCK = re.compile(r'/\*\*\n(?: \*(?: [^\n]*)?\n)+ \*/\n$')
+
+
+def description_text(description):
+    """A function's description as one clean paragraph, or a NetworkError the agent can act on."""
+    text = ' '.join(str(description or '').split())
+    if not text:return ''
+    if '*/' in text or '\\' in text:
+        raise NetworkError('Write the description without a comment terminator (*/) or backslash.')
+    if len(text) < 8:raise NetworkError('Write a description of at least a few words saying what the function does.')
+    return text[:MAX_DESCRIPTION]
+
+
+def describe(source, function, description, *, one_line=False):
+    """`source` with a block comment describing `function` right above its first line.
+
+    A block this function wrote earlier is replaced, so describing again doesn't stack comments. `one_line` puts
+    it on the function's first line instead (`/* ... */ void f(...)`): a compiler that records line numbers (debug
+    info, __LINE__) sees the same lines, the way polish_function's one-line comment always worked.
+    """
+    text = description_text(description)
+    span = find(source, function)
+    if not text or span is None:return source
+    line = source.rfind('\n', 0, span[0])+1
+    head = source[:line]
+    old = DESCRIPTION_BLOCK.search(head)
+    if old:head = head[:old.start()]
+    rest = re.sub(r'^/\*(?:[^*\n]|\*(?!/))*\*/ ', '', source[line:], count=1)  # an earlier one-line description
+    if one_line:return head+'/* '+text+' */ '+rest
+    rows, row = [], ''
+    for word in text.split():
+        if row and len(row)+1+len(word) > 100:
+            rows.append(row)
+            row = word
+        else:
+            row = (row+' '+word).strip()
+    rows.append(row)
+    return head+'/**\n'+''.join(' * '+r+'\n' for r in rows)+' */\n'+rest
+
+
+def read_description(source, function):
+    """The comment right above (or opening the first line of) `function` in `source`, as one paragraph: what
+    polish_function's description wrote, or what an agent wrote with make_readable. '' when there's none."""
+    span = find(source or '', function)
+    if span is None:return ''
+    line = source.rfind('\n', 0, span[0])+1
+    inline = re.match(r'[ \t]*/\*((?:[^*\n]|\*(?!/))*)\*/[ \t]*\S', source[line:])
+    above = re.search(r'/\*((?:[^*]|\*(?!/))*)\*/[ \t]*\n$', source[:line])
+    found = inline or above
+    if not found:return ''
+    text = ' '.join(w for w in found[1].split() if w != '*').lstrip('*').strip()
+    return text[:MAX_DESCRIPTION]
+
+
 def apply(source, function, renames, comment='', types=None, header=''):
     """Apply simultaneous local/type substitutions outside literals and members, without adding lines."""
     renames, types = mapping(renames), mapping(types or {})

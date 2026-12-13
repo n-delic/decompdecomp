@@ -2364,6 +2364,8 @@ class Network:
         lines = [f"## {header}: {proj['slug']}/{fn['name']}",
                  f"size {fn['size']} bytes, {fn['n_insns']} instructions, arch {proj['arch']}, "
                  f"context.h v{ctx['version']} ({len(ctx['header'].splitlines())} lines)"]
+        if "description" in fn.keys() and fn["description"]:  # written by the polishing agents (app/readable.py)
+            lines.append(f"description: {fn['description']}")
         cfg = json.loads(proj["config"])
         own = compiler_for(cfg, fn["vram"], fn)
         if own is not cfg.get("compiler"):  # a range built by another compiler than the rest of the game
