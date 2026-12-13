@@ -999,6 +999,12 @@ def start(args):
             gateway.start()
         strategy = "random" if asked["random"] else "nearest"
         picker = getattr(args, "picker", None)  # haiku.py ranks the open functions itself, then claims by name
+        if getattr(args, "no_claim", False):
+            info.pop("claim_pending", None)
+            write_connection(root, info)
+            print(f"holder   {holder}\nfunction (none claimed)\nmcp      {url} (connection {info['connection_name']})")
+            print(f"end with: setup.py stop {holder}")
+            return 0
         with phase("claim_function (gateway to app)"):
             info["function"] = (picker(gateway, info) if picker else
                                 claim(gateway, asked["function"], strategy, asked["max_size"]))
@@ -1083,6 +1089,9 @@ def main(argv):
     parser.add_argument("--max-size", type=int, default=NEAREST_MAX_INSNS, metavar="N",
                         help=f"with no FUNC: only functions of at most N instructions (default {NEAREST_MAX_INSNS}; 0: any)")
     parser.add_argument("--no-sync", action="store_true", help="skip the venv's `uv sync` (tests)")
+    parser.add_argument("--no-claim", action="store_true",
+                        help="open the session without claiming: for tools that need no claim (propose_change apply=true "
+                             "on a set-aside function, when nothing is claimable); claim later with `reclaim`")
     return start(parser.parse_args(argv))
 
 

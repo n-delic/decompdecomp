@@ -105,8 +105,13 @@ def _save(net, proj, key, item):
         db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, json.dumps(item)))
 
 
-def propose(net, agent, slug, function, action, evidence, end='', entry=''):
-    """The agent tool: record a proposal with its evidence; nothing in the project changes."""
+def propose(net, agent, slug, function, action, evidence, end='', entry='', apply=False):
+    """The agent tool: record a proposal with its evidence; nothing in the project changes unless `apply`.
+
+    apply=True applies it at once through the same guarded code your approval runs (preview, revision and image checks,
+    reverified matches) and records it as approved by the agent, so it is listed and undone like any other. Why: the
+    user lets agents settle boundaries and set-asides themselves (a function whose first word was a stray `ldc2` stayed
+    set aside, with nothing claimable left to open a session from, while a one-click approval waited)."""
     if action not in ACTIONS:
         raise NetworkError('Choose an action: ' + ', '.join(ACTIONS) + '.')
     evidence = ' '.join(str(evidence or '').split())
@@ -145,16 +150,35 @@ def propose(net, agent, slug, function, action, evidence, end='', entry=''):
                 and item.get('end') == end_at and item.get('entry') == entry_at and not _stale(net, slug, item)):
             item['agents'][agent.name] = said
             _save(net, proj, key, item)
+            if apply:
+                return _apply_now(net, slug, item, agent)
             return (f'Added your evidence to the pending proposal for {fn["name"]} ({len(item["agents"])} agents). '
                     'Nothing changed: the user approves or dismisses it. Release the function and work on another.')
     pid = format(time.time_ns(), 'x')
     item = {'id': pid, 'function': fn['name'], 'action': action, 'end': end_at, 'entry': entry_at, 'extent': extent,
             'prints': prints, 'agents': {agent.name: said}, 't': time.time(), 'status': 'pending'}
     _save(net, proj, _key(proj, pid), item)
+    if apply:
+        return _apply_now(net, slug, item, agent)
     with net.project_store(proj['id']).tx() as db:
         net._event(db, proj['id'], agent.id, 'proposal', f'{fn["name"]}: {LABELS[action]} (waiting for you)')
     return (f'Proposal saved: {LABELS[action]} for {fn["name"]}. Nothing changed; the user reviews your evidence and '
             'approves or dismisses it under "Waiting for you". Release the function and work on another.')
+
+
+def _apply_now(net, slug, item, agent) -> str:
+    """Apply a proposal the agent asked to apply itself; on a refusal it stays pending for the user."""
+    lines = []
+    try:
+        approve(net, slug, item['id'], log=lines.append, by=agent.name)
+    except NetworkError as error:
+        return f'Not applied: {error} The proposal stays under "Waiting for you".'
+    proj = net._project(slug)
+    with net.project_store(proj['id']).tx() as db:
+        net._event(db, proj['id'], agent.id, 'proposal', f'{item["function"]}: {LABELS[item["action"]]} (applied by the agent)')
+    return (f'Applied: {LABELS[item["action"]]} for {item["function"]}. The user can undo it from the proposals list'
+            + (' or Repair history.' if item['action'] not in SET_ASIDE else '.')
+            + ' Claim the function(s) it opened and match them.')
 
 
 def _stale(net, slug, item) -> str:
@@ -206,13 +230,13 @@ def _find(net, slug, pid):
     return proj, key, json.loads(row['value'])
 
 
-def _why(item) -> str:
+def _why(item, by='') -> str:
     names = ', '.join(item['agents'])
     text = ' / '.join(said['evidence'] for said in item['agents'].values())
-    return f'agent proposal ({names}), approved by you: {text}'
+    return f'agent proposal ({names}), ' + (f'applied by {by}' if by else 'approved by you') + f': {text}'
 
 
-def approve(net, slug, pid, log=print) -> dict:
+def approve(net, slug, pid, log=print, by='') -> dict:
     """Apply a pending proposal through the app's own guarded code. Raises with what to do when it is stale."""
     proj, key, item = _find(net, slug, pid)
     if item['status'] != 'pending':
@@ -222,7 +246,7 @@ def approve(net, slug, pid, log=print) -> dict:
     action = item['action']
     if action in SET_ASIDE:
         log(f'Setting {item["function"]} aside…')
-        net.set_aside_by_you(item['function'], slug, _why(item)[:1500], library=SET_ASIDE[action])
+        net.set_aside_by_you(item['function'], slug, _why(item, by)[:1500], library=SET_ASIDE[action])
         result = {'function': item['function']}
     else:
         plan = boundary_repairs.preview(net, slug, item['function'], action, item['end'], entry=item['entry'])
@@ -231,8 +255,8 @@ def approve(net, slug, pid, log=print) -> dict:
             raise NetworkError('The layout around this function changed since the agent proposed it. Dismiss this '
                                'proposal, or review the function in Review function boundaries.')
         result = boundary_repairs.apply(net, slug, item['function'], action, plan['revision'], plan['image'],
-                                        item['end'], _why(item), log, entry=item['entry'])
-    item.update(status='approved', decided=time.time(), result=result)
+                                        item['end'], _why(item, by), log, entry=item['entry'])
+    item.update(status='approved', decided=time.time(), result=result, by=by or 'you')
     _save(net, proj, key, item)
     log('Approved. It can be undone from this list' + (' or Repair history.' if action not in SET_ASIDE else
                                                        ' or the function page (Give it back to the agents).'))

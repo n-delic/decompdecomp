@@ -687,7 +687,7 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
               uncertainty=st("Remaining uncertainty", True), citations=st("Comma-separated hex instruction addresses from evidence", True),
               end=st("Exclusive hex end for adjust and split_gap; the real entry for trim_start and split_end"),
               confidence=st("strong, tentative, unclear"), entry=st("split_gap: where the next function starts"))),
-        "propose_change": ("Propose a change only the user may make, with evidence; nothing changes until they approve it. "
+        "propose_change": ("Propose a change with evidence; it waits for the user unless apply=true applies it now (undoable). "
                            "set_aside (hand-written assembly), set_aside_sdk (SDK, driver or library code), or a boundary "
                            "change (mapped MIPS ROM): delay_slot, join_previous, adjust, padding, data, keep, trim_start, "
                            "split_end, split_gap (end after the return, entry at the next prologue; stray words between "
@@ -695,7 +695,8 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
             s(function=st("function", True), action=st("set_aside, set_aside_sdk, delay_slot, join_previous, adjust, padding, data, keep, trim_start, split_end, split_gap", True),
               evidence=st("instructions and addresses that show it, and what you could not rule out", True),
               end=st("hex address: adjust's new end, trim_start/split_end's real entry, split_gap's end"),
-              entry=st("split_gap: hex address where the next function starts"))),
+              entry=st("split_gap: hex address where the next function starts"),
+              apply=bo("apply it now through the user's guarded code; only with conclusive evidence"))),
         "get_claims": ("Recover only your live claims and claim tokens; no build or mutation.", s()),
         "project_info": ("Game, compiler and progress; detail=true includes all facts and suggestions.", s(detail=bo("full details"))),
         "get_candidate": ("Read candidate C and its revision, without assembly or notes.", s(function=st("function", True), base={"type":"string","enum":["current","saved_best","last_compiling","reported_corrected","regional_alternative"],"description":"Named recovery base, never a revision hash; selection does not judge source."})),

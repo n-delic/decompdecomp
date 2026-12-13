@@ -264,3 +264,41 @@ def test_a_set_aside_proposal_does_not_hold_back_the_automatic_claim(game):
     proposals.propose(net, agent, 'game', 'merged', 'set_aside', 'Writes COP0 Status directly with mtc0, no C makes it')
     other, _ = net.local_agent('codex-gpt-1')
     assert net.claim_row(other, 'game')['name'] == 'merged'
+
+
+def test_an_agent_applies_a_conclusive_boundary_change_itself_and_it_is_undoable(game):
+    """apply=true runs the approval's guarded code at once; the item is listed as applied by the agent."""
+    net, agent = game
+    said = tools.call(net, agent, 'game', 'propose_change',
+                      {'function': 'merged', 'action': 'split_gap', 'end': f'0x{END:08X}', 'entry': f'0x{ENTRY:08X}',
+                       'apply': True, 'evidence': 'jr $ra at 0x80001008 returns; two words that are no instruction; '
+                                                  'a new frame at 0x80001018'})
+    assert said.startswith('Applied'), said
+    assert net._function('merged', 'game')['size'] == 16 and net._function(f'func_{ENTRY:08X}', 'game')['size'] == 20
+    item = _only(net)
+    assert item['status'] == 'approved' and item['undoable'] and proposals.listing(net, 'game')['pending'] == 0
+    assert 'applied by claude-opus-1' in repair.audit(net, 'game')['history'][0]['evidence']
+    proposals.undo(net, 'game', item['id'])
+    assert net._function('merged', 'game')['size'] == 44
+
+
+def test_an_apply_the_guarded_code_refuses_stays_pending_for_the_user(game, monkeypatch):
+    net, agent = game
+    monkeypatch.setattr(proposals.boundary_repairs, 'apply',
+                        lambda *a, **k: (_ for _ in ()).throw(NetworkError('The image changed.')))
+    said = proposals.propose(net, agent, 'game', 'merged', 'split_gap', 'A return, two stray words, then a prologue',
+                             f'0x{END:08X}', f'0x{ENTRY:08X}', apply=True)
+    assert said.startswith('Not applied') and _only(net)['status'] == 'pending'
+
+
+def test_applying_trim_start_reopens_a_function_set_aside_for_its_stray_first_word(game):
+    """A function filed as assembly only because its first word is no instruction comes back open at its real entry."""
+    net, agent = game
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='asm' WHERE name='merged'")
+    said = proposals.propose(net, agent, 'game', 'merged', 'trim_start',
+                             'The words before the prologue at 0x80001018 are no code of this function',
+                             f'0x{ENTRY:08X}', apply=True)
+    assert said.startswith('Applied'), said
+    reopened = [r for r in net.project_store(1).all("SELECT * FROM functions WHERE vram=? AND gone_mark IS NULL", ENTRY)]
+    assert reopened and reopened[0]['status'] == 'open'

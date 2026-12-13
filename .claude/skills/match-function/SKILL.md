@@ -215,6 +215,11 @@ If configuring a client directly, read its connection details privately. Finish 
 revokes the connection (that frees the claim even with no compile yet) and removes the whole folder. Release with notes
 through MCP first when you learned something.
 
+**A boundary or set-aside fix (agents decide these):** `mcp.py HOLDER propose_change '{"function": F, "action":
+"trim_start", "end": "0x...", "evidence": "...", "apply": true}'` applies it now through the app's guarded code (undoable
+from the proposals list or Repair history). When the function is set aside or nothing is claimable, open the session with
+`setup.py SLUG --no-claim` first, then `reclaim` what the change opened.
+
 **Submitting to the app: `setup.py try <holder> CAND.c`** (add the function name as a third argument for another claimed
 function). It calls `compile_and_diff` over the session's own MCP connection, the one that holds the claim, and prints the
 app's verdict. Use it for every submit and confirmation; do not write your own gateway client, and do not use `judge.py try`
