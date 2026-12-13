@@ -571,7 +571,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                 root, files, log, title + '\n\n'
                 'Synced by decompdecomp after automatic match commits; every function passed `build.py check` and '
                 'the whole image rebuilt identically.'
-                + ('\nbuild.py now builds without decompdecomp where its compilers can be downloaded.' if upgraded else ''))
+                + ('\n' + build_tools.UPGRADED if upgraded else ''))
             if bytematch_report is not None:
                 bytematch.store_report_branch(root, bytematch_report, log)
             log(f'{title}: commit {commit[:12]}.')

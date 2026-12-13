@@ -139,3 +139,15 @@ def test_the_readme_gets_the_standalone_steps_once_the_build_is(tmp_path, newlin
     save_readme._update_root(folder, 'details', 'progress')
     result = readme.read_bytes().decode()
     assert export.OLD_BUILD_STEP not in result and export.BUILD_STEPS.replace('\n', newline) in result
+
+
+def test_a_build_an_unrecorded_sync_upgraded_is_still_upgraded(repository):
+    """Syncs from before the state file recorded hashes wrote build.py and said so only in their commit."""
+    root = repository[0][0]
+    (root/'build.py').write_text((root/'build.py').read_text() + '# an earlier sync wrote this\n')
+    sync.git(root, 'add', 'build.py')
+    sync.git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm',
+             'Add 1 verified match to the build\n\n' + build_tools.UPGRADED)
+    assert build_tools.outdated(root)
+    (root/'build.py').write_text((root/'build.py').read_text() + '# mine\n')
+    assert not build_tools.outdated(root)

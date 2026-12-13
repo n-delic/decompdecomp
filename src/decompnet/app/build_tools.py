@@ -17,6 +17,7 @@ from .. import hostenv
 from ..rom import export
 
 TEMPLATES = {'build.py': 'export_build.py', 'export_entry.py': 'export_entry.py'}
+UPGRADED = 'build.py now builds without decompdecomp where its compilers can be downloaded.'  # (in a sync's commit)
 RECORD = 'build_tools'  # in the sync's state file: the hashes of the files an upgrade wrote
 
 
@@ -100,9 +101,23 @@ def outdated(root):
     if found == latest and (root/'requirements.txt').is_file() and manifest.get('tools'):
         return False
     exported, synced = _json(root/MARKER).get('hashes') or {}, _json(root/STATE).get(RECORD) or {}
-    if any(found[name] not in (latest[name], exported.get(name), synced.get(name)) for name in TEMPLATES):
+    if any(found[name] not in (latest[name], exported.get(name), synced.get(name)) and not _upgraded_here(root, name)
+           for name in TEMPLATES):
         return False
     return not pending(root)  # (its first checkpoint commits exactly the files its export recorded)
+
+
+def _upgraded_here(root, name):
+    """Whether a sync's upgrade wrote `name` and nobody changed it since. Syncs before the state file kept RECORD
+    left no hash, so their build.py looked like the user's own and was never upgraded again: a checkout extracted
+    before a function split then failed every sync on the missing assembly of its new functions."""
+    from .repository_sync import git
+    try:
+        if git(root, 'status', '--porcelain', '--', name).strip():
+            return False
+        return UPGRADED in git(root, 'log', '-1', '--format=%B', '--', name).decode('utf-8', errors='replace')
+    except Exception:
+        return False
 
 
 def _gba_outdated(root, manifest, script):
