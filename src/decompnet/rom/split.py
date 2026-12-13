@@ -279,6 +279,7 @@ def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tup
     entries = [entry for entry in entries if entry[2] <= len(rom)]
     found = []  # (rom_start, vram, vram_end, the run's code as (rom_start, rom_end))
     between = set()  # rom_start of the runs whose next segment is code at the same offset
+    tails = set()  # rom_start of the runs that end the ROM (bounded only by what the code reaches)
     run = None  # (delta, rom end, code ranges)
     for seg, start, end, bounded in entries:
         vram = seg.get("vram")
@@ -298,6 +299,7 @@ def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tup
                 # reach (a shooter's last code had its jump tables and floats in the tail, so the judge
                 # could never check a switch there and every exact switch scored 1).
                 found.append((start, start + run[0], last + run[0], run[2]))
+                tails.add(start)
             run = (run[0], end, run[2])
         else:
             run = None
@@ -312,6 +314,17 @@ def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tup
         if any(j != i and other[1] < hi and lo < other[2] for j, other in enumerate(found)):
             continue
         inside = [(table, v, e, where in code) for table, v, e, where in tables if lo <= table and table + 4 <= hi]
+        if start in tails:
+            # The code's references reach its .bss too, which lies past its data at addresses the ROM's tail (its
+            # assets) also covers, and a `lui`/`lw`/`jr` through a .bss buffer looks like a table that jumps
+            # nowhere. An N64 bowling game's whole tail was refused for two such reads at 0x80090000, so its float
+            # constants went unread and `float_literal_global` had no words. A table that jumps nowhere marks
+            # where the loaded data has ended: the run stops below it.
+            wrong = [table for table, v, e, _ in inside
+                     if not v <= int.from_bytes(rom[start + table - lo:start + table - lo + 4], order) < e]
+            if wrong:
+                hi = min(wrong)
+                inside = [entry for entry in inside if entry[0] + 4 <= hi]
         # Every switch whose table lies here, the run's own and any other code's, must jump into its own segment:
         # the bytes of another overlay at these addresses, or packed data, fail that and the run stays unread.
         if inside and (start in between or any(own for *_, own in inside)) and all(

@@ -135,6 +135,25 @@ def test_the_roms_tail_is_read_only_as_far_as_its_code_reaches():
     assert split.trailing_data(cfg, rom) == [(0x1100, 0x80200100, 0x8020014C)]
 
 
+def test_the_roms_tail_stops_below_a_dispatch_through_bss():
+    """An N64 bowling game's code also dispatched through .bss buffers past its data (a `lui`/`lw`/`jr` that reads
+    a table filled at run time): the ROM's tail bytes there jump nowhere, and the whole tail was refused, so its float
+    constants went unread and `float_literal_global` never proposed `1.0f` for a pool word. The tail is mapped up to
+    that read, the data's end."""
+    rom = bytearray(0x3000)
+    code = _dispatch(0x80200140) + _dispatch(0x80200400)  # the real table, then one in .bss
+    rom[0x1000:0x1000 + len(code)] = code
+    for i, w in enumerate([0x80200014, 0x80200018]):
+        rom[0x1140 + 4 * i:0x1144 + 4 * i] = w.to_bytes(4, "big")
+    rom[0x1400:0x1404] = (0x12345678).to_bytes(4, "big")  # the tail's asset bytes at the .bss address
+    cfg = {"segments": [{"name": "header", "type": "header", "start": 0},
+                        {"name": "code_80200000", "type": "code", "start": 0x1000, "vram": 0x80200000},
+                        {"type": "bin", "start": 0x1100}, [len(rom)]]}
+    assert split.trailing_data(cfg, bytes(rom)) == [(0x1100, 0x80200100, 0x80200400)]
+    rom[0x1140:0x1148] = bytes(8)  # no real table below it: nothing proves the tail is the code's
+    assert split.trailing_data(cfg, bytes(rom)) == []
+
+
 def _overlay(table_words, *, other_vram=None):
     """A ROM whose overlay (code_80200100, ROM 0x2100) keeps its jump table in the raw `bin` bytes right before its
     code, 0x40 below its first instruction, the way an N64 menu overlay links its .rodata ahead of its .text."""
