@@ -1,0 +1,1865 @@
+# PlayStation 2 (EE SDK) SDK functions: the library each comes from and what it does, in plain English.
+#
+# Loaded by decompnet.app.sdk_functions via Console.sdk_functions_table: a project function named after one of
+# these (or proven to be one by library detection) gets its description, in every project, so polishing agents
+# don't describe the same SDK routine again in each game. Only functions whose purpose is known are listed.
+
+[functions.CreateThread]
+library = "libkernl"
+description = "Creates a new EE thread from a parameter block (entry point, stack, priority) and returns its thread ID; the thread starts dormant."
+
+[functions.DeleteThread]
+library = "libkernl"
+description = "Deletes a dormant thread, freeing its kernel control block."
+
+[functions.StartThread]
+library = "libkernl"
+description = "Starts a dormant thread at its entry point, passing it the given argument."
+
+[functions.ExitThread]
+library = "libkernl"
+description = "Ends the calling thread, returning it to the dormant state so it can be started again."
+
+[functions.ExitDeleteThread]
+library = "libkernl"
+description = "Ends the calling thread and deletes it."
+
+[functions.TerminateThread]
+library = "libkernl"
+description = "Forces another thread into the dormant state."
+
+[functions.iTerminateThread]
+library = "libkernl"
+description = "Interrupt-handler version of TerminateThread."
+
+[functions.ChangeThreadPriority]
+library = "libkernl"
+description = "Changes the scheduling priority of a thread."
+
+[functions.iChangeThreadPriority]
+library = "libkernl"
+description = "Interrupt-handler version of ChangeThreadPriority."
+
+[functions.RotateThreadReadyQueue]
+library = "libkernl"
+description = "Moves the first ready thread at the given priority to the end of its queue, yielding the CPU to threads of equal priority."
+
+[functions.iRotateThreadReadyQueue]
+library = "libkernl"
+description = "Interrupt-handler version of RotateThreadReadyQueue."
+
+[functions.ReleaseWaitThread]
+library = "libkernl"
+description = "Releases a thread from a wait state, making its wait call return with an error."
+
+[functions.iReleaseWaitThread]
+library = "libkernl"
+description = "Interrupt-handler version of ReleaseWaitThread."
+
+[functions.GetThreadId]
+library = "libkernl"
+description = "Returns the thread ID of the calling thread."
+
+[functions.ReferThreadStatus]
+library = "libkernl"
+description = "Fills a structure with the status, priority and other details of a thread."
+
+[functions.iReferThreadStatus]
+library = "libkernl"
+description = "Interrupt-handler version of ReferThreadStatus."
+
+[functions.SleepThread]
+library = "libkernl"
+description = "Puts the calling thread to sleep until another thread wakes it with WakeupThread."
+
+[functions.WakeupThread]
+library = "libkernl"
+description = "Wakes a thread sleeping in SleepThread, or queues a wakeup request if it is not asleep."
+
+[functions.iWakeupThread]
+library = "libkernl"
+description = "Interrupt-handler version of WakeupThread."
+
+[functions.CancelWakeupThread]
+library = "libkernl"
+description = "Clears a thread's queued wakeup requests and returns how many there were."
+
+[functions.iCancelWakeupThread]
+library = "libkernl"
+description = "Interrupt-handler version of CancelWakeupThread."
+
+[functions.SuspendThread]
+library = "libkernl"
+description = "Suspends a thread until ResumeThread is called for it."
+
+[functions.iSuspendThread]
+library = "libkernl"
+description = "Interrupt-handler version of SuspendThread."
+
+[functions.ResumeThread]
+library = "libkernl"
+description = "Resumes a thread previously suspended with SuspendThread."
+
+[functions.iResumeThread]
+library = "libkernl"
+description = "Interrupt-handler version of ResumeThread."
+
+[functions.CreateSema]
+library = "libkernl"
+description = "Creates a semaphore with the given initial and maximum counts and returns its ID."
+
+[functions.DeleteSema]
+library = "libkernl"
+description = "Deletes a semaphore; threads waiting on it are released with an error."
+
+[functions.SignalSema]
+library = "libkernl"
+description = "Increments a semaphore's count, waking one waiting thread if any."
+
+[functions.iSignalSema]
+library = "libkernl"
+description = "Interrupt-handler version of SignalSema."
+
+[functions.WaitSema]
+library = "libkernl"
+description = "Decrements a semaphore's count, blocking the calling thread while the count is zero."
+
+[functions.PollSema]
+library = "libkernl"
+description = "Decrements a semaphore's count if it is above zero, returning immediately with an error otherwise."
+
+[functions.iPollSema]
+library = "libkernl"
+description = "Interrupt-handler version of PollSema."
+
+[functions.ReferSemaStatus]
+library = "libkernl"
+description = "Fills a structure with a semaphore's current count, maximum and number of waiting threads."
+
+[functions.iReferSemaStatus]
+library = "libkernl"
+description = "Interrupt-handler version of ReferSemaStatus."
+
+[functions.AddIntcHandler]
+library = "libkernl"
+description = "Registers a handler function for an INTC interrupt cause (such as vblank or GS) and returns a handler ID."
+
+[functions.RemoveIntcHandler]
+library = "libkernl"
+description = "Removes an INTC interrupt handler registered with AddIntcHandler."
+
+[functions.AddDmacHandler]
+library = "libkernl"
+description = "Registers a handler function for a DMA channel completion interrupt and returns a handler ID."
+
+[functions.RemoveDmacHandler]
+library = "libkernl"
+description = "Removes a DMA completion handler registered with AddDmacHandler."
+
+[functions.EnableIntc]
+library = "libkernl"
+description = "Enables an INTC interrupt cause."
+
+[functions.DisableIntc]
+library = "libkernl"
+description = "Disables an INTC interrupt cause."
+
+[functions.EnableDmac]
+library = "libkernl"
+description = "Enables the completion interrupt for a DMA channel."
+
+[functions.DisableDmac]
+library = "libkernl"
+description = "Disables the completion interrupt for a DMA channel."
+
+[functions.iEnableIntc]
+library = "libkernl"
+description = "Interrupt-handler version of EnableIntc."
+
+[functions.iDisableIntc]
+library = "libkernl"
+description = "Interrupt-handler version of DisableIntc."
+
+[functions.iEnableDmac]
+library = "libkernl"
+description = "Interrupt-handler version of EnableDmac."
+
+[functions.iDisableDmac]
+library = "libkernl"
+description = "Interrupt-handler version of DisableDmac."
+
+[functions.SetAlarm]
+library = "libkernl"
+description = "Schedules a handler to run after a number of horizontal-sync periods and returns an alarm ID."
+
+[functions.iSetAlarm]
+library = "libkernl"
+description = "Interrupt-handler version of SetAlarm."
+
+[functions.ReleaseAlarm]
+library = "libkernl"
+description = "Cancels an alarm set with SetAlarm."
+
+[functions.iReleaseAlarm]
+library = "libkernl"
+description = "Interrupt-handler version of ReleaseAlarm."
+
+[functions.FlushCache]
+library = "libkernl"
+description = "Writes back and/or invalidates the EE caches; mode 0 writes back the data cache, 2 invalidates the instruction cache."
+
+[functions.iFlushCache]
+library = "libkernl"
+description = "Interrupt-handler version of FlushCache."
+
+[functions.SyncDCache]
+library = "libkernl"
+description = "Writes back the data cache lines covering an address range to memory."
+
+[functions.iSyncDCache]
+library = "libkernl"
+description = "Interrupt-handler version of SyncDCache."
+
+[functions.InvalidDCache]
+library = "libkernl"
+description = "Invalidates the data cache lines covering an address range without writing them back."
+
+[functions.iInvalidDCache]
+library = "libkernl"
+description = "Interrupt-handler version of InvalidDCache."
+
+[functions.GsPutIMR]
+library = "libkernl"
+description = "Sets the GS interrupt mask register through the kernel."
+
+[functions.GsGetIMR]
+library = "libkernl"
+description = "Returns the current GS interrupt mask register value kept by the kernel."
+
+[functions.iGsPutIMR]
+library = "libkernl"
+description = "Interrupt-handler version of GsPutIMR."
+
+[functions.SetGsCrt]
+library = "libkernl"
+description = "Sets the GS video output mode: interlace, video standard (NTSC/PAL) and field or frame mode."
+
+[functions.ResetEE]
+library = "libkernl"
+description = "Resets the selected EE units such as the DMA controller, VIF, GIF, VU and IPU."
+
+[functions.SetMemoryMode]
+library = "libkernl"
+description = "Kernel call that sets the memory mode; typically used during startup."
+
+[functions.LoadExecPS2]
+library = "libkernl"
+description = "Loads and runs another executable, ending the current program."
+
+[functions.ExecPS2]
+library = "libkernl"
+description = "Runs code already in memory as a new program with the given arguments, ending the current one."
+
+[functions.Exit]
+library = "libkernl"
+description = "Ends the program and returns control to the system."
+
+[functions.SetVSyncFlag]
+library = "libkernl"
+description = "Gives the kernel addresses to set when a vertical sync occurs."
+
+[functions.SetSyscall]
+library = "libkernl"
+description = "Installs a handler for a kernel system call number."
+
+[functions.SetVTLBRefillHandler]
+library = "libkernl"
+description = "Installs a handler for TLB refill exceptions."
+
+[functions.SetVCommonHandler]
+library = "libkernl"
+description = "Installs a common exception handler for a given exception cause."
+
+[functions.SetVInterruptHandler]
+library = "libkernl"
+description = "Installs a low-level interrupt handler for a given interrupt cause."
+
+[functions.SetDebugHandler]
+library = "libkernl"
+description = "Installs a handler for debug exceptions."
+
+[functions.SetOsdConfigParam]
+library = "libkernl"
+description = "Stores the system configuration (language, screen type and so on) in the kernel."
+
+[functions.GetOsdConfigParam]
+library = "libkernl"
+description = "Reads the system configuration (language, screen type, time zone and so on) from the kernel."
+
+[functions.EndOfHeap]
+library = "libkernl"
+description = "Returns the address of the end of the program's heap."
+
+[functions.SetupHeap]
+library = "libkernl"
+description = "Sets up the program's heap at the given address and size and returns its end."
+
+[functions.SetupThread]
+library = "libkernl"
+description = "Startup routine that sets up the main thread's stack and global pointer for crt0."
+
+[functions.InitMainThread]
+library = "libkernl"
+description = "Startup routine that sets up the main thread's stack and global pointer for crt0."
+
+[functions.InitHeap]
+library = "libkernl"
+description = "Startup routine that sets up the program heap for crt0."
+
+[functions.EnableCache]
+library = "libkernl"
+description = "Enables the selected EE caches."
+
+[functions.DisableCache]
+library = "libkernl"
+description = "Disables the selected EE caches."
+
+[functions.Deci2Call]
+library = "libkernl"
+description = "Calls the DECI2 debug protocol service in the kernel; used for host communication on development hardware."
+
+[functions.SifSetDma]
+library = "libkernl"
+description = "Queues one or more SIF DMA transfers from EE memory to IOP memory and returns a transfer ID."
+
+[functions.iSifSetDma]
+library = "libkernl"
+description = "Interrupt-handler version of SifSetDma."
+
+[functions.SifDmaStat]
+library = "libkernl"
+description = "Returns the status of a SIF DMA transfer: negative once it has finished."
+
+[functions.iSifDmaStat]
+library = "libkernl"
+description = "Interrupt-handler version of SifDmaStat."
+
+[functions.SifSetDChain]
+library = "libkernl"
+description = "Restarts the SIF receive DMA channel chain."
+
+[functions.iSifSetDChain]
+library = "libkernl"
+description = "Interrupt-handler version of SifSetDChain."
+
+[functions.SifSetReg]
+library = "libkernl"
+description = "Sets a SIF register shared between the EE and IOP."
+
+[functions.SifGetReg]
+library = "libkernl"
+description = "Reads a SIF register shared between the EE and IOP."
+
+[functions.sceSifInitRpc]
+library = "libsif"
+description = "Initializes the SIF remote procedure call system between the EE and IOP."
+
+[functions.sceSifExitRpc]
+library = "libsif"
+description = "Shuts down the SIF remote procedure call system."
+
+[functions.sceSifBindRpc]
+library = "libsif"
+description = "Binds a client data structure to an RPC server on the IOP identified by its server ID."
+
+[functions.sceSifCallRpc]
+library = "libsif"
+description = "Calls a function of a bound IOP RPC server, sending a send buffer and receiving a reply into a receive buffer."
+
+[functions.sceSifCheckStatRpc]
+library = "libsif"
+description = "Returns whether an asynchronous RPC call is still in progress."
+
+[functions.sceSifInitCmd]
+library = "libsif"
+description = "Initializes the SIF command system used to send commands between the EE and IOP."
+
+[functions.sceSifExitCmd]
+library = "libsif"
+description = "Shuts down the SIF command system."
+
+[functions.sceSifAddCmdHandler]
+library = "libsif"
+description = "Registers a handler for a SIF command number."
+
+[functions.sceSifRemoveCmdHandler]
+library = "libsif"
+description = "Removes a SIF command handler."
+
+[functions.sceSifSendCmd]
+library = "libsif"
+description = "Sends a SIF command to the IOP, optionally with a data transfer."
+
+[functions.isceSifSendCmd]
+library = "libsif"
+description = "Interrupt-handler version of sceSifSendCmd."
+
+[functions.sceSifSetRpcQueue]
+library = "libsif"
+description = "Sets up a queue for an EE-side RPC server and associates it with a thread."
+
+[functions.sceSifRegisterRpc]
+library = "libsif"
+description = "Registers an EE-side RPC server with a service function in a queue."
+
+[functions.sceSifRpcLoop]
+library = "libsif"
+description = "Runs the loop that waits for and serves RPC requests on a queue."
+
+[functions.sceSifGetOtherData]
+library = "libsif"
+description = "Copies data from IOP memory to EE memory through RPC."
+
+[functions.sceSifLoadModule]
+library = "libsif"
+description = "Loads an IOP module (IRX) from a file path and starts it with the given arguments."
+
+[functions.sceSifLoadModuleBuffer]
+library = "libsif"
+description = "Loads an IOP module (IRX) from a buffer already in IOP memory."
+
+[functions.sceSifLoadElf]
+library = "libsif"
+description = "Loads an ELF file through the IOP loader."
+
+[functions.sceSifRebootIop]
+library = "libsif"
+description = "Reboots the IOP with a new image, such as an IOPRP replacement module set."
+
+[functions.sceSifSyncIop]
+library = "libsif"
+description = "Returns whether the IOP has finished rebooting."
+
+[functions.sceSifInitIopHeap]
+library = "libsif"
+description = "Initializes the RPC client for allocating memory on the IOP heap."
+
+[functions.sceSifAllocIopHeap]
+library = "libsif"
+description = "Allocates a block of IOP memory and returns its IOP address."
+
+[functions.sceSifFreeIopHeap]
+library = "libsif"
+description = "Frees a block of IOP memory allocated with sceSifAllocIopHeap."
+
+[functions.sceSifLoadIopHeap]
+library = "libsif"
+description = "Loads a file into IOP memory at a given address."
+
+[functions.sceSifDmaStat]
+library = "libsif"
+description = "Returns the status of a SIF DMA transfer: negative once it has finished."
+
+[functions.sceSifSetDma]
+library = "libsif"
+description = "Queues SIF DMA transfers from EE memory to IOP memory and returns a transfer ID."
+
+[functions.sceSifWriteBackDCache]
+library = "libsif"
+description = "Writes back the data cache over a range before a SIF transfer reads it."
+
+[functions.sceGsResetGraph]
+library = "libgraph"
+description = "Resets the GS and sets the display mode: interlace, video mode (NTSC/PAL) and field or frame mode."
+
+[functions.sceGsResetPath]
+library = "libgraph"
+description = "Resets the VIF1, VU1 and GIF paths to the GS."
+
+[functions.sceGsSyncV]
+library = "libgraph"
+description = "Waits for the next vertical blank start and returns which field (even or odd) is being displayed."
+
+[functions.sceGsSyncVCallback]
+library = "libgraph"
+description = "Sets a function to be called at each vertical blank and returns the previous one."
+
+[functions.sceGsSyncPath]
+library = "libgraph"
+description = "Waits until the data paths to the GS (DMA, VIF1, GIF) are idle, or reports their status."
+
+[functions.sceGsSetDefDBuff]
+library = "libgraph"
+description = "Fills a double-buffer structure with default display and drawing settings for two frame buffers and a Z buffer."
+
+[functions.sceGsSetDefDBuffDc]
+library = "libgraph"
+description = "Like sceGsSetDefDBuff, but for the double-buffer structure that also holds per-field drawing settings."
+
+[functions.sceGsSwapDBuff]
+library = "libgraph"
+description = "Swaps the displayed and drawn frame buffers of a double-buffer structure for the given field."
+
+[functions.sceGsSwapDBuffDc]
+library = "libgraph"
+description = "Swaps the frame buffers of a per-field double-buffer structure."
+
+[functions.sceGsSetDefDispEnv]
+library = "libgraph"
+description = "Fills a display environment with default settings for the given pixel format, size and position."
+
+[functions.sceGsPutDispEnv]
+library = "libgraph"
+description = "Writes a display environment's registers to the GS."
+
+[functions.sceGsSetDefDrawEnv]
+library = "libgraph"
+description = "Fills a drawing environment with default GS register settings for the given format and size."
+
+[functions.sceGsSetDefDrawEnv2]
+library = "libgraph"
+description = "Fills the second-context drawing environment with default GS register settings."
+
+[functions.sceGsPutDrawEnv]
+library = "libgraph"
+description = "Sends a drawing environment to the GS through the GIF."
+
+[functions.sceGsSetDefClear]
+library = "libgraph"
+description = "Fills a clear structure that draws a sprite to clear the frame and Z buffers."
+
+[functions.sceGsSetDefClear2]
+library = "libgraph"
+description = "Second-context version of sceGsSetDefClear."
+
+[functions.sceGsSetDefLoadImage]
+library = "libgraph"
+description = "Fills a structure that transfers an image from main memory into GS local memory."
+
+[functions.sceGsSetDefStoreImage]
+library = "libgraph"
+description = "Fills a structure that transfers an image from GS local memory back to main memory."
+
+[functions.sceGsExecLoadImage]
+library = "libgraph"
+description = "Transfers an image into GS local memory using a structure from sceGsSetDefLoadImage."
+
+[functions.sceGsExecStoreImage]
+library = "libgraph"
+description = "Reads an image back from GS local memory to main memory."
+
+[functions.sceGsSetDefAlphaEnv]
+library = "libgraph"
+description = "Fills an alpha environment structure with default blending and test settings."
+
+[functions.sceGsSetDefAlphaEnv2]
+library = "libgraph"
+description = "Second-context version of sceGsSetDefAlphaEnv."
+
+[functions.sceGsSetDefTexEnv]
+library = "libgraph"
+description = "Fills a texture environment structure for a texture in GS memory."
+
+[functions.sceGsSetDefTexEnv2]
+library = "libgraph"
+description = "Second-context version of sceGsSetDefTexEnv."
+
+[functions.sceGsSetHalfOffset]
+library = "libgraph"
+description = "Offsets the drawing environment by half a pixel for odd fields in interlaced mode."
+
+[functions.sceGsSetHalfOffset2]
+library = "libgraph"
+description = "Second-context version of sceGsSetHalfOffset."
+
+[functions.sceGsGetGParam]
+library = "libgraph"
+description = "Returns a pointer to the library's record of the current GS display mode."
+
+[functions.sceGsPutIMR]
+library = "libgraph"
+description = "Sets the GS interrupt mask register."
+
+[functions.sceGsGetIMR]
+library = "libgraph"
+description = "Returns the GS interrupt mask register."
+
+[functions.sceGsSyncPath2]
+library = "libgraph"
+description = "Waits until the data paths to the GS are idle."
+
+[functions.sceDmaReset]
+library = "libdma"
+description = "Resets or initializes the DMA controller."
+
+[functions.sceDmaGetChan]
+library = "libdma"
+description = "Returns a pointer to the registers of a DMA channel."
+
+[functions.sceDmaGetEnv]
+library = "libdma"
+description = "Reads the DMA controller's global settings into a structure."
+
+[functions.sceDmaPutEnv]
+library = "libdma"
+description = "Writes the DMA controller's global settings from a structure."
+
+[functions.sceDmaSend]
+library = "libdma"
+description = "Starts a chain-mode DMA transfer on a channel from a tag list."
+
+[functions.sceDmaSendN]
+library = "libdma"
+description = "Starts a normal-mode DMA transfer of a given number of quadwords on a channel."
+
+[functions.sceDmaSendI]
+library = "libdma"
+description = "Starts an interleave-mode DMA transfer on a channel."
+
+[functions.sceDmaSendM]
+library = "libdma"
+description = "Starts a DMA transfer from scratchpad memory on a channel."
+
+[functions.sceDmaRecv]
+library = "libdma"
+description = "Starts a chain-mode receiving DMA transfer on a channel."
+
+[functions.sceDmaRecvN]
+library = "libdma"
+description = "Starts a normal-mode receiving DMA transfer on a channel."
+
+[functions.sceDmaRecvI]
+library = "libdma"
+description = "Starts an interleave-mode receiving DMA transfer on a channel."
+
+[functions.sceDmaSync]
+library = "libdma"
+description = "Waits for a DMA channel's transfer to finish, or with a nonzero mode returns its status without waiting."
+
+[functions.sceDmaWatch]
+library = "libdma"
+description = "Waits until a DMA channel's tag address reaches a given point."
+
+[functions.sceDmaPause]
+library = "libdma"
+description = "Pauses DMA transfers and returns the previous state."
+
+[functions.sceDmaRestart]
+library = "libdma"
+description = "Resumes DMA transfers paused with sceDmaPause."
+
+[functions.sceDmaPutStallAddr]
+library = "libdma"
+description = "Sets the DMA stall control address."
+
+[functions.sceDmaDebug]
+library = "libdma"
+description = "Debug helper that reports DMA channel register state."
+
+[functions.sceDmaLastSyncTime]
+library = "libdma"
+description = "Returns how long the last sceDmaSync call waited."
+
+[functions.sceVu0ApplyMatrix]
+library = "libvu0"
+description = "Multiplies a 4-component vector by a 4x4 matrix using VU0 macro mode."
+
+[functions.sceVu0MulMatrix]
+library = "libvu0"
+description = "Multiplies two 4x4 matrices using VU0 macro mode."
+
+[functions.sceVu0UnitMatrix]
+library = "libvu0"
+description = "Sets a 4x4 matrix to the identity matrix."
+
+[functions.sceVu0CopyMatrix]
+library = "libvu0"
+description = "Copies a 4x4 matrix."
+
+[functions.sceVu0TransposeMatrix]
+library = "libvu0"
+description = "Transposes a 4x4 matrix."
+
+[functions.sceVu0InversMatrix]
+library = "libvu0"
+description = "Computes the inverse of a rotation-plus-translation 4x4 matrix."
+
+[functions.sceVu0InverseMatrix]
+library = "libvu0"
+description = "Computes the inverse of a general 4x4 matrix."
+
+[functions.sceVu0RotMatrix]
+library = "libvu0"
+description = "Rotates a matrix by X, Y and Z angles given in a vector."
+
+[functions.sceVu0RotMatrixX]
+library = "libvu0"
+description = "Rotates a matrix about the X axis by an angle in radians."
+
+[functions.sceVu0RotMatrixY]
+library = "libvu0"
+description = "Rotates a matrix about the Y axis by an angle in radians."
+
+[functions.sceVu0RotMatrixZ]
+library = "libvu0"
+description = "Rotates a matrix about the Z axis by an angle in radians."
+
+[functions.sceVu0TransMatrix]
+library = "libvu0"
+description = "Adds a translation vector to a matrix."
+
+[functions.sceVu0ScaleVector]
+library = "libvu0"
+description = "Multiplies a vector by a scalar."
+
+[functions.sceVu0ScaleVectorXYZ]
+library = "libvu0"
+description = "Multiplies the X, Y and Z components of a vector by a scalar, leaving W unchanged."
+
+[functions.sceVu0AddVector]
+library = "libvu0"
+description = "Adds two 4-component vectors."
+
+[functions.sceVu0SubVector]
+library = "libvu0"
+description = "Subtracts one 4-component vector from another."
+
+[functions.sceVu0MulVector]
+library = "libvu0"
+description = "Multiplies two vectors component by component."
+
+[functions.sceVu0DivVector]
+library = "libvu0"
+description = "Divides a vector by a scalar."
+
+[functions.sceVu0DivVectorXYZ]
+library = "libvu0"
+description = "Divides the X, Y and Z components of a vector by a scalar."
+
+[functions.sceVu0InnerProduct]
+library = "libvu0"
+description = "Returns the dot product of the X, Y and Z components of two vectors."
+
+[functions.sceVu0OuterProduct]
+library = "libvu0"
+description = "Computes the cross product of two vectors."
+
+[functions.sceVu0Normalize]
+library = "libvu0"
+description = "Scales a vector to unit length."
+
+[functions.sceVu0CopyVector]
+library = "libvu0"
+description = "Copies a 4-component float vector."
+
+[functions.sceVu0CopyVectorXYZ]
+library = "libvu0"
+description = "Copies the X, Y and Z components of a vector."
+
+[functions.sceVu0FTOI0Vector]
+library = "libvu0"
+description = "Converts a float vector to integers with no fractional bits."
+
+[functions.sceVu0FTOI4Vector]
+library = "libvu0"
+description = "Converts a float vector to fixed-point integers with 4 fractional bits."
+
+[functions.sceVu0ITOF0Vector]
+library = "libvu0"
+description = "Converts an integer vector to floats."
+
+[functions.sceVu0ITOF4Vector]
+library = "libvu0"
+description = "Converts a fixed-point vector with 4 fractional bits to floats."
+
+[functions.sceVu0ITOF12Vector]
+library = "libvu0"
+description = "Converts a fixed-point vector with 12 fractional bits to floats."
+
+[functions.sceVu0InterVector]
+library = "libvu0"
+description = "Linearly interpolates between two vectors by a factor."
+
+[functions.sceVu0ClampVector]
+library = "libvu0"
+description = "Clamps each component of a vector between a minimum and maximum."
+
+[functions.sceVu0CameraMatrix]
+library = "libvu0"
+description = "Builds a world-to-view matrix from a camera position, direction and up vector."
+
+[functions.sceVu0ViewScreenMatrix]
+library = "libvu0"
+description = "Builds a view-to-screen projection matrix from screen distance, aspect and clipping parameters."
+
+[functions.sceVu0DropShadowMatrix]
+library = "libvu0"
+description = "Builds a matrix that projects geometry onto a plane to draw a drop shadow."
+
+[functions.sceVu0NormalLightMatrix]
+library = "libvu0"
+description = "Builds a matrix from up to three light directions for normal-based lighting."
+
+[functions.sceVu0LightColorMatrix]
+library = "libvu0"
+description = "Builds a matrix from up to three light colors and an ambient color."
+
+[functions.sceVu0RotTransPers]
+library = "libvu0"
+description = "Transforms a vertex by a matrix and applies perspective division, producing screen coordinates."
+
+[functions.sceVu0RotTransPersN]
+library = "libvu0"
+description = "Transforms and perspective-divides an array of vertices."
+
+[functions.sceVu0ClipScreen]
+library = "libvu0"
+description = "Returns whether a vertex lies outside the screen clipping range."
+
+[functions.sceVu0ClipScreen3]
+library = "libvu0"
+description = "Returns whether a triangle lies outside the screen clipping range."
+
+[functions.sceVu0ClipAll]
+library = "libvu0"
+description = "Returns whether a triangle lies entirely outside the view clipping volume."
+
+[functions.sceVu0ScaleMatrix]
+library = "libvu0"
+description = "Scales a matrix by the components of a vector."
+
+[functions.sceVu0MulMatrixVector]
+library = "libvu0"
+description = "Multiplies a vector by a matrix."
+
+[functions.scePadInit]
+library = "libpad"
+description = "Initializes the controller library; must be called before opening ports."
+
+[functions.scePadInit2]
+library = "libpad2"
+description = "Initializes the libpad2 controller library."
+
+[functions.scePadEnd]
+library = "libpad"
+description = "Shuts down the controller library and closes all ports."
+
+[functions.scePadPortOpen]
+library = "libpad"
+description = "Opens a controller port and slot, giving it a DMA buffer for its data, and starts reading it."
+
+[functions.scePadPortClose]
+library = "libpad"
+description = "Closes a controller port and slot."
+
+[functions.scePadRead]
+library = "libpad"
+description = "Copies the latest data received from a controller into a buffer and returns its length."
+
+[functions.scePadGetState]
+library = "libpad"
+description = "Returns the connection state of a controller (disconnected, finding, stable and so on)."
+
+[functions.scePadGetReqState]
+library = "libpad"
+description = "Returns whether the last request sent to a controller has completed or failed."
+
+[functions.scePadSetReqState]
+library = "libpad"
+description = "Sets the request state of a controller port."
+
+[functions.scePadStateIntToStr]
+library = "libpad"
+description = "Writes a readable name for a controller state value into a string."
+
+[functions.scePadReqIntToStr]
+library = "libpad"
+description = "Writes a readable name for a controller request state into a string."
+
+[functions.scePadInfoMode]
+library = "libpad"
+description = "Returns information about a controller's modes, such as its current mode ID or the list of supported modes."
+
+[functions.scePadSetMainMode]
+library = "libpad"
+description = "Switches a controller between digital and analog modes and optionally locks it."
+
+[functions.scePadInfoAct]
+library = "libpad"
+description = "Returns information about a controller's actuators (vibration motors)."
+
+[functions.scePadSetActAlign]
+library = "libpad"
+description = "Assigns which bytes of the actuator data control each vibration motor."
+
+[functions.scePadSetActDirect]
+library = "libpad"
+description = "Sets the vibration motor values of a controller."
+
+[functions.scePadInfoPressMode]
+library = "libpad"
+description = "Returns whether a controller supports pressure-sensitive buttons."
+
+[functions.scePadEnterPressMode]
+library = "libpad"
+description = "Switches a controller to pressure-sensitive button mode."
+
+[functions.scePadExitPressMode]
+library = "libpad"
+description = "Switches a controller out of pressure-sensitive button mode."
+
+[functions.scePadGetSlotMax]
+library = "libpad"
+description = "Returns the number of slots on a port, greater than one when a multitap is connected."
+
+[functions.scePadGetModVersion]
+library = "libpad"
+description = "Returns the version of the controller module."
+
+[functions.scePadGetPortMax]
+library = "libpad"
+description = "Returns the number of controller ports."
+
+[functions.sceMcInit]
+library = "libmc"
+description = "Initializes the memory card library and its RPC connection to the IOP module."
+
+[functions.sceMcGetInfo]
+library = "libmc"
+description = "Asynchronously gets a memory card's type, free space and format status."
+
+[functions.sceMcOpen]
+library = "libmc"
+description = "Asynchronously opens a file on a memory card."
+
+[functions.sceMcClose]
+library = "libmc"
+description = "Asynchronously closes a memory card file."
+
+[functions.sceMcRead]
+library = "libmc"
+description = "Asynchronously reads from an open memory card file."
+
+[functions.sceMcWrite]
+library = "libmc"
+description = "Asynchronously writes to an open memory card file."
+
+[functions.sceMcSeek]
+library = "libmc"
+description = "Asynchronously moves the position in an open memory card file."
+
+[functions.sceMcFlush]
+library = "libmc"
+description = "Asynchronously writes an open memory card file's buffered data to the card."
+
+[functions.sceMcMkdir]
+library = "libmc"
+description = "Asynchronously creates a directory on a memory card."
+
+[functions.sceMcChdir]
+library = "libmc"
+description = "Asynchronously changes the current directory on a memory card."
+
+[functions.sceMcGetDir]
+library = "libmc"
+description = "Asynchronously lists the entries of a memory card directory that match a name pattern."
+
+[functions.sceMcDelete]
+library = "libmc"
+description = "Asynchronously deletes a file or empty directory on a memory card."
+
+[functions.sceMcRename]
+library = "libmc"
+description = "Asynchronously renames a file on a memory card."
+
+[functions.sceMcSetFileInfo]
+library = "libmc"
+description = "Asynchronously changes a memory card file's attributes, dates or name."
+
+[functions.sceMcFormat]
+library = "libmc"
+description = "Asynchronously formats a memory card."
+
+[functions.sceMcUnformat]
+library = "libmc"
+description = "Asynchronously erases a memory card's format."
+
+[functions.sceMcGetEntSpace]
+library = "libmc"
+description = "Asynchronously gets the free space in a memory card directory's entries."
+
+[functions.sceMcSync]
+library = "libmc"
+description = "Waits for, or polls, the pending asynchronous memory card command and returns its command and result."
+
+[functions.sceMcGetSlotMax]
+library = "libmc"
+description = "Returns the number of slots on a memory card port."
+
+[functions.sceMcEnd]
+library = "libmc"
+description = "Shuts down the memory card library."
+
+[functions.sceMcChangeThreadPriority]
+library = "libmc"
+description = "Changes the priority of the IOP thread that serves memory card commands."
+
+[functions.sceCdInit]
+library = "libcdvd"
+description = "Initializes the CD/DVD library and drive, with a mode that selects whether to wait for the drive."
+
+[functions.sceCdMmode]
+library = "libcdvd"
+description = "Sets the media mode the drive expects: CD or DVD."
+
+[functions.sceCdRead]
+library = "libcdvd"
+description = "Starts reading sectors from the disc into memory; returns immediately, completion is checked with sceCdSync."
+
+[functions.sceCdSync]
+library = "libcdvd"
+description = "Waits for the current disc command to finish, or with a nonzero mode returns whether it is still busy."
+
+[functions.sceCdSearchFile]
+library = "libcdvd"
+description = "Looks up a file by path on the disc's ISO 9660 file system and fills in its location and size."
+
+[functions.sceCdDiskReady]
+library = "libcdvd"
+description = "Returns whether the drive is ready to accept commands; mode 0 waits until it is."
+
+[functions.sceCdGetError]
+library = "libcdvd"
+description = "Returns the error code of the last disc command."
+
+[functions.sceCdGetDiskType]
+library = "libcdvd"
+description = "Returns the type of disc in the drive (PS2 CD, PS2 DVD, PS1, audio CD, none and so on)."
+
+[functions.sceCdStatus]
+library = "libcdvd"
+description = "Returns the drive's current status, such as stopped, spinning, reading or tray open."
+
+[functions.sceCdStop]
+library = "libcdvd"
+description = "Stops the disc from spinning."
+
+[functions.sceCdStandby]
+library = "libcdvd"
+description = "Spins the disc up and puts the drive into standby."
+
+[functions.sceCdPause]
+library = "libcdvd"
+description = "Pauses the drive at its current position."
+
+[functions.sceCdSeek]
+library = "libcdvd"
+description = "Moves the drive's read head to a sector."
+
+[functions.sceCdBreak]
+library = "libcdvd"
+description = "Cancels the current disc command."
+
+[functions.sceCdTrayReq]
+library = "libcdvd"
+description = "Opens or closes the disc tray, or checks whether the tray has been opened."
+
+[functions.sceCdGetReadPos]
+library = "libcdvd"
+description = "Returns how many bytes of the current read have been transferred."
+
+[functions.sceCdReadClock]
+library = "libcdvd"
+description = "Reads the console's real-time clock into a structure (BCD date and time)."
+
+[functions.sceCdPOffCallback]
+library = "libcdvd"
+description = "Sets a function to call when the console's power button is pressed."
+
+[functions.sceCdCallback]
+library = "libcdvd"
+description = "Sets a function to call when a disc command finishes."
+
+[functions.sceCdInitEeCB]
+library = "libcdvd"
+description = "Sets up the EE thread that runs disc command callbacks."
+
+[functions.sceCdLsnToPos]
+library = "libcdvd"
+description = "Converts a logical sector number to a CD minute/second/sector position."
+
+[functions.sceCdPosToInt]
+library = "libcdvd"
+description = "Converts a CD minute/second/sector position to a logical sector number."
+
+[functions.sceCdStInit]
+library = "libcdvd"
+description = "Initializes streaming reads with a ring buffer in IOP memory."
+
+[functions.sceCdStStart]
+library = "libcdvd"
+description = "Starts streaming from a sector into the stream buffer."
+
+[functions.sceCdStRead]
+library = "libcdvd"
+description = "Reads sectors from the stream buffer into memory."
+
+[functions.sceCdStStop]
+library = "libcdvd"
+description = "Stops streaming."
+
+[functions.sceCdStSeek]
+library = "libcdvd"
+description = "Moves the stream position to a new sector."
+
+[functions.sceCdStStat]
+library = "libcdvd"
+description = "Returns how many sectors are in the stream buffer."
+
+[functions.sceCdStPause]
+library = "libcdvd"
+description = "Pauses streaming."
+
+[functions.sceCdStResume]
+library = "libcdvd"
+description = "Resumes paused streaming."
+
+[functions.sceCdDiskReady2]
+library = "libcdvd"
+description = "Returns whether the drive is ready to accept commands."
+
+[functions.sceCdReadIOPMem]
+library = "libcdvd"
+description = "Reads disc sectors into IOP memory."
+
+[functions.sceCdChangeThreadPriority]
+library = "libcdvd"
+description = "Changes the priority of the IOP thread serving disc commands."
+
+[functions.sceCdReadChain]
+library = "libcdvd"
+description = "Reads several ranges of sectors from the disc in one command."
+
+[functions.sceCdLayerSearchFile]
+library = "libcdvd"
+description = "Looks up a file on a given layer of a dual-layer DVD."
+
+[functions.sceIpuInit]
+library = "libipu"
+description = "Resets the IPU and loads its tables for decoding."
+
+[functions.sceIpuReset]
+library = "libipu"
+description = "Resets the IPU."
+
+[functions.sceIpuSync]
+library = "libipu"
+description = "Waits for the IPU to finish its current command, or returns whether it is busy."
+
+[functions.sceIpuStopDMA]
+library = "libipu"
+description = "Stops the IPU DMA transfers and saves their state."
+
+[functions.sceIpuRestartDMA]
+library = "libipu"
+description = "Restarts IPU DMA transfers saved by sceIpuStopDMA."
+
+[functions.sceMpegInit]
+library = "libmpeg"
+description = "Initializes the MPEG library."
+
+[functions.sceMpegCreate]
+library = "libmpeg"
+description = "Creates an MPEG decoder from a work area and returns it."
+
+[functions.sceMpegDelete]
+library = "libmpeg"
+description = "Deletes an MPEG decoder."
+
+[functions.sceMpegReset]
+library = "libmpeg"
+description = "Resets an MPEG decoder to begin a new stream."
+
+[functions.sceMpegGetPicture]
+library = "libmpeg"
+description = "Decodes the next picture of the stream into an RGBA image."
+
+[functions.sceMpegGetPictureRAW8]
+library = "libmpeg"
+description = "Decodes the next picture into raw 8-bit macroblocks."
+
+[functions.sceMpegIsEnd]
+library = "libmpeg"
+description = "Returns whether the decoder has reached the end of the stream."
+
+[functions.sceMpegIsRefBuffEmpty]
+library = "libmpeg"
+description = "Returns whether the decoder's reference picture buffer is empty."
+
+[functions.sceMpegAddBs]
+library = "libmpeg"
+description = "Adds a block of bitstream data to the decoder's input."
+
+[functions.sceMpegAddCallback]
+library = "libmpeg"
+description = "Registers a callback for a decoder event, such as needing more data or a picture being ready."
+
+[functions.sceMpegAddStrCallback]
+library = "libmpeg"
+description = "Registers a callback for a demultiplexed stream (video, audio or private data)."
+
+[functions.sceMpegDelCallback]
+library = "libmpeg"
+description = "Removes a callback registered with sceMpegAddCallback."
+
+[functions.sceMpegDemuxPss]
+library = "libmpeg"
+description = "Demultiplexes PSS stream data, passing each elementary stream to its callback."
+
+[functions.sceMpegDemuxPssRing]
+library = "libmpeg"
+description = "Demultiplexes PSS stream data held in a ring buffer."
+
+[functions.sceMpegClearRefBuff]
+library = "libmpeg"
+description = "Clears the decoder's reference picture buffers."
+
+[functions.sceSdRemoteInit]
+library = "libsdr"
+description = "Initializes the EE-side RPC connection to the IOP sound library (sdrdrv)."
+
+[functions.sceSdRemote]
+library = "libsdr"
+description = "Calls an IOP sound library function by command number with arguments and returns its result."
+
+[functions.sceSdRemoteCallbackInit]
+library = "libsdr"
+description = "Sets up the thread that runs sound library callbacks on the EE."
+
+[functions.sceSdCallBack]
+library = "libsdr"
+description = "Sets the EE function called when a sound transfer or interrupt finishes."
+
+[functions.sceSdTransToIOP]
+library = "libsdr"
+description = "Transfers sound data from EE memory to IOP memory."
+
+[functions.memcpy]
+library = "libc"
+description = "Copies a number of bytes from one memory area to another that does not overlap it and returns the destination."
+
+[functions.memmove]
+library = "libc"
+description = "Copies a number of bytes between memory areas that may overlap and returns the destination."
+
+[functions.memset]
+library = "libc"
+description = "Fills a number of bytes of memory with a byte value and returns the destination."
+
+[functions.memcmp]
+library = "libc"
+description = "Compares two memory areas byte by byte and returns their difference as negative, zero or positive."
+
+[functions.memchr]
+library = "libc"
+description = "Returns a pointer to the first occurrence of a byte in a memory area, or NULL."
+
+[functions.strcpy]
+library = "libc"
+description = "Copies a null-terminated string, including the terminator, and returns the destination."
+
+[functions.strncpy]
+library = "libc"
+description = "Copies at most n characters of a string, padding with nulls if it is shorter."
+
+[functions.strcat]
+library = "libc"
+description = "Appends one string to the end of another and returns the destination."
+
+[functions.strncat]
+library = "libc"
+description = "Appends at most n characters of a string to another and null-terminates the result."
+
+[functions.strcmp]
+library = "libc"
+description = "Compares two strings and returns negative, zero or positive by their order."
+
+[functions.strncmp]
+library = "libc"
+description = "Compares at most n characters of two strings."
+
+[functions.strcasecmp]
+library = "libc"
+description = "Compares two strings ignoring letter case."
+
+[functions.strncasecmp]
+library = "libc"
+description = "Compares at most n characters of two strings ignoring letter case."
+
+[functions.strlen]
+library = "libc"
+description = "Returns the length of a null-terminated string."
+
+[functions.strchr]
+library = "libc"
+description = "Returns a pointer to the first occurrence of a character in a string, or NULL."
+
+[functions.strrchr]
+library = "libc"
+description = "Returns a pointer to the last occurrence of a character in a string, or NULL."
+
+[functions.strstr]
+library = "libc"
+description = "Returns a pointer to the first occurrence of one string inside another, or NULL."
+
+[functions.strtok]
+library = "libc"
+description = "Splits a string into tokens separated by any of the given delimiter characters, one token per call."
+
+[functions.strdup]
+library = "libc"
+description = "Returns a newly allocated copy of a string."
+
+[functions.strspn]
+library = "libc"
+description = "Returns the length of the leading part of a string made only of the given characters."
+
+[functions.strcspn]
+library = "libc"
+description = "Returns the length of the leading part of a string containing none of the given characters."
+
+[functions.strpbrk]
+library = "libc"
+description = "Returns a pointer to the first character in a string that is one of the given characters."
+
+[functions.strtol]
+library = "libc"
+description = "Converts the start of a string to a long integer in a given base."
+
+[functions.strtoul]
+library = "libc"
+description = "Converts the start of a string to an unsigned long integer in a given base."
+
+[functions.strtod]
+library = "libc"
+description = "Converts the start of a string to a double."
+
+[functions.atoi]
+library = "libc"
+description = "Converts the start of a string to an int."
+
+[functions.atol]
+library = "libc"
+description = "Converts the start of a string to a long."
+
+[functions.atof]
+library = "libc"
+description = "Converts the start of a string to a double."
+
+[functions.printf]
+library = "libc"
+description = "Writes formatted text to standard output."
+
+[functions.sprintf]
+library = "libc"
+description = "Writes formatted text into a string buffer."
+
+[functions.snprintf]
+library = "libc"
+description = "Writes at most n characters of formatted text into a string buffer."
+
+[functions.vprintf]
+library = "libc"
+description = "Writes formatted text to standard output using a variable argument list."
+
+[functions.vsprintf]
+library = "libc"
+description = "Writes formatted text into a string buffer using a variable argument list."
+
+[functions.vsnprintf]
+library = "libc"
+description = "Writes at most n characters of formatted text into a buffer using a variable argument list."
+
+[functions.fprintf]
+library = "libc"
+description = "Writes formatted text to a stream."
+
+[functions.vfprintf]
+library = "libc"
+description = "Writes formatted text to a stream using a variable argument list."
+
+[functions.sscanf]
+library = "libc"
+description = "Reads formatted values from a string."
+
+[functions.puts]
+library = "libc"
+description = "Writes a string and a newline to standard output."
+
+[functions.putchar]
+library = "libc"
+description = "Writes a character to standard output."
+
+[functions.fopen]
+library = "libc"
+description = "Opens a file and returns a stream for it."
+
+[functions.fclose]
+library = "libc"
+description = "Closes a stream."
+
+[functions.fread]
+library = "libc"
+description = "Reads items from a stream into a buffer."
+
+[functions.fwrite]
+library = "libc"
+description = "Writes items from a buffer to a stream."
+
+[functions.fseek]
+library = "libc"
+description = "Moves a stream's position."
+
+[functions.ftell]
+library = "libc"
+description = "Returns a stream's current position."
+
+[functions.fflush]
+library = "libc"
+description = "Writes out a stream's buffered data."
+
+[functions.fgets]
+library = "libc"
+description = "Reads a line from a stream into a buffer."
+
+[functions.fputs]
+library = "libc"
+description = "Writes a string to a stream."
+
+[functions.fgetc]
+library = "libc"
+description = "Reads one character from a stream."
+
+[functions.fputc]
+library = "libc"
+description = "Writes one character to a stream."
+
+[functions.malloc]
+library = "libc"
+description = "Allocates a block of memory of the given size and returns it, or NULL."
+
+[functions.free]
+library = "libc"
+description = "Frees a block of memory allocated by malloc, calloc or realloc."
+
+[functions.calloc]
+library = "libc"
+description = "Allocates zero-filled memory for an array of items."
+
+[functions.realloc]
+library = "libc"
+description = "Changes the size of an allocated block, moving it if needed, and returns the new address."
+
+[functions.memalign]
+library = "libc"
+description = "Allocates a block of memory aligned to the given boundary."
+
+[functions._malloc_r]
+library = "libc"
+description = "Reentrant newlib version of malloc that takes a reentrancy structure."
+
+[functions._free_r]
+library = "libc"
+description = "Reentrant newlib version of free that takes a reentrancy structure."
+
+[functions._calloc_r]
+library = "libc"
+description = "Reentrant newlib version of calloc that takes a reentrancy structure."
+
+[functions._realloc_r]
+library = "libc"
+description = "Reentrant newlib version of realloc that takes a reentrancy structure."
+
+[functions._memalign_r]
+library = "libc"
+description = "Reentrant newlib version of memalign that takes a reentrancy structure."
+
+[functions._sbrk]
+library = "libc"
+description = "Grows the program's heap by an amount and returns the previous end of the heap."
+
+[functions.sbrk]
+library = "libc"
+description = "Grows the program's heap by an amount and returns the previous end of the heap."
+
+[functions.abs]
+library = "libc"
+description = "Returns the absolute value of an int."
+
+[functions.labs]
+library = "libc"
+description = "Returns the absolute value of a long."
+
+[functions.rand]
+library = "libc"
+description = "Returns the next pseudo-random number in the sequence."
+
+[functions.srand]
+library = "libc"
+description = "Seeds the pseudo-random number sequence used by rand."
+
+[functions.qsort]
+library = "libc"
+description = "Sorts an array in place using a comparison function."
+
+[functions.bsearch]
+library = "libc"
+description = "Binary-searches a sorted array for a key using a comparison function."
+
+[functions.exit]
+library = "libc"
+description = "Runs exit handlers, flushes streams and ends the program with a status."
+
+[functions.abort]
+library = "libc"
+description = "Ends the program abnormally."
+
+[functions.atexit]
+library = "libc"
+description = "Registers a function to be called when the program exits."
+
+[functions.toupper]
+library = "libc"
+description = "Returns the uppercase form of a letter, or the character unchanged."
+
+[functions.tolower]
+library = "libc"
+description = "Returns the lowercase form of a letter, or the character unchanged."
+
+[functions.isdigit]
+library = "libc"
+description = "Returns whether a character is a decimal digit."
+
+[functions.isalpha]
+library = "libc"
+description = "Returns whether a character is a letter."
+
+[functions.isspace]
+library = "libc"
+description = "Returns whether a character is white space."
+
+[functions.isalnum]
+library = "libc"
+description = "Returns whether a character is a letter or digit."
+
+[functions.isupper]
+library = "libc"
+description = "Returns whether a character is an uppercase letter."
+
+[functions.islower]
+library = "libc"
+description = "Returns whether a character is a lowercase letter."
+
+[functions.isxdigit]
+library = "libc"
+description = "Returns whether a character is a hexadecimal digit."
+
+[functions.isprint]
+library = "libc"
+description = "Returns whether a character is printable."
+
+[functions.sinf]
+library = "libm"
+description = "Returns the sine of a float angle in radians."
+
+[functions.cosf]
+library = "libm"
+description = "Returns the cosine of a float angle in radians."
+
+[functions.tanf]
+library = "libm"
+description = "Returns the tangent of a float angle in radians."
+
+[functions.asinf]
+library = "libm"
+description = "Returns the arc sine of a float, in radians."
+
+[functions.acosf]
+library = "libm"
+description = "Returns the arc cosine of a float, in radians."
+
+[functions.atanf]
+library = "libm"
+description = "Returns the arc tangent of a float, in radians."
+
+[functions.atan2f]
+library = "libm"
+description = "Returns the angle in radians of the point (x, y), using the signs of both to choose the quadrant."
+
+[functions.sqrtf]
+library = "libm"
+description = "Returns the square root of a float."
+
+[functions.powf]
+library = "libm"
+description = "Returns a float raised to a power."
+
+[functions.expf]
+library = "libm"
+description = "Returns e raised to a float power."
+
+[functions.logf]
+library = "libm"
+description = "Returns the natural logarithm of a float."
+
+[functions.log10f]
+library = "libm"
+description = "Returns the base-10 logarithm of a float."
+
+[functions.fabsf]
+library = "libm"
+description = "Returns the absolute value of a float."
+
+[functions.floorf]
+library = "libm"
+description = "Rounds a float down to an integer value."
+
+[functions.ceilf]
+library = "libm"
+description = "Rounds a float up to an integer value."
+
+[functions.fmodf]
+library = "libm"
+description = "Returns the floating-point remainder of dividing two floats."
+
+[functions.sin]
+library = "libm"
+description = "Returns the sine of a double angle in radians."
+
+[functions.cos]
+library = "libm"
+description = "Returns the cosine of a double angle in radians."
+
+[functions.tan]
+library = "libm"
+description = "Returns the tangent of a double angle in radians."
+
+[functions.atan]
+library = "libm"
+description = "Returns the arc tangent of a double, in radians."
+
+[functions.atan2]
+library = "libm"
+description = "Returns the angle in radians of the point (x, y) as a double."
+
+[functions.sqrt]
+library = "libm"
+description = "Returns the square root of a double."
+
+[functions.pow]
+library = "libm"
+description = "Returns a double raised to a power."
+
+[functions.exp]
+library = "libm"
+description = "Returns e raised to a double power."
+
+[functions.log]
+library = "libm"
+description = "Returns the natural logarithm of a double."
+
+[functions.fabs]
+library = "libm"
+description = "Returns the absolute value of a double."
+
+[functions.floor]
+library = "libm"
+description = "Rounds a double down to an integer value."
+
+[functions.ceil]
+library = "libm"
+description = "Rounds a double up to an integer value."
+
+[functions.fmod]
+library = "libm"
+description = "Returns the floating-point remainder of dividing two doubles."
+
+[functions.sceOpen]
+library = "libkernl"
+description = "Opens a file through the IOP file system and returns a descriptor; the path names the device, such as cdrom0: or host0:."
+
+[functions.sceClose]
+library = "libkernl"
+description = "Closes a file opened with sceOpen."
+
+[functions.sceRead]
+library = "libkernl"
+description = "Reads bytes from an open file into memory."
+
+[functions.sceWrite]
+library = "libkernl"
+description = "Writes bytes from memory to an open file."
+
+[functions.sceLseek]
+library = "libkernl"
+description = "Moves the position in an open file and returns the new position."
+
+[functions.sceIoctl]
+library = "libkernl"
+description = "Sends a device-specific control request for an open file."
+
+[functions.sceRemove]
+library = "libkernl"
+description = "Deletes a file."
+
+[functions.sceMkdir]
+library = "libkernl"
+description = "Creates a directory."
+
+[functions.sceRmdir]
+library = "libkernl"
+description = "Removes a directory."
+
+[functions.sceDopen]
+library = "libkernl"
+description = "Opens a directory for reading its entries."
+
+[functions.sceDread]
+library = "libkernl"
+description = "Reads the next entry of an open directory."
+
+[functions.sceDclose]
+library = "libkernl"
+description = "Closes a directory opened with sceDopen."
+
+[functions.sceGetstat]
+library = "libkernl"
+description = "Reads a file's status (size, attributes, times)."
+
+[functions.sceFsReset]
+library = "libkernl"
+description = "Resets the EE-side file I/O RPC state, typically after the IOP is rebooted."
+
+[functions.sceFsInit]
+library = "libkernl"
+description = "Initializes the EE-side file I/O RPC connection to the IOP."
+
+[functions.scePrintf]
+library = "libkernl"
+description = "Writes formatted text to the debug output through the IOP or debugger."
+
+[functions.sceVif1PkInit]
+library = "libpkt"
+description = "Initializes a VIF1 packet structure over a buffer."
+
+[functions.sceVif1PkReset]
+library = "libpkt"
+description = "Resets a VIF1 packet's write position to the start of its buffer."
+
+[functions.sceVif1PkCnt]
+library = "libpkt"
+description = "Adds a DMA cnt tag to a VIF1 packet."
+
+[functions.sceVif1PkRef]
+library = "libpkt"
+description = "Adds a DMA ref tag that points to data elsewhere to a VIF1 packet."
+
+[functions.sceVif1PkCall]
+library = "libpkt"
+description = "Adds a DMA call tag to a VIF1 packet."
+
+[functions.sceVif1PkRet]
+library = "libpkt"
+description = "Adds a DMA ret tag to a VIF1 packet."
+
+[functions.sceVif1PkEnd]
+library = "libpkt"
+description = "Adds a DMA end tag to a VIF1 packet."
+
+[functions.sceVif1PkTerminate]
+library = "libpkt"
+description = "Finishes a VIF1 packet and returns its end address."
+
+[functions.sceVif1PkOpenDirectCode]
+library = "libpkt"
+description = "Starts a DIRECT section in a VIF1 packet for data sent straight to the GIF."
+
+[functions.sceVif1PkCloseDirectCode]
+library = "libpkt"
+description = "Ends a DIRECT section in a VIF1 packet, filling in its size."
+
+[functions.sceVif1PkOpenGifTag]
+library = "libpkt"
+description = "Starts a GIF tag in a VIF1 packet."
+
+[functions.sceVif1PkCloseGifTag]
+library = "libpkt"
+description = "Ends a GIF tag in a VIF1 packet, filling in its loop count."
+
+[functions.sceVif1PkAddGsAD]
+library = "libpkt"
+description = "Adds a GS register address and data pair to a VIF1 packet."
+
+[functions.sceVif1PkAlign]
+library = "libpkt"
+description = "Pads a VIF1 packet to an alignment boundary."
+
+[functions.sceVif1PkAddCode]
+library = "libpkt"
+description = "Adds a VIF code word to a VIF1 packet."
+
+[functions.sceVif0PkInit]
+library = "libpkt"
+description = "Initializes a VIF0 packet structure over a buffer."
+
+[functions.sceVif0PkReset]
+library = "libpkt"
+description = "Resets a VIF0 packet's write position to the start of its buffer."
+
+[functions.sceVif0PkEnd]
+library = "libpkt"
+description = "Adds a DMA end tag to a VIF0 packet."
+
+[functions.sceGifPkInit]
+library = "libpkt"
+description = "Initializes a GIF packet structure over a buffer."
+
+[functions.sceGifPkReset]
+library = "libpkt"
+description = "Resets a GIF packet's write position to the start of its buffer."
+
+[functions.sceGifPkCnt]
+library = "libpkt"
+description = "Adds a DMA cnt tag to a GIF packet."
+
+[functions.sceGifPkRef]
+library = "libpkt"
+description = "Adds a DMA ref tag to a GIF packet."
+
+[functions.sceGifPkEnd]
+library = "libpkt"
+description = "Adds a DMA end tag to a GIF packet."
+
+[functions.sceGifPkTerminate]
+library = "libpkt"
+description = "Finishes a GIF packet and returns its end address."
+
+[functions.sceGifPkOpenGifTag]
+library = "libpkt"
+description = "Starts a GIF tag in a GIF packet."
+
+[functions.sceGifPkCloseGifTag]
+library = "libpkt"
+description = "Ends a GIF tag in a GIF packet, filling in its loop count."
+
+[functions.sceGifPkAddGsAD]
+library = "libpkt"
+description = "Adds a GS register address and data pair to a GIF packet."
+
+[functions.sceGifPkAddGsData]
+library = "libpkt"
+description = "Adds a 64-bit data word to a GIF packet."
+
+[functions.sceGifPkAlign]
+library = "libpkt"
+description = "Pads a GIF packet to an alignment boundary."

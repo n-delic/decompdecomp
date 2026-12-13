@@ -63,6 +63,7 @@ class PlayStation(Console):
     reference_tools = ("binutils-mips", "mips-ps2-decompals-as", "mips-ps2-decompals-ld")
     image_ext = ".exe"
     sdk_globals_table = str(Path(__file__).with_name("sdk_globals.toml"))
+    sdk_functions_table = str(Path(__file__).with_name("sdk_functions.toml"))
 
     def sniff(self, head: bytes, file) -> bool:
         from . import exe

@@ -37,6 +37,8 @@ def _name_functions(net, slug, job=None):
     from . import sdk_assembly, sdk_globals
     sdk_assembly.discover_c(net, net.project_row(slug), job.stop if job is not None else None)
     sdk_globals.apply_project(net, slug, allow_rename=True)
+    from . import sdk_functions
+    sdk_functions.apply_project(net, slug)  # after the renames: a function named after its SDK routine just now
     return renamed
 
 

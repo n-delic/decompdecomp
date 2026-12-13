@@ -1,0 +1,3289 @@
+# Nintendo 64 (libultra, n_audio, rmon, libgcc) SDK functions: the library each comes from and what it does, in plain English.
+#
+# Loaded by decompnet.app.sdk_functions via Console.sdk_functions_table: a project function named after one of
+# these (or proven to be one by library detection) gets its description, in every project, so polishing agents
+# don't describe the same SDK routine again in each game. Only functions whose purpose is known are listed.
+
+[functions.CleanupFromRCPop]
+library = "rmon"
+description = "Restores state after the RSP code-pop step used by the debug monitor when reading RCP registers or memory."
+
+[functions.ClearTempBreakpoint]
+library = "rmon"
+description = "Removes the temporary breakpoints the debug monitor placed for single-stepping, restoring the original instructions."
+
+[functions.IsJump]
+library = "rmon"
+description = "Returns whether a MIPS instruction is a jump or branch, used by the debug monitor to plan single steps."
+
+[functions.LoadStoreSU]
+library = "rmon"
+description = "Reads or writes RSP scalar-unit registers for the debug monitor by running a small RSP code sequence."
+
+[functions.LoadStoreVU]
+library = "rmon"
+description = "Reads or writes RSP vector-unit registers for the debug monitor by running a small RSP code sequence."
+
+[functions.MonitorInitBreak]
+library = "rmon"
+description = "Installs the debug monitor's initial breakpoint handling so a connected debugger can take control."
+
+[functions.NotImplemented]
+library = "rmon"
+description = "Debug monitor handler for unsupported requests; replies to the host that the command is not implemented."
+
+[functions.SetTempBreakpoint]
+library = "rmon"
+description = "Places temporary breakpoints at the next instruction(s) so the debug monitor can single-step a thread."
+
+[functions.SetUpForRCPop]
+library = "rmon"
+description = "Prepares the RSP to run a debug monitor code fragment for reading or writing RCP state."
+
+[functions._DivS32ByF32]
+library = "libultra"
+description = "Divides a signed 32-bit integer by a float, a math helper used by the SDK's fixed-point and audio code."
+
+[functions._Genld]
+library = "libc"
+description = "Formats a long double (double) for printf's %e, %f and %g conversions from its digit string and exponent."
+
+[functions._Ldtob]
+library = "libc"
+description = "Converts a floating-point value to text for printf's %e, %f and %g conversions."
+
+[functions._Ldunscale]
+library = "libc"
+description = "Splits a double into a scaled fraction and a binary exponent, handling infinity and NaN for printf."
+
+[functions._Litob]
+library = "libc"
+description = "Converts an integer to text in decimal, octal or hex for printf's %d, %o, %u, %x and %X conversions."
+
+[functions._MakeMotorData]
+library = "libultra"
+description = "Builds the controller-pak write block that turns a Rumble Pak motor on or off."
+
+[functions._Printf]
+library = "libc"
+description = "The core formatter behind sprintf and osSyncPrintf: parses the format string and passes output through a callback."
+
+[functions._Putfld]
+library = "libc"
+description = "Formats one printf conversion field (integer, float, string, character or pointer) into the output buffer."
+
+[functions._VirtualToPhysicalTask]
+library = "libultra"
+description = "Converts the segment and buffer pointers of an RSP task from virtual to physical addresses before it is started."
+
+[functions.__CSPHandleMIDIMsg]
+library = "libultra"
+description = "Handles one MIDI channel message (note on/off, program change, controllers, pitch bend) for the compact sequence player."
+
+[functions.__CSPHandleMetaMsg]
+library = "libultra"
+description = "Handles a MIDI meta event such as a tempo change or end of track for the compact sequence player."
+
+[functions.__CSPHandleNextSeqEvent]
+library = "libultra"
+description = "Reads the next event from the compressed sequence and dispatches it for the compact sequence player."
+
+[functions.__CSPPostNextSeqEvent]
+library = "libultra"
+description = "Schedules the compact sequence player's next sequence event on its event queue at the right delta time."
+
+[functions.__CSPRepostEvent]
+library = "libultra"
+description = "Re-queues a pending event for the compact sequence player, adjusting its time."
+
+[functions.__CSPVoiceHandler]
+library = "libultra"
+description = "The compact sequence player's main handler, called by the synthesizer to process its queued events each audio frame."
+
+[functions.__alCSeqGetTrackEvent]
+library = "libultra"
+description = "Reads and decodes the next event from one track of a compressed MIDI sequence."
+
+[functions.__alCSeqNextDelta]
+library = "libultra"
+description = "Finds the time until the next event across all tracks of a compressed sequence."
+
+[functions.__alSeqNextDelta]
+library = "libultra"
+description = "Reads the delta time until the next event of a standard MIDI sequence."
+
+[functions.__allocParam]
+library = "libultra"
+description = "Takes a parameter-update record from the synthesizer's free list for scheduling voice changes."
+
+[functions.__assert]
+library = "libultra"
+description = "Reports a failed assertion with its expression, file and line, then halts."
+
+[functions.__checkHardware_isv]
+library = "libultra"
+description = "Detects an IS-Viewer development board so debug output can be sent to it."
+
+[functions.__checkHardware_kmc]
+library = "libultra"
+description = "Detects a Kyoto Microcomputer (KMC) development board for debug output."
+
+[functions.__checkHardware_msp]
+library = "libultra"
+description = "Detects an MSP development board for debug output."
+
+[functions.__commonErrorHandler]
+library = "libultra"
+description = "Default error handler for the debug libraries; formats and prints an SDK error message with its arguments."
+
+[functions.__cosf]
+library = "libultra"
+description = "Single-precision cosine used internally by the SDK."
+
+[functions.__createSpeedParam]
+library = "libultra"
+description = "Builds parameter records to set a voice's resample pitch (playback speed) in the audio synthesizer."
+
+[functions.__d_to_ll]
+library = "libgcc"
+description = "Converts a double to a signed 64-bit integer."
+
+[functions.__d_to_ull]
+library = "libgcc"
+description = "Converts a double to an unsigned 64-bit integer."
+
+[functions.__f_to_ll]
+library = "libgcc"
+description = "Converts a float to a signed 64-bit integer."
+
+[functions.__f_to_ull]
+library = "libgcc"
+description = "Converts a float to an unsigned 64-bit integer."
+
+[functions.__freeParam]
+library = "libultra"
+description = "Returns a parameter-update record to the synthesizer's free list."
+
+[functions.__getTrackByte]
+library = "libultra"
+description = "Reads the next byte of a compressed sequence track, expanding its loop-compression back references."
+
+[functions.__handleMIDIMsg]
+library = "libultra"
+description = "Handles one MIDI channel message (note on/off, program change, controllers, pitch bend) for the sequence player."
+
+[functions.__handleMetaMsg]
+library = "libultra"
+description = "Handles a MIDI meta event such as a tempo change or end of track for the sequence player."
+
+[functions.__handleNextSeqEvent]
+library = "libultra"
+description = "Reads the next MIDI event and dispatches it for the sequence player."
+
+[functions.__initChanState]
+library = "libultra"
+description = "Resets every MIDI channel of a sequence player to default instrument, volume, pan and controllers."
+
+[functions.__initFromBank]
+library = "libultra"
+description = "Sets each sequence player channel's instrument from the first valid programs in the bank."
+
+[functions.__ll_bit_extract]
+library = "libgcc"
+description = "Extracts a bit field from a 64-bit integer."
+
+[functions.__ll_bit_insert]
+library = "libgcc"
+description = "Inserts a bit field into a 64-bit integer."
+
+[functions.__ll_div]
+library = "libgcc"
+description = "Signed 64-bit integer division."
+
+[functions.__ll_lshift]
+library = "libgcc"
+description = "64-bit left shift."
+
+[functions.__ll_mod]
+library = "libgcc"
+description = "Signed 64-bit modulo, with the result taking the divisor's sign."
+
+[functions.__ll_mul]
+library = "libgcc"
+description = "64-bit integer multiplication."
+
+[functions.__ll_rem]
+library = "libgcc"
+description = "Unsigned 64-bit remainder."
+
+[functions.__ll_rshift]
+library = "libgcc"
+description = "Signed (arithmetic) 64-bit right shift."
+
+[functions.__ll_to_d]
+library = "libgcc"
+description = "Converts a signed 64-bit integer to a double."
+
+[functions.__ll_to_f]
+library = "libgcc"
+description = "Converts a signed 64-bit integer to a float."
+
+[functions.__lookupSoundQuick]
+library = "libultra"
+description = "Binary-searches an instrument's sounds for the one covering a key and velocity."
+
+[functions.__lookupVoice]
+library = "libultra"
+description = "Finds the sequence player's active voice playing a given key on a given channel."
+
+[functions.__mapVoice]
+library = "libultra"
+description = "Records a newly allocated voice as playing a key on a channel of the sequence player."
+
+[functions.__n_CSPHandleMIDIMsg]
+library = "naudio"
+description = "Handles one MIDI channel message for the n_audio compact sequence player."
+
+[functions.__n_CSPHandleMetaMsg]
+library = "naudio"
+description = "Handles a MIDI meta event such as a tempo change for the n_audio compact sequence player."
+
+[functions.__n_CSPHandleNextSeqEvent]
+library = "naudio"
+description = "Reads and dispatches the next sequence event for the n_audio compact sequence player."
+
+[functions.__n_CSPPostNextSeqEvent]
+library = "naudio"
+description = "Schedules the next sequence event for the n_audio compact sequence player."
+
+[functions.__n_CSPRepostEvent]
+library = "naudio"
+description = "Re-queues a pending event for the n_audio compact sequence player."
+
+[functions.__n_CSPVoiceHandler]
+library = "naudio"
+description = "The n_audio compact sequence player's main handler, processing its queued events each audio frame."
+
+[functions.__n_HandleMIDIMsg]
+library = "naudio"
+description = "Handles one MIDI channel message for the n_audio sequence player."
+
+[functions.__n_alCSeqGetTrackEvent]
+library = "naudio"
+description = "Reads and decodes the next event from one track of a compressed sequence (n_audio)."
+
+[functions.__n_allocParam]
+library = "naudio"
+description = "Takes a parameter-update record from the n_audio synthesizer's free list."
+
+[functions.__n_handleMetaMsg]
+library = "naudio"
+description = "Handles a MIDI meta event for the n_audio sequence player."
+
+[functions.__n_handleNextSeqEvent]
+library = "naudio"
+description = "Reads and dispatches the next MIDI event for the n_audio sequence player."
+
+[functions.__n_initChanState]
+library = "naudio"
+description = "Resets every channel of an n_audio sequence player to its defaults."
+
+[functions.__n_initFromBank]
+library = "naudio"
+description = "Sets each n_audio sequence player channel's instrument from the bank's first valid programs."
+
+[functions.__n_lookupSoundQuick]
+library = "naudio"
+description = "Binary-searches an instrument's sounds for the one covering a key and velocity (n_audio)."
+
+[functions.__n_nextSampleTime]
+library = "naudio"
+description = "Computes the sample time of the n_audio synthesizer's next client callback."
+
+[functions.__n_postNextSeqEvent]
+library = "naudio"
+description = "Schedules the next sequence event for the n_audio sequence player."
+
+[functions.__n_resetPerfChanState]
+library = "naudio"
+description = "Resets one channel's performance state (controllers, pitch bend) in an n_audio sequence player."
+
+[functions.__n_seqpReleaseVoice]
+library = "naudio"
+description = "Starts the release phase of a voice in the n_audio sequence player."
+
+[functions.__n_seqpStopOsc]
+library = "naudio"
+description = "Stops a voice's modulation oscillator in the n_audio sequence player."
+
+[functions.__n_seqpVoiceHandler]
+library = "naudio"
+description = "The n_audio sequence player's main handler, processing its queued events each audio frame."
+
+[functions.__n_setInstChanState]
+library = "naudio"
+description = "Applies an instrument's defaults (volume, pan, priority, bend range) to an n_audio sequence player channel."
+
+[functions.__n_setUsptFromTempo]
+library = "naudio"
+description = "Converts a MIDI tempo to microseconds per tick for the n_audio sequence player."
+
+[functions.__n_unmapVoice]
+library = "naudio"
+description = "Removes a voice from the n_audio sequence player's active voice list."
+
+[functions.__n_voiceNeedsNoteKill]
+library = "naudio"
+description = "Returns whether a voice must be killed to free it for a new note (n_audio)."
+
+[functions.__n_vsPan]
+library = "naudio"
+description = "Computes a voice's combined pan from its sound, instrument and channel (n_audio)."
+
+[functions.__n_vsVol]
+library = "naudio"
+description = "Computes a voice's combined volume from its sound, instrument, channel and envelope (n_audio)."
+
+[functions.__nextSampleTime]
+library = "libultra"
+description = "Computes the sample time of the synthesizer's next client callback."
+
+[functions.__osAiDeviceBusy]
+library = "libultra"
+description = "Returns whether the audio interface's DMA queue is full."
+
+[functions.__osAtomicDec]
+library = "libultra"
+description = "Decrements a counter with interrupts disabled and returns whether it was non-zero."
+
+[functions.__osBlockSum]
+library = "libultra"
+description = "Computes the checksum of a Controller Pak page."
+
+[functions.__osCheckId]
+library = "libultra"
+description = "Verifies a Controller Pak's ID block and its backup copies."
+
+[functions.__osCheckPackId]
+library = "libultra"
+description = "Checks the Controller Pak ID block's backup copies and repairs bad ones."
+
+[functions.__osClearPage]
+library = "libultra"
+description = "Fills Controller Pak pages with a value, used when formatting or freeing them."
+
+[functions.__osContAddressCrc]
+library = "libultra"
+description = "Computes the 5-bit CRC of a Controller Pak address sent with a read or write."
+
+[functions.__osContChannelReset]
+library = "libultra"
+description = "Resets one controller channel through the joybus."
+
+[functions.__osContDataCrc]
+library = "libultra"
+description = "Computes the 8-bit CRC of a 32-byte Controller Pak data block."
+
+[functions.__osContGetInitData]
+library = "libultra"
+description = "Reads which controllers are present and their status from the last controller query."
+
+[functions.__osContRamRead]
+library = "libultra"
+description = "Reads a 32-byte block from a controller accessory through the joybus, retrying on CRC errors."
+
+[functions.__osContRamWrite]
+library = "libultra"
+description = "Writes a 32-byte block to a controller accessory through the joybus, checking its CRC."
+
+[functions.__osDequeueThread]
+library = "libultra"
+description = "Removes a thread from a thread queue."
+
+[functions.__osDevMgrMain]
+library = "libultra"
+description = "The PI/EPI device manager thread: takes I/O requests from its queue and performs the DMA or reads."
+
+[functions.__osDisableInt]
+library = "libultra"
+description = "Disables interrupts and returns the previous interrupt state."
+
+[functions.__osDispatchThread]
+library = "libultra"
+description = "Restores the highest-priority ready thread's context and resumes it."
+
+[functions.__osDpDeviceBusy]
+library = "libultra"
+description = "Returns whether the RDP command interface is busy."
+
+[functions.__osDumpId]
+library = "libultra"
+description = "Prints a Controller Pak ID block for debugging."
+
+[functions.__osDumpInode]
+library = "libultra"
+description = "Prints a Controller Pak inode table for debugging."
+
+[functions.__osEPiRawReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from a PI device given its handle, without locking."
+
+[functions.__osEPiRawStartDma]
+library = "libultra"
+description = "Starts a PI DMA for a device given its handle, setting its bus timings, without locking."
+
+[functions.__osEPiRawWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to a PI device given its handle, without locking."
+
+[functions.__osEepStatus]
+library = "libultra"
+description = "Queries the EEPROM's presence and type through the joybus."
+
+[functions.__osEnqueueAndYield]
+library = "libultra"
+description = "Saves the running thread's context, queues it and dispatches the next thread."
+
+[functions.__osEnqueueThread]
+library = "libultra"
+description = "Inserts a thread into a queue ordered by priority."
+
+[functions.__osError]
+library = "libultra"
+description = "Reports an SDK error through the installed error handler."
+
+[functions.__osException]
+library = "libultra"
+description = "The general exception handler: saves the thread context and handles interrupts, faults and syscalls."
+
+[functions.__osFlashGetAddr]
+library = "libultra"
+description = "Converts a Flash RAM page number to its device address."
+
+[functions.__osGIOInterrupt]
+library = "libultra"
+description = "Handles the development board's GIO interrupt."
+
+[functions.__osGIORawInterrupt]
+library = "libultra"
+description = "Raises or checks the GIO interrupt on development hardware."
+
+[functions.__osGbpakGetBank]
+library = "libultra"
+description = "Reads which bank of the Transfer Pak's Game Boy cartridge is selected."
+
+[functions.__osGbpakSetBank]
+library = "libultra"
+description = "Selects a bank of the Game Boy cartridge in a Transfer Pak."
+
+[functions.__osGetActiveQueue]
+library = "libultra"
+description = "Returns the list of all active threads."
+
+[functions.__osGetCurrFaultedThread]
+library = "libultra"
+description = "Returns the thread that last faulted."
+
+[functions.__osGetHWIntrRoutine]
+library = "libultra"
+description = "Returns the handler and stack registered for a hardware interrupt."
+
+[functions.__osGetId]
+library = "libultra"
+description = "Reads and validates the Controller Pak's ID block, repairing it if needed."
+
+[functions.__osGetNextFaultedThread]
+library = "libultra"
+description = "Returns the next faulted thread after a given one."
+
+[functions.__osGetTLBHi]
+library = "libultra"
+description = "Reads the EntryHi of a TLB entry."
+
+[functions.__osGetTLBLo0]
+library = "libultra"
+description = "Reads the EntryLo0 of a TLB entry."
+
+[functions.__osGetTLBLo1]
+library = "libultra"
+description = "Reads the EntryLo1 of a TLB entry."
+
+[functions.__osGetTLBPageMask]
+library = "libultra"
+description = "Reads the page mask of a TLB entry."
+
+[functions.__osIdCheckSum]
+library = "libultra"
+description = "Computes the two checksums of a Controller Pak ID block."
+
+[functions.__osInitialize_autodetect]
+library = "libultra"
+description = "Detects the development board present at boot so debug output goes to it."
+
+[functions.__osInitialize_common]
+library = "libultra"
+description = "Boot-time OS setup shared by all builds: FPU, exception vectors, clocks and console type."
+
+[functions.__osInitialize_emu]
+library = "libultra"
+description = "Boot-time setup for an emulator debug environment."
+
+[functions.__osInitialize_isv]
+library = "libultra"
+description = "Boot-time setup for the IS-Viewer development board."
+
+[functions.__osInitialize_kmc]
+library = "libultra"
+description = "Boot-time setup for the KMC development board."
+
+[functions.__osInitialize_msp]
+library = "libultra"
+description = "Boot-time setup for the MSP development board."
+
+[functions.__osInsertTimer]
+library = "libultra"
+description = "Inserts a timer into the timer list sorted by expiry and returns its time."
+
+[functions.__osLeoAbnormalResume]
+library = "libultra"
+description = "Recovers the 64DD drive after an abnormal interrupt."
+
+[functions.__osLeoInterrupt]
+library = "libultra"
+description = "Handles a 64DD interrupt, moving sector data and signalling the driver."
+
+[functions.__osLeoResume]
+library = "libultra"
+description = "Resumes 64DD transfers after an interrupt."
+
+[functions.__osLogWrite]
+library = "libultra"
+description = "Writes a log message to the debug log."
+
+[functions.__osMakeMotorData]
+library = "libultra"
+description = "Builds the controller-pak write block that turns a Rumble Pak motor on or off."
+
+[functions.__osMotorAccess]
+library = "libultra"
+description = "Turns a Rumble Pak's motor on or off."
+
+[functions.__osPackEepReadData]
+library = "libultra"
+description = "Builds the joybus command block to read an EEPROM block."
+
+[functions.__osPackEepWriteData]
+library = "libultra"
+description = "Builds the joybus command block to write an EEPROM block."
+
+[functions.__osPackRamReadData]
+library = "libultra"
+description = "Builds the joybus command block to read Controller Pak memory."
+
+[functions.__osPackRamWriteData]
+library = "libultra"
+description = "Builds the joybus command block to write Controller Pak memory."
+
+[functions.__osPackReadData]
+library = "libultra"
+description = "Builds the joybus command block to read controller buttons and sticks."
+
+[functions.__osPackRequestData]
+library = "libultra"
+description = "Builds the joybus command block to query controllers' status."
+
+[functions.__osPackResetData]
+library = "libultra"
+description = "Builds the joybus command block to reset controllers."
+
+[functions.__osPfsCheckRamArea]
+library = "libultra"
+description = "Tests that a Controller Pak's memory can be written and read back."
+
+[functions.__osPfsDeclearPage]
+library = "libultra"
+description = "Marks a Controller Pak file's pages free."
+
+[functions.__osPfsGetInitData]
+library = "libultra"
+description = "Reads Controller Pak status from the joybus reply."
+
+[functions.__osPfsGetNextPage]
+library = "libultra"
+description = "Follows a Controller Pak file's page chain to its next page."
+
+[functions.__osPfsGetOneChannelData]
+library = "libultra"
+description = "Reads one channel's reply from a Controller Pak query."
+
+[functions.__osPfsGetStatus]
+library = "libultra"
+description = "Returns whether a Controller Pak is inserted in a controller."
+
+[functions.__osPfsRWInode]
+library = "libultra"
+description = "Reads or writes a Controller Pak inode table and its backup."
+
+[functions.__osPfsReleasePages]
+library = "libultra"
+description = "Frees a file's pages in the Controller Pak's inode table."
+
+[functions.__osPfsRequestData]
+library = "libultra"
+description = "Builds the joybus query for Controller Pak status."
+
+[functions.__osPfsRequestOneChannel]
+library = "libultra"
+description = "Builds the joybus query for one channel's Controller Pak status."
+
+[functions.__osPfsSelectBank]
+library = "libultra"
+description = "Selects a Controller Pak memory bank."
+
+[functions.__osPiCreateAccessQueue]
+library = "libultra"
+description = "Creates the message queue that serialises access to the PI."
+
+[functions.__osPiDeviceBusy]
+library = "libultra"
+description = "Returns whether the PI is busy with DMA or I/O."
+
+[functions.__osPiGetAccess]
+library = "libultra"
+description = "Waits for exclusive access to the PI."
+
+[functions.__osPiRawReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from the cartridge bus without locking."
+
+[functions.__osPiRawStartDma]
+library = "libultra"
+description = "Starts a cartridge DMA without locking."
+
+[functions.__osPiRawWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to the cartridge bus without locking."
+
+[functions.__osPiRelAccess]
+library = "libultra"
+description = "Releases exclusive access to the PI."
+
+[functions.__osPrintRegion]
+library = "libultra"
+description = "Prints a memory region's description for debugging."
+
+[functions.__osProbeTLB]
+library = "libultra"
+description = "Looks up a virtual address in the TLB and returns its physical address, or -1."
+
+[functions.__osRdbSend]
+library = "libultra"
+description = "Sends data to the host over the remote debug port."
+
+[functions.__osRepairPackId]
+library = "libultra"
+description = "Rewrites a damaged Controller Pak ID block."
+
+[functions.__osResetGlobalIntMask]
+library = "libultra"
+description = "Clears bits in the global interrupt mask."
+
+[functions.__osSetGlobalIntMask]
+library = "libultra"
+description = "Sets bits in the global interrupt mask."
+
+[functions.__osSetHWIntrRoutine]
+library = "libultra"
+description = "Registers a handler and stack for a hardware interrupt."
+
+[functions.__osSetPIIntrRoutine]
+library = "libultra"
+description = "Registers a handler for the PI interrupt."
+
+[functions.__osSetTimerIntr]
+library = "libultra"
+description = "Programs the CPU compare register for the next timer interrupt."
+
+[functions.__osSiCreateAccessQueue]
+library = "libultra"
+description = "Creates the message queue that serialises access to the SI."
+
+[functions.__osSiDeviceBusy]
+library = "libultra"
+description = "Returns whether the SI is busy."
+
+[functions.__osSiGetAccess]
+library = "libultra"
+description = "Waits for exclusive access to the SI."
+
+[functions.__osSiGetStatus]
+library = "libultra"
+description = "Reads the SI status register."
+
+[functions.__osSiRawReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from PIF RAM without locking."
+
+[functions.__osSiRawStartDma]
+library = "libultra"
+description = "Starts an SI DMA to or from PIF RAM without locking."
+
+[functions.__osSiRawWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to PIF RAM without locking."
+
+[functions.__osSiRelAccess]
+library = "libultra"
+description = "Releases exclusive access to the SI."
+
+[functions.__osSpDeviceBusy]
+library = "libultra"
+description = "Returns whether the RSP's DMA is busy."
+
+[functions.__osSpGetStatus]
+library = "libultra"
+description = "Reads the RSP status register."
+
+[functions.__osSpRawReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from RSP memory."
+
+[functions.__osSpRawStartDma]
+library = "libultra"
+description = "Starts a DMA between RDRAM and RSP memory."
+
+[functions.__osSpRawWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to RSP memory."
+
+[functions.__osSpSetPc]
+library = "libultra"
+description = "Sets the RSP's program counter when it is halted."
+
+[functions.__osSpSetStatus]
+library = "libultra"
+description = "Writes the RSP status register."
+
+[functions.__osSumcalc]
+library = "libultra"
+description = "Computes a simple byte sum over a buffer, used for Controller Pak checks."
+
+[functions.__osSyncPutChars]
+library = "libultra"
+description = "Sends characters to the debug console synchronously."
+
+[functions.__osSyncVPrintf]
+library = "libultra"
+description = "Formats and prints to the debug console using a va_list."
+
+[functions.__osTimerInterrupt]
+library = "libultra"
+description = "Handles the timer interrupt: fires expired timers and schedules the next."
+
+[functions.__osTimerServicesInit]
+library = "libultra"
+description = "Initialises the timer list and counters at boot."
+
+[functions.__osViGetCurrentContext]
+library = "libultra"
+description = "Returns the current video interface context."
+
+[functions.__osViGetNextContext]
+library = "libultra"
+description = "Returns the next video interface context."
+
+[functions.__osViInit]
+library = "libultra"
+description = "Initialises the video interface's contexts and default mode."
+
+[functions.__osViSwapContext]
+library = "libultra"
+description = "Programs the video interface's registers from the next context at retrace."
+
+[functions.__osVoiceCheckResult]
+library = "libultra"
+description = "Checks a Voice Recognition System reply for errors."
+
+[functions.__osVoiceContDataCrc]
+library = "libultra"
+description = "Computes the CRC of data sent to the Voice Recognition System."
+
+[functions.__osVoiceContRead2]
+library = "libultra"
+description = "Reads 2 bytes from the Voice Recognition System."
+
+[functions.__osVoiceContRead36]
+library = "libultra"
+description = "Reads 36 bytes from the Voice Recognition System."
+
+[functions.__osVoiceContWrite20]
+library = "libultra"
+description = "Writes 20 bytes to the Voice Recognition System."
+
+[functions.__osVoiceContWrite4]
+library = "libultra"
+description = "Writes 4 bytes to the Voice Recognition System."
+
+[functions.__osVoiceGetStatus]
+library = "libultra"
+description = "Reads the Voice Recognition System's status."
+
+[functions.__osVoiceSetADConverter]
+library = "libultra"
+description = "Configures the Voice Recognition System's A/D converter."
+
+[functions.__postNextSeqEvent]
+library = "libultra"
+description = "Schedules the sequence player's next sequence event."
+
+[functions.__ptException]
+library = "rmon"
+description = "Exception handler used by the PartnerN64 debugger."
+
+[functions.__ptExceptionPreamble]
+library = "rmon"
+description = "Entry code that saves registers before the PartnerN64 debugger's exception handler runs."
+
+[functions.__readVarLen]
+library = "libultra"
+description = "Reads a MIDI variable-length number from a sequence."
+
+[functions.__resetPerfChanState]
+library = "libultra"
+description = "Resets one channel's performance state (controllers, pitch bend) in a sequence player."
+
+[functions.__rmonClearBreak]
+library = "rmon"
+description = "Clears a breakpoint in the debug monitor."
+
+[functions.__rmonCopyWords]
+library = "rmon"
+description = "Copies memory a word at a time for the debug monitor."
+
+[functions.__rmonExecute]
+library = "rmon"
+description = "Runs RSP code on behalf of the debug monitor."
+
+[functions.__rmonGetBranchTarget]
+library = "rmon"
+description = "Computes the target address of a branch or jump for the debug monitor."
+
+[functions.__rmonGetExceptionStatus]
+library = "rmon"
+description = "Reports the faulted thread's exception status to the debug host."
+
+[functions.__rmonGetExeName]
+library = "rmon"
+description = "Handles the debugger request for the name of the executable being debugged and sends it back to the host."
+
+[functions.__rmonGetFRegisters]
+library = "rmon"
+description = "Handles the debugger request to read a stopped thread's floating-point registers and replies with their values."
+
+[functions.__rmonGetGRegisters]
+library = "rmon"
+description = "Handles the debugger request to read a stopped thread's general-purpose CPU registers and replies with them."
+
+[functions.__rmonGetRegionCount]
+library = "rmon"
+description = "Handles the debugger request for how many memory regions the target exposes."
+
+[functions.__rmonGetRegions]
+library = "rmon"
+description = "Handles the debugger request for the list of memory regions (address, size, permissions) the target exposes."
+
+[functions.__rmonGetRegisterContents]
+library = "rmon"
+description = "Reads one register of a thread (CPU from its saved context, or RSP via the SP) for the debugger; returns its value."
+
+[functions.__rmonGetSRegs]
+library = "rmon"
+description = "Handles the debugger request to read the RSP's scalar registers by running a small routine on the RSP."
+
+[functions.__rmonGetTCB]
+library = "rmon"
+description = "Looks up a thread's control block by thread id for the debugger; returns it or null if no such thread exists."
+
+[functions.__rmonGetThreadStatus]
+library = "rmon"
+description = "Fills in a debugger status record (state, PC, stop reason) for a CPU thread or the RSP."
+
+[functions.__rmonGetVRegs]
+library = "rmon"
+description = "Handles the debugger request to read the RSP's vector registers by running a small routine on the RSP."
+
+[functions.__rmonHitBreak]
+library = "rmon"
+description = "Called when a CPU thread hits a breakpoint: stops user threads, restores the breakpoint and notifies the host."
+
+[functions.__rmonHitCpuFault]
+library = "rmon"
+description = "Called when a CPU thread faults: stops user threads and sends the fault report to the host debugger."
+
+[functions.__rmonHitSpBreak]
+library = "rmon"
+description = "Called when the RSP stops at a breakpoint or single step; records the state and notifies the host debugger."
+
+[functions.__rmonIOflush]
+library = "rmon"
+description = "Flushes the debugger's buffered output to the host."
+
+[functions.__rmonIOhandler]
+library = "rmon"
+description = "The rmon I/O thread's main loop: waits for host debugger packets and dispatches each request to its handler."
+
+[functions.__rmonIOputw]
+library = "rmon"
+description = "Writes one 32-bit word to the host debugger link, waiting until the channel is free."
+
+[functions.__rmonIdleRCP]
+library = "rmon"
+description = "Halts the RSP and waits for DMA to finish so the debugger can inspect or modify it safely."
+
+[functions.__rmonInit]
+library = "rmon"
+description = "Initialises the rmon debug monitor: sets up its message queues, events and breakpoint state."
+
+[functions.__rmonListBreak]
+library = "rmon"
+description = "Handles the debugger request listing the breakpoints currently set."
+
+[functions.__rmonListProcesses]
+library = "rmon"
+description = "Handles the debugger request listing the debuggable processes (the CPU program and the RSP)."
+
+[functions.__rmonListThreads]
+library = "rmon"
+description = "Handles the debugger request listing the active threads and their ids."
+
+[functions.__rmonLoadProgram]
+library = "rmon"
+description = "Handles the debugger request to load a program; on the N64 this is not supported and replies with an error."
+
+[functions.__rmonMaskIdleThreadInts]
+library = "rmon"
+description = "Masks interrupts in the saved context of the idle thread so it stays quiet while the debugger has control."
+
+[functions.__rmonMemcpy]
+library = "rmon"
+description = "Byte-by-byte memory copy used by rmon, avoiding the normal library routines."
+
+[functions.__rmonPanic]
+library = "rmon"
+description = "Called when rmon hits an unrecoverable internal error; reports it and stops."
+
+[functions.__rmonRCPrunning]
+library = "rmon"
+description = "Returns whether the RSP is currently running (not halted)."
+
+[functions.__rmonReadMem]
+library = "rmon"
+description = "Handles the debugger request to read target memory (RDRAM or RSP memory) and replies with the bytes."
+
+[functions.__rmonReadWordAt]
+library = "rmon"
+description = "Reads a 32-bit word at an address for rmon, using the SP for RSP memory addresses."
+
+[functions.__rmonRunRCP]
+library = "rmon"
+description = "Starts the RSP running from its current PC on the debugger's behalf."
+
+[functions.__rmonRunThread]
+library = "rmon"
+description = "Handles the debugger request to resume a stopped thread or the RSP, optionally single-stepping."
+
+[functions.__rmonSendData]
+library = "rmon"
+description = "Sends a block of data to the host debugger as a sequence of words."
+
+[functions.__rmonSendFault]
+library = "rmon"
+description = "Sends the context of a faulted thread to the host debugger."
+
+[functions.__rmonSendHeader]
+library = "rmon"
+description = "Sends a reply packet header (size, type) to the host debugger."
+
+[functions.__rmonSendReply]
+library = "rmon"
+description = "Sends a complete reply packet, header and body, to the host debugger."
+
+[functions.__rmonSetBreak]
+library = "rmon"
+description = "Handles the debugger request to set a breakpoint in CPU or RSP code by planting a break instruction."
+
+[functions.__rmonSetComm]
+library = "rmon"
+description = "Handles the debugger request that sets the communication options of the debug link."
+
+[functions.__rmonSetFRegisters]
+library = "rmon"
+description = "Handles the debugger request to write a stopped thread's floating-point registers."
+
+[functions.__rmonSetFault]
+library = "rmon"
+description = "Handles the debugger request to set or clear which faults stop a thread."
+
+[functions.__rmonSetGRegisters]
+library = "rmon"
+description = "Handles the debugger request to write a stopped thread's general-purpose registers."
+
+[functions.__rmonSetSRegs]
+library = "rmon"
+description = "Handles the debugger request to write the RSP's scalar registers."
+
+[functions.__rmonSetSingleStep]
+library = "rmon"
+description = "Arranges a single step of a thread by placing temporary breakpoints after the current instruction; returns success."
+
+[functions.__rmonSetVRegs]
+library = "rmon"
+description = "Handles the debugger request to write the RSP's vector registers."
+
+[functions.__rmonStopThread]
+library = "rmon"
+description = "Handles the debugger request to stop a thread or the RSP."
+
+[functions.__rmonStopUserThreads]
+library = "rmon"
+description = "Stops all user threads (or one) so the debugger can examine them; returns how many were stopped."
+
+[functions.__rmonThreadStatus]
+library = "rmon"
+description = "Handles the debugger request for a thread's status and replies with it."
+
+[functions.__rmonWriteMem]
+library = "rmon"
+description = "Handles the debugger request to write bytes into target memory (RDRAM or RSP memory)."
+
+[functions.__rmonWriteWordTo]
+library = "rmon"
+description = "Writes a 32-bit word to an address for rmon, using the SP for RSP memory addresses."
+
+[functions.__scAppendList]
+library = "libultra"
+description = "Scheduler helper: appends a task to the audio or graphics queue it belongs to."
+
+[functions.__scExec]
+library = "libultra"
+description = "Scheduler helper: starts a task on the RSP (and RDP, for graphics) and marks those units busy."
+
+[functions.__scHandleRDP]
+library = "libultra"
+description = "Scheduler handler for the RDP-done interrupt: finishes the graphics task and schedules the next work."
+
+[functions.__scHandleRSP]
+library = "libultra"
+description = "Scheduler handler for the RSP-done interrupt: completes or resumes yielded tasks and schedules the next."
+
+[functions.__scHandleRetrace]
+library = "libultra"
+description = "Scheduler handler for vertical retrace: pulls new tasks, starts work and notifies client threads of the retrace."
+
+[functions.__scMain]
+library = "libultra"
+description = "Main loop of the scheduler thread (sched.c): waits for retrace, RSP and RDP events and dispatches them."
+
+[functions.__scSchedule]
+library = "libultra"
+description = "Scheduler helper: picks the next audio and graphics tasks that can run given which units are free."
+
+[functions.__scTaskComplete]
+library = "libultra"
+description = "Scheduler helper: checks whether a task is fully done and, if so, sends its completion message; returns 1 if done."
+
+[functions.__scTaskReady]
+library = "libultra"
+description = "Scheduler helper: returns whether a task's framebuffer is free so it can run (not still on screen)."
+
+[functions.__scYield]
+library = "libultra"
+description = "Scheduler helper: asks the running graphics task on the RSP to yield so an audio task can run."
+
+[functions.__seqpReleaseVoice]
+library = "naudio"
+description = "Sequence player helper: puts a voice into release, starting its envelope decay and scheduling its end."
+
+[functions.__seqpStopOsc]
+library = "naudio"
+description = "Sequence player helper: stops an oscillator attached to a voice and frees its state."
+
+[functions.__seqpVoiceHandler]
+library = "naudio"
+description = "Sequence player callback that processes due events (MIDI, tempo, notes) and returns the time to the next one."
+
+[functions.__setInstChanState]
+library = "naudio"
+description = "Sequence player helper: sets a channel's instrument and resets its pan, volume and effect settings from it."
+
+[functions.__setUsptFromTempo]
+library = "naudio"
+description = "Sequence player helper: sets microseconds-per-tick from a tempo value."
+
+[functions.__sinf]
+library = "libultra"
+description = "Internal single-precision sine used by the audio and math code; returns sin(x)."
+
+[functions.__ull_bit_extract]
+library = "libgcc"
+description = "Extracts a bit field from an unsigned 64-bit value; a compiler runtime helper."
+
+[functions.__ull_div]
+library = "libgcc"
+description = "Divides two unsigned 64-bit integers and returns the quotient; compiler runtime helper."
+
+[functions.__ull_divremi]
+library = "libgcc"
+description = "Divides an unsigned 64-bit integer, storing quotient and remainder through pointers; compiler runtime helper."
+
+[functions.__ull_rem]
+library = "libgcc"
+description = "Returns the remainder of two unsigned 64-bit integers; compiler runtime helper."
+
+[functions.__ull_rshift]
+library = "libgcc"
+description = "Shifts an unsigned 64-bit integer right; compiler runtime helper."
+
+[functions.__ull_to_d]
+library = "libgcc"
+description = "Converts an unsigned 64-bit integer to double; compiler runtime helper."
+
+[functions.__ull_to_f]
+library = "libgcc"
+description = "Converts an unsigned 64-bit integer to float; compiler runtime helper."
+
+[functions.__unmapVoice]
+library = "naudio"
+description = "Sequence player helper: removes a voice from the player's mapped-voice list and returns it to the free list."
+
+[functions.__voiceNeedsNoteKill]
+library = "naudio"
+description = "Sequence player helper: returns whether a voice's note must be killed because it will outlive its end time."
+
+[functions.__vsDelta]
+library = "naudio"
+description = "Voice-state helper: returns the time left before a voice's envelope phase ends, relative to now."
+
+[functions.__vsPan]
+library = "naudio"
+description = "Voice-state helper: returns a voice's pan combined with its channel's pan, clamped to the valid range."
+
+[functions.__vsVol]
+library = "naudio"
+description = "Voice-state helper: returns a voice's effective volume from velocity, envelope and channel volume."
+
+[functions._allocatePVoice]
+library = "naudio"
+description = "Synthesizer helper: takes a physical voice from the free list (or steals a lower-priority one); returns success."
+
+[functions._bcmp]
+library = "libultra"
+description = "libultra's assembly compares two byte ranges; returns 0 when equal."
+
+[functions._bcopy]
+library = "libultra"
+description = "libultra's assembly copies a block of bytes, handling overlap."
+
+[functions._blkclr]
+library = "libultra"
+description = "libultra's assembly clears a block of memory to zero."
+
+[functions._bnkfPatchBank]
+library = "naudio"
+description = "Bank-file loader helper: turns a bank's file offsets into pointers and patches its instruments."
+
+[functions._bnkfPatchInst]
+library = "naudio"
+description = "Bank-file loader helper: turns an instrument's offsets into pointers and patches its sounds."
+
+[functions._bnkfPatchSound]
+library = "naudio"
+description = "Bank-file loader helper: turns a sound's envelope, keymap and wavetable offsets into pointers."
+
+[functions._bnkfPatchWaveTable]
+library = "naudio"
+description = "Bank-file loader helper: turns a wavetable's offsets into pointers, adding the sample table base."
+
+[functions._bzero]
+library = "libultra"
+description = "libultra's assembly clears a block of memory to zero."
+
+[functions._collectPVoices]
+library = "naudio"
+description = "Synthesizer helper: returns physical voices whose release has finished to the free list."
+
+[functions._decodeChunk]
+library = "naudio"
+description = "ADPCM decoder helper: emits the audio commands that DMA and decode one chunk of compressed samples."
+
+[functions._filterBuffer]
+library = "naudio"
+description = "Effect helper: emits the commands that run a low-pass filter over a delay line's buffer."
+
+[functions._freePVoice]
+library = "naudio"
+description = "Synthesizer helper: returns a physical voice to the free list."
+
+[functions._frexpf]
+library = "libc"
+description = "Splits a float into a normalised fraction and a power-of-two exponent (frexp for float)."
+
+[functions._getRate]
+library = "naudio"
+description = "Envelope mixer helper: computes the per-sample rate to ramp volume between two levels over a time."
+
+[functions._getVol]
+library = "naudio"
+description = "Envelope mixer helper: computes the volume reached after ramping for a number of samples."
+
+[functions._handleEvent]
+library = "naudio"
+description = "Synthesizer helper: applies one queued voice event (start, stop, pitch, volume, pan) to a physical voice."
+
+[functions._init_lpfilter]
+library = "naudio"
+description = "Effect helper: initialises a low-pass filter's coefficients from its cutoff setting."
+
+[functions._ldexpf]
+library = "libc"
+description = "Multiplies a float by a power of two (ldexp for float)."
+
+[functions._loadBuffer]
+library = "naudio"
+description = "Effect helper: emits commands that load a section of a delay line from RDRAM into DMEM, handling wraparound."
+
+[functions._loadOutputBuffer]
+library = "naudio"
+description = "Effect helper: emits commands that load a delay tap into DMEM, resampling it when the tap is modulated."
+
+[functions._n_collectPVoices]
+library = "naudio"
+description = "n_audio synthesizer helper: returns physical voices whose release has finished to the free list."
+
+[functions._n_filterBuffer]
+library = "naudio"
+description = "n_audio effect helper: emits the commands that run a low-pass filter over a delay line's buffer."
+
+[functions._n_freePVoice]
+library = "naudio"
+description = "n_audio synthesizer helper: returns a physical voice to the free list."
+
+[functions._n_handleEvent]
+library = "naudio"
+description = "n_audio synthesizer helper: applies one queued voice event (start, stop, pitch, volume, pan) to a voice."
+
+[functions._n_loadBuffer]
+library = "naudio"
+description = "n_audio effect helper: emits commands that load a section of a delay line into DMEM, handling wraparound."
+
+[functions._n_loadOutputBuffer]
+library = "naudio"
+description = "n_audio effect helper: emits commands that load a delay tap into DMEM, resampling it when modulated."
+
+[functions._n_saveBuffer]
+library = "naudio"
+description = "n_audio effect helper: emits commands that store DMEM samples back into a delay line, handling wraparound."
+
+[functions._n_sndpVoiceHandler]
+library = "naudio"
+description = "n_audio sound player callback that processes due sound events and returns the time to the next."
+
+[functions._n_timeToSamples]
+library = "naudio"
+description = "n_audio helper: converts microseconds to an output sample count, rounded to the frame granularity."
+
+[functions._n_timeToSamplesNoRound]
+library = "naudio"
+description = "n_audio helper: converts microseconds to an output sample count without rounding."
+
+[functions._removeEvents]
+library = "naudio"
+description = "Removes all events for a given voice or object from an event queue."
+
+[functions._saveBuffer]
+library = "naudio"
+description = "Effect helper: emits commands that store DMEM samples back into a delay line, handling wraparound."
+
+[functions._sndpVoiceHandler]
+library = "naudio"
+description = "Sound player callback that processes due sound events and returns the time to the next."
+
+[functions._timeToSamples]
+library = "naudio"
+description = "Helper: converts microseconds to an output sample count, rounded to the frame granularity."
+
+[functions._timeToSamplesNoRound]
+library = "naudio"
+description = "Helper: converts microseconds to an output sample count without rounding."
+
+[functions.alAdpcmPull]
+library = "naudio"
+description = "ADPCM resampler-chain pull: emits commands to load and decode the compressed samples a voice needs this frame."
+
+[functions.alAudioFrame]
+library = "naudio"
+description = "Builds the audio command list for one frame of output samples; the game calls it every audio frame and passes the list to the RSP."
+
+[functions.alAuxBusNew]
+library = "naudio"
+description = "Initialises an auxiliary bus that sums voices before the effects."
+
+[functions.alAuxBusParam]
+library = "naudio"
+description = "Sets a parameter on an auxiliary bus, such as adding a source to it."
+
+[functions.alAuxBusPull]
+library = "naudio"
+description = "Auxiliary bus pull: mixes the output of its sources into the bus buffer."
+
+[functions.alBnkfNew]
+library = "naudio"
+description = "Prepares a loaded bank file for use by turning its offsets into pointers, given the sample table's address."
+
+[functions.alCSPDelete]
+library = "naudio"
+description = "Shuts down a compact sequence player and removes it from the synthesizer."
+
+[functions.alCSPGetChlFXMix]
+library = "naudio"
+description = "Returns a MIDI channel's effects mix on a compact sequence player."
+
+[functions.alCSPGetChlPan]
+library = "naudio"
+description = "Returns a MIDI channel's pan on a compact sequence player."
+
+[functions.alCSPGetChlPriority]
+library = "naudio"
+description = "Returns a MIDI channel's priority on a compact sequence player."
+
+[functions.alCSPGetChlProgram]
+library = "naudio"
+description = "Returns a MIDI channel's program (instrument) on a compact sequence player."
+
+[functions.alCSPGetChlVol]
+library = "naudio"
+description = "Returns a MIDI channel's volume on a compact sequence player."
+
+[functions.alCSPGetSeq]
+library = "naudio"
+description = "Returns the sequence currently attached to a compact sequence player."
+
+[functions.alCSPGetState]
+library = "naudio"
+description = "Returns a compact sequence player's state: stopped, playing or stopping."
+
+[functions.alCSPGetTempo]
+library = "naudio"
+description = "Returns a compact sequence player's current tempo in microseconds per beat."
+
+[functions.alCSPGetVol]
+library = "naudio"
+description = "Returns a compact sequence player's overall volume."
+
+[functions.alCSPNew]
+library = "naudio"
+description = "Initialises a compact sequence player from a configuration and attaches it to the synthesizer as a client."
+
+[functions.alCSPPlay]
+library = "naudio"
+description = "Starts a compact sequence player playing its attached sequence."
+
+[functions.alCSPSendMidi]
+library = "naudio"
+description = "Sends a MIDI message to a compact sequence player to be handled at a given time."
+
+[functions.alCSPSetBank]
+library = "naudio"
+description = "Sets the instrument bank a compact sequence player uses."
+
+[functions.alCSPSetChlFXMix]
+library = "naudio"
+description = "Sets a MIDI channel's effects mix on a compact sequence player by queuing the matching MIDI event."
+
+[functions.alCSPSetChlPan]
+library = "naudio"
+description = "Sets a MIDI channel's pan on a compact sequence player by queuing the matching MIDI event."
+
+[functions.alCSPSetChlPriority]
+library = "naudio"
+description = "Sets a MIDI channel's priority on a compact sequence player by queuing the matching MIDI event."
+
+[functions.alCSPSetChlProgram]
+library = "naudio"
+description = "Sets a MIDI channel's program (instrument) on a compact sequence player by queuing the matching MIDI event."
+
+[functions.alCSPSetChlVol]
+library = "naudio"
+description = "Sets a MIDI channel's volume on a compact sequence player by queuing the matching MIDI event."
+
+[functions.alCSPSetSeq]
+library = "naudio"
+description = "Attaches a sequence to a compact sequence player, ready to play."
+
+[functions.alCSPSetTempo]
+library = "naudio"
+description = "Sets a compact sequence player's tempo in microseconds per beat."
+
+[functions.alCSPSetVol]
+library = "naudio"
+description = "Sets a compact sequence player's overall volume."
+
+[functions.alCSPStop]
+library = "naudio"
+description = "Stops a compact sequence player, releasing its playing notes."
+
+[functions.alCSeqGetLoc]
+library = "naudio"
+description = "Saves the current playback position of a compact (type 1) MIDI sequence into a marker."
+
+[functions.alCSeqGetTicks]
+library = "naudio"
+description = "Returns the current position of a compact (type 1) MIDI sequence in ticks."
+
+[functions.alCSeqNew]
+library = "naudio"
+description = "Initialises a compact (type 1) MIDI sequence reader over sequence data in memory."
+
+[functions.alCSeqNewMarker]
+library = "naudio"
+description = "Fills in a marker for a given tick position in a compact (type 1) MIDI sequence, for looping or seeking."
+
+[functions.alCSeqNextEvent]
+library = "naudio"
+description = "Reads the next event from a compact (type 1) MIDI sequence, advancing its position."
+
+[functions.alCSeqSecToTicks]
+library = "naudio"
+description = "Converts seconds to ticks for a compact (type 1) MIDI sequence at a given tempo."
+
+[functions.alCSeqSetLoc]
+library = "naudio"
+description = "Moves playback of a compact (type 1) MIDI sequence to a position saved in a marker."
+
+[functions.alCSeqTicksToSec]
+library = "naudio"
+description = "Converts ticks to seconds for a compact (type 1) MIDI sequence at a given tempo."
+
+[functions.alCents2Ratio]
+library = "naudio"
+description = "Converts a pitch offset in cents to a frequency ratio."
+
+[functions.alClose]
+library = "naudio"
+description = "Shuts down the audio library and its synthesizer."
+
+[functions.alCopy]
+library = "naudio"
+description = "Copies a number of bytes from one buffer to another; a simple audio library helper."
+
+[functions.alEnvmixerNew]
+library = "naudio"
+description = "Initialises an envelope mixer, which applies volume envelopes and pan to a voice."
+
+[functions.alEnvmixerParam]
+library = "naudio"
+description = "Sets a parameter on an envelope mixer, such as volume, pan or its source."
+
+[functions.alEnvmixerPull]
+library = "naudio"
+description = "Envelope mixer pull: emits commands to apply a voice's volume ramp and pan and mix it into the output."
+
+[functions.alEvtqFlush]
+library = "naudio"
+description = "Removes all events from an event queue."
+
+[functions.alEvtqFlushType]
+library = "naudio"
+description = "Removes all events of a given type from an event queue."
+
+[functions.alEvtqNew]
+library = "naudio"
+description = "Initialises an event queue with a pool of event items."
+
+[functions.alEvtqNextEvent]
+library = "naudio"
+description = "Takes the next event off an event queue and returns the time until it."
+
+[functions.alEvtqPostEvent]
+library = "naudio"
+description = "Adds an event to an event queue, to happen a given time from now."
+
+[functions.alFilterNew]
+library = "naudio"
+description = "Initialises the common part of an audio filter (a synthesizer pipeline stage)."
+
+[functions.alFxNew]
+library = "naudio"
+description = "Initialises an effects unit (reverb, chorus, flange, echo) from a configuration."
+
+[functions.alFxParam]
+library = "naudio"
+description = "Sets a parameter on an effects unit, such as its source."
+
+[functions.alFxParamHdl]
+library = "naudio"
+description = "Sets a parameter of one section of an effects unit, such as a delay or gain."
+
+[functions.alFxPull]
+library = "naudio"
+description = "Effects unit pull: emits commands to run the delay lines and filters and produce the wet output."
+
+[functions.alHeapCheck]
+library = "naudio"
+description = "Checks an audio heap for corruption (debug builds); returns an error code."
+
+[functions.alHeapDBAlloc]
+library = "naudio"
+description = "Allocates memory from an audio heap, recording the caller's file and line in debug builds."
+
+[functions.alHeapInit]
+library = "naudio"
+description = "Initialises an audio heap over a block of memory."
+
+[functions.alInit]
+library = "naudio"
+description = "Initialises the audio library and its synthesizer from a configuration."
+
+[functions.alLink]
+library = "naudio"
+description = "Inserts an element into a doubly linked list after another."
+
+[functions.alLoadNew]
+library = "naudio"
+description = "Initialises a sample loader for ADPCM or raw samples."
+
+[functions.alLoadParam]
+library = "naudio"
+description = "Sets a parameter on a sample loader, such as the wavetable or its loop."
+
+[functions.alMainBusNew]
+library = "naudio"
+description = "Initialises the main bus, which mixes dry voices and effect returns."
+
+[functions.alMainBusParam]
+library = "naudio"
+description = "Sets a parameter on the main bus, such as adding a source."
+
+[functions.alMainBusPull]
+library = "naudio"
+description = "Main bus pull: mixes its sources into the main output buffer."
+
+[functions.alN_PVoiceNew]
+library = "naudio"
+description = "Initialises an n_audio physical voice and its pipeline."
+
+[functions.alRaw16Pull]
+library = "naudio"
+description = "Raw 16-bit sample loader pull: emits commands to load uncompressed samples a voice needs this frame."
+
+[functions.alResampleNew]
+library = "naudio"
+description = "Initialises a resampler, which changes a voice's pitch."
+
+[functions.alResampleParam]
+library = "naudio"
+description = "Sets a parameter on a resampler, such as its pitch ratio."
+
+[functions.alResamplePull]
+library = "naudio"
+description = "Resampler pull: emits commands to resample a voice to its pitch."
+
+[functions.alSaveNew]
+library = "naudio"
+description = "Initialises the save stage, which writes the final mix to the output buffer."
+
+[functions.alSaveParam]
+library = "naudio"
+description = "Sets a parameter on the save stage, such as its source or output address."
+
+[functions.alSavePull]
+library = "naudio"
+description = "Save stage pull: emits commands that write the final interleaved samples to RDRAM."
+
+[functions.alSeqFileNew]
+library = "naudio"
+description = "Prepares a loaded sequence bank file by turning its offsets into pointers."
+
+[functions.alSeqGetLoc]
+library = "naudio"
+description = "Saves the current playback position of a type 0 MIDI sequence into a marker."
+
+[functions.alSeqGetTicks]
+library = "naudio"
+description = "Returns the current position of a type 0 MIDI sequence in ticks."
+
+[functions.alSeqNew]
+library = "naudio"
+description = "Initialises a type 0 MIDI sequence reader over sequence data in memory."
+
+[functions.alSeqNewMarker]
+library = "naudio"
+description = "Fills in a marker for a given tick position in a type 0 MIDI sequence, for looping or seeking."
+
+[functions.alSeqNextEvent]
+library = "naudio"
+description = "Reads the next event from a type 0 MIDI sequence, advancing its position."
+
+[functions.alSeqSecToTicks]
+library = "naudio"
+description = "Converts seconds to ticks for a type 0 MIDI sequence at a given tempo."
+
+[functions.alSeqSetLoc]
+library = "naudio"
+description = "Moves playback of a type 0 MIDI sequence to a position saved in a marker."
+
+[functions.alSeqTicksToSec]
+library = "naudio"
+description = "Converts ticks to seconds for a type 0 MIDI sequence at a given tempo."
+
+[functions.alSeqpDelete]
+library = "naudio"
+description = "Shuts down a sequence player and removes it from the synthesizer."
+
+[functions.alSeqpGetChlFXMix]
+library = "naudio"
+description = "Returns a MIDI channel's effects mix on a sequence player."
+
+[functions.alSeqpGetChlPan]
+library = "naudio"
+description = "Returns a MIDI channel's pan on a sequence player."
+
+[functions.alSeqpGetChlPriority]
+library = "naudio"
+description = "Returns a MIDI channel's priority on a sequence player."
+
+[functions.alSeqpGetChlProgram]
+library = "naudio"
+description = "Returns a MIDI channel's program (instrument) on a sequence player."
+
+[functions.alSeqpGetChlVol]
+library = "naudio"
+description = "Returns a MIDI channel's volume on a sequence player."
+
+[functions.alSeqpGetSeq]
+library = "naudio"
+description = "Returns the sequence currently attached to a sequence player."
+
+[functions.alSeqpGetState]
+library = "naudio"
+description = "Returns a sequence player's state: stopped, playing or stopping."
+
+[functions.alSeqpGetTempo]
+library = "naudio"
+description = "Returns a sequence player's current tempo in microseconds per beat."
+
+[functions.alSeqpGetVol]
+library = "naudio"
+description = "Returns a sequence player's overall volume."
+
+[functions.alSeqpLoop]
+library = "naudio"
+description = "Sets loop start and end markers and a loop count on a sequence player."
+
+[functions.alSeqpNew]
+library = "naudio"
+description = "Initialises a sequence player from a configuration and attaches it to the synthesizer as a client."
+
+[functions.alSeqpPlay]
+library = "naudio"
+description = "Starts a sequence player playing its attached sequence."
+
+[functions.alSeqpSendMidi]
+library = "naudio"
+description = "Sends a MIDI message to a sequence player to be handled at a given time."
+
+[functions.alSeqpSetBank]
+library = "naudio"
+description = "Sets the instrument bank a sequence player uses."
+
+[functions.alSeqpSetChlFXMix]
+library = "naudio"
+description = "Sets a MIDI channel's effects mix on a sequence player by queuing the matching MIDI event."
+
+[functions.alSeqpSetChlPan]
+library = "naudio"
+description = "Sets a MIDI channel's pan on a sequence player by queuing the matching MIDI event."
+
+[functions.alSeqpSetChlPriority]
+library = "naudio"
+description = "Sets a MIDI channel's priority on a sequence player by queuing the matching MIDI event."
+
+[functions.alSeqpSetChlProgram]
+library = "naudio"
+description = "Sets a MIDI channel's program (instrument) on a sequence player by queuing the matching MIDI event."
+
+[functions.alSeqpSetChlVol]
+library = "naudio"
+description = "Sets a MIDI channel's volume on a sequence player by queuing the matching MIDI event."
+
+[functions.alSeqpSetSeq]
+library = "naudio"
+description = "Attaches a sequence to a sequence player, ready to play."
+
+[functions.alSeqpSetTempo]
+library = "naudio"
+description = "Sets a sequence player's tempo in microseconds per beat."
+
+[functions.alSeqpSetVol]
+library = "naudio"
+description = "Sets a sequence player's overall volume."
+
+[functions.alSeqpStop]
+library = "naudio"
+description = "Stops a sequence player, releasing its playing notes."
+
+[functions.alSndpAllocate]
+library = "naudio"
+description = "Allocates a sound in a sound player for a given sound; returns its id or -1."
+
+[functions.alSndpDeallocate]
+library = "naudio"
+description = "Frees a sound allocated in a sound player."
+
+[functions.alSndpDelete]
+library = "libultra"
+description = "Removes a sound player from the synthesizer and frees its resources."
+
+[functions.alSndpGetSound]
+library = "libultra"
+description = "Returns the sound ID currently targeted by the sound player for subsequent calls."
+
+[functions.alSndpGetState]
+library = "libultra"
+description = "Returns the playback state (stopped, playing or stopping) of the sound player's current sound."
+
+[functions.alSndpNew]
+library = "libultra"
+description = "Initialises a sound player for playing individual sound effects and adds it to the synthesizer as a client."
+
+[functions.alSndpPlay]
+library = "libultra"
+description = "Starts playing the sound player's current target sound."
+
+[functions.alSndpPlayAt]
+library = "libultra"
+description = "Schedules the sound player's current target sound to start after a given delay."
+
+[functions.alSndpSetFXMix]
+library = "libultra"
+description = "Sets the effects (wet/dry) mix of the sound player's current target sound."
+
+[functions.alSndpSetPan]
+library = "libultra"
+description = "Sets the stereo pan of the sound player's current target sound."
+
+[functions.alSndpSetPitch]
+library = "libultra"
+description = "Sets the pitch ratio of the sound player's current target sound."
+
+[functions.alSndpSetPriority]
+library = "libultra"
+description = "Sets the voice-allocation priority of the given sound in the sound player."
+
+[functions.alSndpSetSound]
+library = "libultra"
+description = "Selects which allocated sound subsequent sound player calls act on."
+
+[functions.alSndpSetVol]
+library = "libultra"
+description = "Sets the volume of the sound player's current target sound."
+
+[functions.alSndpStop]
+library = "libultra"
+description = "Stops the sound player's current target sound."
+
+[functions.alSynAddPlayer]
+library = "libultra"
+description = "Adds a client player (sequence or sound player) to the synthesizer's list of players called each audio frame."
+
+[functions.alSynAllocFX]
+library = "libultra"
+description = "Allocates an effects (reverb) bus on the synthesizer with the given configuration."
+
+[functions.alSynAllocVoice]
+library = "libultra"
+description = "Allocates a physical voice for a player, stealing a lower-priority one if needed; returns true on success."
+
+[functions.alSynDelete]
+library = "libultra"
+description = "Shuts down the synthesizer driver."
+
+[functions.alSynFreeFX]
+library = "libultra"
+description = "Frees an effects bus previously allocated on the synthesizer."
+
+[functions.alSynFreeVoice]
+library = "libultra"
+description = "Releases a physical voice back to the synthesizer's free pool."
+
+[functions.alSynGetFXRef]
+library = "libultra"
+description = "Returns a reference to the effect on the given bus, for use with alSynSetFXParam."
+
+[functions.alSynGetPriority]
+library = "libultra"
+description = "Returns the priority of a synthesizer voice."
+
+[functions.alSynNew]
+library = "libultra"
+description = "Initialises the synthesizer driver: its voices, physical voice pool, buses and effects, from a configuration."
+
+[functions.alSynRemovePlayer]
+library = "libultra"
+description = "Removes a client player from the synthesizer's player list."
+
+[functions.alSynSetFXMix]
+library = "libultra"
+description = "Sets how much of a voice is sent to the effects bus."
+
+[functions.alSynSetFXParam]
+library = "libultra"
+description = "Sets a parameter of an effect on the synthesizer's effects bus."
+
+[functions.alSynSetPan]
+library = "libultra"
+description = "Sets the stereo pan of a synthesizer voice."
+
+[functions.alSynSetPitch]
+library = "libultra"
+description = "Sets the pitch ratio of a synthesizer voice."
+
+[functions.alSynSetPriority]
+library = "libultra"
+description = "Sets the priority of a synthesizer voice for voice stealing."
+
+[functions.alSynSetVol]
+library = "libultra"
+description = "Ramps a synthesizer voice's volume to a target over a given time."
+
+[functions.alSynStartVoice]
+library = "libultra"
+description = "Starts a synthesizer voice playing a wavetable."
+
+[functions.alSynStartVoiceParams]
+library = "libultra"
+description = "Starts a synthesizer voice playing a wavetable with its pitch, volume, pan and FX mix set in one call."
+
+[functions.alSynStopVoice]
+library = "libultra"
+description = "Stops a synthesizer voice."
+
+[functions.alUnlink]
+library = "libultra"
+description = "Removes an element from the audio library's doubly linked list."
+
+[functions.bcmp]
+library = "libultra"
+description = "Compares two byte buffers of a given length, returning zero if they are equal."
+
+[functions.bcopy]
+library = "libultra"
+description = "Copies a block of bytes from source to destination, handling overlapping buffers."
+
+[functions.blkclr]
+library = "libultra"
+description = "Clears a block of memory to zero; the routine bzero uses."
+
+[functions.bzero]
+library = "libultra"
+description = "Sets a block of memory of the given length to zero."
+
+[functions.cosf]
+library = "libultra"
+description = "Returns the single-precision cosine of an angle in radians."
+
+[functions.coss]
+library = "libultra"
+description = "Returns the cosine of a 16-bit binary angle as a signed 16-bit fixed-point value."
+
+[functions.fcos]
+library = "libultra"
+description = "Returns the cosine of a float angle in radians, using libultra's fast approximation."
+
+[functions.fsin]
+library = "libultra"
+description = "Returns the sine of a float angle in radians, using libultra's fast approximation."
+
+[functions.gtDumpTurbo]
+library = "libultra"
+description = "Prints the contents of a Turbo microcode object for debugging."
+
+[functions.gtStateSetOthermode]
+library = "libultra"
+description = "Sets the other-mode high and low words in a Turbo microcode state."
+
+[functions.guAlign]
+library = "libultra"
+description = "Builds a fixed-point matrix that rotates to align with a given direction vector."
+
+[functions.guAlignF]
+library = "libultra"
+description = "Builds a floating-point matrix that rotates to align with a given direction vector."
+
+[functions.guDPLoadTextureTile]
+library = "libultra"
+description = "Writes the RDP commands that load a rectangular tile of a texture into TMEM."
+
+[functions.guDPLoadTextureTile_4b]
+library = "libultra"
+description = "Writes the RDP commands that load a rectangular tile of a 4-bit texture into TMEM."
+
+[functions.guFrustum]
+library = "libultra"
+description = "Builds a fixed-point perspective projection matrix from frustum bounds."
+
+[functions.guFrustumF]
+library = "libultra"
+description = "Builds a floating-point perspective projection matrix from frustum bounds."
+
+[functions.guGetDPLoadTextureTileSz]
+library = "libultra"
+description = "Returns the number of display list commands guDPLoadTextureTile would write."
+
+[functions.guGetDPLoadTextureTile_4bSz]
+library = "libultra"
+description = "Returns the number of display list commands guDPLoadTextureTile_4b would write."
+
+[functions.guLoadTextureBlockMipMap]
+library = "libultra"
+description = "Builds the display list and TMEM layout to load a texture with its mipmap levels."
+
+[functions.guLookAt]
+library = "libultra"
+description = "Builds a fixed-point viewing matrix from an eye position, look-at point and up vector."
+
+[functions.guLookAtF]
+library = "libultra"
+description = "Builds a floating-point viewing matrix from an eye position, look-at point and up vector."
+
+[functions.guLookAtHilite]
+library = "libultra"
+description = "Builds a fixed-point viewing matrix and the LookAt and Hilite structures for specular highlights."
+
+[functions.guLookAtHiliteF]
+library = "libultra"
+description = "Builds a floating-point viewing matrix and the LookAt and Hilite structures for specular highlights."
+
+[functions.guLookAtReflect]
+library = "libultra"
+description = "Builds a fixed-point viewing matrix and the LookAt structure for reflection mapping."
+
+[functions.guLookAtReflectF]
+library = "libultra"
+description = "Builds a floating-point viewing matrix and the LookAt structure for reflection mapping."
+
+[functions.guLookAtStereo]
+library = "libultra"
+description = "Builds a fixed-point viewing matrix for stereo rendering."
+
+[functions.guLookAtStereoF]
+library = "libultra"
+description = "Builds a floating-point viewing matrix for stereo rendering."
+
+[functions.guMtxCatF]
+library = "libultra"
+description = "Multiplies two floating-point 4x4 matrices."
+
+[functions.guMtxCatL]
+library = "libultra"
+description = "Multiplies two fixed-point 4x4 matrices."
+
+[functions.guMtxF2L]
+library = "libultra"
+description = "Converts a floating-point matrix to the RSP's fixed-point Mtx format."
+
+[functions.guMtxIdent]
+library = "libultra"
+description = "Sets a fixed-point matrix to the identity."
+
+[functions.guMtxIdentF]
+library = "libultra"
+description = "Sets a floating-point matrix to the identity."
+
+[functions.guMtxL2F]
+library = "libultra"
+description = "Converts a fixed-point Mtx to a floating-point matrix."
+
+[functions.guMtxXFMF]
+library = "libultra"
+description = "Transforms a point by a floating-point matrix."
+
+[functions.guMtxXFML]
+library = "libultra"
+description = "Transforms a point by a fixed-point matrix."
+
+[functions.guNormalize]
+library = "libultra"
+description = "Normalises a 3D vector in place to unit length."
+
+[functions.guOrtho]
+library = "libultra"
+description = "Builds a fixed-point orthographic projection matrix."
+
+[functions.guOrthoF]
+library = "libultra"
+description = "Builds a floating-point orthographic projection matrix."
+
+[functions.guParseGbiDL]
+library = "libultra"
+description = "Parses and prints a GBI display list for debugging."
+
+[functions.guParseRdpDL]
+library = "libultra"
+description = "Parses and prints an RDP command list for debugging."
+
+[functions.guPerspective]
+library = "libultra"
+description = "Builds a fixed-point perspective projection matrix from field of view, aspect and clip planes, returning perspNorm."
+
+[functions.guPerspectiveF]
+library = "libultra"
+description = "Builds a floating-point perspective projection matrix from field of view, aspect and clip planes, returning perspNorm."
+
+[functions.guPosLight]
+library = "libultra"
+description = "Sets a directional light's direction from a position relative to an object, in fixed point."
+
+[functions.guPosLightHilite]
+library = "libultra"
+description = "Sets two positional lights and the Hilite structure for specular highlights."
+
+[functions.guPosition]
+library = "libultra"
+description = "Builds a fixed-point matrix from roll, pitch, yaw, scale and translation."
+
+[functions.guPositionF]
+library = "libultra"
+description = "Builds a floating-point matrix from roll, pitch, yaw, scale and translation."
+
+[functions.guRandom]
+library = "libultra"
+description = "Returns a pseudo-random 32-bit number."
+
+[functions.guRotate]
+library = "libultra"
+description = "Builds a fixed-point rotation matrix about an arbitrary axis."
+
+[functions.guRotateF]
+library = "libultra"
+description = "Builds a floating-point rotation matrix about an arbitrary axis."
+
+[functions.guRotateRPY]
+library = "libultra"
+description = "Builds a fixed-point rotation matrix from roll, pitch and yaw angles."
+
+[functions.guRotateRPYF]
+library = "libultra"
+description = "Builds a floating-point rotation matrix from roll, pitch and yaw angles."
+
+[functions.guS2D2EmuBgRect1Cyc]
+library = "libultra"
+description = "Emulates the S2DEX2 background rectangle in 1-cycle mode with ordinary RDP commands."
+
+[functions.guS2D2EmuSetScissor]
+library = "libultra"
+description = "Sets the scissor used by the S2DEX2 background emulation."
+
+[functions.guS2DEmuBgRect1Cyc]
+library = "libultra"
+description = "Emulates the S2DEX background rectangle in 1-cycle mode with ordinary RDP commands."
+
+[functions.guS2DEmuSetScissor]
+library = "libultra"
+description = "Sets the scissor used by the S2DEX background emulation."
+
+[functions.guS2DInitBg]
+library = "libultra"
+description = "Initialises an S2DEX background structure for scalable backgrounds."
+
+[functions.guScale]
+library = "libultra"
+description = "Builds a fixed-point scale matrix."
+
+[functions.guScaleF]
+library = "libultra"
+description = "Builds a floating-point scale matrix."
+
+[functions.guSprite2DInit]
+library = "libultra"
+description = "Initialises a Sprite2D microcode sprite structure."
+
+[functions.guTranslate]
+library = "libultra"
+description = "Builds a fixed-point translation matrix."
+
+[functions.guTranslateF]
+library = "libultra"
+description = "Builds a floating-point translation matrix."
+
+[functions.handle_CpU]
+library = "libultra"
+description = "Handles the coprocessor-unusable exception, enabling the FPU for the current thread; an exception handler internal."
+
+[functions.init_lpfilter]
+library = "libultra"
+description = "Initialises the coefficients of a low-pass filter used by the audio reverb effect."
+
+[functions.ldiv]
+library = "libc"
+description = "Divides two longs, returning the quotient and remainder in an ldiv_t."
+
+[functions.lldiv]
+library = "libc"
+description = "Divides two long longs, returning the quotient and remainder in an lldiv_t."
+
+[functions.memcpy]
+library = "libc"
+description = "Copies a given number of bytes from source to destination and returns the destination."
+
+[functions.n_alAdpcmPull]
+library = "naudio"
+description = "Generates the RSP commands that decode a voice's ADPCM samples."
+
+[functions.n_alAudioFrame]
+library = "naudio"
+description = "Builds the audio command list for one frame of output, servicing the players and voices; returns the command list end."
+
+[functions.n_alAuxBusPull]
+library = "naudio"
+description = "Generates the commands that mix the voices sent to the auxiliary (effects) bus."
+
+[functions.n_alCSPGetChlProgram]
+library = "naudio"
+description = "Returns the program assigned to a MIDI channel of the compressed sequence player."
+
+[functions.n_alCSPGetTempo]
+library = "naudio"
+description = "Returns the compressed sequence player's tempo."
+
+[functions.n_alCSPNew]
+library = "naudio"
+description = "Initialises a compressed sequence player and adds it to the synthesizer."
+
+[functions.n_alCSPPlay]
+library = "naudio"
+description = "Starts the compressed sequence player."
+
+[functions.n_alCSPSendMidi]
+library = "naudio"
+description = "Sends a MIDI event to the compressed sequence player."
+
+[functions.n_alCSPSetBank]
+library = "naudio"
+description = "Sets the instrument bank of the compressed sequence player."
+
+[functions.n_alCSPSetChlFXMix]
+library = "naudio"
+description = "Sets the effects mix of a channel of the compressed sequence player."
+
+[functions.n_alCSPSetChlPan]
+library = "naudio"
+description = "Sets the pan of a channel of the compressed sequence player."
+
+[functions.n_alCSPSetChlPriority]
+library = "naudio"
+description = "Sets the priority of a channel of the compressed sequence player."
+
+[functions.n_alCSPSetChlProgram]
+library = "naudio"
+description = "Assigns a program to a channel of the compressed sequence player."
+
+[functions.n_alCSPSetChlVol]
+library = "naudio"
+description = "Sets the volume of a channel of the compressed sequence player."
+
+[functions.n_alCSPSetSeq]
+library = "naudio"
+description = "Sets the compressed sequence the player will play."
+
+[functions.n_alCSPSetTempo]
+library = "naudio"
+description = "Sets the compressed sequence player's tempo."
+
+[functions.n_alCSPSetVol]
+library = "naudio"
+description = "Sets the compressed sequence player's overall volume."
+
+[functions.n_alCSPStop]
+library = "naudio"
+description = "Stops the compressed sequence player."
+
+[functions.n_alCSeqNew]
+library = "naudio"
+description = "Initialises a compressed MIDI sequence from its data in RAM."
+
+[functions.n_alCSeqNewMarker]
+library = "naudio"
+description = "Fills a marker with the compressed sequence's state at a given tick, for looping."
+
+[functions.n_alCSeqNextEvent]
+library = "naudio"
+description = "Reads the next event from a compressed MIDI sequence."
+
+[functions.n_alClose]
+library = "naudio"
+description = "Shuts down the n_audio library and its synthesizer."
+
+[functions.n_alEnvmixerParam]
+library = "naudio"
+description = "Sets a parameter of a voice's envelope mixer."
+
+[functions.n_alEnvmixerPull]
+library = "naudio"
+description = "Generates the commands that apply a voice's volume envelope and pan and mix it into the buses."
+
+[functions.n_alEvtqFlushType]
+library = "naudio"
+description = "Removes all events of a given type from an audio event queue."
+
+[functions.n_alEvtqNew]
+library = "naudio"
+description = "Initialises an audio event queue with a pool of event items."
+
+[functions.n_alEvtqNextEvent]
+library = "naudio"
+description = "Takes the next event off an audio event queue, returning the time until it."
+
+[functions.n_alEvtqPostEvent]
+library = "naudio"
+description = "Posts an event to an audio event queue at a delta time."
+
+[functions.n_alFxNew]
+library = "naudio"
+description = "Initialises the reverb effect from its configuration."
+
+[functions.n_alFxParamHdl]
+library = "naudio"
+description = "Handles a parameter change for the reverb effect."
+
+[functions.n_alFxPull]
+library = "naudio"
+description = "Generates the commands that run the reverb effect on the effects bus."
+
+[functions.n_alInit]
+library = "naudio"
+description = "Initialises the n_audio library and its synthesizer from a configuration."
+
+[functions.n_alLoadParam]
+library = "naudio"
+description = "Sets a parameter of a voice's ADPCM or raw sample loader."
+
+[functions.n_alMainBusPull]
+library = "naudio"
+description = "Generates the commands that mix the dry and effects buses into the main output."
+
+[functions.n_alResampleParam]
+library = "naudio"
+description = "Sets a parameter (such as pitch) of a voice's resampler."
+
+[functions.n_alResamplePull]
+library = "naudio"
+description = "Generates the commands that resample a voice to the output rate."
+
+[functions.n_alSavePull]
+library = "naudio"
+description = "Generates the commands that save the mixed output to the audio buffer."
+
+[functions.n_alSeqNewMarker]
+library = "naudio"
+description = "Fills a marker with the sequence's state at a given tick, for looping."
+
+[functions.n_alSeqNextEvent]
+library = "naudio"
+description = "Reads the next event from a MIDI sequence."
+
+[functions.n_alSeqpDelete]
+library = "naudio"
+description = "Removes a sequence player from the synthesizer."
+
+[functions.n_alSeqpGetChlProgram]
+library = "naudio"
+description = "Returns the program (instrument) assigned to a MIDI channel of the sequence player."
+
+[functions.n_alSeqpGetTempo]
+library = "naudio"
+description = "Returns the sequence player's tempo in microseconds per quarter note."
+
+[functions.n_alSeqpLoop]
+library = "naudio"
+description = "Sets loop start and end markers and a loop count for the sequence player."
+
+[functions.n_alSeqpNew]
+library = "naudio"
+description = "Initialises a sequence player and adds it to the synthesizer as a client."
+
+[functions.n_alSeqpPlay]
+library = "naudio"
+description = "Starts the sequence player playing its current sequence."
+
+[functions.n_alSeqpSendMidi]
+library = "naudio"
+description = "Sends a MIDI event to the sequence player to be handled as if it came from the sequence."
+
+[functions.n_alSeqpSetBank]
+library = "naudio"
+description = "Sets the instrument bank the sequence player uses."
+
+[functions.n_alSeqpSetChlFXMix]
+library = "naudio"
+description = "Sets the effects mix of a MIDI channel of the sequence player."
+
+[functions.n_alSeqpSetChlPan]
+library = "naudio"
+description = "Sets the pan of a MIDI channel of the sequence player."
+
+[functions.n_alSeqpSetChlPriority]
+library = "naudio"
+description = "Sets the voice priority of a MIDI channel of the sequence player."
+
+[functions.n_alSeqpSetChlProgram]
+library = "naudio"
+description = "Assigns a program (instrument) to a MIDI channel of the sequence player."
+
+[functions.n_alSeqpSetChlVol]
+library = "naudio"
+description = "Sets the volume of a MIDI channel of the sequence player."
+
+[functions.n_alSeqpSetSeq]
+library = "naudio"
+description = "Sets the sequence the sequence player will play."
+
+[functions.n_alSeqpSetTempo]
+library = "naudio"
+description = "Sets the sequence player's tempo in microseconds per quarter note."
+
+[functions.n_alSeqpSetVol]
+library = "naudio"
+description = "Sets the sequence player's overall volume."
+
+[functions.n_alSeqpStop]
+library = "naudio"
+description = "Stops the sequence player, turning off its notes."
+
+[functions.n_alSndpAllocate]
+library = "naudio"
+description = "Allocates a sound slot in the sound player for a sound from a bank, returning its ID or -1 if none is free."
+
+[functions.n_alSndpDeallocate]
+library = "naudio"
+description = "Frees a previously allocated sound slot in the sound player; the sound must be stopped."
+
+[functions.n_alSndpDelete]
+library = "naudio"
+description = "Removes a sound player from the synthesizer and frees its resources."
+
+[functions.n_alSndpGetState]
+library = "naudio"
+description = "Returns the playback state (stopped, playing or stopping) of the sound player's current sound."
+
+[functions.n_alSndpNew]
+library = "naudio"
+description = "Initialises a sound player for playing individual sound effects and adds it to the synthesizer as a client."
+
+[functions.n_alSndpPlay]
+library = "naudio"
+description = "Starts playing the sound player's current target sound."
+
+[functions.n_alSndpPlayAt]
+library = "naudio"
+description = "Schedules the sound player's current target sound to start after a given delay."
+
+[functions.n_alSndpSetFXMix]
+library = "naudio"
+description = "Sets the effects (wet/dry) mix of the sound player's current target sound."
+
+[functions.n_alSndpSetPan]
+library = "naudio"
+description = "Sets the stereo pan of the sound player's current target sound."
+
+[functions.n_alSndpSetPitch]
+library = "naudio"
+description = "Sets the pitch ratio of the sound player's current target sound."
+
+[functions.n_alSndpSetPriority]
+library = "naudio"
+description = "Sets the voice-allocation priority of the given sound in the sound player."
+
+[functions.n_alSndpSetSound]
+library = "naudio"
+description = "Selects which allocated sound subsequent sound player calls act on."
+
+[functions.n_alSndpSetVol]
+library = "naudio"
+description = "Sets the volume of the sound player's current target sound."
+
+[functions.n_alSndpStop]
+library = "naudio"
+description = "Stops the sound player's current target sound."
+
+[functions.n_alSynAddPlayer]
+library = "naudio"
+description = "Adds a client player (sequence or sound player) to the synthesizer's list of players called each audio frame."
+
+[functions.n_alSynAddSeqPlayer]
+library = "naudio"
+description = "Registers a sequence player with the n_audio synthesizer so it is serviced each audio frame."
+
+[functions.n_alSynAddSndPlayer]
+library = "naudio"
+description = "Registers the sound player with the n_audio synthesizer so it is serviced each audio frame."
+
+[functions.n_alSynAllocFX]
+library = "naudio"
+description = "Allocates an effects (reverb) bus on the synthesizer with the given configuration."
+
+[functions.n_alSynAllocVoice]
+library = "naudio"
+description = "Allocates a physical voice for a player, stealing a lower-priority one if needed; returns true on success."
+
+[functions.n_alSynFreeVoice]
+library = "naudio"
+description = "Releases a physical voice back to the synthesizer's free pool."
+
+[functions.n_alSynGetFXRef]
+library = "naudio"
+description = "Returns a reference to the effect on the given bus, for use with alSynSetFXParam."
+
+[functions.n_alSynNew]
+library = "naudio"
+description = "Initialises the synthesizer driver: its voices, physical voice pool, buses and effects, from a configuration."
+
+[functions.n_alSynRemovePlayer]
+library = "naudio"
+description = "Removes a client player from the synthesizer's player list."
+
+[functions.n_alSynSetFXMix]
+library = "naudio"
+description = "Sets how much of a voice is sent to the effects bus."
+
+[functions.n_alSynSetFXParam]
+library = "naudio"
+description = "Sets a parameter of an effect on the synthesizer's effects bus."
+
+[functions.n_alSynSetFXtype]
+library = "naudio"
+description = "Changes the type of the synthesizer's effect (reverb preset) on the effects bus."
+
+[functions.n_alSynSetPan]
+library = "naudio"
+description = "Sets the stereo pan of a synthesizer voice."
+
+[functions.n_alSynSetPitch]
+library = "naudio"
+description = "Sets the pitch ratio of a synthesizer voice."
+
+[functions.n_alSynSetVol]
+library = "naudio"
+description = "Ramps a synthesizer voice's volume to a target over a given time."
+
+[functions.n_alSynStartVoice]
+library = "naudio"
+description = "Starts a synthesizer voice playing a wavetable."
+
+[functions.n_alSynStartVoiceParams]
+library = "naudio"
+description = "Starts a synthesizer voice playing a wavetable with its pitch, volume, pan and FX mix set in one call."
+
+[functions.n_alSynStopVoice]
+library = "naudio"
+description = "Stops a synthesizer voice."
+
+[functions.osAfterPreNMI]
+library = "libultra"
+description = "Called after a pre-NMI (reset) has been received; stops the RSP so the console can reset cleanly."
+
+[functions.osAiGetLength]
+library = "libultra"
+description = "Returns the number of bytes remaining in the current audio DMA buffer."
+
+[functions.osAiGetStatus]
+library = "libultra"
+description = "Returns the audio interface status register."
+
+[functions.osAiSetFrequency]
+library = "libultra"
+description = "Sets the audio DAC output frequency, returning the rate actually used."
+
+[functions.osAiSetNextBuffer]
+library = "libultra"
+description = "Queues an audio buffer for DMA to the audio interface; returns -1 if the interface is busy."
+
+[functions.osCartRomInit]
+library = "libultra"
+description = "Initialises and returns the PI handle for the cartridge ROM."
+
+[functions.osContGetQuery]
+library = "libultra"
+description = "Reads the controller status results after osContStartQuery completes."
+
+[functions.osContGetReadData]
+library = "libultra"
+description = "Reads the controller button and stick data after osContStartReadData completes."
+
+[functions.osContInit]
+library = "libultra"
+description = "Initialises the serial interface and controllers, reporting which are present."
+
+[functions.osContReset]
+library = "libultra"
+description = "Resets the controllers and reads their status."
+
+[functions.osContSetCh]
+library = "libultra"
+description = "Sets how many controller channels are read."
+
+[functions.osContStartQuery]
+library = "libultra"
+description = "Starts reading controller status over the serial interface."
+
+[functions.osContStartReadData]
+library = "libultra"
+description = "Starts reading controller button and stick data over the serial interface."
+
+[functions.osCreateLog]
+library = "libultra"
+description = "Initialises an event log structure over a caller-supplied buffer so osLogEvent can record entries into it."
+
+[functions.osCreateMesgQueue]
+library = "libultra"
+description = "Initialises a message queue over a caller-supplied array of message slots, empty and with no waiting threads."
+
+[functions.osCreatePiManager]
+library = "libultra"
+description = "Creates and starts the PI manager thread that serialises cartridge DMA and I/O requests sent to its command queue."
+
+[functions.osCreateRegion]
+library = "libultra"
+description = "Sets up a fixed-size buffer region allocator over a block of memory; returns a pointer to the region for osMalloc and osFree."
+
+[functions.osCreateScheduler]
+library = "libultra"
+description = "Creates the sample scheduler thread that coordinates graphics and audio RSP tasks with retrace interrupts."
+
+[functions.osCreateThread]
+library = "libultra"
+description = "Initialises a thread control block with its entry point, argument, stack and priority, leaving it stopped until osStartThread."
+
+[functions.osCreateViManager]
+library = "libultra"
+description = "Creates and starts the VI manager thread that handles retrace interrupts, framebuffer swaps and VI events."
+
+[functions.osDestroyThread]
+library = "libultra"
+description = "Removes a thread from all scheduler queues so it never runs again; destroying the current thread switches to another."
+
+[functions.osDpGetCounters]
+library = "libultra"
+description = "Reads the RDP clock, command buffer busy, pipe busy and TMEM load counters into an array."
+
+[functions.osDpGetStatus]
+library = "libultra"
+description = "Returns the RDP (DP) status register."
+
+[functions.osDpSetNextBuffer]
+library = "libultra"
+description = "Points the RDP at a new command buffer by setting its start and end registers; returns -1 if the RDP is busy."
+
+[functions.osDpSetStatus]
+library = "libultra"
+description = "Writes bits to the RDP status register to set or clear modes such as XBUS DMA or freeze."
+
+[functions.osDriveRomInit]
+library = "libultra"
+description = "Initialises and returns a PI handle for the 64DD drive ROM so it can be read with the EPi functions."
+
+[functions.osEPiGetDeviceType]
+library = "libultra"
+description = "Reports the device type of the given PI handle (cartridge ROM, 64DD and so on)."
+
+[functions.osEPiLinkHandle]
+library = "libultra"
+description = "Adds a PI handle to the list of handles the PI manager knows about."
+
+[functions.osEPiRawReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from a PI device through the given handle directly, without the PI manager."
+
+[functions.osEPiRawStartDma]
+library = "libultra"
+description = "Starts a PI DMA through the given handle directly, setting its domain timings, without the PI manager."
+
+[functions.osEPiRawWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to a PI device through the given handle directly, without the PI manager."
+
+[functions.osEPiReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from a PI device through the given handle, serialised by the PI manager's access lock."
+
+[functions.osEPiStartDma]
+library = "libultra"
+description = "Queues a DMA request for a PI handle with the PI manager, which reports completion to the request's message queue."
+
+[functions.osEPiWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to a PI device through the given handle, serialised by the PI manager's access lock."
+
+[functions.osEepromLongRead]
+library = "libultra"
+description = "Reads several consecutive 8-byte EEPROM blocks into a buffer through the serial interface."
+
+[functions.osEepromLongWrite]
+library = "libultra"
+description = "Writes several consecutive 8-byte EEPROM blocks from a buffer, waiting between block writes."
+
+[functions.osEepromProbe]
+library = "libultra"
+description = "Checks for a cartridge EEPROM and returns its type (4Kbit or 16Kbit), or 0 if none is present."
+
+[functions.osEepromRead]
+library = "libultra"
+description = "Reads one 8-byte block of the cartridge EEPROM at the given block address."
+
+[functions.osEepromWrite]
+library = "libultra"
+description = "Writes one 8-byte block of the cartridge EEPROM at the given block address."
+
+[functions.osFlashAllErase]
+library = "libultra"
+description = "Erases the whole cartridge Flash RAM and waits for the erase to finish; returns an error code."
+
+[functions.osFlashAllEraseThrough]
+library = "libultra"
+description = "Starts erasing the whole cartridge Flash RAM without waiting; osFlashCheckEraseEnd reports when it is done."
+
+[functions.osFlashChange]
+library = "libultra"
+description = "Selects which Flash RAM chip or bank later Flash operations address."
+
+[functions.osFlashCheckEraseEnd]
+library = "libultra"
+description = "Polls the Flash RAM status to report whether a non-waiting erase has finished and succeeded."
+
+[functions.osFlashClearStatus]
+library = "libultra"
+description = "Clears the Flash RAM status register."
+
+[functions.osFlashInit]
+library = "libultra"
+description = "Initialises the PI handle for cartridge Flash RAM and reads its chip ID; returns the handle."
+
+[functions.osFlashReInit]
+library = "libultra"
+description = "Re-initialises the Flash RAM PI handle with new access timings."
+
+[functions.osFlashReadArray]
+library = "libultra"
+description = "Reads pages of Flash RAM into memory by DMA, reporting completion to a message queue."
+
+[functions.osFlashReadId]
+library = "libultra"
+description = "Reads the Flash RAM chip's maker and device ID."
+
+[functions.osFlashReadStatus]
+library = "libultra"
+description = "Reads the Flash RAM status register."
+
+[functions.osFlashSectorErase]
+library = "libultra"
+description = "Erases one Flash RAM sector and waits for it to finish; returns an error code."
+
+[functions.osFlashSectorEraseThrough]
+library = "libultra"
+description = "Starts erasing one Flash RAM sector without waiting for it to finish."
+
+[functions.osFlashWriteArray]
+library = "libultra"
+description = "Commits the Flash RAM page buffer to the given page and waits for the program operation to finish."
+
+[functions.osFlashWriteBuffer]
+library = "libultra"
+description = "DMAs one page of data into the Flash RAM's internal page buffer ahead of osFlashWriteArray."
+
+[functions.osFlushLog]
+library = "libultra"
+description = "Sends the entries recorded in an event log to the development host and resets it."
+
+[functions.osFree]
+library = "libultra"
+description = "Returns a buffer to the region allocator it came from."
+
+[functions.osGbpakCheckConnector]
+library = "libultra"
+description = "Checks the Transfer Pak's connection to the Game Boy cartridge, verifying the cartridge header reads back correctly."
+
+[functions.osGbpakGetStatus]
+library = "libultra"
+description = "Reads the Transfer Pak's status bits (cartridge inserted, powered, reset state)."
+
+[functions.osGbpakInit]
+library = "libultra"
+description = "Initialises the Transfer Pak on a controller port and fills in its file handle."
+
+[functions.osGbpakPower]
+library = "libultra"
+description = "Turns power to the Game Boy cartridge in the Transfer Pak on or off."
+
+[functions.osGbpakReadId]
+library = "libultra"
+description = "Reads the Game Boy cartridge header (title, type and sizes) through the Transfer Pak."
+
+[functions.osGbpakReadWrite]
+library = "libultra"
+description = "Reads or writes Game Boy cartridge address space through the Transfer Pak, switching its banks as needed."
+
+[functions.osGetIntMask]
+library = "libultra"
+description = "Returns the current interrupt mask combining CPU and RCP interrupt enables."
+
+[functions.osGetMemSize]
+library = "libultra"
+description = "Probes RDRAM and returns the installed memory size in bytes (4MB, or 8MB with the Expansion Pak)."
+
+[functions.osGetRegionBufCount]
+library = "libultra"
+description = "Returns the number of buffers in a region allocator."
+
+[functions.osGetRegionBufSize]
+library = "libultra"
+description = "Returns the buffer size of a region allocator."
+
+[functions.osGetThreadId]
+library = "libultra"
+description = "Returns the ID of the given thread, or of the running thread when passed NULL."
+
+[functions.osGetThreadPri]
+library = "libultra"
+description = "Returns the priority of the given thread, or of the running thread when passed NULL."
+
+[functions.osGetTime]
+library = "libultra"
+description = "Returns the 64-bit system time in CPU count ticks since the clock was last set."
+
+[functions.osInitRdb]
+library = "libultra"
+description = "Initialises the remote debugger (rdb) buffer used to talk to the development host."
+
+[functions.osInitialize]
+library = "libultra"
+description = "Boot-time OS initialisation: sets up exception vectors, the FPU, PI access and boot globals such as osTvType and osMemSize."
+
+[functions.osInvalDCache]
+library = "libultra"
+description = "Invalidates the data cache lines covering a memory range, discarding their contents, typically before reading DMA'd data."
+
+[functions.osInvalICache]
+library = "libultra"
+description = "Invalidates the instruction cache lines covering a memory range, used after loading code."
+
+[functions.osJamMesg]
+library = "libultra"
+description = "Puts a message at the front of a message queue, optionally blocking while the queue is full; returns -1 if it would block."
+
+[functions.osLeoDiskInit]
+library = "libultra"
+description = "Initialises and returns the PI handle for the 64DD disk drive."
+
+[functions.osLogEvent]
+library = "libultra"
+description = "Records an event code and integer arguments with a timestamp into an event log."
+
+[functions.osMalloc]
+library = "libultra"
+description = "Takes a free buffer from a region allocator; returns NULL when the region is exhausted."
+
+[functions.osMapTLB]
+library = "libultra"
+description = "Sets a TLB entry mapping a virtual page pair to physical memory with the given page size and ASID."
+
+[functions.osMapTLBRdb]
+library = "libultra"
+description = "Maps a TLB entry over the rdb debug port's address range for host communication."
+
+[functions.osMotorInit]
+library = "libultra"
+description = "Initialises the Rumble Pak on a controller port and fills in its handle; returns an error if absent."
+
+[functions.osMotorStart]
+library = "libultra"
+description = "Turns the Rumble Pak motor on."
+
+[functions.osMotorStop]
+library = "libultra"
+description = "Turns the Rumble Pak motor off."
+
+[functions.osPfsAllocateFile]
+library = "libultra"
+description = "Creates a Controller Pak note of the given company code, game code, name and size."
+
+[functions.osPfsChecker]
+library = "libultra"
+description = "Checks and repairs the Controller Pak file system (inode table and directory) consistency."
+
+[functions.osPfsDeleteFile]
+library = "libultra"
+description = "Deletes a Controller Pak note and frees its pages."
+
+[functions.osPfsFileState]
+library = "libultra"
+description = "Fills a state structure with a Controller Pak note's size, codes and name."
+
+[functions.osPfsFindFile]
+library = "libultra"
+description = "Looks up a Controller Pak note by codes and name and returns its file number."
+
+[functions.osPfsFreeBlocks]
+library = "libultra"
+description = "Returns the number of free bytes on the Controller Pak."
+
+[functions.osPfsGetLabel]
+library = "libultra"
+description = "Reads the Controller Pak's label."
+
+[functions.osPfsInit]
+library = "libultra"
+description = "Initialises a Controller Pak file system handle on a controller port, checking its ID area."
+
+[functions.osPfsInitPak]
+library = "libultra"
+description = "Initialises the Controller Pak file system handle; an older entry point used by osPfsInit."
+
+[functions.osPfsIsPlug]
+library = "libultra"
+description = "Returns a bit pattern of which controller ports have a pak inserted."
+
+[functions.osPfsNumFiles]
+library = "libultra"
+description = "Reports the maximum and used number of notes on the Controller Pak."
+
+[functions.osPfsReFormat]
+library = "libultra"
+description = "Reformats the Controller Pak, erasing all notes."
+
+[functions.osPfsReSizeFile]
+library = "libultra"
+description = "Changes the size of a Controller Pak note, creating or deleting it as needed."
+
+[functions.osPfsReadWriteFile]
+library = "libultra"
+description = "Reads or writes bytes of a Controller Pak note at an offset."
+
+[functions.osPfsRepairId]
+library = "libultra"
+description = "Repairs a Controller Pak's ID area from its backup copies."
+
+[functions.osPfsSetLabel]
+library = "libultra"
+description = "Writes the Controller Pak's label."
+
+[functions.osPhysicalToVirtual]
+library = "libultra"
+description = "Converts a physical address to a KSEG0 virtual address."
+
+[functions.osPiGetCmdQueue]
+library = "libultra"
+description = "Returns the PI manager's command queue, or NULL if the manager has not been created."
+
+[functions.osPiGetDeviceType]
+library = "libultra"
+description = "Returns the type of the boot cartridge device."
+
+[functions.osPiGetStatus]
+library = "libultra"
+description = "Returns the PI status register (DMA busy, I/O busy, error)."
+
+[functions.osPiRawReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from the cartridge bus directly, without the PI manager."
+
+[functions.osPiRawStartDma]
+library = "libultra"
+description = "Starts a cartridge DMA directly in the given direction, without the PI manager."
+
+[functions.osPiRawWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to the cartridge bus directly, without the PI manager."
+
+[functions.osPiReadIo]
+library = "libultra"
+description = "Reads a 32-bit word from the cartridge bus under the PI access lock."
+
+[functions.osPiStartDma]
+library = "libultra"
+description = "Queues a cartridge ROM DMA request with the PI manager; completion is reported to the request's message queue."
+
+[functions.osPiWriteIo]
+library = "libultra"
+description = "Writes a 32-bit word to the cartridge bus under the PI access lock."
+
+[functions.osProfileFlush]
+library = "libultra"
+description = "Sends the collected PC-sampling profile histograms to the development host."
+
+[functions.osProfileInit]
+library = "libultra"
+description = "Sets up PC-sampling profiling over the given code ranges and histogram buffers."
+
+[functions.osProfileStart]
+library = "libultra"
+description = "Starts the profiling timer that samples the program counter into the histograms."
+
+[functions.osProfileStop]
+library = "libultra"
+description = "Stops the profiling timer."
+
+[functions.osReadHost]
+library = "libultra"
+description = "Reads a block of data sent from the development host over the rdb link, blocking until it arrives."
+
+[functions.osRecvMesg]
+library = "libultra"
+description = "Takes the oldest message from a queue, optionally blocking until one arrives; returns -1 if empty and not blocking."
+
+[functions.osScAddClient]
+library = "libultra"
+description = "Registers a client with the scheduler to receive retrace and pre-NMI messages on its queue."
+
+[functions.osScGetCmdQ]
+library = "libultra"
+description = "Returns the scheduler's command queue, to which tasks are sent."
+
+[functions.osScRemoveClient]
+library = "libultra"
+description = "Unregisters a client from the scheduler's retrace notifications."
+
+[functions.osSendMesg]
+library = "libultra"
+description = "Appends a message to a queue, optionally blocking while it is full, and wakes a waiting receiver; returns -1 if full and not blocking."
+
+[functions.osSetErrorHandler]
+library = "libultra"
+description = "Installs the function the debug library calls on an error; returns the previous handler."
+
+[functions.osSetEventMesg]
+library = "libultra"
+description = "Associates a system event (SP, DP, VI, PI, SI, timer, pre-NMI...) with a message queue and message to send when it occurs."
+
+[functions.osSetIntMask]
+library = "libultra"
+description = "Sets the CPU and RCP interrupt mask; returns the previous mask."
+
+[functions.osSetTLBASID]
+library = "libultra"
+description = "Sets the current address space ID used for TLB matching."
+
+[functions.osSetThreadPri]
+library = "libultra"
+description = "Changes a thread's priority, rescheduling if a higher-priority thread becomes runnable."
+
+[functions.osSetTime]
+library = "libultra"
+description = "Sets the system time counter returned by osGetTime."
+
+[functions.osSetTimer]
+library = "libultra"
+description = "Starts a one-shot or repeating timer that sends a message to a queue when it expires."
+
+[functions.osSpTaskLoad]
+library = "libultra"
+description = "Loads an RSP task's microcode and task structure into the RSP, ready to run."
+
+[functions.osSpTaskStartGo]
+library = "libultra"
+description = "Starts the RSP running the loaded task."
+
+[functions.osSpTaskYield]
+library = "libultra"
+description = "Asks the running RSP task to yield."
+
+[functions.osSpTaskYielded]
+library = "libultra"
+description = "Returns whether the RSP task yielded, marking the task so it can be resumed."
+
+[functions.osStartThread]
+library = "libultra"
+description = "Makes a stopped or new thread runnable, switching to it if it has higher priority than the caller."
+
+[functions.osStopThread]
+library = "libultra"
+description = "Stops a thread, removing it from its queue until osStartThread restarts it."
+
+[functions.osStopTimer]
+library = "libultra"
+description = "Cancels a running timer."
+
+[functions.osSyncPrintf]
+library = "libultra"
+description = "Debug printf that formats text and sends it to the development host synchronously."
+
+[functions.osThreadProfileClear]
+library = "libultra"
+description = "Clears the thread profiler's counters for a thread."
+
+[functions.osThreadProfileInit]
+library = "libultra"
+description = "Initialises the thread profiler's per-thread counters."
+
+[functions.osThreadProfileReadCount]
+library = "libultra"
+description = "Returns how many times a thread (by ID) was switched in since profiling started."
+
+[functions.osThreadProfileReadCountTh]
+library = "libultra"
+description = "Returns how many times a given thread was switched in since profiling started."
+
+[functions.osThreadProfileReadTime]
+library = "libultra"
+description = "Returns the run time accumulated by a thread (by ID)."
+
+[functions.osThreadProfileReadTimeTh]
+library = "libultra"
+description = "Returns the run time accumulated by a given thread."
+
+[functions.osThreadProfileStart]
+library = "libultra"
+description = "Starts collecting thread profile counts and times."
+
+[functions.osThreadProfileStop]
+library = "libultra"
+description = "Stops collecting thread profile counts and times."
+
+[functions.osUnmapTLB]
+library = "libultra"
+description = "Invalidates one TLB entry."
+
+[functions.osUnmapTLBAll]
+library = "libultra"
+description = "Invalidates all TLB entries."
+
+[functions.osViBlack]
+library = "libultra"
+description = "Blanks the screen (or restores it) from the next retrace."
+
+[functions.osViExtendVStart]
+library = "libultra"
+description = "Adjusts the vertical start of the displayed image by a number of lines for the next mode update."
+
+[functions.osViFade]
+library = "libultra"
+description = "Turns VI gamma dithering on or off via the special features control."
+
+[functions.osViGetCurrentField]
+library = "libultra"
+description = "Returns which interlace field the VI is currently displaying."
+
+[functions.osViGetCurrentFramebuffer]
+library = "libultra"
+description = "Returns the framebuffer the VI is currently displaying."
+
+[functions.osViGetCurrentLine]
+library = "libultra"
+description = "Returns the scanline the VI is currently drawing."
+
+[functions.osViGetCurrentMode]
+library = "libultra"
+description = "Returns the type number of the current VI mode."
+
+[functions.osViGetNextFramebuffer]
+library = "libultra"
+description = "Returns the framebuffer the VI will show from the next retrace."
+
+[functions.osViGetStatus]
+library = "libultra"
+description = "Returns the VI status (control) register."
+
+[functions.osViRepeatLine]
+library = "libultra"
+description = "Turns on or off repeating each line, halving the vertical resolution."
+
+[functions.osViSetEvent]
+library = "libultra"
+description = "Sets the message queue, message and retrace count the VI manager sends retrace notifications with."
+
+[functions.osViSetMode]
+library = "libultra"
+description = "Sets the VI mode (resolution, colour depth, interlacing) applied at the next retrace."
+
+[functions.osViSetSpecialFeatures]
+library = "libultra"
+description = "Turns VI features on or off: gamma, gamma dither, divot filtering and dither filtering."
+
+[functions.osViSetXScale]
+library = "libultra"
+description = "Sets the horizontal scale factor of the displayed image."
+
+[functions.osViSetYScale]
+library = "libultra"
+description = "Sets the vertical scale factor of the displayed image."
+
+[functions.osViSwapBuffer]
+library = "libultra"
+description = "Requests that the VI display the given framebuffer from the next retrace."
+
+[functions.osVirtualToPhysical]
+library = "libultra"
+description = "Converts a virtual address (KSEG0, KSEG1 or TLB-mapped) to a physical address."
+
+[functions.osVoiceCheckWord]
+library = "libultra"
+description = "Checks a word (as Shift-JIS kana) is valid for registering with the Voice Recognition Unit."
+
+[functions.osVoiceClearDictionary]
+library = "libultra"
+description = "Clears the Voice Recognition Unit's dictionary and sets how many words it will hold."
+
+[functions.osVoiceControlGain]
+library = "libultra"
+description = "Sets the Voice Recognition Unit's microphone gain."
+
+[functions.osVoiceCountSyllables]
+library = "libultra"
+description = "Counts the syllables of a word to be registered with the Voice Recognition Unit."
+
+[functions.osVoiceGetReadData]
+library = "libultra"
+description = "Gets the Voice Recognition Unit's recognition result for the last utterance."
+
+[functions.osVoiceInit]
+library = "libultra"
+description = "Initialises the Voice Recognition Unit on a controller port and fills in its handle."
+
+[functions.osVoiceMaskDictionary]
+library = "libultra"
+description = "Masks dictionary entries so the Voice Recognition Unit ignores them."
+
+[functions.osVoiceSetWord]
+library = "libultra"
+description = "Registers a word in the Voice Recognition Unit's dictionary."
+
+[functions.osVoiceStartReadData]
+library = "libultra"
+description = "Starts voice recognition on the Voice Recognition Unit."
+
+[functions.osVoiceStopReadData]
+library = "libultra"
+description = "Stops voice recognition on the Voice Recognition Unit."
+
+[functions.osWriteHost]
+library = "libultra"
+description = "Sends a block of data to the development host over the rdb link."
+
+[functions.osWritebackDCache]
+library = "libultra"
+description = "Writes dirty data cache lines covering a memory range back to RDRAM, typically before a DMA reads it."
+
+[functions.osWritebackDCacheAll]
+library = "libultra"
+description = "Writes the whole data cache back to RDRAM."
+
+[functions.osYieldThread]
+library = "libultra"
+description = "Gives up the CPU to other runnable threads of the same priority."
+
+[functions.proutSprintf]
+library = "libc"
+description = "Output callback for sprintf: copies formatted characters into the destination string."
+
+[functions.proutSyncPrintf]
+library = "libultra"
+description = "Output callback for osSyncPrintf: sends formatted characters to the development host."
+
+[functions.readVarLen]
+library = "libultra"
+description = "Reads a MIDI variable-length quantity (such as a delta time) from a sequence stream and returns its value."
+
+[functions.rmonFindFaultedThreads]
+library = "rmon"
+description = "Finds threads that have faulted and reports them to the debugger host."
+
+[functions.rmonGetRcpRegister]
+library = "rmon"
+description = "Reads an RCP register for the debugger, guarding against bus errors."
+
+[functions.rmonMain]
+library = "rmon"
+description = "Main loop of the rmon debug monitor thread, receiving and dispatching debugger requests from the host."
+
+[functions.rmonPrintf]
+library = "rmon"
+description = "Debug printf used inside rmon to output text to the host."
+
+[functions.rmonSendBreakMessage]
+library = "rmon"
+description = "Tells the debugger host that a thread stopped at a breakpoint or fault."
+
+[functions.sinf]
+library = "libultra"
+description = "Returns the single-precision sine of an angle in radians."
+
+[functions.sins]
+library = "libultra"
+description = "Returns the sine of a 16-bit angle (0x10000 per turn) as a signed 1.15 fixed-point value, from a lookup table."
+
+[functions.spClearAttribute]
+library = "libultra"
+description = "Clears attribute flags on a sprite (Sprite library)."
+
+[functions.spColor]
+library = "libultra"
+description = "Sets a sprite's RGBA colour (Sprite library)."
+
+[functions.spDraw]
+library = "libultra"
+description = "Builds the display list that draws a sprite and returns a pointer to it (Sprite library)."
+
+[functions.spFinish]
+library = "libultra"
+description = "Ends sprite drawing, restoring render state, at the end of a display list (Sprite library)."
+
+[functions.spHide]
+library = "libultra"
+description = "Hides a sprite so spDraw draws nothing for it (Sprite library)."
+
+[functions.spInit]
+library = "libultra"
+description = "Begins sprite drawing by setting the render state in a display list (Sprite library)."
+
+[functions.spMove]
+library = "libultra"
+description = "Sets a sprite's screen position (Sprite library)."
+
+[functions.spScale]
+library = "libultra"
+description = "Sets a sprite's horizontal and vertical scale (Sprite library)."
+
+[functions.spScissor]
+library = "libultra"
+description = "Sets the scissor rectangle sprites are clipped to (Sprite library)."
+
+[functions.spSetAttribute]
+library = "libultra"
+description = "Sets attribute flags on a sprite (Sprite library)."
+
+[functions.spSetZ]
+library = "libultra"
+description = "Sets a sprite's depth value (Sprite library)."
+
+[functions.spShow]
+library = "libultra"
+description = "Makes a hidden sprite visible again (Sprite library)."
+
+[functions.sprintf]
+library = "libc"
+description = "Formats text into a string like the C library sprintf; returns the number of characters written."
+
+[functions.strchr]
+library = "libc"
+description = "Returns a pointer to the first occurrence of a character in a string, or NULL."
+
+[functions.strcpy]
+library = "libc"
+description = "Copies a NUL-terminated string to a destination and returns the destination."
+
+[functions.strlen]
+library = "libc"
+description = "Returns the length of a NUL-terminated string."
+
+[functions.viMgrMain]
+library = "libultra"
+description = "The VI manager thread's main loop: on each retrace it applies pending VI changes and sends retrace messages."

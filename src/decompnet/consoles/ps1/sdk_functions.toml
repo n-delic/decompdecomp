@@ -1,0 +1,2565 @@
+# PlayStation (Psy-Q) SDK functions: the library each comes from and what it does, in plain English.
+#
+# Loaded by decompnet.app.sdk_functions via Console.sdk_functions_table: a project function named after one of
+# these (or proven to be one by library detection) gets its description, in every project, so polishing agents
+# don't describe the same SDK routine again in each game. Only functions whose purpose is known are listed.
+
+[functions.EnterCriticalSection]
+library = "libapi"
+description = "Disables interrupts so a critical section can run uninterrupted; returns whether interrupts were already disabled."
+
+[functions.ExitCriticalSection]
+library = "libapi"
+description = "Re-enables interrupts at the end of a critical section started with EnterCriticalSection."
+
+[functions.OpenEvent]
+library = "libapi"
+description = "Opens an event descriptor for a cause and event class, with a handler mode and optional callback; returns the event descriptor."
+
+[functions.CloseEvent]
+library = "libapi"
+description = "Closes an event descriptor opened with OpenEvent."
+
+[functions.EnableEvent]
+library = "libapi"
+description = "Enables an opened event so it can be raised."
+
+[functions.DisableEvent]
+library = "libapi"
+description = "Disables an event so it is no longer raised."
+
+[functions.WaitEvent]
+library = "libapi"
+description = "Waits until the given event occurs, then returns it to the not-ready state."
+
+[functions.TestEvent]
+library = "libapi"
+description = "Checks whether the given event has occurred; if so clears it and returns 1, otherwise returns 0."
+
+[functions.DeliverEvent]
+library = "libapi"
+description = "Raises an event of the given class and type, calling its handler or marking it ready."
+
+[functions.UnDeliverEvent]
+library = "libapi"
+description = "Clears a pending event of the given class and type back to the not-ready state."
+
+[functions.OpenTh]
+library = "libapi"
+description = "Creates a thread with the given entry point, stack pointer and global pointer; returns its thread descriptor."
+
+[functions.CloseTh]
+library = "libapi"
+description = "Closes a thread created with OpenTh."
+
+[functions.ChangeTh]
+library = "libapi"
+description = "Switches execution to the given thread."
+
+[functions.SetRCnt]
+library = "libapi"
+description = "Sets a root counter's target value and mode."
+
+[functions.GetRCnt]
+library = "libapi"
+description = "Returns the current value of a root counter."
+
+[functions.StartRCnt]
+library = "libapi"
+description = "Starts the given root counter."
+
+[functions.StopRCnt]
+library = "libapi"
+description = "Stops the given root counter."
+
+[functions.ResetRCnt]
+library = "libapi"
+description = "Resets the given root counter to zero."
+
+[functions.open]
+library = "libapi"
+description = "Opens a file on a device (such as a memory card) in the given mode; returns a file descriptor or -1."
+
+[functions.close]
+library = "libapi"
+description = "Closes a file descriptor opened with open."
+
+[functions.read]
+library = "libapi"
+description = "Reads bytes from an open file into a buffer; returns the number of bytes read or -1."
+
+[functions.write]
+library = "libapi"
+description = "Writes bytes from a buffer to an open file; returns the number of bytes written or -1."
+
+[functions.lseek]
+library = "libapi"
+description = "Moves an open file's position relative to its start or current position."
+
+[functions.ioctl]
+library = "libapi"
+description = "Sends a device-specific control command to an open file."
+
+[functions.firstfile]
+library = "libapi"
+description = "Starts a directory search for files matching a name pattern, filling a DIRENTRY; returns it or 0 if none match."
+
+[functions.nextfile]
+library = "libapi"
+description = "Continues a directory search started by firstfile; returns the next match or 0."
+
+[functions.erase]
+library = "libapi"
+description = "Deletes a file from a device such as a memory card."
+
+[functions.rename]
+library = "libapi"
+description = "Renames a file on a device such as a memory card."
+
+[functions.format]
+library = "libapi"
+description = "Formats the file system on a device such as a memory card."
+
+[functions.cd]
+library = "libapi"
+description = "Changes the current directory on a device."
+
+[functions.Exec]
+library = "libapi"
+description = "Runs a loaded executable described by an EXEC header with the given arguments."
+
+[functions.Load]
+library = "libapi"
+description = "Loads a PS-X EXE file into memory and fills in its EXEC header."
+
+[functions.LoadExec]
+library = "libapi"
+description = "Loads a PS-X EXE file and runs it with the given stack."
+
+[functions.FlushCache]
+library = "libapi"
+description = "Flushes the instruction cache, needed after code has been loaded or modified."
+
+[functions.InitHeap]
+library = "libapi"
+description = "Initialises the BIOS heap over the given memory area for malloc and free."
+
+[functions.SetSp]
+library = "libapi"
+description = "Sets the stack pointer register and returns the old value."
+
+[functions.GetSp]
+library = "libapi"
+description = "Returns the current stack pointer."
+
+[functions.GetGp]
+library = "libapi"
+description = "Returns the current global pointer register."
+
+[functions.GetCr]
+library = "libapi"
+description = "Returns the CPU's cause register."
+
+[functions.GetSr]
+library = "libapi"
+description = "Returns the CPU's status register."
+
+[functions.SetSr]
+library = "libapi"
+description = "Sets the CPU's status register."
+
+[functions.SetConf]
+library = "libapi"
+description = "Sets the kernel's event, thread and stack configuration."
+
+[functions.GetConf]
+library = "libapi"
+description = "Reads the kernel's event, thread and stack configuration."
+
+[functions.SystemError]
+library = "libapi"
+description = "Reports a fatal system error with a code and number."
+
+[functions.InitPAD]
+library = "libapi"
+description = "Initialises the BIOS controller driver with two receive buffers."
+
+[functions.StartPAD]
+library = "libapi"
+description = "Starts the BIOS controller driver reading controllers each vertical blank."
+
+[functions.StopPAD]
+library = "libapi"
+description = "Stops the BIOS controller driver."
+
+[functions.ChangeClearPAD]
+library = "libapi"
+description = "Sets whether the controller interrupt is cleared by the BIOS handler."
+
+[functions.ChangeClearRCnt]
+library = "libapi"
+description = "Sets whether a root counter's interrupt is cleared by the BIOS handler."
+
+[functions.InitCARD]
+library = "libapi"
+description = "Initialises the BIOS memory card driver, optionally sharing the port with controllers."
+
+[functions.StartCARD]
+library = "libapi"
+description = "Starts the BIOS memory card driver."
+
+[functions.StopCARD]
+library = "libapi"
+description = "Stops the BIOS memory card driver."
+
+[functions._bu_init]
+library = "libapi"
+description = "Initialises the memory card file system."
+
+[functions._card_info]
+library = "libapi"
+description = "Asks for a memory card's status on a channel; the result arrives as an event."
+
+[functions._card_load]
+library = "libapi"
+description = "Reads a memory card's directory on a channel so its files can be opened."
+
+[functions._card_clear]
+library = "libapi"
+description = "Clears a memory card's unconfirmed flag on a channel."
+
+[functions._card_auto]
+library = "libapi"
+description = "Sets whether the memory card driver checks the card automatically."
+
+[functions._new_card]
+library = "libapi"
+description = "Marks the memory card as already acknowledged so a newly inserted card is not reported again."
+
+[functions._card_status]
+library = "libapi"
+description = "Returns the status of the memory card on a slot."
+
+[functions._card_wait]
+library = "libapi"
+description = "Waits for the memory card operation on a slot to finish."
+
+[functions._card_read]
+library = "libapi"
+description = "Reads a 128-byte sector from a memory card."
+
+[functions._card_write]
+library = "libapi"
+description = "Writes a 128-byte sector to a memory card."
+
+[functions.ReturnFromException]
+library = "libapi"
+description = "Returns from an exception handler to the interrupted code."
+
+[functions.ResetEntryInt]
+library = "libapi"
+description = "Restores the default exception return point used by HookEntryInt."
+
+[functions.HookEntryInt]
+library = "libapi"
+description = "Sets the jump buffer the kernel returns through on an interrupt."
+
+[functions.SetMem]
+library = "libapi"
+description = "Sets the amount of main memory the kernel uses, 2 or 8 megabytes."
+
+[functions._96_remove]
+library = "libapi"
+description = "Shuts down the BIOS CD-ROM subsystem."
+
+[functions._96_init]
+library = "libapi"
+description = "Initialises the BIOS CD-ROM subsystem."
+
+[functions.AddDrv]
+library = "libapi"
+description = "Adds a device driver to the kernel's device table."
+
+[functions.DelDrv]
+library = "libapi"
+description = "Removes a device driver from the kernel's device table."
+
+[functions.GetVideoMode]
+library = "libapi"
+description = "Returns the video mode libraries use, MODE_NTSC or MODE_PAL."
+
+[functions.ResetCallback]
+library = "libetc"
+description = "Initialises the interrupt callback system and clears all callbacks; call it first at startup."
+
+[functions.StopCallback]
+library = "libetc"
+description = "Stops the interrupt callback system."
+
+[functions.RestartCallback]
+library = "libetc"
+description = "Restarts the callback system after StopCallback, keeping the registered callbacks."
+
+[functions.CheckCallback]
+library = "libetc"
+description = "Returns whether the code is currently running inside a callback."
+
+[functions.VSync]
+library = "libetc"
+description = "Waits for vertical blank (mode 0), returns time since the last one (mode 1), or waits n blanks; negative returns the total blank count."
+
+[functions.VSyncCallback]
+library = "libetc"
+description = "Sets a function to be called at every vertical blank; 0 removes it."
+
+[functions.VSyncCallbacks]
+library = "libetc"
+description = "Sets one of several vertical blank callbacks by index."
+
+[functions.DMACallback]
+library = "libetc"
+description = "Sets a function to be called when DMA on the given channel completes."
+
+[functions.InterruptCallback]
+library = "libetc"
+description = "Sets a function to be called for the given interrupt."
+
+[functions.SetVideoMode]
+library = "libetc"
+description = "Sets the video mode libraries use, MODE_NTSC or MODE_PAL; returns the previous mode."
+
+[functions.PadInit]
+library = "libetc"
+description = "Initialises the simple controller reader for one or two controllers."
+
+[functions.PadRead]
+library = "libetc"
+description = "Returns the buttons held on both controllers as one 32-bit value, controller 2 in the high half."
+
+[functions.PadStop]
+library = "libetc"
+description = "Stops the simple controller reader started by PadInit."
+
+[functions.ResetGraph]
+library = "libgpu"
+description = "Resets the GPU: mode 0 fully, 1 cancels drawing and flushes the queue, 3 resets keeping display settings."
+
+[functions.SetGraphDebug]
+library = "libgpu"
+description = "Sets the level of checking and debug output of the graphics library."
+
+[functions.SetGraphReverse]
+library = "libgpu"
+description = "Sets whether the display is mirrored."
+
+[functions.SetGraphQueue]
+library = "libgpu"
+description = "Sets whether drawing commands are queued (1) or run immediately (0)."
+
+[functions.GetGraphType]
+library = "libgpu"
+description = "Returns the type of GPU the graphics library detected."
+
+[functions.GetGraphDebug]
+library = "libgpu"
+description = "Returns the graphics library's current debug level."
+
+[functions.DrawSyncCallback]
+library = "libgpu"
+description = "Sets a function to be called when non-blocking drawing finishes; returns the previous one."
+
+[functions.DrawSync]
+library = "libgpu"
+description = "Waits for (mode 0) or polls (mode 1) the end of the GPU's drawing queue; returns how many primitives remain queued."
+
+[functions.SetDispMask]
+library = "libgpu"
+description = "Turns the display on (1) or off (0)."
+
+[functions.SetDefDrawEnv]
+library = "libgpu"
+description = "Fills a DRAWENV with default values for the given drawing area."
+
+[functions.SetDefDispEnv]
+library = "libgpu"
+description = "Fills a DISPENV with default values for the given display area."
+
+[functions.PutDrawEnv]
+library = "libgpu"
+description = "Sets the GPU's drawing environment from a DRAWENV."
+
+[functions.PutDispEnv]
+library = "libgpu"
+description = "Sets the GPU's display environment from a DISPENV."
+
+[functions.GetDrawEnv]
+library = "libgpu"
+description = "Copies the current drawing environment into a DRAWENV."
+
+[functions.GetDispEnv]
+library = "libgpu"
+description = "Copies the current display environment into a DISPENV."
+
+[functions.ClearImage]
+library = "libgpu"
+description = "Fills a rectangle of the frame buffer with a colour."
+
+[functions.ClearImage2]
+library = "libgpu"
+description = "Fills a rectangle of the frame buffer with a colour, also clearing interlaced lines."
+
+[functions.LoadImage]
+library = "libgpu"
+description = "Transfers image data from main memory into a frame buffer rectangle; non-blocking."
+
+[functions.StoreImage]
+library = "libgpu"
+description = "Transfers a frame buffer rectangle into main memory; non-blocking."
+
+[functions.MoveImage]
+library = "libgpu"
+description = "Copies a frame buffer rectangle to another position in the frame buffer; non-blocking."
+
+[functions.ClearOTag]
+library = "libgpu"
+description = "Initialises an ordering table as a linked list running from the first entry to the last."
+
+[functions.ClearOTagR]
+library = "libgpu"
+description = "Initialises an ordering table as a reverse linked list, the usual order for drawing with depth."
+
+[functions.DrawOTag]
+library = "libgpu"
+description = "Starts drawing the primitives linked from an ordering table; non-blocking."
+
+[functions.DrawOTagEnv]
+library = "libgpu"
+description = "Draws an ordering table with a given drawing environment."
+
+[functions.DrawPrim]
+library = "libgpu"
+description = "Draws a single primitive, waiting until the GPU is ready."
+
+[functions.AddPrim]
+library = "libgpu"
+description = "Links a primitive into an ordering table entry."
+
+[functions.AddPrims]
+library = "libgpu"
+description = "Links a chain of primitives, from first to last, into an ordering table entry."
+
+[functions.CatPrim]
+library = "libgpu"
+description = "Links the second primitive after the first."
+
+[functions.TermPrim]
+library = "libgpu"
+description = "Marks a primitive as the end of a primitive list."
+
+[functions.NextPrim]
+library = "libgpu"
+description = "Returns the next primitive in a primitive list."
+
+[functions.IsEndPrim]
+library = "libgpu"
+description = "Returns whether a primitive is the end of a list."
+
+[functions.SetPolyF3]
+library = "libgpu"
+description = "Initialises a flat-shaded triangle primitive."
+
+[functions.SetPolyFT3]
+library = "libgpu"
+description = "Initialises a flat-shaded textured triangle primitive."
+
+[functions.SetPolyG3]
+library = "libgpu"
+description = "Initialises a Gouraud-shaded triangle primitive."
+
+[functions.SetPolyGT3]
+library = "libgpu"
+description = "Initialises a Gouraud-shaded textured triangle primitive."
+
+[functions.SetPolyF4]
+library = "libgpu"
+description = "Initialises a flat-shaded quadrilateral primitive."
+
+[functions.SetPolyFT4]
+library = "libgpu"
+description = "Initialises a flat-shaded textured quadrilateral primitive."
+
+[functions.SetPolyG4]
+library = "libgpu"
+description = "Initialises a Gouraud-shaded quadrilateral primitive."
+
+[functions.SetPolyGT4]
+library = "libgpu"
+description = "Initialises a Gouraud-shaded textured quadrilateral primitive."
+
+[functions.SetSprt8]
+library = "libgpu"
+description = "Initialises an 8x8 sprite primitive."
+
+[functions.SetSprt16]
+library = "libgpu"
+description = "Initialises a 16x16 sprite primitive."
+
+[functions.SetSprt]
+library = "libgpu"
+description = "Initialises a free-size sprite primitive."
+
+[functions.SetTile1]
+library = "libgpu"
+description = "Initialises a 1x1 tile (dot) primitive."
+
+[functions.SetTile8]
+library = "libgpu"
+description = "Initialises an 8x8 tile primitive."
+
+[functions.SetTile16]
+library = "libgpu"
+description = "Initialises a 16x16 tile primitive."
+
+[functions.SetTile]
+library = "libgpu"
+description = "Initialises a free-size tile primitive."
+
+[functions.SetLineF2]
+library = "libgpu"
+description = "Initialises a flat-shaded straight line primitive."
+
+[functions.SetLineG2]
+library = "libgpu"
+description = "Initialises a Gouraud-shaded straight line primitive."
+
+[functions.SetLineF3]
+library = "libgpu"
+description = "Initialises a flat-shaded two-segment line primitive."
+
+[functions.SetLineG3]
+library = "libgpu"
+description = "Initialises a Gouraud-shaded two-segment line primitive."
+
+[functions.SetLineF4]
+library = "libgpu"
+description = "Initialises a flat-shaded three-segment line primitive."
+
+[functions.SetLineG4]
+library = "libgpu"
+description = "Initialises a Gouraud-shaded three-segment line primitive."
+
+[functions.SetDrawMode]
+library = "libgpu"
+description = "Initialises a primitive that changes the draw mode: drawing to display area, dithering, texture page and texture window."
+
+[functions.SetDrawTPage]
+library = "libgpu"
+description = "Initialises a primitive that changes the texture page."
+
+[functions.SetDrawArea]
+library = "libgpu"
+description = "Initialises a primitive that changes the drawing area."
+
+[functions.SetDrawOffset]
+library = "libgpu"
+description = "Initialises a primitive that changes the drawing offset."
+
+[functions.SetDrawMove]
+library = "libgpu"
+description = "Initialises a primitive that copies a frame buffer rectangle."
+
+[functions.SetDrawLoad]
+library = "libgpu"
+description = "Initialises a primitive that loads image data into the frame buffer."
+
+[functions.SetDrawEnv]
+library = "libgpu"
+description = "Builds a primitive that sets a whole drawing environment from a DRAWENV."
+
+[functions.SetDrawStp]
+library = "libgpu"
+description = "Initialises a primitive that sets the mask bit drawing mode."
+
+[functions.SetPriority]
+library = "libgpu"
+description = "Initialises a primitive that sets mask checking and the mask bit."
+
+[functions.SetTexWindow]
+library = "libgpu"
+description = "Initialises a primitive that sets the texture window."
+
+[functions.SetSemiTrans]
+library = "libgpu"
+description = "Turns a primitive's semi-transparency on or off."
+
+[functions.SetShadeTex]
+library = "libgpu"
+description = "Turns a textured primitive's shading (texture colour modulation) on or off."
+
+[functions.GetTPage]
+library = "libgpu"
+description = "Builds the texture page value from colour mode, blend rate and frame buffer position."
+
+[functions.GetClut]
+library = "libgpu"
+description = "Builds the CLUT identifier for a colour table at the given frame buffer position."
+
+[functions.LoadTPage]
+library = "libgpu"
+description = "Loads a texture into the frame buffer and returns its texture page value."
+
+[functions.LoadClut]
+library = "libgpu"
+description = "Loads a 256-entry colour table into the frame buffer and returns its CLUT identifier."
+
+[functions.LoadClut2]
+library = "libgpu"
+description = "Loads a 16-entry colour table into the frame buffer and returns its CLUT identifier."
+
+[functions.DumpTPage]
+library = "libgpu"
+description = "Prints a texture page value's fields for debugging."
+
+[functions.DumpClut]
+library = "libgpu"
+description = "Prints a CLUT identifier's position for debugging."
+
+[functions.DumpDrawEnv]
+library = "libgpu"
+description = "Prints a DRAWENV's fields for debugging."
+
+[functions.DumpDispEnv]
+library = "libgpu"
+description = "Prints a DISPENV's fields for debugging."
+
+[functions.DumpOTag]
+library = "libgpu"
+description = "Prints the primitives linked in an ordering table for debugging."
+
+[functions.FntLoad]
+library = "libgpu"
+description = "Loads the debug font into the frame buffer at the given position."
+
+[functions.FntOpen]
+library = "libgpu"
+description = "Opens a debug text stream in a screen rectangle; returns its stream id."
+
+[functions.FntPrint]
+library = "libgpu"
+description = "Prints formatted text into a debug text stream."
+
+[functions.FntFlush]
+library = "libgpu"
+description = "Draws the text buffered in a debug text stream; returns the stream's primitive list."
+
+[functions.KanjiFntOpen]
+library = "libgpu"
+description = "Opens a debug text stream that can print Kanji."
+
+[functions.KanjiFntPrint]
+library = "libgpu"
+description = "Prints formatted text, including Kanji, into a Kanji debug text stream."
+
+[functions.KanjiFntFlush]
+library = "libgpu"
+description = "Draws the text buffered in a Kanji debug text stream."
+
+[functions.SetDumpFnt]
+library = "libgpu"
+description = "Selects the debug text stream used by the dump functions."
+
+[functions.OpenTIM]
+library = "libgpu"
+description = "Starts reading TIM images from the given address."
+
+[functions.ReadTIM]
+library = "libgpu"
+description = "Reads the next TIM image's header into a TIM_IMAGE; returns it or 0 at the end."
+
+[functions.OpenTMD]
+library = "libgpu"
+description = "Starts reading a TMD model's objects; returns the number of polygons."
+
+[functions.ReadTMD]
+library = "libgpu"
+description = "Reads the next polygon of a TMD model into a TMD_PRIM."
+
+[functions.GetODE]
+library = "libgpu"
+description = "Returns whether the GPU is drawing the odd (1) or even (0) lines of an interlaced frame."
+
+[functions.GetDrawMode]
+library = "libgpu"
+description = "Returns the current draw mode settings."
+
+[functions.LoadImage2]
+library = "libgpu"
+description = "Transfers image data into the frame buffer and waits until it is done."
+
+[functions.StoreImage2]
+library = "libgpu"
+description = "Transfers a frame buffer rectangle to main memory and waits until it is done."
+
+[functions.MoveImage2]
+library = "libgpu"
+description = "Copies a frame buffer rectangle and waits until it is done."
+
+[functions.SetDrawEnv2]
+library = "libgpu"
+description = "Builds a primitive that sets a drawing environment, without the clear."
+
+[functions.InitGeom]
+library = "libgte"
+description = "Initialises the geometry engine (GTE) and the geometry library; call it before any other GTE function."
+
+[functions.SetGeomOffset]
+library = "libgte"
+description = "Sets the screen offset added to projected coordinates."
+
+[functions.SetGeomScreen]
+library = "libgte"
+description = "Sets the distance from the eye to the screen, controlling the field of view."
+
+[functions.SetRotMatrix]
+library = "libgte"
+description = "Loads a matrix into the GTE's rotation matrix."
+
+[functions.SetTransMatrix]
+library = "libgte"
+description = "Loads a matrix's translation vector into the GTE's translation vector."
+
+[functions.SetLightMatrix]
+library = "libgte"
+description = "Loads a matrix into the GTE's local light matrix."
+
+[functions.SetColorMatrix]
+library = "libgte"
+description = "Loads a matrix into the GTE's light colour matrix."
+
+[functions.SetBackColor]
+library = "libgte"
+description = "Sets the ambient (background) light colour."
+
+[functions.SetFarColor]
+library = "libgte"
+description = "Sets the far colour used for depth cueing (fog)."
+
+[functions.SetFogNear]
+library = "libgte"
+description = "Sets the near distance for depth cueing from a distance and screen distance."
+
+[functions.SetFogNearFar]
+library = "libgte"
+description = "Sets the near and far distances for depth cueing from distances and the screen distance."
+
+[functions.ReadRotMatrix]
+library = "libgte"
+description = "Reads the GTE's rotation matrix and translation vector into a MATRIX."
+
+[functions.ReadLightMatrix]
+library = "libgte"
+description = "Reads the GTE's local light matrix."
+
+[functions.ReadColorMatrix]
+library = "libgte"
+description = "Reads the GTE's light colour matrix."
+
+[functions.ReadGeomOffset]
+library = "libgte"
+description = "Reads the screen offset."
+
+[functions.ReadGeomScreen]
+library = "libgte"
+description = "Returns the eye to screen distance."
+
+[functions.PushMatrix]
+library = "libgte"
+description = "Saves the GTE's rotation matrix and translation vector on the library's stack."
+
+[functions.PopMatrix]
+library = "libgte"
+description = "Restores the GTE's rotation matrix and translation vector from the library's stack."
+
+[functions.RotTransPers]
+library = "libgte"
+description = "Rotates, translates and perspective-projects one vertex to screen coordinates; returns its depth value for the OT and sets interpolation and flags."
+
+[functions.RotTransPers3]
+library = "libgte"
+description = "Rotates, translates and perspective-projects three vertices; returns the depth value."
+
+[functions.RotTransPers4]
+library = "libgte"
+description = "Rotates, translates and perspective-projects four vertices; returns the depth value."
+
+[functions.RotTransPersN]
+library = "libgte"
+description = "Rotates, translates and perspective-projects an array of vertices."
+
+[functions.RotTrans]
+library = "libgte"
+description = "Rotates and translates a vector by the GTE's matrix, without projection."
+
+[functions.RotTransSV]
+library = "libgte"
+description = "Rotates and translates a vector by the GTE's matrix into a short vector."
+
+[functions.RotAverage3]
+library = "libgte"
+description = "Projects three vertices and returns a quarter of their average depth for the OT."
+
+[functions.RotAverage4]
+library = "libgte"
+description = "Projects four vertices and returns a quarter of their average depth for the OT."
+
+[functions.RotAverageNclip3]
+library = "libgte"
+description = "Projects three vertices, returns the normal clip result for backface culling and their average depth."
+
+[functions.RotAverageNclip4]
+library = "libgte"
+description = "Projects four vertices, returns the normal clip result for backface culling and their average depth."
+
+[functions.RotNclip3]
+library = "libgte"
+description = "Projects three vertices and returns the normal clip value used for backface culling."
+
+[functions.RotNclip4]
+library = "libgte"
+description = "Projects four vertices and returns the normal clip value used for backface culling."
+
+[functions.NormalClip]
+library = "libgte"
+description = "Returns the outer product of three screen points, whose sign tells which way the polygon faces."
+
+[functions.AverageZ3]
+library = "libgte"
+description = "Returns a quarter of the average of three depth values."
+
+[functions.AverageZ4]
+library = "libgte"
+description = "Returns a quarter of the average of four depth values."
+
+[functions.NormalColor]
+library = "libgte"
+description = "Calculates a lit colour from a normal using the light matrices."
+
+[functions.NormalColor3]
+library = "libgte"
+description = "Calculates lit colours for three normals."
+
+[functions.NormalColorCol]
+library = "libgte"
+description = "Calculates a lit colour from a normal and a base colour."
+
+[functions.NormalColorCol3]
+library = "libgte"
+description = "Calculates lit colours for three normals and a base colour."
+
+[functions.NormalColorDpq]
+library = "libgte"
+description = "Calculates a lit, depth-cued colour from a normal, a base colour and an interpolation value."
+
+[functions.DpqColor]
+library = "libgte"
+description = "Depth-cues a colour toward the far colour by an interpolation value."
+
+[functions.ColorDpq]
+library = "libgte"
+description = "Lights a colour and depth-cues it toward the far colour."
+
+[functions.LocalLight]
+library = "libgte"
+description = "Calculates the local light values for a normal."
+
+[functions.MulMatrix0]
+library = "libgte"
+description = "Multiplies two matrices into a third."
+
+[functions.MulMatrix]
+library = "libgte"
+description = "Multiplies a matrix by another, the result replacing the first."
+
+[functions.MulMatrix2]
+library = "libgte"
+description = "Multiplies a matrix by another, the result replacing the second."
+
+[functions.MulRotMatrix]
+library = "libgte"
+description = "Multiplies the GTE's rotation matrix by a matrix, the result replacing that matrix."
+
+[functions.MulRotMatrix0]
+library = "libgte"
+description = "Multiplies the GTE's rotation matrix by a matrix into a third matrix."
+
+[functions.CompMatrix]
+library = "libgte"
+description = "Composes two coordinate matrices, rotation and translation, into a third."
+
+[functions.ApplyMatrix]
+library = "libgte"
+description = "Multiplies a short vector by a matrix into a long vector."
+
+[functions.ApplyMatrixSV]
+library = "libgte"
+description = "Multiplies a short vector by a matrix into a short vector."
+
+[functions.ApplyMatrixLV]
+library = "libgte"
+description = "Multiplies a long vector by a matrix into a long vector."
+
+[functions.ApplyRotMatrix]
+library = "libgte"
+description = "Multiplies a short vector by the GTE's rotation matrix into a long vector."
+
+[functions.ApplyRotMatrixLV]
+library = "libgte"
+description = "Multiplies a long vector by the GTE's rotation matrix."
+
+[functions.RotMatrix]
+library = "libgte"
+description = "Builds a rotation matrix from X, Y and Z angles (4096 = 360 degrees), in X-Y-Z order."
+
+[functions.RotMatrixYXZ]
+library = "libgte"
+description = "Builds a rotation matrix from angles, rotating in Y-X-Z order."
+
+[functions.RotMatrixZYX]
+library = "libgte"
+description = "Builds a rotation matrix from angles, rotating in Z-Y-X order."
+
+[functions.RotMatrixX]
+library = "libgte"
+description = "Multiplies a matrix by a rotation about the X axis."
+
+[functions.RotMatrixY]
+library = "libgte"
+description = "Multiplies a matrix by a rotation about the Y axis."
+
+[functions.RotMatrixZ]
+library = "libgte"
+description = "Multiplies a matrix by a rotation about the Z axis."
+
+[functions.RotMatrix_gte]
+library = "libgte"
+description = "Builds a rotation matrix from X, Y and Z angles using the GTE."
+
+[functions.TransMatrix]
+library = "libgte"
+description = "Sets a matrix's translation vector."
+
+[functions.ScaleMatrix]
+library = "libgte"
+description = "Scales a matrix's columns by a vector (4096 = 1.0)."
+
+[functions.ScaleMatrixL]
+library = "libgte"
+description = "Scales a matrix's rows by a vector (4096 = 1.0)."
+
+[functions.TransposeMatrix]
+library = "libgte"
+description = "Transposes a matrix into another."
+
+[functions.VectorNormal]
+library = "libgte"
+description = "Normalises a long vector to unit length (4096 = 1.0) into a long vector."
+
+[functions.VectorNormalS]
+library = "libgte"
+description = "Normalises a long vector to unit length into a short vector."
+
+[functions.VectorNormalSS]
+library = "libgte"
+description = "Normalises a short vector to unit length into a short vector."
+
+[functions.OuterProduct0]
+library = "libgte"
+description = "Calculates the cross product of two vectors."
+
+[functions.OuterProduct12]
+library = "libgte"
+description = "Calculates the cross product of two vectors, scaled down by 4096."
+
+[functions.Square0]
+library = "libgte"
+description = "Squares each element of a vector."
+
+[functions.Square12]
+library = "libgte"
+description = "Squares each element of a vector, scaled down by 4096."
+
+[functions.SquareRoot0]
+library = "libgte"
+description = "Returns the integer square root of a value."
+
+[functions.SquareRoot12]
+library = "libgte"
+description = "Returns the square root of a fixed-point value with 12 fractional bits."
+
+[functions.csqrt]
+library = "libgte"
+description = "Returns the square root of a fixed-point value."
+
+[functions.rcos]
+library = "libgte"
+description = "Returns the cosine of an angle (4096 = 360 degrees) as a fixed-point value with 4096 = 1.0."
+
+[functions.rsin]
+library = "libgte"
+description = "Returns the sine of an angle (4096 = 360 degrees) as a fixed-point value with 4096 = 1.0."
+
+[functions.ccos]
+library = "libgte"
+description = "Returns the cosine of an angle (4096 = 360 degrees) using a table."
+
+[functions.csin]
+library = "libgte"
+description = "Returns the sine of an angle (4096 = 360 degrees) using a table."
+
+[functions.ratan2]
+library = "libgte"
+description = "Returns the angle of the vector (x, y) given as y and x, with 4096 = 360 degrees."
+
+[functions.catan]
+library = "libgte"
+description = "Returns the arctangent of a fixed-point value as an angle."
+
+[functions.LoadAverage12]
+library = "libgte"
+description = "Blends two vectors by weights that sum to 4096."
+
+[functions.LoadAverage0]
+library = "libgte"
+description = "Blends two vectors by weights, without scaling."
+
+[functions.gteMIMefunc]
+library = "libgte"
+description = "Adds weighted differential vectors to a vertex array, used for mesh morphing."
+
+[functions.InvSquareRoot]
+library = "libgte"
+description = "Calculates the inverse square root of a value as a mantissa and exponent."
+
+[functions.SetMulMatrix]
+library = "libgte"
+description = "Multiplies two matrices and loads the result into the GTE's rotation matrix."
+
+[functions.RotTransPers_nom]
+library = "libgte"
+description = "Rotates, translates and perspective-projects a vertex left in the GTE, without storing the results."
+
+[functions.ReadSZfifo3]
+library = "libgte"
+description = "Reads the last three screen depth values from the GTE."
+
+[functions.ReadSZfifo4]
+library = "libgte"
+description = "Reads the last four screen depth values from the GTE."
+
+[functions.ReadSXSYfifo]
+library = "libgte"
+description = "Reads the last three projected screen coordinates from the GTE."
+
+[functions.ReadRGBfifo]
+library = "libgte"
+description = "Reads the last three calculated colours from the GTE."
+
+[functions.SetVertex0]
+library = "libgte"
+description = "Loads vertex 0 into the GTE."
+
+[functions.SetVertex1]
+library = "libgte"
+description = "Loads vertex 1 into the GTE."
+
+[functions.SetVertex2]
+library = "libgte"
+description = "Loads vertex 2 into the GTE."
+
+[functions.SetVertexTri]
+library = "libgte"
+description = "Loads three vertices into the GTE."
+
+[functions.SetRGBcd]
+library = "libgte"
+description = "Loads the base colour and primitive code into the GTE."
+
+[functions.SetDQA]
+library = "libgte"
+description = "Sets the GTE's depth cueing coefficient."
+
+[functions.SetDQB]
+library = "libgte"
+description = "Sets the GTE's depth cueing offset."
+
+[functions.GsInitGraph]
+library = "libgs"
+description = "Initialises the extended graphics system with the screen size, interlace mode, dithering and VRAM mode."
+
+[functions.GsInit3D]
+library = "libgs"
+description = "Initialises the 3D part of the extended graphics system."
+
+[functions.GsDefDispBuff]
+library = "libgs"
+description = "Defines the two display buffers' positions in the frame buffer for double buffering."
+
+[functions.GsSwapDispBuff]
+library = "libgs"
+description = "Swaps the display and drawing buffers."
+
+[functions.GsGetActiveBuff]
+library = "libgs"
+description = "Returns the index (0 or 1) of the buffer currently being drawn."
+
+[functions.GsClearOt]
+library = "libgs"
+description = "Clears an ordering table handler's table, setting its offset and depth."
+
+[functions.GsDrawOt]
+library = "libgs"
+description = "Starts drawing the primitives in an ordering table handler's table."
+
+[functions.GsSetWorkBase]
+library = "libgs"
+description = "Sets the address where primitives are built in the packet area."
+
+[functions.GsGetWorkBase]
+library = "libgs"
+description = "Returns the current address in the packet area."
+
+[functions.GsSortClear]
+library = "libgs"
+description = "Adds a screen clear with the given colour to an ordering table."
+
+[functions.GsSortObject4]
+library = "libgs"
+description = "Projects a 3D object's polygons and sorts them into an ordering table."
+
+[functions.GsSortObject5]
+library = "libgs"
+description = "Sorts a preset-packet 3D object into an ordering table."
+
+[functions.GsSortSprite]
+library = "libgs"
+description = "Adds a sprite (with scaling and rotation) to an ordering table."
+
+[functions.GsSortFastSprite]
+library = "libgs"
+description = "Adds a sprite without scaling or rotation to an ordering table."
+
+[functions.GsSortFixBg16]
+library = "libgs"
+description = "Adds a 16-bit fixed background map to an ordering table."
+
+[functions.GsSortBg]
+library = "libgs"
+description = "Adds a background map to an ordering table."
+
+[functions.GsSortFastBg]
+library = "libgs"
+description = "Adds a background map without scaling or rotation to an ordering table."
+
+[functions.GsSortLine]
+library = "libgs"
+description = "Adds a flat line to an ordering table."
+
+[functions.GsSortGLine]
+library = "libgs"
+description = "Adds a Gouraud-shaded line to an ordering table."
+
+[functions.GsSortBoxFill]
+library = "libgs"
+description = "Adds a filled rectangle to an ordering table."
+
+[functions.GsSortPoly]
+library = "libgs"
+description = "Adds a polygon to an ordering table."
+
+[functions.GsSortOt]
+library = "libgs"
+description = "Merges one ordering table into another."
+
+[functions.GsCutOt]
+library = "libgs"
+description = "Disconnects an ordering table from another one it was merged into."
+
+[functions.GsInitCoordinate2]
+library = "libgs"
+description = "Initialises a GsCOORDINATE2 coordinate system with the given parent."
+
+[functions.GsGetLw]
+library = "libgs"
+description = "Calculates the local-to-world matrix of a coordinate system."
+
+[functions.GsGetLs]
+library = "libgs"
+description = "Calculates the local-to-screen matrix of a coordinate system."
+
+[functions.GsGetLws]
+library = "libgs"
+description = "Calculates both the local-to-world and local-to-screen matrices of a coordinate system."
+
+[functions.GsSetLsMatrix]
+library = "libgs"
+description = "Loads a local-to-screen matrix into the GTE."
+
+[functions.GsSetLightMatrix]
+library = "libgs"
+description = "Loads the light matrix from a local-to-world matrix."
+
+[functions.GsSetRefView2]
+library = "libgs"
+description = "Sets the viewpoint from a GsRVIEW2 (viewpoint, reference point and twist)."
+
+[functions.GsSetView2]
+library = "libgs"
+description = "Sets the viewpoint from a GsVIEW2 matrix."
+
+[functions.GsSetProjection]
+library = "libgs"
+description = "Sets the projection distance from viewpoint to screen."
+
+[functions.GsSetFlatLight]
+library = "libgs"
+description = "Sets one of the three parallel light sources."
+
+[functions.GsSetAmbient]
+library = "libgs"
+description = "Sets the ambient light colour."
+
+[functions.GsSetLightMode]
+library = "libgs"
+description = "Sets the lighting mode, such as normal lighting or fog."
+
+[functions.GsSetFogParam]
+library = "libgs"
+description = "Sets the fog (depth cueing) parameters."
+
+[functions.GsLinkObject4]
+library = "libgs"
+description = "Links a TMD model's object to a GsDOBJ2 handler."
+
+[functions.GsLinkObject5]
+library = "libgs"
+description = "Links a preset-packet TMD object to a GsDOBJ5 handler."
+
+[functions.GsMapModelingData]
+library = "libgs"
+description = "Converts the offsets in a TMD model to real addresses so it can be used."
+
+[functions.GsGetTimInfo]
+library = "libgs"
+description = "Reads a TIM image's header into a GsIMAGE."
+
+[functions.GsSetOrign]
+library = "libgs"
+description = "Sets the screen origin of the drawing offset."
+
+[functions.GsSetOffset]
+library = "libgs"
+description = "Sets the drawing offset."
+
+[functions.GsSetDrawBuffClip]
+library = "libgs"
+description = "Sets the drawing area clip to the current drawing buffer."
+
+[functions.GsSetDrawBuffOffset]
+library = "libgs"
+description = "Sets the drawing offset to the current drawing buffer."
+
+[functions.GsSetClip]
+library = "libgs"
+description = "Sets the drawing clip rectangle."
+
+[functions.GsGetVcount]
+library = "libgs"
+description = "Returns the vertical count since the last GsClearVcount."
+
+[functions.GsClearVcount]
+library = "libgs"
+description = "Resets the vertical count."
+
+[functions.GsInitVcount]
+library = "libgs"
+description = "Starts the vertical count."
+
+[functions.GsScaleScreen]
+library = "libgs"
+description = "Scales the screen coordinate system."
+
+[functions.CdInit]
+library = "libcd"
+description = "Initialises the CD-ROM subsystem; returns 1 on success."
+
+[functions.CdReset]
+library = "libcd"
+description = "Resets the CD-ROM subsystem."
+
+[functions.CdFlush]
+library = "libcd"
+description = "Cancels the current CD-ROM command and clears its queue."
+
+[functions.CdSetDebug]
+library = "libcd"
+description = "Sets the CD-ROM library's debug output level."
+
+[functions.CdComstr]
+library = "libcd"
+description = "Returns a CD-ROM command's name as a string, for debugging."
+
+[functions.CdIntstr]
+library = "libcd"
+description = "Returns a CD-ROM interrupt status's name as a string, for debugging."
+
+[functions.CdStatus]
+library = "libcd"
+description = "Returns the drive status from the last command."
+
+[functions.CdMode]
+library = "libcd"
+description = "Returns the drive mode from the last CdlSetmode."
+
+[functions.CdLastCom]
+library = "libcd"
+description = "Returns the last command sent to the drive."
+
+[functions.CdLastPos]
+library = "libcd"
+description = "Returns the last position set with CdlSetloc."
+
+[functions.CdSync]
+library = "libcd"
+description = "Waits for (mode 0) or polls (mode 1) the end of a CD-ROM command; returns its status."
+
+[functions.CdReady]
+library = "libcd"
+description = "Waits for (mode 0) or polls (mode 1) a sector of data being ready."
+
+[functions.CdSyncCallback]
+library = "libcd"
+description = "Sets a function to be called when a CD-ROM command finishes; returns the previous one."
+
+[functions.CdReadyCallback]
+library = "libcd"
+description = "Sets a function to be called when a sector of data is ready; returns the previous one."
+
+[functions.CdControl]
+library = "libcd"
+description = "Sends a command with parameters to the CD-ROM drive, retrying until it is accepted; returns 1 on success."
+
+[functions.CdControlB]
+library = "libcd"
+description = "Sends a command to the CD-ROM drive and waits until it finishes."
+
+[functions.CdControlF]
+library = "libcd"
+description = "Sends a command to the CD-ROM drive without waiting for it to be accepted."
+
+[functions.CdGetSector]
+library = "libcd"
+description = "Copies data of the sector that is ready from the CD-ROM buffer into memory, in words."
+
+[functions.CdGetSector2]
+library = "libcd"
+description = "Copies data of the sector that is ready into memory, without waiting."
+
+[functions.CdIntToPos]
+library = "libcd"
+description = "Converts an absolute sector number into a minute, second, sector position."
+
+[functions.CdPosToInt]
+library = "libcd"
+description = "Converts a minute, second, sector position into an absolute sector number."
+
+[functions.CdSearchFile]
+library = "libcd"
+description = "Finds a file in the ISO 9660 file system by its full path and fills a CdlFILE with its position and size."
+
+[functions.CdRead]
+library = "libcd"
+description = "Starts reading the given number of sectors into memory from the position set with CdlSetloc, in the given mode; non-blocking."
+
+[functions.CdReadSync]
+library = "libcd"
+description = "Waits for (mode 0) or polls (mode 1) the end of CdRead; returns how many sectors remain."
+
+[functions.CdReadCallback]
+library = "libcd"
+description = "Sets a function to be called when CdRead finishes; returns the previous one."
+
+[functions.CdRead2]
+library = "libcd"
+description = "Starts streaming reads from the current position in the given mode."
+
+[functions.CdReadFile]
+library = "libcd"
+description = "Reads a file by name into memory; returns its size."
+
+[functions.CdReadExec]
+library = "libcd"
+description = "Loads an executable file from the CD-ROM; returns its EXEC header."
+
+[functions.CdDataSync]
+library = "libcd"
+description = "Waits for (mode 0) or polls (mode 1) the end of the data transfer from the CD-ROM buffer."
+
+[functions.CdDataCallback]
+library = "libcd"
+description = "Sets a function to be called when a data transfer from the CD-ROM buffer ends."
+
+[functions.CdGetToc]
+library = "libcd"
+description = "Reads the disc's table of contents, the start position of each track."
+
+[functions.CdPlay]
+library = "libcd"
+description = "Plays CD-DA tracks from a list, in a mode for once, repeated or stopped."
+
+[functions.CdMix]
+library = "libcd"
+description = "Sets the CD audio volumes sent to the left and right speakers."
+
+[functions.CdDiskReady]
+library = "libcd"
+description = "Waits for (mode 0) or polls (mode 1) the disc being ready."
+
+[functions.CdGetDiskType]
+library = "libcd"
+description = "Returns the type of the disc in the drive: none, audio or PlayStation."
+
+[functions.StSetRing]
+library = "libcd"
+description = "Sets the ring buffer and its size for CD-ROM streaming."
+
+[functions.StClearRing]
+library = "libcd"
+description = "Clears the streaming ring buffer."
+
+[functions.StUnSetRing]
+library = "libcd"
+description = "Stops using the streaming ring buffer."
+
+[functions.StSetStream]
+library = "libcd"
+description = "Sets the streaming mode, start frame, end frame and callbacks."
+
+[functions.StGetNext]
+library = "libcd"
+description = "Gets the address and header of the next frame in the streaming ring buffer; returns 0 if one is ready."
+
+[functions.StFreeRing]
+library = "libcd"
+description = "Frees a frame of the streaming ring buffer that has been used."
+
+[functions.StSetMask]
+library = "libcd"
+description = "Sets whether streaming stops at the end frame."
+
+[functions.StSetEmulate]
+library = "libcd"
+description = "Sets streaming to read from memory in place of the CD-ROM."
+
+[functions.StCdInterrupt]
+library = "libcd"
+description = "Handles the CD-ROM interrupt during streaming."
+
+[functions.StGetBackloc]
+library = "libcd"
+description = "Returns the position to seek back to when streaming restarts."
+
+[functions.StSetChannel]
+library = "libcd"
+description = "Sets which XA channel to stream."
+
+[functions.SpuInit]
+library = "libspu"
+description = "Initialises the sound processing unit and the sound library."
+
+[functions.SpuInitHot]
+library = "libspu"
+description = "Initialises the sound library without resetting the SPU."
+
+[functions.SpuQuit]
+library = "libspu"
+description = "Shuts down the sound library."
+
+[functions.SpuStart]
+library = "libspu"
+description = "Starts the sound library's interrupt handling."
+
+[functions.SpuSetCommonAttr]
+library = "libspu"
+description = "Sets the SPU's common attributes, such as master volume and CD audio, from a SpuCommonAttr."
+
+[functions.SpuGetCommonAttr]
+library = "libspu"
+description = "Reads the SPU's common attributes into a SpuCommonAttr."
+
+[functions.SpuSetVoiceAttr]
+library = "libspu"
+description = "Sets the attributes (volume, pitch, address, envelope) of the voices named in a SpuVoiceAttr."
+
+[functions.SpuGetVoiceAttr]
+library = "libspu"
+description = "Reads a voice's attributes into a SpuVoiceAttr."
+
+[functions.SpuSetKey]
+library = "libspu"
+description = "Starts (key on) or releases (key off) the voices in a bit mask."
+
+[functions.SpuSetKeyOnWithAttr]
+library = "libspu"
+description = "Sets a voice's attributes and keys it on."
+
+[functions.SpuGetKeyStatus]
+library = "libspu"
+description = "Returns whether the voices in a bit mask are keyed on, releasing or off."
+
+[functions.SpuGetAllKeysStatus]
+library = "libspu"
+description = "Fills an array with the key status of all 24 voices."
+
+[functions.SpuSetTransferMode]
+library = "libspu"
+description = "Sets whether data goes to sound RAM by DMA or I/O."
+
+[functions.SpuGetTransferMode]
+library = "libspu"
+description = "Returns the sound RAM transfer mode."
+
+[functions.SpuSetTransferStartAddr]
+library = "libspu"
+description = "Sets the sound RAM address the next transfer writes to or reads from."
+
+[functions.SpuGetTransferStartAddr]
+library = "libspu"
+description = "Returns the sound RAM address of the next transfer."
+
+[functions.SpuWrite]
+library = "libspu"
+description = "Transfers data from main memory to sound RAM at the transfer start address; returns the size."
+
+[functions.SpuWrite0]
+library = "libspu"
+description = "Fills sound RAM with zeros from the transfer start address."
+
+[functions.SpuWritePartly]
+library = "libspu"
+description = "Transfers data to sound RAM, continuing from the previous partial transfer."
+
+[functions.SpuRead]
+library = "libspu"
+description = "Transfers data from sound RAM to main memory."
+
+[functions.SpuIsTransferCompleted]
+library = "libspu"
+description = "Waits for (SPU_TRANSFER_WAIT) or polls the end of a sound RAM transfer."
+
+[functions.SpuSetTransferCallback]
+library = "libspu"
+description = "Sets a function to be called when a sound RAM transfer ends."
+
+[functions.SpuMallocWithStartAddr]
+library = "libspu"
+description = "Allocates sound RAM starting at a given address."
+
+[functions.SpuInitMalloc]
+library = "libspu"
+description = "Initialises the sound RAM allocator with a management table."
+
+[functions.SpuMalloc]
+library = "libspu"
+description = "Allocates a block of sound RAM; returns its address or -1."
+
+[functions.SpuFree]
+library = "libspu"
+description = "Frees a block of sound RAM allocated with SpuMalloc."
+
+[functions.SpuSetReverb]
+library = "libspu"
+description = "Turns the reverb on or off."
+
+[functions.SpuGetReverb]
+library = "libspu"
+description = "Returns whether reverb is on."
+
+[functions.SpuSetReverbModeParam]
+library = "libspu"
+description = "Sets the reverb type, depth, delay and feedback from a SpuReverbAttr."
+
+[functions.SpuGetReverbModeParam]
+library = "libspu"
+description = "Reads the reverb settings into a SpuReverbAttr."
+
+[functions.SpuSetReverbDepth]
+library = "libspu"
+description = "Sets the reverb depth."
+
+[functions.SpuSetReverbVoice]
+library = "libspu"
+description = "Turns reverb on or off for the voices in a bit mask."
+
+[functions.SpuGetReverbVoice]
+library = "libspu"
+description = "Returns a bit mask of the voices with reverb on."
+
+[functions.SpuReserveReverbWorkArea]
+library = "libspu"
+description = "Reserves or frees the sound RAM the reverb needs as its work area."
+
+[functions.SpuClearReverbWorkArea]
+library = "libspu"
+description = "Clears the reverb work area in sound RAM."
+
+[functions.SpuSetNoiseVoice]
+library = "libspu"
+description = "Turns noise output on or off for the voices in a bit mask."
+
+[functions.SpuSetNoiseClock]
+library = "libspu"
+description = "Sets the noise generator's frequency."
+
+[functions.SpuSetPitchLFOVoice]
+library = "libspu"
+description = "Turns pitch modulation on or off for the voices in a bit mask."
+
+[functions.SpuSetIRQ]
+library = "libspu"
+description = "Turns the SPU interrupt on or off."
+
+[functions.SpuSetIRQAddr]
+library = "libspu"
+description = "Sets the sound RAM address that raises an SPU interrupt when accessed."
+
+[functions.SpuSetIRQCallback]
+library = "libspu"
+description = "Sets a function to be called on an SPU interrupt."
+
+[functions.SpuSetMute]
+library = "libspu"
+description = "Turns the sound output on or off."
+
+[functions.SpuSetVoiceVolume]
+library = "libspu"
+description = "Sets a voice's left and right volume."
+
+[functions.SpuSetVoicePitch]
+library = "libspu"
+description = "Sets a voice's pitch."
+
+[functions.SpuSetVoiceStartAddr]
+library = "libspu"
+description = "Sets the sound RAM address a voice starts playing from."
+
+[functions.SpuSetVoiceLoopStartAddr]
+library = "libspu"
+description = "Sets the sound RAM address a voice loops back to."
+
+[functions.SpuSetVoiceADSR]
+library = "libspu"
+description = "Sets a voice's attack, decay, sustain and release rates."
+
+[functions.SpuSetVoiceADSRAttr]
+library = "libspu"
+description = "Sets a voice's envelope rates, levels and modes."
+
+[functions.SpuGetVoiceEnvelope]
+library = "libspu"
+description = "Returns a voice's current envelope level."
+
+[functions.SpuSetCommonMasterVolume]
+library = "libspu"
+description = "Sets the left and right master volume."
+
+[functions.SpuSetCommonCDVolume]
+library = "libspu"
+description = "Sets the left and right CD audio input volume."
+
+[functions.SpuSetCommonCDMix]
+library = "libspu"
+description = "Turns mixing of CD audio into the output on or off."
+
+[functions.SpuSetCommonCDReverb]
+library = "libspu"
+description = "Turns reverb on CD audio on or off."
+
+[functions.SpuFlush]
+library = "libspu"
+description = "Sends the pending key on or key off changes to the SPU."
+
+[functions.SsInit]
+library = "libsnd"
+description = "Initialises the sound sequencer library."
+
+[functions.SsInitHot]
+library = "libsnd"
+description = "Initialises the sound sequencer library without resetting the SPU."
+
+[functions.SsQuit]
+library = "libsnd"
+description = "Shuts down the sound sequencer library."
+
+[functions.SsStart]
+library = "libsnd"
+description = "Starts the sound sequencer's periodic processing."
+
+[functions.SsStart2]
+library = "libsnd"
+description = "Starts the sound sequencer's processing driven by a vertical blank callback."
+
+[functions.SsEnd]
+library = "libsnd"
+description = "Stops the sound sequencer's periodic processing."
+
+[functions.SsSetTableSize]
+library = "libsnd"
+description = "Sets the area and size of the table of sequence data the library manages."
+
+[functions.SsSetTickMode]
+library = "libsnd"
+description = "Sets how often the sequencer runs (tick mode), from the vertical blank or a root counter."
+
+[functions.SsSeqCalledTbyT]
+library = "libsnd"
+description = "Runs one tick of the sequencer; called regularly when the tick mode is manual."
+
+[functions.SsVabOpenHead]
+library = "libsnd"
+description = "Opens a VAB sound bank's header from memory; returns its VAB id."
+
+[functions.SsVabTransBody]
+library = "libsnd"
+description = "Transfers a VAB bank's waveform body into sound RAM."
+
+[functions.SsVabTransBodyPartly]
+library = "libsnd"
+description = "Transfers part of a VAB bank's body into sound RAM; call it until the whole body is sent."
+
+[functions.SsVabTransCompleted]
+library = "libsnd"
+description = "Waits for or polls the end of a VAB body transfer."
+
+[functions.SsVabOpen]
+library = "libsnd"
+description = "Opens a VAB bank, header and body, and transfers it to sound RAM."
+
+[functions.SsVabClose]
+library = "libsnd"
+description = "Closes a VAB bank and frees its sound RAM."
+
+[functions.SsVabFakeHead]
+library = "libsnd"
+description = "Opens a VAB header whose body is already in sound RAM at a given address."
+
+[functions.SsVabFakeBody]
+library = "libsnd"
+description = "Marks an opened VAB's body as already in sound RAM."
+
+[functions.SsSeqOpen]
+library = "libsnd"
+description = "Opens a SEQ sequence with a VAB bank; returns its access number."
+
+[functions.SsSeqClose]
+library = "libsnd"
+description = "Closes a SEQ sequence."
+
+[functions.SsSeqPlay]
+library = "libsnd"
+description = "Plays a SEQ sequence a number of times or forever."
+
+[functions.SsSeqStop]
+library = "libsnd"
+description = "Stops a SEQ sequence."
+
+[functions.SsSeqPause]
+library = "libsnd"
+description = "Pauses a SEQ sequence."
+
+[functions.SsSeqReplay]
+library = "libsnd"
+description = "Resumes a paused SEQ sequence."
+
+[functions.SsSeqSetVol]
+library = "libsnd"
+description = "Sets a SEQ sequence's left and right volume."
+
+[functions.SsSeqGetVol]
+library = "libsnd"
+description = "Reads a SEQ sequence's left and right volume."
+
+[functions.SsSeqSetNext]
+library = "libsnd"
+description = "Sets the sequence to play after a SEQ sequence ends."
+
+[functions.SsSeqSetRitardando]
+library = "libsnd"
+description = "Slows a SEQ sequence's tempo over a number of ticks."
+
+[functions.SsSeqSetAccelerando]
+library = "libsnd"
+description = "Speeds up a SEQ sequence's tempo over a number of ticks."
+
+[functions.SsSeqSetCrescendo]
+library = "libsnd"
+description = "Raises a SEQ sequence's volume over a number of ticks."
+
+[functions.SsSeqSetDecrescendo]
+library = "libsnd"
+description = "Lowers a SEQ sequence's volume over a number of ticks."
+
+[functions.SsIsEos]
+library = "libsnd"
+description = "Returns whether a sequence is still playing."
+
+[functions.SsSepOpen]
+library = "libsnd"
+description = "Opens a SEP (multi-sequence) file with a VAB bank; returns its access number."
+
+[functions.SsSepClose]
+library = "libsnd"
+description = "Closes a SEP file."
+
+[functions.SsSepPlay]
+library = "libsnd"
+description = "Plays one sequence of a SEP file."
+
+[functions.SsSepStop]
+library = "libsnd"
+description = "Stops one sequence of a SEP file."
+
+[functions.SsSepPause]
+library = "libsnd"
+description = "Pauses one sequence of a SEP file."
+
+[functions.SsSepReplay]
+library = "libsnd"
+description = "Resumes a paused sequence of a SEP file."
+
+[functions.SsSepSetVol]
+library = "libsnd"
+description = "Sets the volume of one sequence of a SEP file."
+
+[functions.SsSetMVol]
+library = "libsnd"
+description = "Sets the main left and right volume."
+
+[functions.SsGetMVol]
+library = "libsnd"
+description = "Reads the main volume."
+
+[functions.SsSetRVol]
+library = "libsnd"
+description = "Sets the reverb's left and right depth."
+
+[functions.SsSetSerialAttr]
+library = "libsnd"
+description = "Sets an attribute (mix or reverb) of the CD or external audio input."
+
+[functions.SsSetSerialVol]
+library = "libsnd"
+description = "Sets the volume of the CD or external audio input."
+
+[functions.SsUtKeyOn]
+library = "libsnd"
+description = "Plays a note on a VAB program and tone directly; returns the voices used."
+
+[functions.SsUtKeyOff]
+library = "libsnd"
+description = "Stops a note started with SsUtKeyOn."
+
+[functions.SsUtKeyOnV]
+library = "libsnd"
+description = "Plays a note directly on a given voice."
+
+[functions.SsUtKeyOffV]
+library = "libsnd"
+description = "Stops a note on a given voice."
+
+[functions.SsUtAllKeyOff]
+library = "libsnd"
+description = "Stops all notes."
+
+[functions.SsUtPitchBend]
+library = "libsnd"
+description = "Bends the pitch of a playing note."
+
+[functions.SsUtChangePitch]
+library = "libsnd"
+description = "Changes the pitch of a playing note."
+
+[functions.SsUtSetVVol]
+library = "libsnd"
+description = "Sets a voice's volume."
+
+[functions.SsUtGetVVol]
+library = "libsnd"
+description = "Reads a voice's volume."
+
+[functions.SsUtSetReverbType]
+library = "libsnd"
+description = "Sets the reverb type."
+
+[functions.SsUtGetReverbType]
+library = "libsnd"
+description = "Returns the reverb type."
+
+[functions.SsUtReverbOn]
+library = "libsnd"
+description = "Turns reverb on."
+
+[functions.SsUtReverbOff]
+library = "libsnd"
+description = "Turns reverb off."
+
+[functions.SsUtSetReverbDepth]
+library = "libsnd"
+description = "Sets the reverb's left and right depth."
+
+[functions.SsUtSetReverbFeedback]
+library = "libsnd"
+description = "Sets the reverb's feedback."
+
+[functions.SsUtSetReverbDelay]
+library = "libsnd"
+description = "Sets the reverb's delay."
+
+[functions.SsUtGetProgAtt]
+library = "libsnd"
+description = "Reads a VAB program's attributes."
+
+[functions.SsUtSetProgAtt]
+library = "libsnd"
+description = "Sets a VAB program's attributes."
+
+[functions.SsUtGetVagAtt]
+library = "libsnd"
+description = "Reads a VAB tone's attributes."
+
+[functions.SsUtSetVagAtt]
+library = "libsnd"
+description = "Sets a VAB tone's attributes."
+
+[functions.SsSetMono]
+library = "libsnd"
+description = "Sets the sound output to mono."
+
+[functions.SsSetStereo]
+library = "libsnd"
+description = "Sets the sound output to stereo."
+
+[functions.SsSetMute]
+library = "libsnd"
+description = "Turns the sound output on or off."
+
+[functions.SsSetVoiceMask]
+library = "libsnd"
+description = "Sets which voices the sequencer may use."
+
+[functions.SsGetVoiceMask]
+library = "libsnd"
+description = "Returns which voices the sequencer may use."
+
+[functions.SsSetAutoKeyOffMode]
+library = "libsnd"
+description = "Sets whether voices are keyed off automatically."
+
+[functions.SsSetNck]
+library = "libsnd"
+description = "Sets the noise clock."
+
+[functions.PadInitDirect]
+library = "libpad"
+description = "Initialises the controller library to read controllers directly into two receive buffers."
+
+[functions.PadInitMtap]
+library = "libpad"
+description = "Initialises the controller library with multitap support."
+
+[functions.PadStartCom]
+library = "libpad"
+description = "Starts the controller library's communication with the controllers."
+
+[functions.PadStopCom]
+library = "libpad"
+description = "Stops the controller library's communication with the controllers."
+
+[functions.PadGetState]
+library = "libpad"
+description = "Returns a controller port's state: disconnected, found, ready for actuators, and so on."
+
+[functions.PadInfoMode]
+library = "libpad"
+description = "Reads a controller's mode information, such as its current ID or number of modes."
+
+[functions.PadInfoAct]
+library = "libpad"
+description = "Reads information about a controller's actuators (vibration motors)."
+
+[functions.PadInfoComb]
+library = "libpad"
+description = "Reads information about a controller's actuator combinations."
+
+[functions.PadSetAct]
+library = "libpad"
+description = "Sets the transmit buffer whose values drive a controller's actuators."
+
+[functions.PadSetActAlign]
+library = "libpad"
+description = "Sets which transmit bytes control each actuator."
+
+[functions.PadSetMainMode]
+library = "libpad"
+description = "Sets a controller's mode, such as digital or analog, and whether it is locked."
+
+[functions.PadSetMode]
+library = "libpad"
+description = "Sets a controller's mode by index."
+
+[functions.PadChkVsync]
+library = "libpad"
+description = "Returns whether controller communication happened in this vertical blank."
+
+[functions.PadGetPortNum]
+library = "libpad"
+description = "Returns the number of controller ports."
+
+[functions.PadEnableCom]
+library = "libpad"
+description = "Enables or disables communication with controller ports."
+
+[functions.MemCardInit]
+library = "libmcrd"
+description = "Initialises the memory card library."
+
+[functions.MemCardEnd]
+library = "libmcrd"
+description = "Shuts down the memory card library."
+
+[functions.MemCardStart]
+library = "libmcrd"
+description = "Starts the memory card library's processing."
+
+[functions.MemCardStop]
+library = "libmcrd"
+description = "Stops the memory card library's processing."
+
+[functions.MemCardExist]
+library = "libmcrd"
+description = "Starts checking whether a card is in a slot; the result comes from MemCardSync."
+
+[functions.MemCardAccept]
+library = "libmcrd"
+description = "Starts checking a card in detail, including whether it is new or unformatted."
+
+[functions.MemCardOpen]
+library = "libmcrd"
+description = "Opens a file on a memory card."
+
+[functions.MemCardClose]
+library = "libmcrd"
+description = "Closes the open memory card file."
+
+[functions.MemCardReadData]
+library = "libmcrd"
+description = "Starts reading data from the open memory card file."
+
+[functions.MemCardReadFile]
+library = "libmcrd"
+description = "Starts reading data from a named memory card file."
+
+[functions.MemCardWriteData]
+library = "libmcrd"
+description = "Starts writing data to the open memory card file."
+
+[functions.MemCardWriteFile]
+library = "libmcrd"
+description = "Starts writing data to a named memory card file."
+
+[functions.MemCardCreateFile]
+library = "libmcrd"
+description = "Creates a file of a number of blocks on a memory card."
+
+[functions.MemCardDeleteFile]
+library = "libmcrd"
+description = "Deletes a file from a memory card."
+
+[functions.MemCardFormat]
+library = "libmcrd"
+description = "Formats a memory card."
+
+[functions.MemCardUnformat]
+library = "libmcrd"
+description = "Unformats a memory card."
+
+[functions.MemCardSync]
+library = "libmcrd"
+description = "Waits for (mode 0) or polls (mode 1) the end of a memory card operation and returns its command and result."
+
+[functions.MemCardCallback]
+library = "libmcrd"
+description = "Sets a function to be called when a memory card operation ends."
+
+[functions.MemCardGetDirentry]
+library = "libmcrd"
+description = "Reads a memory card's directory entries matching a name pattern."
+
+[functions.DsInit]
+library = "libds"
+description = "Initialises the extended CD-ROM library."
+
+[functions.DsReset]
+library = "libds"
+description = "Resets the extended CD-ROM library."
+
+[functions.DsClose]
+library = "libds"
+description = "Shuts down the extended CD-ROM library."
+
+[functions.DsCommand]
+library = "libds"
+description = "Queues a CD-ROM command with parameters and a callback; returns its command id."
+
+[functions.DsPacket]
+library = "libds"
+description = "Queues a packet of CD-ROM commands to run in order."
+
+[functions.DsSync]
+library = "libds"
+description = "Waits for or polls the end of a queued command."
+
+[functions.DsSyncCallback]
+library = "libds"
+description = "Sets a function to be called when a command ends."
+
+[functions.DsReadyCallback]
+library = "libds"
+description = "Sets a function to be called when a sector of data is ready."
+
+[functions.DsControl]
+library = "libds"
+description = "Sends a command to the drive and waits for it to be accepted."
+
+[functions.DsControlB]
+library = "libds"
+description = "Sends a command to the drive and waits for it to finish."
+
+[functions.DsControlF]
+library = "libds"
+description = "Sends a command to the drive without waiting."
+
+[functions.DsGetSector]
+library = "libds"
+description = "Copies the ready sector's data from the CD-ROM buffer into memory."
+
+[functions.DsIntToPos]
+library = "libds"
+description = "Converts an absolute sector number into a minute, second, sector position."
+
+[functions.DsPosToInt]
+library = "libds"
+description = "Converts a minute, second, sector position into an absolute sector number."
+
+[functions.DsSearchFile]
+library = "libds"
+description = "Finds a file on the disc by path and fills a DslFILE with its position and size."
+
+[functions.DsRead]
+library = "libds"
+description = "Starts reading sectors into memory from a position in a mode."
+
+[functions.DsReadSync]
+library = "libds"
+description = "Waits for or polls the end of DsRead."
+
+[functions.DsReadCallback]
+library = "libds"
+description = "Sets a function to be called when DsRead ends."
+
+[functions.DsReadBreak]
+library = "libds"
+description = "Stops a read started with DsRead."
+
+[functions.DsReadExec]
+library = "libds"
+description = "Loads an executable file from the disc."
+
+[functions.DsStatus]
+library = "libds"
+description = "Returns the drive status."
+
+[functions.DsGetToc]
+library = "libds"
+description = "Reads the disc's table of contents."
+
+[functions.DsPlay]
+library = "libds"
+description = "Plays CD-DA tracks."
+
+[functions.DsSystemStatus]
+library = "libds"
+description = "Returns the extended CD-ROM library's state."
+
+[functions.DsQueueLen]
+library = "libds"
+description = "Returns how many commands are queued."
+
+[functions.DsFlush]
+library = "libds"
+description = "Clears the command queue."
+
+[functions.sqrt]
+library = "libmath"
+description = "Returns the square root of a double."
+
+[functions.sin]
+library = "libmath"
+description = "Returns the sine of an angle in radians."
+
+[functions.cos]
+library = "libmath"
+description = "Returns the cosine of an angle in radians."
+
+[functions.tan]
+library = "libmath"
+description = "Returns the tangent of an angle in radians."
+
+[functions.asin]
+library = "libmath"
+description = "Returns the arcsine in radians."
+
+[functions.acos]
+library = "libmath"
+description = "Returns the arccosine in radians."
+
+[functions.atan]
+library = "libmath"
+description = "Returns the arctangent in radians."
+
+[functions.atan2]
+library = "libmath"
+description = "Returns the arctangent of y over x in radians, using both signs to choose the quadrant."
+
+[functions.exp]
+library = "libmath"
+description = "Returns e raised to a power."
+
+[functions.log]
+library = "libmath"
+description = "Returns the natural logarithm."
+
+[functions.log10]
+library = "libmath"
+description = "Returns the base-10 logarithm."
+
+[functions.pow]
+library = "libmath"
+description = "Returns x raised to the power y."
+
+[functions.fabs]
+library = "libmath"
+description = "Returns the absolute value of a double."
+
+[functions.floor]
+library = "libmath"
+description = "Returns the largest whole number not greater than x."
+
+[functions.ceil]
+library = "libmath"
+description = "Returns the smallest whole number not less than x."
+
+[functions.fmod]
+library = "libmath"
+description = "Returns the remainder of x divided by y."
+
+[functions.modf]
+library = "libmath"
+description = "Splits a double into whole and fractional parts."
+
+[functions.frexp]
+library = "libmath"
+description = "Splits a double into a mantissa and power of two exponent."
+
+[functions.ldexp]
+library = "libmath"
+description = "Multiplies a double by a power of two."
+
+[functions.sinh]
+library = "libmath"
+description = "Returns the hyperbolic sine."
+
+[functions.cosh]
+library = "libmath"
+description = "Returns the hyperbolic cosine."
+
+[functions.tanh]
+library = "libmath"
+description = "Returns the hyperbolic tangent."
+
+[functions.atof]
+library = "libmath"
+description = "Converts a string to a double."
+
+[functions.strtod]
+library = "libmath"
+description = "Converts the start of a string to a double, returning where conversion stopped."
+
+[functions.memcpy]
+library = "libc"
+description = "Copies n bytes from source to destination; the areas must not overlap."
+
+[functions.memmove]
+library = "libc"
+description = "Copies n bytes from source to destination, correctly even if the areas overlap."
+
+[functions.memset]
+library = "libc"
+description = "Fills n bytes of memory with a byte value."
+
+[functions.memcmp]
+library = "libc"
+description = "Compares n bytes of two memory areas; returns their difference at the first mismatch."
+
+[functions.memchr]
+library = "libc"
+description = "Finds the first occurrence of a byte in n bytes of memory."
+
+[functions.bcopy]
+library = "libc"
+description = "Copies n bytes from source to destination (note the argument order: source first)."
+
+[functions.bzero]
+library = "libc"
+description = "Fills n bytes of memory with zeros."
+
+[functions.bcmp]
+library = "libc"
+description = "Compares n bytes of two memory areas; returns 0 if they are equal."
+
+[functions.strlen]
+library = "libc"
+description = "Returns the length of a string, not counting the terminating zero."
+
+[functions.strcpy]
+library = "libc"
+description = "Copies a string, with its terminating zero, to the destination."
+
+[functions.strncpy]
+library = "libc"
+description = "Copies at most n characters of a string, padding with zeros."
+
+[functions.strcat]
+library = "libc"
+description = "Appends a string to the end of another."
+
+[functions.strncat]
+library = "libc"
+description = "Appends at most n characters of a string to another."
+
+[functions.strcmp]
+library = "libc"
+description = "Compares two strings; returns negative, zero or positive."
+
+[functions.strncmp]
+library = "libc"
+description = "Compares at most n characters of two strings."
+
+[functions.strchr]
+library = "libc"
+description = "Finds the first occurrence of a character in a string."
+
+[functions.strrchr]
+library = "libc"
+description = "Finds the last occurrence of a character in a string."
+
+[functions.strstr]
+library = "libc"
+description = "Finds the first occurrence of a substring in a string."
+
+[functions.strpbrk]
+library = "libc"
+description = "Finds the first character in a string that is in a set of characters."
+
+[functions.strspn]
+library = "libc"
+description = "Returns the length of the start of a string made only of characters in a set."
+
+[functions.strcspn]
+library = "libc"
+description = "Returns the length of the start of a string made of characters not in a set."
+
+[functions.strtok]
+library = "libc"
+description = "Splits a string into tokens separated by characters in a set, one per call."
+
+[functions.index]
+library = "libc"
+description = "Finds the first occurrence of a character in a string, like strchr."
+
+[functions.rindex]
+library = "libc"
+description = "Finds the last occurrence of a character in a string, like strrchr."
+
+[functions.toupper]
+library = "libc"
+description = "Converts a lowercase letter to uppercase."
+
+[functions.tolower]
+library = "libc"
+description = "Converts an uppercase letter to lowercase."
+
+[functions.atoi]
+library = "libc"
+description = "Converts a decimal string to an int."
+
+[functions.atol]
+library = "libc"
+description = "Converts a decimal string to a long."
+
+[functions.strtol]
+library = "libc"
+description = "Converts the start of a string to a long in a base, returning where conversion stopped."
+
+[functions.strtoul]
+library = "libc"
+description = "Converts the start of a string to an unsigned long in a base, returning where conversion stopped."
+
+[functions.abs]
+library = "libc"
+description = "Returns the absolute value of an int."
+
+[functions.labs]
+library = "libc"
+description = "Returns the absolute value of a long."
+
+[functions.rand]
+library = "libc"
+description = "Returns the next pseudo-random number, from 0 to 32767."
+
+[functions.srand]
+library = "libc"
+description = "Seeds the pseudo-random number generator used by rand."
+
+[functions.malloc]
+library = "libc"
+description = "Allocates a block of memory from the heap; returns its address or NULL."
+
+[functions.calloc]
+library = "libc"
+description = "Allocates zeroed memory for an array of n elements of a size."
+
+[functions.realloc]
+library = "libc"
+description = "Resizes a heap block, moving it if needed; returns its new address."
+
+[functions.free]
+library = "libc"
+description = "Frees a heap block allocated with malloc, calloc or realloc."
+
+[functions.InitHeap2]
+library = "libc"
+description = "Initialises the heap over the given memory area for malloc2 and free2."
+
+[functions.InitHeap3]
+library = "libc"
+description = "Initialises the heap over the given memory area for malloc3 and free3."
+
+[functions.malloc2]
+library = "libc"
+description = "Allocates memory from the heap set up by InitHeap2."
+
+[functions.free2]
+library = "libc"
+description = "Frees memory allocated with malloc2."
+
+[functions.malloc3]
+library = "libc"
+description = "Allocates memory from the heap set up by InitHeap3."
+
+[functions.free3]
+library = "libc"
+description = "Frees memory allocated with malloc3."
+
+[functions.printf]
+library = "libc"
+description = "Prints formatted text to the debug console; returns the number of characters printed."
+
+[functions.sprintf]
+library = "libc"
+description = "Writes formatted text into a string; returns its length."
+
+[functions.puts]
+library = "libc"
+description = "Writes a string and a newline to the debug console."
+
+[functions.putchar]
+library = "libc"
+description = "Writes a character to the debug console."
+
+[functions.getchar]
+library = "libc"
+description = "Reads a character from the debug console."
+
+[functions.gets]
+library = "libc"
+description = "Reads a line from the debug console into a buffer."
+
+[functions.qsort]
+library = "libc"
+description = "Sorts an array of n elements of a size with a comparison function."
+
+[functions.bsearch]
+library = "libc"
+description = "Searches a sorted array for a key with a comparison function; returns the element or NULL."
+
+[functions.setjmp]
+library = "libc"
+description = "Saves the registers into a jmp_buf so longjmp can return to this point; returns 0 when called directly."
+
+[functions.longjmp]
+library = "libc"
+description = "Returns to the point saved by setjmp, which then returns the given value."
+
+[functions.exit]
+library = "libc"
+description = "Ends the program."
+
+[functions.isalpha]
+library = "libc"
+description = "Returns whether a character is a letter."
+
+[functions.isdigit]
+library = "libc"
+description = "Returns whether a character is a decimal digit."
+
+[functions.isspace]
+library = "libc"
+description = "Returns whether a character is white space."
+
+[functions.isupper]
+library = "libc"
+description = "Returns whether a character is an uppercase letter."
+
+[functions.islower]
+library = "libc"
+description = "Returns whether a character is a lowercase letter."
+
+[functions.isalnum]
+library = "libc"
+description = "Returns whether a character is a letter or digit."
+
+[functions.isxdigit]
+library = "libc"
+description = "Returns whether a character is a hexadecimal digit."
+
+[functions.ispunct]
+library = "libc"
+description = "Returns whether a character is punctuation."
+
+[functions.isprint]
+library = "libc"
+description = "Returns whether a character is printable."
+
+[functions.iscntrl]
+library = "libc"
+description = "Returns whether a character is a control character."
