@@ -1152,6 +1152,7 @@ class Progress:
         # (or last confirmed) the acknowledged signature: no change since, and that signature is still the folder's
         self.watches: dict = {}
         self.signature_marks: dict[str, int] = {}
+        self.readings: dict = {}  # folder: (watch, mark, signature) of its last full reading (_read_signature)
         self.unwatchable: dict[str, Path] = {}  # slug -> a folder no watch could be opened for (not tried again)
         self.stamps: dict[str, tuple] = {}  # slug -> the cheap directory/manifest stat a non-forced check compares
         self.published: dict[str, set[str]] = {}  # slug -> the files a sync just wrote or removed
@@ -1228,6 +1229,7 @@ class Progress:
                 self.unwatchable[slug] = watch.folder
             self.watches.pop(slug, None)
             self.signature_marks.pop(slug, None)
+            self.readings.pop(watch.folder, None)
             watch.close()
             watch = None
         if watch is None and folder_watch.worth(files) and self.unwatchable.get(slug) != folder:
@@ -1252,6 +1254,24 @@ class Progress:
         signature = self._signature(folder)
         if mark is not None and cached is not None and signature == cached:
             self.signature_marks[slug] = mark  # still what was acknowledged, now vouched for from this reading
+        return signature
+
+    def _read_signature(self, folder: Path) -> tuple:
+        """`_signature(folder)`, reusing the last full reading while the folder's watch saw no change since it began.
+
+        The sync loop reads a save folder's signature at about twenty places, several per sync, each statting every
+        file (5,000 in a large save), while many projects sync at once: about 5% of a busy app's CPU and a long hold on
+        the interpreter lock every page request waits for. A folder without a working watch is read every time."""
+        watch = next((w for w in list(self.watches.values()) if w.folder == folder and not w.broken), None)
+        if watch is None:
+            return self._signature(folder)
+        kept = self.readings.get(folder)
+        if kept is not None and kept[0] is watch and watch.unchanged_since(kept[1]):
+            return kept[2]
+        mark = watch.mark()
+        signature = self._signature(folder)
+        if mark is not None:
+            self.readings[folder] = (watch, mark, signature)
         return signature
 
     def _stamp(self, folder: Path) -> tuple:
@@ -1748,7 +1768,7 @@ class Progress:
         with self.activity_lock:
             candidates = {slug:r for slug,r in self.rechecking.copy().items() if r.folder == folder}
         if not candidates:return None
-        signature = self._signature(folder)
+        signature = self._read_signature(folder)
         with self.activity_lock:
             clean = {slug:r for slug,r in candidates.items()
                      if self.rechecking.get(slug) is r and r.signature == signature}
@@ -1781,7 +1801,7 @@ class Progress:
                     path = folder/name
                     if not stat.S_ISREG(path.lstat().st_mode) or path.read_text(encoding='utf-8') != text:return
                 if any(os.path.lexists(folder/name) for name in removed):return
-                current = self._signature(folder)
+                current = self._read_signature(folder)
                 if current == expected:now = current
             except (OSError, UnicodeError):
                 # The save's I/O outcome is separate; leave the ordinary recheck
@@ -1799,7 +1819,7 @@ class Progress:
 
     def _check_rechecking_files(self, slug):
         pending = self.rechecking.get(slug)
-        if pending and self._signature(pending.folder) != pending.signature:
+        if pending and self._read_signature(pending.folder) != pending.signature:
             raise ProgressMoved('Saved files changed during the recheck. Wait for synchronization, then read the function and retry.')
 
     @phase('progress_saved_judge')
@@ -1816,7 +1836,7 @@ class Progress:
         condition = threading.Condition(lock)
         outcome = []
         folder = args[0]
-        active = _Recheck(folder, self._signature(folder))
+        active = _Recheck(folder, self._read_signature(folder))
         self.rechecking[slug] = active
 
         verification = getattr(self.local, 'verification_activity', None)
@@ -2398,7 +2418,7 @@ class Progress:
             observed_preparation = None
             while (preparing := self.rendering.get(slug)) is not None:
                 if preparing is not observed_preparation:
-                    if saves.default_folder(self.net, slug) != preparing[0] or self._signature(preparing[0]) != preparing[1]:
+                    if saves.default_folder(self.net, slug) != preparing[0] or self._read_signature(preparing[0]) != preparing[1]:
                         break  # External contributions still take the ordinary import path.
                     observed_preparation = preparing
                 # A waiting save checks each renderer once, not every 100 ms.
@@ -2443,12 +2463,12 @@ class Progress:
                     if checked is None or checked[0] != dirty.token:
                         checked = self.case_checked[slug] = (dirty.token, case_clash(store, pid, folder))
                     if checked[1]:
-                        self.blocked[slug] = (self._signature(folder), dirty.token, config_key)
+                        self.blocked[slug] = (self._read_signature(folder), dirty.token, config_key)
                         self.errors[slug] = checked[1]
                         return False
                     failed = None if (force if retry is None else retry) else self.failed.get(slug)
                     if (failed and slug in self.errors and time.monotonic() - failed[1] < RETRY_FAILED_SECONDS
-                            and failed[0] == (dirty.token, config_key, self._signature(folder))):
+                            and failed[0] == (dirty.token, config_key, self._read_signature(folder))):
                         raise _StillFailing(self.errors[slug])
                     changed_db = state is not None and (
                         dirty.token != state.dirty_token or dirty.functions or dirty.headers or dirty.metadata
@@ -2481,7 +2501,7 @@ class Progress:
                         unchanged = cached_signature is not None and signature == cached_signature
                         if not unchanged:
                             unchanged = (_snapshot_hashes(folder, cache=self.file_cache) == baseline.disk.files
-                                         and signature == self._signature(folder))
+                                         and signature == self._read_signature(folder))
                         if unchanged:
                             verified_signature = cached_signature = signature
                             if logger is not None:getattr(logger, "check_cancel", lambda: None)()
@@ -2550,16 +2570,16 @@ class Progress:
                         baseline = self._baseline(proj["id"])
                         expected = self._expected_signature(folder, cached_signature, touched)
                         touched_ok = expected is not None and self._touched_acknowledged(folder, touched, baseline)
-                        signature = self._signature(folder)
+                        signature = self._read_signature(folder)
                         acknowledged = stable = touched_ok and expected == signature
                     else:
-                        signature = self._signature(folder)
+                        signature = self._read_signature(folder)
                         acknowledged = verified_signature is None or signature == verified_signature
                         if result:
                             baseline = self._baseline(proj["id"])
                             acknowledged = (baseline is not None
                                             and _snapshot_hashes(folder, cache=self.file_cache) == baseline.disk.files)
-                        stable = signature == self._signature(folder)
+                        stable = signature == self._read_signature(folder)
                     if acknowledged and stable:
                         self._keep_signature(slug, signature)
                         finished = self.local.finished_recheck
@@ -2629,7 +2649,7 @@ class Progress:
             proj = self.net._project(slug)
             if self.net.is_rom(proj):
                 folder = saves.default_folder(self.net, slug)
-                key = (self._dirty(proj["id"]).token, _config_key(proj, self.net.cfg(proj)), self._signature(folder))
+                key = (self._dirty(proj["id"]).token, _config_key(proj, self.net.cfg(proj)), self._read_signature(folder))
                 self.failed[slug] = (key, time.monotonic())
         except (NetworkError, OSError):  # (a project removed meanwhile: nothing to wait for)
             self.failed.pop(slug, None)
@@ -2669,7 +2689,7 @@ class Progress:
             try:return True, render()
             except BaseException as error:return False, error
         condition = threading.Condition(self._project_lock(slug))
-        marker = (folder, self._signature(folder) if signature is None else signature)
+        marker = (folder, self._read_signature(folder) if signature is None else signature)
         self.rendering[slug] = marker
         outcome = []
         context = copy_context()
@@ -2763,7 +2783,7 @@ class Progress:
         readme_key = None
         if baseline.projected.manifest is not None:
             readme_key = saves._readme_key(json.loads(baseline.projected.manifest))
-        signature = self._signature(folder)
+        signature = self._read_signature(folder)
         def render():
             # In a render process when there is one (render_worker.py): the app's own thread only waits.
             if (renderers := self.renderers) is not None:
@@ -2785,7 +2805,7 @@ class Progress:
         # Another writer/publisher can overtake the read-only render. Discard all
         # prepared bytes, including failures caused by inputs removed meanwhile.
         # In particular never acknowledge a newer generation against older bytes.
-        if self._signature(folder) != signature:
+        if self._read_signature(folder) != signature:
             return None
         if (self._baseline(pid) is not baseline or self._dirty(pid) != dirty
                 or [dict(r) for r in self._dirty_files(pid)] != [dict(r) for r in rows]
@@ -2850,7 +2870,7 @@ class Progress:
             changed = saves.unexpected_files(folder, names, disk)
             if changed:
                 shown = ", ".join(changed[:3]) + (f" and {len(changed)-3} more" if len(changed) > 3 else "")
-                self.blocked[slug] = (self._signature(folder), token, config_key)
+                self.blocked[slug] = (self._read_signature(folder), token, config_key)
                 self.errors[slug] = (f"Saving keeps stopping: {shown} changed on disk while each save was being "
                                      f"prepared ({count} tries in a row), so the save rolled back to keep it. "
                                      "Check what writes there (an editor, a sync tool, git), then save again.")
@@ -3115,7 +3135,7 @@ class Progress:
                     if not toolchains.known(toolchain):
                         # #118: no Setup can install a compiler decompdecomp doesn't know. Open the project and
                         # leave the folder's sources unjudged until the user picks one in Settings.
-                        self.blocked[slug] = (self._signature(folder), dirty.token, config_key)
+                        self.blocked[slug] = (self._read_signature(folder), dirty.token, config_key)
                         self.errors[slug] = (f"progress/decompdecomp.json names {toolchain}, which isn't a compiler "
                                              "decompdecomp has. Pick one in this project's Settings; its saved code "
                                              "waits until then.")

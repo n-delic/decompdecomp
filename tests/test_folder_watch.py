@@ -210,3 +210,39 @@ def test_mark_never_waits_for_a_broken_watch(tmp_path):
     assert watch.mark() is None
     assert watch.mark() is None
     assert watch.settles == 1
+
+
+class CountingWatch(folder_watch.FolderWatch):
+    """A watch whose changes the test makes: what a working FSEvents or inotify watch reports."""
+
+
+def test_a_watched_folder_is_read_again_only_after_a_change(tmp_path, monkeypatch):
+    """The sync loop asks a save's signature about twenty times a sync, each statting every file (5,000 in a large
+    save): about 5% of a busy app's CPU. While the folder's watch saw no change, one reading answers them all."""
+    folder = tmp_path / 'save'
+    (folder / 'src').mkdir(parents=True)
+    (folder / 'src' / 'f.c').write_text('int f;')
+    worker = Progress.__new__(Progress)
+    worker.watches, worker.readings = {}, {}
+    reads = []
+    real = Progress._signature
+    monkeypatch.setattr(Progress, '_signature', staticmethod(lambda f, **kw: reads.append(f) or real(f, **kw)))
+
+    first = worker._read_signature(folder)
+    worker._read_signature(folder)
+    assert len(reads) == 2  # no watch: every ask reads the folder
+
+    watch = worker.watches['game'] = CountingWatch(folder)
+    reads.clear()
+    assert worker._read_signature(folder) == first
+    assert worker._read_signature(folder) == first and worker._read_signature(folder) == first
+    assert len(reads) == 1
+
+    (folder / 'src' / 'f.c').write_text('int f = 1;')
+    watch.changes += 1
+    assert worker._read_signature(folder) != first
+    assert len(reads) == 2
+
+    watch.broken = True  # a failed stream vouches for nothing
+    worker._read_signature(folder)
+    assert len(reads) == 3
