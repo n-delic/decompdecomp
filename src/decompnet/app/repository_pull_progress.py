@@ -66,10 +66,18 @@ def _entries(root, revision, prefix):
     return entries
 
 
+BUILT = 'build:'  # (a version's path when the build holds it: never a file this merge writes)
+
+
 def _candidate(manifest, entries, prefix, name):
     info = manifest['functions'].get(name, _ABSENT)
     if info is _ABSENT:
         return info
+    if 'matched_by' in info and isinstance(info.get('build'), str):
+        # a match the full repository's build holds: no file in the save; git merges the build's src/ itself
+        # (build_copies.py). Equal records compare equal; competing ones go to review (_take).
+        real = entries.get(info['build'])  # (a whole tree lists the build's own file: read it from there)
+        return info, BUILT + info['build'], real if real and real[0] == '100644' else ('build', info['build'])
     kind = 'src' if 'matched_by' in info else 'best'
     component = saves._source_file(name)
     if '/' in component or '\\' in component or any(ord(char) < 32 for char in component):
@@ -354,6 +362,9 @@ def _plan(root, revisions, prefix, conflicts, check, judge=None, tree=None):
     for name in names:
         check()
         old, left, right = [_candidate(side, paths, prefix, name) for side, paths in zip(manifests, entries)]
+        if (left != right and left != old and right != old
+                and any(version is not _ABSENT and version[1].startswith(BUILT) for version in (old, left, right))):
+            raise NeedsReview('A match the build holds changed on both branches. Merge src/ and review progress by hand.')
         # Choose the record and its exact blob together. Text merging two C attempts would
         # produce a new attempt for which neither saved score is valid.
         if left == right or right == old:
@@ -415,6 +426,8 @@ def _paths(versions):
 def _take(versions, entries, winner, chosen, winners, updates, name):
     """Record one side's version of a function as the merge's: its file replaces whatever either side had."""
     paths = _paths(versions)
+    if any(path.startswith(BUILT) for path in paths):
+        raise NeedsReview('A match the build holds changed on both branches. Merge src/ and review progress by hand.')
     for version, side in zip(versions, entries):
         owned = {version[1]} if version is not _ABSENT else set()
         if (paths - owned) & side.keys():

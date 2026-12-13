@@ -91,7 +91,11 @@ def _import_candidates(net, proj, root, trees, manifests, names, report, check):
                 raise portable.NeedsReview(f'The incoming match for {name} has no eligible function in the local build.')
             counts['unavailable'] += 1
             continue
-        source = repository_sync.source_text(_blob(root, right[2]).decode(), old, name)
+        text = _blob(root, right[2]).decode()
+        if right[1].startswith(portable.BUILT):  # the build's file: without the sync's wrapping (build_copies.py)
+            from . import build_copies
+            text = build_copies.strip(text)
+        source = repository_sync.source_text(text, old, name)
         matched, score = _rejudge(net, proj, row, source)
         if incoming_match and (not matched or score is None):
             raise portable.NeedsReview(f'The incoming match for {name} could not be verified against the local build.')
@@ -99,7 +103,11 @@ def _import_candidates(net, proj, root, trees, manifests, names, report, check):
             counts['failed'] += 1
             continue
         if not matched and left is not portable._ABSENT:
-            _, previous = _rejudge(net, proj, row, _blob(root, left[2]).decode())
+            before = _blob(root, left[2]).decode()
+            if left[1].startswith(portable.BUILT):
+                from . import build_copies
+                before = build_copies.strip(before)
+            _, previous = _rejudge(net, proj, row, before)
             if previous is not None and previous <= score:
                 continue
         author = right[0].get('matched_by') or right[0].get('best_by') or 'restored'
@@ -110,7 +118,7 @@ def _import_candidates(net, proj, root, trees, manifests, names, report, check):
             info = {'best_by': author, 'best_score': score}
         functions[name] = {'vram': row['vram'], **info}
         path = PREFIX + ('src/' if matched else 'best/') + saves._source_file(name)
-        if left is not portable._ABSENT and left[1] != path:
+        if left is not portable._ABSENT and left[1] != path and not left[1].startswith(portable.BUILT):
             updates[left[1]] = None
         updates[path] = saves._source_text(source).encode()
         local.get('verification', {}).get('matches', {}).pop(name, None)

@@ -647,7 +647,7 @@ def _read_owned(folder: Path) -> dict[str, str]:
         raise NetworkError("Fix the saved project's manifest before replacing its files.") from None
     owned = {MANIFEST}
     owned.update(f"src/{_source_file(name)}" if "matched_by" in info else f"best/{_source_file(name)}"
-                 for name, info in functions.items() if isinstance(info, dict))
+                 for name, info in functions.items() if isinstance(info, dict) and "build" not in info)
     owned.update("include/" + file for file in headers.values() if isinstance(file, str))
     return {name: text for name, text in previous.items() if name in owned}
 
@@ -841,10 +841,15 @@ def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict,
     names = {r["id"]: r["name"] for r in metadata_rows(net.store, ("id", "name"),
         "SELECT id,name FROM agents WHERE id IN (SELECT value FROM json_each(?))", json.dumps(agent_ids))}
     functions = {}
+    # a full repository's build already holds these matches: the save lists them, and keeps no copy (build_copies.py)
+    from . import build_copies
+    held = build_copies.in_build(net, pid, build_copies.root_of(folder))
     for r in rows:
         if r["status"] == "matched" and r["has_matched"]:
             functions[r["name"]] = {"vram": r["vram"], "matched_by": names.get(r["matched_agent_id"], ""),
                                     "readable": bool(r["readable"])}
+            if r["name"] in held:
+                functions[r["name"]]["build"] = held[r["name"]]
         elif r["has_best"] and r["best_score"] is not None:
             functions[r["name"]] = {"vram": r["vram"], "best_score": r["best_score"],
                                     "best_by": names.get(r["best_agent_id"], "")}
@@ -1004,10 +1009,13 @@ files; unresolved conflicts pause synchronization.
     save_readme.update(net, proj, folder, readme, len(functions) - matched, details)
 
 
-def _source_files(rows) -> dict[str, str]:
-    """Each row's progress file: its match's C, else its best attempt's."""
+def _source_files(rows, functions=None) -> dict[str, str]:
+    """Each row's progress file: its match's C, else its best attempt's; none for a match the full repository's build
+    already holds (`build` in the manifest's `functions`: build_copies.py)."""
     files = {}
     for r in rows:
+        if r["status"] == "matched" and r["has_matched"] and "build" in ((functions or {}).get(r["name"]) or {}):
+            continue
         if r["status"] == "matched" and r["has_matched"]:
             files[f"src/{_source_file(r['name'])}"] = _source_text(r["matched_source"])
         elif r["has_best"] and r["best_score"] is not None:
@@ -1027,7 +1035,7 @@ def _render(net, slug: str, folder: Path | None = None, *, chosen: bool | None =
     pid = proj["id"]
     rows = _function_rows(net, pid, sources=True)
     manifest, functions, units = _manifest_from_rows(net, proj, cfg, rows, readme_folder)
-    files = _source_files(rows)
+    files = _source_files(rows, functions)
     contexts = net._contexts(pid, units)
     for unit in sorted(units):
         files["include/" + _header_file(unit)] = (contexts[unit] or {"header": ""})["header"]
@@ -1059,7 +1067,7 @@ def _render_partial(net, proj, folder: Path, names: list[str], *, headers: bool 
         for start in range(0, len(names), 400):
             chunk = names[start:start + 400]
             selected = _function_rows(net, pid, sources=True, names=chunk)
-            files.update(_source_files(selected))
+            files.update(_source_files(selected, functions))
     if write_readme and (readme_key is None or _readme_key(manifest) != readme_key):
         _write_readme(net, proj, folder, manifest, functions)
     matched = sum(1 for f in functions.values() if "matched_by" in f)
@@ -1393,11 +1401,20 @@ def _restore_counts(net, slug: str) -> dict:
 
 
 
-def _saved_source(folder: Path, files: dict[str, str] | None, name: str) -> str | None:
+def _saved_source(folder: Path, files: dict[str, str] | None, name: str, info=None) -> str | None:
     if files is not None:
-        return files.get(name)
-    path = folder / name
-    return path.read_text(encoding="utf-8") if path.exists() else None
+        text = files.get(name)
+    else:
+        path = folder / name
+        text = path.read_text(encoding="utf-8") if path.exists() else None
+    if text is None and isinstance(info, dict) and isinstance(info.get("build"), str) and "matched_by" in info:
+        # a match the full repository's build holds: the save keeps no copy of it (build_copies.py)
+        from . import build_copies
+        root = build_copies.root_of(folder)
+        if root is not None:
+            built = build_copies.read(root, info["build"])
+            text = None if built is None else _source_text(built)
+    return text
 
 
 def _context_agents(net, store, manifest: dict, check_cancel=lambda: None, *, restore_notes=True) -> dict[str, int]:
@@ -1634,7 +1651,7 @@ def _saved_checks(net, proj, folder, files, by_name, by_vram, saved, judge_code,
                     break
                 old_name, info = entry
                 kind = "src" if "matched_by" in info else "best"
-                text = _saved_source(folder, files, f"{kind}/{_source_file(old_name)}")
+                text = _saved_source(folder, files, f"{kind}/{_source_file(old_name)}", info)
                 name = _saved_name(old_name, info, by_name, by_vram)
                 if name in verifying and text is None:
                     removed_status, previous_source = verifying[name]
@@ -1700,7 +1717,7 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
             check_cancel()
             name = _saved_name(old_name, info, by_name, by_vram)
             kind = "src" if "matched_by" in info else "best"
-            if name is not None and name not in verifying and _saved_source(folder, files, f"{kind}/{_source_file(old_name)}") is not None:
+            if name is not None and name not in verifying and _saved_source(folder, files, f"{kind}/{_source_file(old_name)}", info) is not None:
                 yield name, old_name
     progress = getattr(net, "progress", None)
     verdict_lock = progress._project_lock(slug) if progress is not None else nullcontext()

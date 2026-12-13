@@ -752,6 +752,10 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
                                    "readable": previous.get("readable", False)}
             elif f"best/{saves._source_file(name)}" in files:
                 functions[name] = {"vram": info["vram"], "best_by": previous.get("best_by", "")}
+            elif "matched_by" in previous and isinstance(previous.get("build"), str):
+                # a match a full repository's build holds: listed, with no copy in the save (build_copies.py)
+                functions[name] = {"vram": info["vram"], "matched_by": previous["matched_by"],
+                                   "readable": previous.get("readable", False), "build": previous["build"]}
         manifest["functions"] = functions
         return manifest
     except (KeyError, TypeError, ValueError, AttributeError) as e:

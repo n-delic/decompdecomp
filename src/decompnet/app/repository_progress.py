@@ -39,8 +39,9 @@ def owned(manifest, folder=None):
     paths = {saves.MANIFEST, 'README.md', 'decompdecomp-progress.svg', 'decompdecomp-function-map.svg'}
     if manifest.get('format') in saves.SPLIT_FORMATS:  # (format 1 holds them inside its manifest)
         paths.update(saves.SIDE_FILES.values())
+    # (a match the full repository's build holds has no copy in the save: build_copies.py)
     paths.update(('src/' if 'matched_by' in value else 'best/') + saves._source_file(name)
-                 for name, value in manifest['functions'].items())
+                 for name, value in manifest['functions'].items() if 'build' not in value)
     paths.update('include/' + name for name in manifest['headers'].values())
     if folder is not None:
         from . import data_saves, playthrough_saves
