@@ -185,8 +185,11 @@ def test_old_agbcc_comes_from_agbccs_own_release_and_can_be_picked():
     archive, downloaded once, run the same way, and a compiler of the console beside agbcc, so try_compiler and the
     compiler comparison can give it to a function."""
     agbcc, old = toolchains.get("agbcc"), toolchains.get("old_agbcc")
-    assert [{k: v for k, v in part.items() if k != "keep"} for part in old.parts] == agbcc.parts
-    assert old.parts[0]["keep"] == {"bin/old_agbcc": "bin/old_agbcc", "include": "include"}  # (no bin/agbcc beside it)
+    mine = ("keep", "program")  # (what each keeps of the release, and which program a Mac builds)
+    assert [{k: v for k, v in p.items() if k not in mine} for p in old.parts] == \
+        [{k: v for k, v in p.items() if k not in mine} for p in agbcc.parts]
+    assert [p.get("program") for p in old.parts] == ["old_agbcc", None]
+    assert old.parts[1]["keep"] == {"bin/old_agbcc": "bin/old_agbcc", "include": "include"}  # (no bin/agbcc beside it)
     assert old.license == agbcc.license and old.requires == agbcc.requires
     assert old.flags == agbcc.flags and old.platform == agbcc.platform
     script = agbcc.cmd[2].replace('"{tc}/bin/agbcc"', '"{tc}/bin/old_agbcc"')
@@ -706,8 +709,10 @@ unsigned int udivmod(unsigned int n, unsigned int d, unsigned int *rem);
     assert len(matched) + found_failed + no_source + not_found == len(real)
 
 
-@pytest.mark.skipif(toolchains.installed("agbcc") is None or toolchains.installed("arm-gnu") is None,
-                    reason="needs agbcc (agbcc_arm) and the Arm GNU toolchain")
+@pytest.mark.skipif(toolchains.installed("agbcc") is None or toolchains.installed("arm-gnu") is None
+                    or not (toolchains.path("agbcc") / "bin" / "agbcc_arm").is_file(),
+                    reason="needs agbcc_arm (pret's Linux release has it; a Mac's agbcc is built without it) and the "
+                           "Arm GNU toolchain")
 def test_the_arm_judge_matches_arm_code_too(tmp_path):
     """The demo's C is Thumb, but the judge handles ARM code: compile a small function with agbcc_arm, assemble it
     with the pinned Arm GNU as, and link it against its own bytes."""
