@@ -591,6 +591,10 @@ class Console:
         """A console's verified SDK shape with its reference object's validated relocations, if supported."""
         return None
 
+    def sdk_runtime_identity(self, code: bytes, relocations: list, big_endian: bool = True) -> dict | None:
+        """A compiler-runtime helper (libgcc's 64-bit division) told by its body and exactly its relocations."""
+        return None
+
     sdk_entry_stub: bool = False  # the cartridge's entry stub is SDK boot code (sdk_assembly_identity tells it by shape)
     rom_header: tuple = ()  # ((start, end, label), ...): the image's fixed layout the console reads, never the game
     # (the N64's cartridge header and IPL3): the ROM Explorer records these bytes instead of calling them unknown

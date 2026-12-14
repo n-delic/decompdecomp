@@ -126,7 +126,7 @@ def test_builtin_pack_metadata_has_complete_body_sizes():
         'osInvalDCache', 'osInvalICache', 'osWritebackDCache', 'bcopy', 'guScaleF',
     }
     assert ({entry[1] for entry in pack.KNOWN.values()} | {size for size, _ in pack._MTX_CAT_ASM}
-            | {entry[1] for entry in pack.KNOWN_C.values()}) == set(pack.SIZES)
+            | {entry[1] for entry in pack.KNOWN_C.values()} | {entry[1] for entry in pack.LIBGCC.values()}) == set(pack.SIZES)
     assert all(len(digest)==64 and int(digest,16)>=0 and row[1]%4==0 for digest,row in pack.KNOWN.items())
 
 

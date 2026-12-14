@@ -476,9 +476,37 @@ LIBLEO_ASSEMBLY = {
          'https://github.com/pret/pokestadium/blob/0fefc12f07648e8651554de2ad7e735023f4aed4/src/libleo/bootstrap.s'),
 }
 
+# libgcc's 64-bit division helpers (libgcc2.c's __udivmoddi4 inlined into each), which a GCC game links from its own
+# libgcc build. Every body has fourteen relocations (in-function `j` targets and three `lui`/`lbu` pairs that read the
+# same `__clz_tab`), so its bytes differ by game and a plain digest cannot name it. The digest here covers the body with
+# those relocated fields cleared, and `identify_libgcc` accepts it only when the function's relocations are exactly
+# these fourteen and agree (jumps inside the function, each pair on one symbol, all three on the same one). Two builds
+# of libgcc exist among the games; each helper's name is confirmed by a project that has its symbol, or (the signed
+# remainders) by its place between the named neighbours. {digest: (name, size, build, relocated offsets)}.
+LIBGCC = {
+    'a7e25e632615e67f5aed505eb607800000b77d7b5562e6b3a2d22557c35df982':
+        ('__divdi3', 1516, 'libgcc build A', (120, 152, 156, 412, 476, 508, 512, 552, 1004, 1024, 1052, 1084, 1088, 1148)),
+    'eee68a2f48b674941d20ecee38458ccf2a19a46ee42c060e3278bf987ed38f90':
+        ('__moddi3', 1400, 'libgcc build A', (140, 172, 176, 228, 292, 324, 328, 364, 788, 824, 852, 884, 888, 972)),
+    'f904c76381ed08febcffb177e79c550fe4dbb78d61f30dbc5d43b25d2469ba95':
+        ('__udivdi3', 1412, 'libgcc build A', (48, 80, 84, 340, 404, 436, 440, 480, 932, 952, 980, 1012, 1016, 1076)),
+    '386750f1f624a4f8a653547bd8cf1bdd05cf6e0f78b6edbea94f1b889b397c68':
+        ('__umoddi3', 1268, 'libgcc build A', (60, 92, 96, 148, 212, 244, 248, 284, 708, 744, 772, 804, 808, 892)),
+    '72d1595f7a5946117828731de27dd07356c8856a72fc203981330fe1bbc7fb7d':
+        ('__divdi3', 1468, 'libgcc build B', (120, 156, 164, 400, 460, 496, 504, 532, 968, 988, 1016, 1052, 1060, 1108)),
+    '04bb5fe7342ec64818dbfc2be4e537ebe14c2b9a3c1e1ea2aad25ff726bbbe68':
+        ('__moddi3', 1360, 'libgcc build B', (140, 176, 184, 224, 284, 320, 328, 352, 760, 796, 824, 860, 868, 940)),
+    'a36f11cecf4746eda6b5a0ea35d5401e90c41cabd1d50c9b3809b131cc937fe7':
+        ('__udivdi3', 1364, 'libgcc build B', (48, 84, 92, 328, 388, 424, 432, 460, 896, 916, 944, 980, 988, 1036)),
+    '09a31b47076e5060712a962ba1c71c89a6ff45006a6fa416af2dfecfd809ac89':
+        ('__umoddi3', 1228, 'libgcc build B', (60, 96, 104, 144, 204, 240, 248, 272, 680, 716, 744, 780, 788, 860)),
+}
+_R_MIPS_26, _R_MIPS_HI16, _R_MIPS_LO16 = 4, 5, 6
+
 SIZES = tuple(sorted({size for _, size, _, _ in KNOWN.values()} | {size for size, _ in _MTX_CAT_ASM}
                      | {size for _, size, _ in KNOWN_C.values()} | {size for _, size, _ in KMC_ASSEMBLY.values()}
-                     | {size for _, size, _, _ in LIBLEO_ASSEMBLY.values()}))
+                     | {size for _, size, _, _ in LIBLEO_ASSEMBLY.values()}
+                     | {size for _, size, _, _ in LIBGCC.values()}))
 
 
 # The cartridge's entry stub (libultra's makerom boot code, which the port replaces with its own start-up): clear BSS
@@ -555,3 +583,45 @@ def identify(code,big_endian=True):
                 {'linked_exact': True,
                  'evidence': 'Exact linked SDK handler bytes verified instruction by instruction against the 2.0I ROM library; no C coverage.'}
                 if digest == '0d2684bf636120d0ea3abd316796881b67f36d7ca1c8269ff33656065be940eb' else {})}
+
+
+def identify_libgcc(code, relocations, big_endian=True):
+    """libgcc's 64-bit division helpers (see LIBGCC) in a game that linked them, or None.
+
+    `relocations` is the function's [(offset, kind, target)]: exactly the fourteen of the table's layout, the `j`
+    targets all within one function's length of each other, and each `lui`/`lbu` pair on one symbol (the same for all three)."""
+    if not big_endian or len(code) % 4 or len(code) not in SIZES:
+        return None
+    triples = [tuple(r[:3]) for r in relocations]
+    offsets = tuple(sorted(at for at, _, _ in triples))
+    words = [int.from_bytes(code[at:at + 4], 'big') for at in range(0, len(code), 4)]
+    kinds = {at: kind for at, kind, _ in triples}
+    if len(kinds) != len(triples) or any(at % 4 or not 0 <= at < len(code) for at in offsets):
+        return None
+    jumps = []
+    for at, kind, _ in triples:
+        op = words[at // 4] >> 26
+        if kind == _R_MIPS_26:
+            jumps.append((words[at // 4] & 0x03FFFFFF) << 2)
+            if op != 2:
+                return None
+        elif kind not in (_R_MIPS_HI16, _R_MIPS_LO16) or kind == _R_MIPS_HI16 and op != 0xF:
+            return None
+        words[at // 4] &= 0xFC000000 if kind == _R_MIPS_26 else 0xFFFF0000
+    if not jumps or max(jumps) - min(jumps) >= len(code):
+        return None
+    digest = hashlib.sha256(b''.join(w.to_bytes(4, 'big') for w in words)).hexdigest()
+    found = LIBGCC.get(digest)
+    if not found or found[1] != len(code) or found[3] != offsets:
+        return None
+    symbols = {at: sym for at, _, sym in triples}
+    highs = [at for at in offsets if kinds[at] == _R_MIPS_HI16]
+    lows = [at for at in offsets if kinds[at] == _R_MIPS_LO16]
+    if len(highs) != 3 or len(lows) != 3 or len({symbols[at] for at in highs + lows}) != 1:
+        return None
+    name, size, variant, _ = found
+    return {'name': name, 'names': [name], 'corpus': 'libgcc C runtime', 'bytes': size, 'target_sha256': digest,
+            'reference': '', 'variant': variant, 'from_c': True, 'linked_exact': True,
+            'evidence': ('libgcc 64-bit division helper (libgcc2.c __udivmoddi4 inlined): the whole body matches '
+                         'a known build with exactly its fourteen relocations; runtime library code, excluded from '
+                         'C matching by the library setting.')}

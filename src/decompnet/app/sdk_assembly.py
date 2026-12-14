@@ -476,7 +476,7 @@ def discover(net,proj,limit=32):
 
 
 
-def known_identity(console, cfg, code, *, has_relocs=False):
+def known_identity(console, cfg, code, *, has_relocs=False, relocs=()):
     """Identify reference-free SDK assembly or SDK code bound to its original image."""
     if cfg.get('kind') == 'fork' or not cfg.get('big_endian', True):
         return None
@@ -485,6 +485,9 @@ def known_identity(console, cfg, code, *, has_relocs=False):
         if found and (not found.get('from_c') or cfg.get(SETTING, True)):
             return found
     found = console.sdk_assembly_identity(code)
+    if not found and relocs and (found := console.sdk_runtime_identity(code, relocs, cfg.get('big_endian', True))):
+        # compiler runtime (libgcc) is C: the same library setting as the SDK's C above
+        return found if cfg.get(SETTING, True) else None
     if not has_relocs or found and found.get('linked_exact'):
         # SDK library C with no relocation (the console's exact-body table) follows the same project setting as the
         # linked image's C above; the entry stub and the handwritten assembly are not C and are always identified
@@ -508,7 +511,8 @@ def known_function_identity(console, cfg, fn):
     code = bytes(fn['target'] or b'')
     if fn['size'] != len(code):
         return None
-    return known_identity(console, cfg, code, has_relocs=bool(_linked_relocs(json.loads(fn['relocs'] or '[]'))))
+    relocs = json.loads(fn['relocs'] or '[]')
+    return known_identity(console, cfg, code, has_relocs=bool(_linked_relocs(relocs)), relocs=relocs)
 
 
 def known_proof(console, proj, fn):

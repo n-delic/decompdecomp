@@ -306,6 +306,9 @@ class Nintendo64(Console):
     def sdk_assembly_identity(self, code, big_endian=True):
         return sdk_assembly.identify(code, big_endian)
 
+    def sdk_runtime_identity(self, code, relocations, big_endian=True):
+        return sdk_assembly.identify_libgcc(code, relocations, big_endian)
+
     def sdk_relocated_assembly_identity(self, code, relocations, machine):
         return sdk_assembly.identify_relocated_entry(code, relocations) if machine == 'EM_MIPS' else None
 
