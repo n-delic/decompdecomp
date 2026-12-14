@@ -19,6 +19,8 @@ What runs, for each open function, smallest first:
   is a few functions of a large project, so counting the whole project never reaches its profile); and for a MIPS GCC function whose
   target's float registers point to the other register file (fp_fingerprints.why), the other `-mfp` flag of its own
   profile and of each of those;
+- first, an attempt kept as exact under another profile (profile_attempts.py: try_compiler, search_flags and
+  compiler_experiments keep one without applying it), with its own C under its own profile;
 - each pair through deep_profiles.probe, the call the profile probe and the Deep Permuter's sweep use: a verdict is
   cached per (function, text, build inputs, profile) and never compiled twice, and only an EXACT pair is rechecked and
   applied, for that function only, through `suggest` and the project's own rule for automatic compiler changes (with
@@ -190,6 +192,21 @@ def texts(net, proj, fn) -> list[tuple[str, str]]:
     return found
 
 
+def exact_kept(net, fn, own) -> dict | None:
+    """The function's kept attempt under another profile (profile_attempts.py) when it was exact there: {score,
+    toolchain, flags, source}, else None. try_compiler, search_flags and compiler_experiments keep an exact pair
+    without applying it, and an agent that never called `suggest` left it on the brief: a 503-instruction N64 text
+    builder was exact under SN 2.8.1 with -fno-strength-reduce for its whole life as an open function at 470."""
+    try:
+        item = profile_attempts.kept(net, fn)
+    except Exception:  # noqa: BLE001 - an optional stored lead: a store without the table has none
+        return None
+    if not item or item["score"] != 0 or not item["source"].strip() or key(item) == key(own) \
+            or not _ready(item["toolchain"]):
+        return None
+    return item
+
+
 class _Log:
     """What deep_permuter.Search asks of its log: lines go to the app's log, and the pass's Stop is checked."""
 
@@ -230,6 +247,11 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     probe_level = found or (None if neighbour_levels.near(fn) else neighbour_levels.finding(net, proj, cfg, fn, own))
     profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used),
                     probe_level)
+    exact = exact_kept(net, fn, own)
+    if exact is not None:  # (judged first, and its profile is part of the marker: a new exact attempt means a new pass)
+        profiles = [{"toolchain": exact["toolchain"], "flags": list(exact["flags"]),
+                     "why": "an earlier compile of this function was exact under it"},
+                    *(p for p in profiles if key(p) != key(exact))]
     if not profiles:
         return "skip"
     prior = profile_attempts.kept(net, fn)  # (the closest attempt kept under another profile: repaired below)
@@ -244,9 +266,15 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
             _record(net, proj, fn, profiles, "nothing", None, prior)
             return "skip"
         repairs = neighbour_levels.REPAIR_BUDGET  # (the level's or the closer profile's: one of them at most)
-        search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs,
+        search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs + 1,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
+        if exact is not None:
+            profile = {"toolchain": exact["toolchain"], "flags": list(exact["flags"])}
+            if deep_profiles.probe(search, agent, proj, fn, exact["source"], profile, scored=True,
+                                   review_variants=False) == 0:
+                _record(net, proj, fn, profiles, "matched", {**profile, "score": 0, "text": "kept attempt"}, prior)
+                return "matched"
         from . import native_draft_judge
         with native_draft_judge.profile_session(net, proj, fn):
             native_draft_judge.prefetch_profiles(net, proj, fn, profiles, [text for _, text in candidates])

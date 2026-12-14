@@ -161,6 +161,25 @@ def arrange(monkeypatch, scores, *, hold=True, children=None, prior=None):
     return net, store, held, judged, kept
 
 
+NOSR = {'toolchain': 'sn-n64-281', 'flags': [*SN['flags'], '-fno-strength-reduce']}
+
+
+def test_an_attempt_kept_as_exact_under_another_profile_is_applied_first(monkeypatch):
+    """try_compiler kept an exact pair that nobody suggested: the pass rechecks and applies it before any draft."""
+    net, store, held, judged, kept = arrange(monkeypatch, {('-fno-strength-reduce', 'K'): 0},
+                                             prior={'score': 0, 'source': 'K', **NOSR})
+    assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'matched'
+    assert judged == [('-fno-strength-reduce', 'K')] and held == ['hold', 'let go']
+    (outcome, feedback), = store.trials.values()
+    assert outcome == 'matched' and feedback['best']['text'] == 'kept attempt'
+
+
+def test_a_kept_exact_attempt_under_the_functions_own_profile_is_not_judged_first(monkeypatch):
+    net, store, held, judged, kept = arrange(monkeypatch, {}, prior={'score': 0, 'source': 'K', **KMC})
+    assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'tried'
+    assert all(source != 'K' for _, source in judged)
+
+
 def test_an_exact_draft_is_applied_through_the_probe_and_the_pass_stops(monkeypatch):
     net, store, held, judged, kept = arrange(monkeypatch, {('-mfp64', 'F'): 0})
     assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'matched'
