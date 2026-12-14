@@ -5,11 +5,17 @@ and costs a process of its own each compile: about 2 of a KMC GCC compile's 15.6
 pass compiling hundreds a second. The driver's exact commands are learned once per compiler command (its `-v`
 report on a probe), then the probe is compiled both ways and the plan is used only if the two objects are
 byte-identical. Anything unusual (another driver, a sandbox, a different set of steps) keeps the driver.
+
+agbcc (Game Boy Advance) has no driver of its own: its command is a shell script that runs the Arm preprocessor's
+driver, agbcc and the assembler, five processes a compile. Its steps are learned and proved the same way, without
+the shell and the driver: three processes. A deep pass starting about 1,100 processes a second spent most of its
+processor time in the system (measured 53 ms of a small compile against 40 ms).
 """
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -33,6 +39,21 @@ int probe(int x, S *s) {
 '''
 
 
+# The agbcc packs' command (toolchains.toml, and old_agbcc and agbcc_arm made from it): anything else keeps the shell.
+_AGBCC = re.compile(
+    r'src="\$1"; obj="\$2"; inc="\$3"; shift 3; '
+    r'"(?P<cpp>[^"]+)" -nostdinc -undef -I "(?P<tc_include>[^"]+)" -I "\$inc" "\$src" -o "\$obj\.i" && '
+    r'"(?P<cc>[^"]+)"(?P<cc_quiet> -quiet)? "\$@" "\$obj\.i" -o "\$obj\.s" && '
+    r'"(?P<as>[^"]+)" -mcpu=arm7tdmi -o "\$obj" "\$obj\.s"')
+
+
+def _agbcc(argv):
+    """The parts of an agbcc pack's shell command, or None for any other command."""
+    if len(argv) < 7 or argv[0] != '/bin/sh' or argv[1] != '-c':
+        return None
+    return _AGBCC.fullmatch(argv[2])
+
+
 def _tool_dir(argv):
     for arg in argv:
         if arg.startswith('-B') and len(arg) > 2:
@@ -41,15 +62,56 @@ def _tool_dir(argv):
 
 
 def eligible(argv, sandbox):
-    return (sandbox == 'none' and Path(argv[0]).name == 'gcc' and _tool_dir(argv) is not None
-            and '-c' in argv and '-o' in argv)
+    if sandbox != 'none':
+        return False
+    if _agbcc(argv):
+        return True
+    return Path(argv[0]).name == 'gcc' and _tool_dir(argv) is not None and '-c' in argv and '-o' in argv
 
 
 def _template(argv, root):
     return tuple(arg.replace(root, ROOT) for arg in argv)
 
 
+def _learn_agbcc(template):
+    """agbcc's three programs run directly: the preprocessor itself (as the driver's `-v` report names it), the
+    compiler and the assembler, through `func.i` and `func.s`. None unless they build the script's object."""
+    with tempfile.TemporaryDirectory(prefix='decompnet-agbcc-plan-') as tmp:
+        work = Path(tmp)
+        (work / 'include').mkdir()
+        (work / 'include' / 'context.h').write_text('')
+        (work / 'func.c').write_text('#include "context.h"\n' + PROBE)
+        argv = [arg.replace(ROOT, tmp) for arg in template]
+        parts = _agbcc(argv)
+        script = subprocess.run(argv, cwd=tmp, capture_output=True, text=True, timeout=60)
+        if script.returncode != 0 or not (work / 'func.o').is_file():
+            return None
+        reference = (work / 'func.o').read_bytes()
+        source, inc = argv[4], argv[6]
+        preprocessed, assembly = f'{tmp}/func.i', f'{tmp}/func.s'
+        report = subprocess.run([parts['cpp'], '-v', '-nostdinc', '-undef', '-I', parts['tc_include'], '-I', inc,
+                                 source, '-o', preprocessed], cwd=tmp, capture_output=True, text=True, timeout=60)
+        if report.returncode != 0:
+            return None
+        cc1 = [words for words in (shlex.split(line) for line in report.stderr.splitlines() if line.startswith(' '))
+               if words and Path(words[0]).name == 'cc1' and '-E' in words]
+        if len(cc1) != 1:
+            return None
+        steps = [[word for word in cc1[0] if word != '-v'],
+                 [parts['cc'], *(['-quiet'] if parts['cc_quiet'] else []), *argv[7:], preprocessed, '-o', assembly],
+                 [parts['as'], '-mcpu=arm7tdmi', '-o', f'{tmp}/func.o', assembly]]
+        plan = [[word.replace(tmp, ROOT) for word in step] for step in steps]
+        (work / 'func.o').unlink()
+        if _run(plan, tmp, 60).returncode != 0 or not (work / 'func.o').is_file():
+            return None
+        if (work / 'func.o').read_bytes() != reference:
+            return None
+        return tuple(tuple(step) for step in plan)
+
+
 def _learn(template):
+    if _agbcc(template):
+        return _learn_agbcc(template)
     tool = _tool_dir(template)
     with tempfile.TemporaryDirectory(prefix='decompnet-gcc-plan-') as tmp:
         work = Path(tmp)
@@ -127,7 +189,7 @@ def plan(argv, root, sandbox):
             return _PLANS[template]
     try:
         learned = _learn(template) if shutil.which(template[0]) or Path(template[0]).is_file() else None
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+    except (OSError, ValueError, subprocess.SubprocessError):  # (ValueError: a report that isn't text or words)
         learned = None
     with _LOCK:
         _PLANS[template] = learned

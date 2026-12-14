@@ -705,7 +705,12 @@ fn is_direct_gcc_3step(plan: &Plan, name: &str) -> bool {
         return false;
     }
     let Some(first_prog) = plan.direct_steps[0].first() else { return false };
-    matches!(Path::new(first_prog).file_name().and_then(|n| n.to_str()), Some("cpp" | "cccp"))
+    match Path::new(first_prog).file_name().and_then(|n| n.to_str()) {
+        Some("cpp" | "cccp") => true,
+        // The preprocessor built into `cc1`: agbcc's steps preprocess with the Arm GNU toolchain's `cc1 -E`.
+        Some("cc1") => plan.direct_steps[0].iter().any(|word| word == "-E"),
+        _ => false,
+    }
 }
 
 fn is_sn64_c_plan(plan: &Plan) -> bool {

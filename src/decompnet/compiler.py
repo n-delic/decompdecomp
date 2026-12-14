@@ -741,7 +741,8 @@ def compile_sources_batch(
             subst = {"{src}": f"{root_i}/{name}", "{obj}": f"{root_i}/func.o", "{include}": inc_root}
             argv_i = [subst.get(a, a) for a in cfg.cmd]
             argv_i = [a.replace("{include}", subst["{include}"]) for a in argv_i]
-            if direct_gcc.plan(argv_i, root_i, mode):
+            # A gcc's own steps beat a batch of drivers; agbcc's batch keeps its shell command, run several at once
+            if Path(argv_i[0]).name == "gcc" and direct_gcc.plan(argv_i, root_i, mode):
                 return None
             wrapped = _wrap(cfg, work_i, argv_i)
             src_content = cfg.prelude + intrinsics + f'#include "context.h"\n#line 1 "{name}"\n' + source + "\n"
