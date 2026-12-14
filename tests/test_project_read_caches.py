@@ -204,3 +204,17 @@ def test_replaced_implementation_reader_invalidates_search_snapshot(monkeypatch)
         assert claim_stalls.repair_rules() == [('repair.py','old')]
         monkeypatch.setattr(claim_stalls, '_repair_rules', lambda:[('repair.py','new')])
         assert claim_stalls.repair_rules() == [('repair.py','new')]
+
+
+def test_settings_reads_answer_metadata_contention_as_retryable(app, monkeypatch):  # noqa: F811
+    """A crash report: ReadPending is a TimeoutError, so the Libraries panel's OSError handler answered it as a 400
+    and the Settings page reported an error. Every route's `fail` now answers it as 503 with Retry-After."""
+    from decompnet.app import sdk_library
+    from decompnet.read_cache import ReadPending
+    client, _, _ = app
+    def pending(*args, **kwargs):raise ReadPending('Shared metadata is still being prepared. Try again shortly.')
+    monkeypatch.setattr(sdk_library, 'state', pending)
+    response = client.get('/api/sdk-library?slug=synthetic')
+    assert response.status_code == 503
+    assert response.headers['retry-after'] == '1'
+    assert 'still being prepared' in response.json()['error']

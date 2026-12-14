@@ -46,6 +46,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from .. import agents, consoles, network, thread_status
 from ..network import NetworkError
+from ..read_cache import ReadPending
 from . import agent_startup, tools
 from .engine import RomNetwork
 
@@ -60,6 +61,9 @@ def report_start(message):
 log = logging.getLogger("decompdecomp")
 _windows_jobs: dict[int, object] = {}
 _jobs_lock = threading.Lock()
+_spend_lock = threading.Lock()
+METADATA_WAIT = ('Waiting for project metadata before the next model request.',
+                 'This helper retries automatically when local metadata is ready.')
 
 
 def _close_windows_job(pid: int) -> bool:
@@ -1533,7 +1537,27 @@ class Manager:
         s.usd += usd
         s.tokens += total
         if usd or total:
-            self.net.add_spend(s.slug, usd, total)
+            with _spend_lock:
+                kept = self.__dict__.setdefault('_spend_pending', {}).setdefault(s.slug, [0.0, 0])
+                kept[0] += usd
+                kept[1] += total
+            self._flush_spend()
+
+    def _flush_spend(self) -> None:
+        """Add the spend sessions reported to their projects' config. A read of the project row that waits on another
+        thread's build (ReadPending) keeps it for the next report or budget check: a helper whose run had finished
+        was ended as failed for that, and its spend never counted."""
+        with _spend_lock:
+            due, self.__dict__['_spend_pending'] = self.__dict__.get('_spend_pending') or {}, {}
+        for slug, (usd, tokens) in due.items():
+            try:
+                self.net.add_spend(slug, usd, tokens)
+            except ReadPending:
+                log.info('Spend for %s waits for shared project metadata; it is added at the next report', slug)
+                with _spend_lock:
+                    kept = self.__dict__.setdefault('_spend_pending', {}).setdefault(slug, [0.0, 0])
+                    kept[0] += usd
+                    kept[1] += tokens
 
     def rename_account(self, aid: str, name: str) -> None:
         """An account's label is local UI text: update its helpers without restarting or changing their login."""
@@ -1557,6 +1581,8 @@ class Manager:
     def over_budget(self, slug: str) -> float | None:
         """The budget (USD) when the project's agents have spent it, else None."""
         cap = self.budget()
+        if cap:
+            self._flush_spend()
         spent = (self.net.spend(slug) or {}).get("usd", 0)
         return cap if cap and spent >= cap else None
 
@@ -1566,6 +1592,15 @@ class Manager:
                 return  # stopped meanwhile: never back to work
             s.state, s.why, s.until, s.todo = state, why, until, todo
         self._save(s)
+
+    def _selection_wait(self, s: Session, agent, counts: dict | None = None) -> tuple[tuple[str, str], int]:
+        """Why a helper waits for work, and how many seconds until it looks again. Explaining it reads the project's
+        shared metadata; when another thread is still building that (ReadPending), the helper waits a few seconds
+        for it instead of its thread dying (an uncaught error ended a helper that was only waiting for work)."""
+        try:
+            return self.net.selection_wait_reason(s.slug, agent, counts=counts), 30
+        except ReadPending:
+            return METADATA_WAIT, 5
 
     def _wait(self, s: Session, why: str, until: float, todo: str = "", *, wall_clock=False) -> None:
         """Wait (unless stopped meanwhile), saying why and until when."""
@@ -1717,7 +1752,6 @@ class Manager:
                                 "or start a helper of another model to look")
                 break
             agent_startup.stage(s, "Selecting eligible work")
-            from ..read_cache import ReadPending
             try:
                 counts = self.net.selection_counts(s.slug, agent) if not s.options.get("focus_id") and task not in NOT_MATCHING else None
                 policy = self.net.selection(s.slug, agent.name)
@@ -1738,10 +1772,16 @@ class Manager:
                     break
             if not s.options.get('focus_id') and task not in NOT_MATCHING and not counts['available'] and not self.net.project_store(s.slug).one(
                     'SELECT 1 FROM claims WHERE agent_id=?',agent.id):
-                why, todo = self.net.selection_wait_reason(s.slug, agent, counts=counts)
-                self._wait(s, why, time.time()+30, todo)
+                (why, todo), delay = self._selection_wait(s, agent, counts)
+                self._wait(s, why, time.time()+delay, todo)
                 continue
-            if (cap := self.over_budget(s.slug)) is not None:
+            try:
+                cap = self.over_budget(s.slug)
+            except ReadPending:  # (the spend lives in the project row, which another thread may be reading)
+                if s.stop.is_set():break
+                self._wait(s, METADATA_WAIT[0], time.time()+5, METADATA_WAIT[1])
+                continue
+            if cap is not None:
                 self._finish(s, f"the agents on this project have spent the ${cap:.2f} budget (Setup)")
                 break
             if self._room_away(s):
@@ -1887,8 +1927,8 @@ class Manager:
             if s.stop.is_set():
                 break
             if s.context_budget and s.context_budget.waiting:
-                why,todo=self.net.selection_wait_reason(s.slug,agent)
-                self._wait(s,why,time.time()+30,todo)
+                (why, todo), delay = self._selection_wait(s, agent)
+                self._wait(s, why, time.time()+delay, todo)
                 continue
             if s.signed_out:
                 self._pause(s, s.error, kind.signin_for(s.options))
@@ -2457,7 +2497,6 @@ class Manager:
 
     @agent_startup.current_projects
     def _run_cli(self, s: Session, token: str, workdir: Path) -> bool:
-        from ..read_cache import ReadPending
         try:
             k = agents.get(s.kind)
             if why := k.validate_model(s.model):

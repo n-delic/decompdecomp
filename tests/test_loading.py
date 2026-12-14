@@ -383,3 +383,23 @@ def test_statistics_refresh_skips_while_another_writer_holds_the_database(tmp_pa
     autosave._loop()
     import time
     assert time.monotonic() - autosave.optimized > saves.Autosave.OPTIMIZE_SECONDS - saves.Autosave.OPTIMIZE_RETRY_SECONDS - 5
+
+
+def test_autosave_waits_out_metadata_contention_without_reporting_an_error(tmp_path, monkeypatch, caplog):
+    """A crash report: the autosave loop logged ReadPending (another thread still building a project's shared
+    metadata) as an error, which reached the crash reports. It asks again on its next pass, two seconds later."""
+    import logging
+
+    from decompnet.app import saves
+    from decompnet.read_cache import ReadPending
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    autosave = saves.Autosave(net)
+    def pending():raise ReadPending('Shared metadata is still being prepared. Try again shortly.')
+    monkeypatch.setattr(autosave, "_reconcile", pending)
+    autosave.stop.wait = lambda seconds: autosave.stop.set()  # one pass
+    with caplog.at_level(logging.DEBUG, logger="decompdecomp"):
+        autosave._loop()
+    # (only this loop's records: other threads in the worker may log meanwhile)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING and 'autosave' in r.getMessage()]
+    assert 'wait for shared metadata' in caplog.text

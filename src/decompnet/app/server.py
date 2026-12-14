@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse, Response
 from .. import agents as kinds
 from .. import hostenv, wine
 from ..network import NetworkError
+from ..read_cache import ReadPending
 from . import (
     agent_shutdown,  # noqa: F401  # imported now, not at quit: an AppImage's files can be gone by then
     agents,
@@ -473,6 +474,11 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         return await anyio.to_thread.run_sync(fn, *args)
 
     def fail(e: Exception, code: int = 400) -> JSONResponse:
+        if isinstance(e, ReadPending):
+            # Another reader is building the shared metadata (read_cache's bounded single-flight wait): a moment's
+            # contention, not a bad request. ReadPending is a TimeoutError, so an OSError handler sent it here as a
+            # 400 that the Settings page reported as a failure; 503 + Retry-After lets the page try again.
+            return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "1"})
         return JSONResponse({"error": str(e)}, status_code=code)
 
     def before_restart() -> None:

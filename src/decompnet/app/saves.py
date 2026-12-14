@@ -35,6 +35,7 @@ from .. import compiler, consoles, thread_status, toolchains
 from ..hostenv import NO_WINDOW, stop_process_tree
 from ..metadata_rows import rows as metadata_rows
 from ..network import CLAIM_ORDERS, NetworkError
+from ..read_cache import ReadPending
 from ..readme_links import DECOMPDECOMP, START_YOUR_OWN
 from ..request_timing import phase
 from ..scoring import percent_text
@@ -2309,6 +2310,10 @@ class Autosave:
                 self._reconcile()
                 retention=getattr(self.net,'database_retention',None)
                 if retention is not None:retention.tick()
+            except ReadPending:
+                # Another thread is still building a project's shared metadata (read_cache's single-flight wait):
+                # nothing is wrong, and this loop asks again in two seconds.
+                log.debug('Project autosave workers wait for shared metadata; retrying')
             except Exception:
                 log.exception('Could not refresh project autosave workers')
             if time.monotonic() - self.optimized > self.OPTIMIZE_SECONDS:

@@ -1304,9 +1304,26 @@ function renderCrossGameProgress(p) {
   if(known){phaseBar.max=p.total;phaseBar.value=p.done;}
 }
 
+/* How often the Libraries panel asks again while the app is still preparing the project's shared metadata (a 503
+   from read_cache's single-flight wait), before it says so in the panel instead of failing Settings. */
+const SDK_SELECTION_RETRIES = 5;
 async function renderSdkSelection() {
   const slug = S.slug, gen = S.gen;
-  const data = await api(`/api/sdk-library?slug=${encodeURIComponent(slug)}`);
+  let data;
+  for (let attempt = 0; ; attempt++) {
+    try { data = await api(`/api/sdk-library?slug=${encodeURIComponent(slug)}`); break; }
+    catch (error) {
+      if (!transientPoll(error)) throw error;
+      if (slug !== S.slug || gen !== S.gen) return;
+      if (attempt >= SDK_SELECTION_RETRIES) {
+        // Still busy: the rest of Settings stays usable, and the panel says why it's empty; reopening retries.
+        $("sdkDetected").textContent = "This game's libraries are still being prepared. Reopen Settings in a moment to see them.";
+        return;
+      }
+      await sleep(1000 * (attempt + 1));
+      if (slug !== S.slug || gen !== S.gen) return;
+    }
+  }
   if (slug !== S.slug || gen !== S.gen) return;
   $("sdkMode").value = data.selection === null ? "auto" : "manual";
   const detected = data.libraries.filter(r => r.detected);

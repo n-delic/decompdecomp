@@ -261,3 +261,11 @@ def test_the_setting_is_on_unless_the_project_turned_it_off():
     for config, on in (({}, True), ({sdk_assembly.SETTING: True}, True), ({sdk_assembly.SETTING: False}, False)):
         net = SimpleNamespace(cfg=lambda proj, config=config: config)
         assert sdk_assembly.enabled(net, {}) is on
+
+
+def test_the_libraries_panel_retries_while_metadata_is_being_prepared():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node unavailable')
+    subprocess.run([node, str(Path(__file__).with_name('gui_sdk_selection_retry.js'))], check=True,
+                   capture_output=True, text=True, timeout=60)
