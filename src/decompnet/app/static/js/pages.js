@@ -467,6 +467,9 @@ async function showSettingsPage() {
   const inst = st.install || {};
   const from = inst.channel === "branch" ? `the ${esc(inst.branch)} branch @ <code>${esc((inst.commit || "?").slice(0, 7))}</code>` : "releases on GitHub";
   $("setAbout").innerHTML = `<p class="small">${esc(versionLine(st))} on ${esc(st.platform)}. Free and open source (AGPL-3.0): <a class="link" href="https://github.com/RetroReversing/decompdecomp" target="_blank" rel="noopener">its source</a>. Everything runs on this computer: no account, and nothing is sent to us unless you turn on error reports.</p>
+    <label class="check"><input type="checkbox" id="compilerRamdiskSet" ${st.settings.compiler_ramdisk ? "checked" : ""}><span><b>Use RAM for compiler scratch</b> on startup (macOS: 1 GiB RAM disk; Linux: /dev/shm). Changes apply after restarting. Saved code stays on disk. An explicit DECOMP_COMPILER_TMPDIR takes priority.</span></label>
+    ${st.settings.compiler_ramdisk_path ? `<p class="small muted">Current compiler scratch: <code>${esc(st.settings.compiler_ramdisk_path)}</code></p>` : ""}
+    ${st.settings.compiler_ramdisk_error ? `<p class="small muted">${esc(st.settings.compiler_ramdisk_error)}</p>` : ""}
     <p class="small muted">A continuation of <a class="link" href="https://github.com/i12bp8/decomp.wtf" target="_blank" rel="noopener">decomp.wtf</a> by Sam Wolfs, who built it up to 0.10.6. Thank you, Sam.</p>
     ${st.dev ? `<div class="field"><span>Updates</span><p class="muted small">Running from a Git checkout. Use the source launcher below to prepare main updates in the background and enable automatic updates.</p>
       <label class="check"><input type="checkbox" id="autoRestartSet" ${st.settings.auto_restart_on_code_change ? "checked" : ""}><span><b>Restart by itself for new code</b> after a <code>git pull</code> or <code>uv sync</code>, once no helper agent or task is working. Without it, a Restart button appears at the bottom of the sidebar. Agents carry on.</span></label></div>` : `
@@ -498,6 +501,7 @@ async function showSettingsPage() {
       $("upCheck").before(b);
     }
   };
+  $("compilerRamdiskSet").onchange = () => save({ compiler_ramdisk: $("compilerRamdiskSet").checked }, "Compiler scratch preference saved. Restart decompdecomp to apply it.");
   if (st.dev) $("autoRestartSet").onchange = () => save({ auto_restart_on_code_change: $("autoRestartSet").checked }, $("autoRestartSet").checked ? "decompdecomp restarts by itself for new code when nothing is working." : "decompdecomp only offers to restart for new code.");
   if (!st.dev) {  // (a development copy shows no update controls)
     checkUpdate(false, false).then(showUpdate);

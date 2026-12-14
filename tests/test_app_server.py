@@ -4656,3 +4656,17 @@ def test_reimport_admission_returns_a_job_while_saved_source_waits(app, tmp_path
         assert not calls
     finally:
         release.set()
+
+
+def test_compiler_ramdisk_setting_persists_without_mounting_live(app, monkeypatch):
+    from decompnet.app.compiler_ramdisk import Workspace
+    from decompnet.app.support import Settings
+
+    client, net, manager = app
+    monkeypatch.setattr(Workspace, 'start', lambda *args: pytest.fail('changes apply on restart'))
+    assert not Settings(manager.home / 'settings.json').public()['compiler_ramdisk']
+    response = client.post('/api/settings', json={'compiler_ramdisk': True}, headers={'X-Decomp': '1'})
+    assert response.status_code == 200 and response.json()['compiler_ramdisk']
+    assert Settings(manager.home / 'settings.json').public()['compiler_ramdisk']
+    response = client.post('/api/settings', json={'compiler_ramdisk': False}, headers={'X-Decomp': '1'})
+    assert response.status_code == 200 and not response.json()['compiler_ramdisk']

@@ -889,7 +889,13 @@ keeping work running is reported explicitly; it does not mean the app has quit.
 
 For development: `uv sync`, `uv run decomp` (separate `~/Decomp-RetroReversing-dev` state), and `uv run pytest -q`.
 
-Use `./tools/decomp-ramdisk.sh` from a checkout to put compiler scratch in RAM for that
+Enable **Settings → About → Use RAM for compiler scratch** once, then restart. Normal
+startup (`uv run decomp` from a checkout) creates compiler scratch in RAM automatically
+and releases it on quit or restart. This supports macOS and Linux; Windows keeps normal
+compiler scratch. If creation fails, Settings shows the error and normal scratch is used.
+An explicit `DECOMP_COMPILER_TMPDIR` overrides the setting.
+
+Alternatively, use `./tools/decomp-ramdisk.sh` from a checkout to put compiler scratch in RAM for that
 session. On macOS it creates and ejects a private 1 GiB RAM disk. On Linux it uses a
 temporary directory in the system's shared `/dev/shm` tmpfs and removes the directory
 when the app exits. Available space on Linux depends on the system's tmpfs limit.

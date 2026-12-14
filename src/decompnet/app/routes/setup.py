@@ -571,6 +571,8 @@ def register(app: App) -> None:
             if "worker_threads" in data:  # nothing or 0: as many as the computer can spare (workers.py)
                 settings.data["worker_threads"] = max(0, int(data["worker_threads"] or 0))
                 workers.configure(net.permuter.parent_threads(settings.data["worker_threads"]))
+            if "compiler_ramdisk" in data:
+                settings.data["compiler_ramdisk"] = bool(data["compiler_ramdisk"])
             if "auto_update" in data:
                 settings.data["auto_update"] = bool(data["auto_update"])
             if "auto_restart_on_code_change" in data:

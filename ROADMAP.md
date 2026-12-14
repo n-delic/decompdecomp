@@ -4967,6 +4967,9 @@ need independent evidence before receiving this specific GNU C repair.
   current, attempt/repair, recovery and in-flight-read history; a separate cancellable
   manual SQLite compaction task reclaims physical space without changing exact judging.
 
+- Done: An opt-in Settings checkbox creates compiler scratch in RAM at startup (a private
+  1 GiB macOS RAM disk or Linux tmpfs), releases it on shutdown/restart, and reports
+  creation failures with normal scratch fallback. Explicit scratch paths retain priority.
 - Done: C/assembly compiler scratch follows explicit app data storage (`DECOMP_HOME`), with
   `DECOMP_COMPILER_TMPDIR` override and standalone OS-temp fallback. Host disk/quota/file
   exhaustion remains a retryable resource failure, with accurate progress diagnostics

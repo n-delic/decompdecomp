@@ -135,6 +135,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         else:
             status.note('Deferring final progress-folder sync until restart because agent recovery cleanup did not finish. '
                         'Already committed matches, drafts and notes remain in the database.')
+        bounded('Releasing compiler RAM workspace',lambda _:compiler_ramdisk.close(),5)
         if getattr(net,'project_vacuum',None):
             bounded('Checkpointing open project databases',lambda _:net.project_vacuum.checkpoint_open(),5)
 
@@ -166,6 +167,11 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     if gateway is not None and not headless:
         window.WINDOW.through = gateway.window_url  # (its window listener: mcp_gateway.py)
     settings = Settings(home / "settings.json")
+    from .compiler_ramdisk import Workspace
+    compiler_ramdisk = Workspace()
+    compiler_ramdisk.start(settings.data.get("compiler_ramdisk", False), jobs.logger)
+    settings.compiler_ramdisk_error = compiler_ramdisk.error
+    settings.compiler_ramdisk_path = os.environ.get("DECOMP_COMPILER_TMPDIR", "")
     maintenance.configure_cpu(settings.data.get("maintenance_cpu_percent", 0))
     net.progress.recheck_minutes = settings.data.get("saved_recheck_minutes", progress.RECHECK_MINUTES)
     net.progress.matched_rechecks_paused = settings.data.get("saved_match_rechecks_paused", False)
