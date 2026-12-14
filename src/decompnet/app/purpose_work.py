@@ -207,9 +207,17 @@ def stop(key):
 
 
 def start(purpose, project, fn, *args, stop=None):
-    """One independent automatic task, releasing its purpose-owned thread on completion."""
+    """One independent automatic task, releasing its purpose-owned thread on completion.
+
+    Independent: it does not take the Stop or the cancellation check of the job that happened to start it. The
+    automatic reuse woken by a match a deep pass made stopped with the deep pass ("Deep pass stopped"), logged as
+    a failed reuse, and stopping it would have stopped the deep pass."""
     from .workers import lower_priority
-    pool = Executor(1, purpose=purpose, project=project, stop=stop, always_run=True, initializer=lower_priority)
+    token = _OWNER.set(None)
+    try:
+        pool = Executor(1, purpose=purpose, project=project, stop=stop, always_run=True, initializer=lower_priority)
+    finally:
+        _OWNER.reset(token)
     try:future = pool.submit(fn, *args)
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)

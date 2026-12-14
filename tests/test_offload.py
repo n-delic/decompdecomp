@@ -113,3 +113,17 @@ def test_a_compiled_repair_function_is_offloaded_like_a_python_one():
     compiled = type('cython_function_or_method', (), {})()
     compiled.__module__ = 'decomprepair.some_repairs'
     assert offload.selected('decomprepair.some_repairs', 'variants', compiled)
+
+
+def test_an_error_after_a_local_fallback_does_not_blame_the_pickling(installed):
+    """A Stop raised by a family run here because its arguments couldn't be pickled was reported "caused by TypeError:
+    cannot pickle": the fallback ran inside the `except`, so the Stop took the pickling error as its context."""
+    class Unsendable(str):
+        def __reduce_ex__(self, protocol):
+            raise TypeError('cannot pickle')
+
+    def stopped(source):
+        raise RuntimeError('Deep pass stopped.')
+    with pytest.raises(RuntimeError) as raised:
+        offload._remote('decomprepair.example.variants', stopped, (Unsendable(SOURCE),), {})
+    assert raised.value.__context__ is None and raised.value.__cause__ is None

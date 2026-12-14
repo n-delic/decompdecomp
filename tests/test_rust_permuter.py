@@ -1398,3 +1398,25 @@ def test_reprobe_improved_probes_a_saved_c_the_rounds_improved(monkeypatch):
     assert deep_permuter._reprobe_improved(Holder(), None, {}, improved, probed) == (False, probed) and not seen
     matched = {**improved, 'status': 'matched', 'best_score': 0}
     assert deep_permuter._reprobe_improved(Holder(), None, {}, matched, 'x') == (False, 'x') and not seen
+
+
+def test_reprobe_improved_reads_the_functions_database_row(monkeypatch):
+    """The pass hands it `net._function(...)`, a sqlite3.Row with no `.get`: it stopped there with AttributeError."""
+    import sqlite3
+
+    from decompnet.app import profile_probe
+
+    class Holder:
+        def _hold(self, agent, fn, count_turn=True):
+            return True
+
+        def _let_go(self, agent, fn):
+            pass
+
+    monkeypatch.setattr(profile_probe, 'run', lambda search, agent, proj, fn, source: True)
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    row = db.execute("SELECT 'f0' AS name, 'open' AS status, 60 AS best_score, "
+                     "'int f0(void) { return 60; }' AS best_source").fetchone()
+    exact, probed = deep_permuter._reprobe_improved(Holder(), None, {}, row, 'int f0(void) { return 120; }')
+    assert exact is True and '60' in probed

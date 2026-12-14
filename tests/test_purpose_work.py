@@ -215,3 +215,17 @@ def test_shutdown_without_waiting_cancels_queued_work_only():
     release.set()
     assert running.result(5)=='ran' and queued.cancelled()
     with pytest.raises(RuntimeError):pool.submit(lambda:None)
+
+
+def test_an_independent_task_does_not_take_its_starters_stop_or_check():
+    """The automatic reuse a deep pass's match woke stopped with the pass ("Deep pass stopped"), logged as a failure."""
+    stopped = threading.Event()
+    def stopping_check():
+        raise RuntimeError('Deep pass stopped.')
+    with purpose_work.owner('game', stopped.set, stopping_check):
+        def work():
+            purpose_work.checkpoint()
+            purpose_work.checkpoint_owner()
+            return purpose_work._OWNER.get()
+        project, stop, check = purpose_work.start('Independent', '', work).result(5)
+    assert check is not stopping_check and stop is not stopped.set and not stopped.is_set()

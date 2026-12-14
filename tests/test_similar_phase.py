@@ -227,3 +227,19 @@ def test_similarity_partition_checks_imported_and_rom_donors(pair, monkeypatch):
                                             imported_since=123)
     assert calls == [('imported', [2]), ('rom', [2])]
     assert result['tried'] == 3 and result['matched'] == 1
+
+
+def test_a_stopped_cascade_is_not_logged_as_a_failure(pair, monkeypatch, caplog):
+    """A reuse wave stopped mid-run ends quietly; a crash report had it as "automatic cross-project reuse failed"."""
+    cascade = pair.cascades
+    cascade.enabled = True
+    cascade.pending = {'destination'}
+    job = Job()
+
+    def stopped(*args):
+        job.stop.set()
+        raise RuntimeError('Deep pass stopped.')
+    monkeypatch.setattr(pair.twins, 'across_games', stopped)
+    with caplog.at_level('INFO', logger='decompdecomp'):
+        cascade.drain(job)
+    assert 'reuse stopped' in caplog.text and not [r for r in caplog.records if r.levelname == 'ERROR']

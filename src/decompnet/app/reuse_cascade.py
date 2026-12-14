@@ -152,7 +152,10 @@ class Cascade:
                         self.net.twins.jobs[slug] = snapshot
         except Exception:  # an optional heuristic must not interrupt agents or the server
             failed = True
-            log.exception('automatic cross-project reuse failed')
+            if job.stop.is_set():  # stopped (Stop, shutdown): an ending, not a fault
+                log.info('automatic cross-project reuse stopped')
+            else:
+                log.exception('automatic cross-project reuse failed')
         finally:
             job.state = 'stopped' if job.stop.is_set() else 'done'
             with self.lock:

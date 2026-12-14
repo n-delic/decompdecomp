@@ -292,8 +292,11 @@ def _reprobe_improved(search, agent, proj, fn, probed) -> tuple[bool, str | None
     the saved C, the probe's verdicts are about a text that is no longer the best: an N64 function went 120 -> 60 in
     the rounds under SN GCC 2.8.1 `-mfp64` with only FP register rows left, and the same 60 C was exact under
     `-mfp32` (fp_fingerprints names it from the target), but no probe saw that C until an agent tried it by hand.
-    profile_probe caches per (function, saved C, inputs, profile), so an unchanged C costs nothing."""
-    if fn['status'] != 'open' or not fn.get('best_score'):
+    profile_probe caches per (function, saved C, inputs, profile), so an unchanged C costs nothing.
+
+    `fn` is the database row `net._function` returns (a sqlite3.Row, which has no `.get`: a pass stopped there with
+    AttributeError), so it is read by key only."""
+    if fn['status'] != 'open' or not fn['best_score']:
         return False, probed
     saved = _candidate_source(fn, fn['best_score'])
     if saved == probed:

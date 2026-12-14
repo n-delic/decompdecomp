@@ -127,3 +127,16 @@ def test_a_full_disk_is_not_a_crash_report_and_its_job_says_what_to_free(tmp_pat
     except OSError:
         record = logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1, "job %s failed", ("x",), sys.exc_info())
     assert error_reports.report(record) is not None  # can be a leak in the app
+
+
+def test_an_import_error_keeps_the_code_names_it_failed_on():
+    """`cannot import name <text> from <text>` said nothing; the names are code's and where it was read from tells a
+    stale install from a missing name."""
+    try:
+        raise ImportError("cannot import name 'helper' from 'decomprepair.mips_runtime' "
+                          "(/Users/someone/app/.venv/lib/python3.12/site-packages/decomprepair/mips_runtime.py)")
+    except ImportError:
+        record = logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1, "search stopped", (), sys.exc_info())
+    said = error_reports.report(record)["message"]
+    assert said == "cannot import name helper from decomprepair.mips_runtime (lib/decomprepair/mips_runtime.py)"
+    assert error_reports._said(ImportError("cannot import name 'x' from 'a.b' (/home/someone/x.py)")).endswith("(x.py)")

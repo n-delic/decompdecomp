@@ -71,8 +71,10 @@ def _remote(qual, original, args, kwargs):
     try:
         payload = pickle.dumps((qual, args, kwargs), protocol=5)
     except Exception:  # noqa: BLE001 (an argument that can't be pickled: the network, a row, a closure)
-        return original(*args, **kwargs)
-    if len(payload) > MAX_BYTES:
+        payload = None
+    # Outside the `except`: called in it, whatever the function raised (a Stop) carried "cannot pickle" as its
+    # context, and a crash report blamed the pickling for a stopped pass.
+    if payload is None or len(payload) > MAX_BYTES:
         return original(*args, **kwargs)
     library_skew.ensure()
     deadline = time.monotonic() + DEADLINE_SECONDS

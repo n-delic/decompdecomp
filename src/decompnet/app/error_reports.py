@@ -99,9 +99,22 @@ def _frames(tb) -> list[str]:
             for f in traceback.extract_tb(tb, limit=-30)] if tb else []
 
 
+# Python's "cannot import name 'x' from 'package.module' (path)": the two names are the app's or a library's.
+_IMPORT_NAME = re.compile(r"cannot import name '([\w.]+)' from (partially initialized module )?'([\w.]+)'(.*?)(?: \(([^()]*)\))?$")
+
+
 def _said(value: BaseException) -> str:
     # A failed command's words are a compiler's or a tool's: they can quote the game's code.
-    return "" if type(value).__name__ in ("CalledProcessError", "TimeoutExpired") else scrub(value)
+    if type(value).__name__ in ("CalledProcessError", "TimeoutExpired"):
+        return ""
+    # An import that names code, not the user's data: keep the names and where the module was read from (a library's
+    # source, its compiled build or another install), which the quotes would otherwise hide.
+    found = _IMPORT_NAME.match(str(value).strip()) if isinstance(value, ImportError) else None
+    if found:
+        name, partial, module, rest, path = found.groups()
+        return scrub(f"cannot import name {name} from {partial or ''}{module}{rest or ''}"
+                     + (f" ({_where(path)})" if path else ""))
+    return scrub(value)
 
 
 def _report(logger: str, level: str, kind: str, message: str, template: str, frames: list[str], commit: str) -> dict:
