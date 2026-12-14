@@ -90,10 +90,25 @@ def test_called_leaf_does_not_turn_argument_adjusting_entry_into_padding():
 
 def test_a_self_loop_can_be_an_independent_no_return_function():
     loop = [j(0x80001010), NOP]
-    assert 'f' not in ef.decide(game(loop))  # an unreferenced SDK panic stub can look just like a loop tail
+    # an unreferenced SDK panic stub can look just like a stub left before the entry: only suggested, never applied
+    f = ef.decide(game(loop))['f']
+    assert (f.kind, f.at, f.confidence) == ('trim_start', 0x80001018, 'suggest')
     f = ef.decide(game(loop, pointer=0x80001018))['f']
     assert (f.kind, f.at, f.confidence) == ('split_end', 0x80001018, 'auto')
     assert any('a loop that never returns' in line for line in f.evidence)
+
+
+def test_a_self_jump_stub_before_a_prologue_is_suggested_for_trimming():
+    """An N64 game had `j .; nop` as a function's first two words after a returning function; the C written for the
+    frame at +8 scored 100 with only those words different."""
+    f = ef.decide(game([j(0x80001010), NOP]))['f']
+    assert (f.kind, f.at, f.confidence) == ('trim_start', 0x80001018, 'suggest')
+    assert any('jump to itself' in line for line in f.evidence) and f.warning
+    # not when something else jumps to the loop, or the code before runs on into it, or no frame follows
+    other = entry('other', 0x80003000, [j(0x80001010), NOP], [(0, 4, 0x80001010)])
+    assert 'f' not in ef.decide(game([j(0x80001010), NOP]) + [other])
+    assert 'f' not in ef.decide(game([j(0x80001010), NOP], before=[addiu(V0, 0, 1)] * 4))
+    assert 'f' not in ef.decide(game([j(0x80001010), NOP], after=[addiu(V0, 0, 1), JR_RA, NOP]))
 
 
 def test_a_whole_self_loop_is_not_archived_as_padding():
@@ -364,8 +379,10 @@ def test_decide_rust_parity(monkeypatch):
     trimmed = entry('trimmed', 0x80000008, [addiu(SP, SP, 0x20), addiu(SP, SP, -0x20), JR_RA, addiu(SP, SP, 0x20)])
     pad = entry('pad', 0x80000024, [addiu(SP, SP, 0x20)])
     after_pad = entry('after_pad', 0x80000028, [addiu(SP, SP, -0x20), JR_RA, addiu(SP, SP, 0x20)])
-    entries = [prev, trimmed, pad, after_pad]
+    stub = entry('stub', 0x80000034, [0x0800000D, NOP] + body())  # `j 0x80000034; nop`, then a frame
+    entries = [prev, trimmed, pad, after_pad, stub]
     py_fixes = ef.decide(entries)
+    assert py_fixes['stub'].confidence == 'suggest'
     rust_fixes = ef.decide_rust(entries)
     assert rust_fixes is not None
     assert set(rust_fixes) == set(py_fixes)

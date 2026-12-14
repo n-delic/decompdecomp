@@ -31,6 +31,8 @@ The start rule. The stray words [S, E) and the real entry E = S + 4k (k <= 3) mu
     that is lost before anything reads it: an ALU result is hard evidence, a load soft, as a device register's read
     is a load nobody uses).
 Whole pieces of at most three words that hold the same way between two functions are archived as padding.
+A `j .; nop` stub as the first two words, unentered, after a return and before a frame the function gives back,
+is suggested for trimming (`_self_loop_stub`), never applied: an SDK panic loop nobody calls looks the same.
 An empty function (`jr $ra; nop`) other code points at, with other code after it in its extent, is split after its
 return; the code after it is judged again next round. A retained tail a reviewed adjustment left for review
 (`boundary_tail_review`) is kept when other code points at its first word and it reads as a function from there.
@@ -522,7 +524,8 @@ def _start(e, words, pointed, entered, returned_before, starts, owner_words):
         if k >= 2 and _unconditional(words[k - 2]):
             target = _target(words[k - 2], E - 8)
             if target is not None and S <= target < E - 4:
-                return None  # _end may still split the following independently referenced entry, preserving the loop
+                # _end may still split the following independently referenced entry, preserving the loop
+                return _self_loop_stub(e, words, pointed, entered) if k == 2 else None
         stray = set(range(S, E, 4))
         if entered(S, E, stray):
             return None  # something enters the words that would be cut off: they are this function's own
@@ -587,6 +590,29 @@ def _start(e, words, pointed, entered, returned_before, starts, owner_words):
                        'a fragment of compiled code, so it is left for review.')
         return Fix(e.name, S, 'trim_start', E, confidence, evidence, warning)
     return None
+
+
+def _self_loop_stub(e, words, pointed, entered):
+    """A `j .`/`b .` and its delay slot as the first two words, which nothing else enters, after code that returned,
+    then a frame that the rest of the function gives back: the loop is a stub left before the real entry at +8 (an
+    N64 game had one, and its correct C scored 100 with only those two words different). A no-return loop may also
+    be a routine of its own (an SDK panic stub nobody calls), so this is only suggested, never applied at import;
+    and when other code points at the frame `_end` splits it off instead, keeping the loop."""
+    S, E = e.vram, e.vram + 8
+    if (len(words) < 4 or _target(words[0], S) != S or not _unconditional(words[0])
+            or rabbitizer.Instruction(words[1]).hasDelaySlot() or entered(S, E, {S, S + 4})
+            or _callers(e, E, pointed) or not _frame_shape(words, 2, _closed(words, S, 2))):
+        return None
+    line = _straight(words, 2)
+    if contradiction(line, E, len(line)) is not None:
+        return None
+    return Fix(e.name, S, 'trim_start', E, 'suggest', [
+        f'The first two words (0x{S:08X}) are a jump to itself and its delay slot: a loop that never returns, which '
+        'nothing else enters.',
+        'The code before it returns, so nothing runs on into these words.',
+        f"0x{E:08X} opens the frame the function's epilogue gives back."],
+        'A loop that never returns can also be a routine of its own that nothing in the discovered code calls, so '
+        'this is left for review.')
 
 
 def _callers(e, address, pointed):

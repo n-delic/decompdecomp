@@ -1098,7 +1098,9 @@ fn start_fix(
         if k >= 2 && unconditional(words[k - 2]) {
             if let Some(t) = target(words[k - 2], e_addr.wrapping_sub(8)) {
                 if t >= s && t < e_addr.wrapping_sub(4) {
-                    return None;
+                    // _end may still split a referenced entry after the loop; an unentered `j .` stub before a
+                    // frame is only suggested (entry_fixes.py `_self_loop_stub`).
+                    return if k == 2 { self_loop_stub(e, pointed, entered) } else { None };
                 }
             }
         }
@@ -1217,6 +1219,53 @@ fn start_fix(
         });
     }
     None
+}
+
+/// A `j .`/`b .` and its delay slot as the first two words, which nothing else enters, before a frame the rest of
+/// the function gives back: a stub left before the real entry at +8. Only suggested: a no-return loop may also be a
+/// routine of its own nobody calls (entry_fixes.py `_self_loop_stub`).
+fn self_loop_stub(
+    e: &Entry,
+    pointed: &HashMap<u32, Vec<(String, u32)>>,
+    entered: &dyn Fn(u32, u32, &HashSet<u32>) -> bool,
+) -> Option<FixOutput> {
+    let words = &e.words;
+    let s = e.vram;
+    let e_addr = s.wrapping_add(8);
+    if words.len() < 4
+        || target(words[0], s) != Some(s)
+        || !unconditional(words[0])
+        || decode_insn(words[1]).has_delay_slot
+    {
+        return None;
+    }
+    let stray: HashSet<u32> = [s, s.wrapping_add(4)].into_iter().collect();
+    if entered(s, e_addr, &stray)
+        || !callers_of(&e.name, e_addr, pointed).is_empty()
+        || !frame_shape(words, 2, Some(closed(words, s, 2)))
+    {
+        return None;
+    }
+    let line = straight(words, 2);
+    if contradiction(line, e_addr, line.len(), false).is_some() {
+        return None;
+    }
+    Some(FixOutput {
+        name: e.name.clone(),
+        vram: s,
+        kind: "trim_start".to_string(),
+        at: e_addr,
+        confidence: "suggest".to_string(),
+        evidence: vec![
+            format!(
+                "The first two words (0x{:08X}) are a jump to itself and its delay slot: a loop that never returns, which nothing else enters.",
+                s
+            ),
+            "The code before it returns, so nothing runs on into these words.".to_string(),
+            format!("0x{:08X} opens the frame the function's epilogue gives back.", e_addr),
+        ],
+        warning: "A loop that never returns can also be a routine of its own that nothing in the discovered code calls, so this is left for review.".to_string(),
+    })
 }
 
 fn entry_fix(e: &Entry, pointed: &HashMap<u32, Vec<(String, u32)>>) -> Option<FixOutput> {
