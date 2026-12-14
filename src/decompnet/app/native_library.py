@@ -235,6 +235,49 @@ def _replace_folder(source: Path, fixed: Path) -> Path:
     return fixed
 
 
+STABLE_VERSION = "0.0.0"  # the crate's version for the build (_hold_version)
+STABLE_MARK = ".stable-version"  # in the build folder: it holds builds of the held version only
+
+
+def _hold_version(source: Path) -> None:
+    """Give the unpacked crate one fixed version for every pin. Cargo names a crate's incremental state after its
+    package id, version included, and the library's version moves with every release (several a day): each new pin
+    started a fresh incremental build from nothing, ten minutes of rustc, and left the old one's 1-2 GB behind
+    (145 GB in one user's folder by December 2026). With one version, a new pin recompiles only what it changed.
+    Only the library's own `decomprepair_version` reports it, and nothing in the app or the package reads that."""
+    manifest = source / "Cargo.toml"
+    text = manifest.read_text(encoding="utf-8")
+    name = re.search(r'(?m)^name\s*=\s*"([^"]+)"', text)
+    manifest.write_text(re.sub(r'(?m)^version\s*=\s*"[^"]*"', f'version = "{STABLE_VERSION}"', text, count=1), encoding="utf-8")
+    lock = source / "Cargo.lock"
+    if name and lock.is_file():  # --locked: the lock's own entry for the crate must agree
+        lock.write_text(re.sub(rf'(name = "{re.escape(name.group(1))}"\nversion = )"[^"]*"', rf'\1"{STABLE_VERSION}"',
+                               lock.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def _prune_build(target: Path) -> None:
+    """Keep only the newest incremental state of each crate: cargo never deletes an old one, and every
+    incremental session folder is a full copy of its crate's query results."""
+    incremental = target / "release" / "incremental"
+    if not incremental.is_dir():
+        return
+    newest: dict[str, Path] = {}
+    for folder in incremental.iterdir():
+        crate = folder.name.rsplit("-", 1)[0]
+        if folder.is_dir() and (crate not in newest or folder.stat().st_mtime > newest[crate].stat().st_mtime):
+            newest[crate] = folder
+    for folder in incremental.iterdir():
+        if folder.is_dir() and newest.get(folder.name.rsplit("-", 1)[0]) != folder:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _prune_refs(cache: Path) -> None:
+    """Forget the library files of earlier pins (90 MB each, one per pin ever built): only this one is used."""
+    for folder in cache.parent.iterdir():
+        if folder.is_dir() and folder != cache and folder.name not in ("source", "target") and len(folder.name) == 40:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def _build_repair_library(pin: dict, cache: Path) -> Path | None:
     """Build the pinned source into `cache` and return the library file, or None (the app then keeps what it has)."""
     import tempfile
@@ -259,6 +302,10 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
         # unpacked into a new temporary folder each time was a new crate, compiled from nothing with no incremental state.
         # One fixed source folder plus incremental release builds recompile only what the new pin changed.
         source = _replace_folder(unpacked, cache.parent / "source")
+        _hold_version(source)
+        if not (target / STABLE_MARK).is_file():
+            # built before the version was held: all of it is per-version state no later build reuses
+            shutil.rmtree(target, ignore_errors=True)
         command = [cargo, "build", "--release", "--lib", "--locked", "--offline", "--manifest-path", str(source / "Cargo.toml"),
                    "--target-dir", str(target)]
         _run(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2,
@@ -270,6 +317,9 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
         final = cache / _rust_lib_name()
         shutil.copy2(built, cache / (_rust_lib_name() + ".new"))
         os.replace(cache / (_rust_lib_name() + ".new"), final)
+        (target / STABLE_MARK).write_text(STABLE_VERSION + "\n", encoding="ascii")
+        _prune_build(target)
+        _prune_refs(cache)
         return final
 
 
