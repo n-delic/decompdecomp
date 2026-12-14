@@ -302,3 +302,34 @@ def test_applying_trim_start_reopens_a_function_set_aside_for_its_stray_first_wo
     assert said.startswith('Applied'), said
     reopened = [r for r in net.project_store(1).all("SELECT * FROM functions WHERE vram=? AND gone_mark IS NULL", ENTRY)]
     assert reopened and reopened[0]['status'] == 'open'
+
+
+def test_an_agent_extends_a_start_to_a_prologue_word_left_in_no_function(tmp_path, monkeypatch):
+    """An N64 game's function began one word after its `addiu $sp,$sp,-N`, a word no function held; its saved C was
+    exact once the start moved back. Agents could reach that only through the `decomp boundary` command."""
+    image = raw(FRAME, STEP, JR_RA, UNFRAME)
+    (tmp_path / 'rom.z64').write_bytes(image)
+    net = RomNetwork(tmp_path / 'db', tmp_path)
+    cfg = {'kind': 'rom', 'platform': 'n64', 'big_endian': True, 'gp': 0, 'rom': {'file': 'rom.z64'},
+           'compiler': {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2']},
+           'segments': [{'name': 'code', 'rom_start': 0, 'rom_end': len(image), 'vram': BASE}]}
+    with net.store.tx() as db:
+        db.execute("INSERT INTO projects(id,slug,name,root,arch,big_endian,config) VALUES(1,'game','Game',?,'mips',1,?)",
+                   (str(tmp_path), json.dumps(cfg)))
+        db.execute("INSERT INTO context_versions(project_id,version,header,created_at) VALUES(1,1,'',0)")
+        db.execute("INSERT INTO functions(project_id,name,vram,rom_offset,size,n_insns,target,relocs,asm,unit,status) "
+                   "VALUES(1,'late',?,4,12,3,?,'[]',?,'code','open')",
+                   (BASE + 4, image[4:], _asm('late', BASE + 4, [STEP, JR_RA, UNFRAME])))
+        db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(1,'late',?,12,'func')", (BASE + 4,))
+    monkeypatch.setattr(net, 'regression_test', lambda *args, **kwargs: [])
+    agent, _ = net.local_agent('claude-opus-1')
+    with pytest.raises(NetworkError, match='needs `entry`'):
+        proposals.propose(net, agent, 'game', 'late', 'extend_start', 'the frame word before the entry is in no function')
+    said = tools.call(net, agent, 'game', 'propose_change',
+                      {'function': 'late', 'action': 'extend_start', 'entry': f'0x{BASE:08X}', 'apply': True,
+                       'evidence': 'addiu $sp,$sp,-0x18 at 0x80001000 is in no function; the epilogue restores 0x18'})
+    assert said.startswith('Applied'), said
+    fn = net._function('late', 'game')
+    assert fn['vram'] == BASE and fn['size'] == 16 and fn['target'] == image
+    proposals.undo(net, 'game', _only(net)['id'])
+    assert net._function('late', 'game')['vram'] == BASE + 4

@@ -29,14 +29,19 @@ from . import boundary_repairs
 
 PREFIX = 'agent-proposal:'
 SET_ASIDE = {'set_aside': False, 'set_aside_sdk': True}  # action: Network.set_aside_by_you's `library`
-BOUNDARY = ('delay_slot', 'join_previous', 'adjust', 'padding', 'data', 'keep', 'trim_start', 'split_end', 'split_gap')
+# extend_start: the function starts earlier (`entry`), its prologue words sat in no function (an N64 game's
+# `addiu $sp,$sp,-0x28` one word before its entry, the saved C exact once included; agents could only reach it from
+# the `decomp boundary` command).
+BOUNDARY = ('delay_slot', 'join_previous', 'adjust', 'padding', 'data', 'keep', 'trim_start', 'split_end', 'split_gap',
+            'extend_start')
 ACTIONS = (*SET_ASIDE, *BOUNDARY)
 WITH_END = ('adjust', 'trim_start', 'split_end', 'split_gap')
 LABELS = {'set_aside': 'Set aside: hand-written assembly', 'set_aside_sdk': 'Set aside: SDK or library code',
           'delay_slot': 'Include the missing delay slot', 'join_previous': 'Join with the preceding function',
           'adjust': 'Move the end', 'padding': 'Archive as padding', 'data': 'Archive as data',
           'keep': 'Keep as a separate entry', 'trim_start': 'Start later: archive the words before the entry',
-          'split_end': 'Split off the next function', 'split_gap': 'End here, keep stray words out, start the next function'}
+          'split_end': 'Split off the next function', 'split_gap': 'End here, keep stray words out, start the next function',
+          'extend_start': 'Start earlier: include the words before the entry'}
 EVIDENCE_MIN, EVIDENCE_MAX = 20, 4000
 KEEP_DECIDED = 50  # decided proposals listed, newest first
 
@@ -138,6 +143,8 @@ def propose(net, agent, slug, function, action, evidence, end='', entry='', appl
                                'the real entry inside the function') + ', a hex address.')
         if action == 'split_gap' and entry_at is None:
             raise NetworkError('split_gap needs `entry`: where the next function starts, after the stray words.')
+        if action == 'extend_start' and entry_at is None:
+            raise NetworkError('extend_start needs `entry`: the real start, before the current one, a hex address.')
         # The same read-only preview an investigation uses: it says now whether the change is possible (MIPS ROM
         # projects only, mapped bytes, no overlap, nothing matched) without needing the agent's claim released.
         plan = boundary_repairs.preview(net, slug, fn['name'], action, end_at, entry=entry_at, investigation=True)
