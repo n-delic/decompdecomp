@@ -2,7 +2,7 @@
 title: counter copy chain post increments
 kind: function
 compiler: gcc-2.7.2-kmc -G0 -mips3 -mgp32 -mfp32 -O2
-evidence: measured
+evidence: verified
 date: 2026-12-14
 ---
 
