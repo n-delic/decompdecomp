@@ -1369,3 +1369,32 @@ def test_prepass_only_skips_function_diff_and_candidate_order(net, monkeypatch):
 
     result = deep_permuter._run(net, 'game', 'f0', 2, 100, Log(), 1, prepass_only=True)
     assert result['prepass'] is True and result['tested'] == 1
+
+
+def test_reprobe_improved_probes_a_saved_c_the_rounds_improved(monkeypatch):
+    """An N64 function's rounds went 120 -> 60 under -mfp64 and the 60 C was exact under -mfp32: the pass's one probe
+    at its start had judged only the 120 C. The improved C is probed again; an unchanged one is not."""
+    from decompnet.app import profile_probe
+
+    class Holder:
+        def __init__(self):
+            self.held = []
+
+        def _hold(self, agent, fn, count_turn=True):
+            self.held.append(fn['name'])
+            return True
+
+        def _let_go(self, agent, fn):
+            self.held.append('let go')
+
+    seen = []
+    monkeypatch.setattr(profile_probe, 'run', lambda search, agent, proj, fn, source: seen.append(source) or True)
+    improved = {'name': 'f0', 'status': 'open', 'best_score': 60, 'best_source': 'int f0(void) { return 60; }'}
+    search = Holder()
+    exact, probed = deep_permuter._reprobe_improved(search, None, {}, improved, 'int f0(void) { return 120; }')
+    assert exact is True and seen == [probed] and '60' in probed and search.held == ['f0', 'let go']
+
+    seen.clear()
+    assert deep_permuter._reprobe_improved(Holder(), None, {}, improved, probed) == (False, probed) and not seen
+    matched = {**improved, 'status': 'matched', 'best_score': 0}
+    assert deep_permuter._reprobe_improved(Holder(), None, {}, matched, 'x') == (False, 'x') and not seen

@@ -285,6 +285,28 @@ def _candidate_source(fn, best):
     return canonical_source(fn, source)
 
 
+def _reprobe_improved(search, agent, proj, fn, probed) -> tuple[bool, str | None]:
+    """The profile probe again on a saved C this pass improved: (exact under a probed profile, the C now probed).
+
+    A pass probes the saved C's per-function profiles once, before its repair rounds. When the rounds then improve
+    the saved C, the probe's verdicts are about a text that is no longer the best: an N64 function went 120 -> 60 in
+    the rounds under SN GCC 2.8.1 `-mfp64` with only FP register rows left, and the same 60 C was exact under
+    `-mfp32` (fp_fingerprints names it from the target), but no probe saw that C until an agent tried it by hand.
+    profile_probe caches per (function, saved C, inputs, profile), so an unchanged C costs nothing."""
+    if fn['status'] != 'open' or not fn.get('best_score'):
+        return False, probed
+    saved = _candidate_source(fn, fn['best_score'])
+    if saved == probed:
+        return False, probed
+    if not search._hold(agent, fn, count_turn=False):
+        return False, probed
+    try:
+        from . import profile_probe
+        return bool(profile_probe.run(search, agent, proj, fn, saved)), saved
+    finally:
+        search._let_go(agent, fn)
+
+
 # a deep pass that found C exact only under another compiler profile (profile_climb): the suggestion waits for review
 PROFILE_LEAD = 'Exact under another compiler profile; its suggestion waits for review'
 
@@ -3029,6 +3051,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
         proj, fn = net.project_row(slug, sync=False), net._function(name, slug)
         if fn['status'] == 'matched':
             reason = 'Matched'
+        probed = None  # the saved C the profile probe last judged (None: this pass doesn't probe)
         if (reason not in ('Matched', 'Exact diagnostic needs ordinary review', PROFILE_LEAD) and not net.fork_slug(slug)
                 and slug not in net.links and (lane is None or lane.index == 0)):
             # The first move: the saved C under the project's other compilers, so a function that already matches
@@ -3045,6 +3068,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                     # -mfp32, -G8) and every other -O level of its compiler, on the saved C and the machine draft:
                     # judged once per saved C, an exact pair applied for this function only, a closer level repaired
                     from . import profile_probe
+                    probed = saved
                     if profile_probe.run(search, agent, proj, net._function(name, slug), saved):
                         search.best = 0
             finally:
@@ -3206,6 +3230,13 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                             search._let_go(agent, current)
                     else:
                         search.check()
+            if probed is not None and reason not in ('Matched', 'Exact diagnostic needs ordinary review', PROFILE_LEAD):
+                # the rounds may have improved the saved C since the probe judged it: probe the new one too
+                exact, probed = _reprobe_improved(search, agent, net.project_row(slug, sync=False),
+                                                  net._function(name, slug), probed)
+                if exact or net._function(name, slug)['status'] == 'matched':
+                    search.best = 0
+                    reason = 'Matched'
             if (reason in ('Matched', 'Exact diagnostic needs ordinary review', PROFILE_LEAD)
                     or not search.next_round(round_start, net._function(name, slug))):
                 break
