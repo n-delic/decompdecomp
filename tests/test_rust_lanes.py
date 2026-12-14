@@ -278,3 +278,66 @@ def test_lane_server_out_does_not_deadlock_while_send_is_blocked(gateway, monkey
         release.set()
         server.process.stdin = real_stdin
         sender.join(timeout=2)
+
+
+def test_a_turn_that_keeps_an_over_cap_lane_process_is_moved_to_a_fresh_one(monkeypatch):
+    """A retired process (3 GB) stayed four hours for one long search; the search now moves once the drain time is over."""
+    command = ['exe', 'deep-permute', '--minutes', '60', '--max-variants', '1000']
+    started = time.monotonic() - 600
+    state = {'recycle': True, 'done': {'reason': 'stopped'}, 'budget_s': 3600.0, 'limit': 1000, 'tried': 400}
+    assert rust_permuter._carry_on(command, state, started)
+    assert float(command[3]) == pytest.approx(50, abs=.1) and command[5] == '600'
+    assert state['done'] is None and state['earlier_tried'] == 400
+    # A turn that ended on its own while the stop was on its way is not started again, nor one with nothing left.
+    for done, tried in (('match', 400), ('stopped', 1000)):
+        state = {'recycle': True, 'done': {'reason': done}, 'budget_s': 3600.0, 'limit': 1000, 'tried': tried}
+        assert not rust_permuter._carry_on(list(command), state, started)
+
+
+def test_the_search_loop_asks_an_over_cap_turn_to_stop_and_counts_on_from_it(monkeypatch):
+    monkeypatch.setattr(rust_permuter, 'RSS_CHECK_INTERVAL', 0)
+
+    class Turn:
+        stopped = False
+
+        def __init__(self):
+            self.events = queue.Queue()
+
+        def recycle_due(self):
+            return True
+
+        def stop(self):
+            self.stopped = True
+            self.events.put({'type': 'done', 'reason': 'stopped', 'tried': 5})
+
+    class Log:
+        lines = []
+
+        def __call__(self, line):
+            self.lines.append(line)
+
+        def check_cancel(self):
+            pass
+
+    turn = Turn()
+    state = {'tried': 100, 'best': 9, 'done': None, 'match': None, 'extensions': 0, 'earlier_tried': 100}
+    rust_permuter._loop(turn, turn.events, [], state, Log(), 60, 1000, time.monotonic())
+    assert turn.stopped and state['recycle'] and state['tried'] == 105
+    assert any('fresh one' in line for line in Log.lines)
+
+
+def test_a_turn_recycles_only_after_the_drain_time_and_an_abandoned_one_frees_its_process(gateway, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_LANES_MAX_RSS_MB', '0.001')
+    server = rust_permuter.lane_server(gateway)
+    turn = rust_permuter._LaneTurn(server, 999)
+    server.turns[999] = turn
+    assert not turn.recycle_due()  # over the cap and current: retired, and given time to finish
+    assert server.retiring_since is not None and rust_permuter._SERVER['server'] is not server
+    assert not turn.recycle_due()
+    server.retiring_since -= rust_permuter.DRAIN_SECONDS
+    assert turn.recycle_due()
+    server.abandon(999)
+    deadline = time.monotonic() + 10
+    while server.alive() and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert not server.alive(), 'an abandoned turn kept a retired process alive'

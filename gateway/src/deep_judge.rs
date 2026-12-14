@@ -958,7 +958,7 @@ fn compile_with_cache(
     job: &Path,
     stopped: &AtomicBool,
     cache: Option<&CompileCache>,
-    asm_cache: Option<&Mutex<HashMap<[u8; 32], Linked>>>,
+    asm_cache: Option<&AsmCache>,
 ) -> Result<Compiled, String> {
     if !job.is_dir() {
         std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
@@ -993,7 +993,7 @@ fn compile_as(
     stopped: &AtomicBool,
     name: &str,
     cache: Option<&CompileCache>,
-    asm_cache: Option<&Mutex<HashMap<[u8; 32], Linked>>>,
+    asm_cache: Option<&AsmCache>,
 ) -> Result<Attempt, String> {
     let written = plan.candidate_path(job, name);
     let result = compile_written(plan, source, job, stopped, name, &written, cache, asm_cache);
@@ -1542,7 +1542,7 @@ fn compile_written(
     name: &str,
     written: &Path,
     cache: Option<&CompileCache>,
-    asm_cache: Option<&Mutex<HashMap<[u8; 32], Linked>>>,
+    asm_cache: Option<&AsmCache>,
 ) -> Result<Attempt, String> {
     if let Some(cache) = cache {
         if is_direct_gcc_3step(plan, name) {
@@ -1747,9 +1747,9 @@ pub struct Shared {
     /// Per-turn compile fast-path cache (pre-preprocessed `prelude.i` + `cpp -dM` macros, `cc1 | as` and batch verification state).
     compile_cache: CompileCache,
     /// Bounded in-turn cache of deterministic native verdicts keyed by `fnv(canonical_source)` (verified by exact source string).
-    source_cache: Mutex<HashMap<u64, (String, CachedNative)>>,
+    source_cache: Mutex<Bounded<u64, (String, CachedNative)>>,
     /// Bounded in-turn cache of non-exact solo SN64 `Linked` results keyed by SHA-256 of normalized `.sn.s` assembly text.
-    asm_cache: Mutex<HashMap<[u8; 32], Linked>>,
+    asm_cache: AsmCache,
     pub counters: Counters,
     records: Mutex<Records>,
     /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
@@ -1804,6 +1804,61 @@ const MAX_PENDING_ROWS: usize = 256;
 const MAX_PENDING_OUTPUTS: usize = 256;
 const MAX_SOURCE_CACHE: usize = 512;
 const MAX_ASM_CACHE: usize = 1024;
+/// What each of a turn's two caches may hold: a result keeps one difference row per instruction, so a count alone let a
+/// 7,700-instruction function's caches grow to gigabytes.
+const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+/// A map cleared when the next entry would pass `max_entries` or `max_bytes` (the sizes are the caller's estimates).
+struct Bounded<K, V> {
+    map: HashMap<K, (V, usize)>,
+    bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl<K: std::hash::Hash + Eq, V> Bounded<K, V> {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self { map: HashMap::new(), bytes: 0, max_entries, max_bytes }
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.map.get(key).map(|(value, _)| value)
+    }
+
+    fn insert(&mut self, key: K, value: V, size: usize) {
+        if let Some((_, old)) = self.map.remove(&key) {
+            self.bytes -= old;
+        }
+        if size > self.max_bytes {
+            return;
+        }
+        if self.map.len() >= self.max_entries || self.bytes + size > self.max_bytes {
+            self.clear();
+        }
+        self.bytes += size;
+        self.map.insert(key, (value, size));
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.map.shrink_to_fit();
+    }
+}
+
+type AsmCache = Mutex<Bounded<[u8; 32], Linked>>;
+
+/// About the memory a result holds: its rows are three small heap strings each, which the allocator rounds up to 16 bytes.
+fn linked_bytes(linked: &Linked) -> usize {
+    let text = |text: &String| std::mem::size_of::<String>() + text.capacity().next_multiple_of(16);
+    std::mem::size_of::<Linked>()
+        + linked.output.capacity()
+        + linked.rows.iter().flatten().map(text).sum::<usize>()
+        + linked.problems.iter().map(text).sum::<usize>()
+}
 
 #[derive(Clone)]
 enum CachedNative {
@@ -1879,8 +1934,8 @@ impl Shared {
             jobs: AtomicU64::new(0),
             slots: Mutex::new(Vec::new()),
             compile_cache: CompileCache::default(),
-            source_cache: Mutex::new(HashMap::new()),
-            asm_cache: Mutex::new(HashMap::new()),
+            source_cache: Mutex::new(Bounded::new(MAX_SOURCE_CACHE, MAX_CACHE_BYTES)),
+            asm_cache: Mutex::new(Bounded::new(MAX_ASM_CACHE, MAX_CACHE_BYTES)),
             counters: Counters::default(),
             native_records: Arc::new(Mutex::new(None)),
             record_flusher: Mutex::new(None),
@@ -2336,10 +2391,12 @@ impl Shared {
                 return;
             }
         }
-        if cache.len() >= MAX_SOURCE_CACHE {
-            cache.clear();
-        }
-        cache.insert(cache_key, (source.to_string(), value));
+        let size = source.len()
+            + match &value {
+                CachedNative::Scored { linked, .. } => linked_bytes(linked),
+                CachedNative::Failed => 0,
+            };
+        cache.insert(cache_key, (source.to_string(), value), size);
     }
 
     /// Compile, link and score a canonicalized, already-`check_source`-validated candidate solo.
@@ -2404,10 +2461,7 @@ impl Shared {
                         if let Some(hash) = asm_hash {
                             if !linked.exact {
                                 let mut asm_cache = self.asm_cache.lock().unwrap();
-                                if asm_cache.len() >= MAX_ASM_CACHE {
-                                    asm_cache.clear();
-                                }
-                                asm_cache.insert(hash, linked.clone());
+                                asm_cache.insert(hash, linked.clone(), linked_bytes(&linked));
                             }
                         }
                     }
@@ -3097,6 +3151,25 @@ pub fn batch_serve(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cache_of_large_results_is_bounded_by_bytes_as_well_as_entries() {
+        let mut cache = super::Bounded::new(10, 1000);
+        cache.insert(1, "a", 600);
+        cache.insert(2, "b", 300);
+        assert_eq!((cache.get(&1), cache.bytes), (Some(&"a"), 900));
+        cache.insert(2, "c", 400);
+        assert_eq!((cache.get(&2), cache.bytes), (Some(&"c"), 1000), "a replaced entry is counted once");
+        cache.insert(3, "d", 1);
+        assert_eq!((cache.get(&1), cache.bytes), (None, 1), "over the byte limit the cache starts again");
+        cache.insert(4, "e", 1001);
+        assert_eq!((cache.get(&4), cache.bytes), (None, 1), "one entry over the limit is not kept");
+        let mut few = super::Bounded::new(2, 1000);
+        for key in 0..3 {
+            few.insert(key, "f", 1);
+        }
+        assert_eq!(few.map.len(), 1);
+    }
+
     use super::*;
     use std::sync::Mutex;
 

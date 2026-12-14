@@ -822,6 +822,7 @@ class LaneServer:
         self.last_rss_bytes = None
         self._last_rss_check = 0.0
         self._retiring = False
+        self.retiring_since = None  # when `retire` stopped new work: a turn still here much later is moved (`recycle_due`)
         self._closing = False
         self.errors = deque(maxlen=12)
         self.closed = False
@@ -1113,8 +1114,17 @@ class LaneServer:
         """Stop accepting new work; shut down cleanly once all in-flight turns and requests finish (immediately if idle)."""
         with self.lock:
             self._retiring = True
+            if self.retiring_since is None:
+                self.retiring_since = time.monotonic()
         if self.idle():
             self._close_async()
+
+    def abandon(self, ident):
+        """Stop counting a turn that would not stop: nothing reads it any more, and waiting for it kept a retired process (3 GB,
+        four hours) alive for good. Closing the process ends its thread."""
+        with self.lock:
+            self.turns.pop(ident, None)
+        self._check_retire_on_idle()
 
     def _check_retire_on_idle(self):
         if not self.idle():
@@ -1266,6 +1276,22 @@ class _LaneTurn:
                             reply['error'] = f'{type(error).__name__}: {error}'
                     self._send_judge_reply(req_id, reply)
 
+    def recycle_due(self):
+        """True when this turn should be stopped and carried on in a fresh lane process: its process is over the memory cap and
+        this turn has kept it past `DRAIN_SECONDS`. A process over the cap that nothing new asked for is retired here: a long
+        turn alone never reaches `lane_server`."""
+        server = self.server
+        if self.ended.is_set() or not server.alive() or not server.rss_over_cap():
+            return False
+        if server.retiring_since is None:
+            with _SERVER_LOCK:
+                current = _SERVER.get('server') is server
+                exe = _SERVER.get('exe')
+            if current:
+                lane_server(exe)
+            return False
+        return time.monotonic() - server.retiring_since >= DRAIN_SECONDS
+
     def stop(self):
         try:
             self.server.send({'cmd': 'stop', 'ident': self.ident})
@@ -1285,7 +1311,9 @@ class _LaneTurn:
                 # restarts it once it holds too many such turns). The function's claims are cleared by the caller as before.
                 log.warning('A Rust lane turn did not stop within %.0f s; it is left to finish in the lane process.', STOP_SECONDS * 2)
                 with _SERVER_LOCK:
-                    _SERVER['abandoned'] = _SERVER.get('abandoned', 0) + 1
+                    if _SERVER.get('server') is self.server:
+                        _SERVER['abandoned'] = _SERVER.get('abandoned', 0) + 1
+                self.server.abandon(self.ident)
         self.close_judge(wait=True)
 
 
@@ -1295,6 +1323,7 @@ _SERVER_LOCK = threading.Lock()
 ABANDONED_LIMIT = 4  # hung turns a lane process may hold before the next turn starts a fresh one
 DEFAULT_LANES_MAX_RSS_MB = 2048  # recycle `rust-deep-lanes` when idle (or gracefully drain) above 2 GB RSS; 0 disables
 RSS_CHECK_INTERVAL = 10.0
+DRAIN_SECONDS = 300.0  # how long a turn may keep an over-cap lane process before it is moved to a fresh one
 
 
 def lanes_max_rss_bytes():
@@ -1596,9 +1625,22 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
             from .deep_judge_worker import NetJudge
             return NetJudge(net, slug, name, shared_history=shared_history)
 
-        process = _start(exe, command, environment, judge=make_judge, net=net)
-        _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started,
-              on_improved=lambda _event: _on_native_improved(net, slug, fn['id']))
+        while True:
+            process = _start(exe, command, environment, judge=make_judge, net=net)
+            _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started,
+                  on_improved=lambda _event: _on_native_improved(net, slug, fn['id']))
+            if not _carry_on(command, state, started):
+                break
+            process.end()
+            process = None
+            if native is not None:  # a fresh stage: a turn that would not stop may still be writing in the old one
+                shutil.rmtree(native[1], ignore_errors=True)
+                native = _native_judge(exe, net, slug, name)
+                if native is None:
+                    break  # (no judge to carry on with: the result is what the search had)
+                command[command.index('--judge-plan') + 1] = native[0]
+                if fork:
+                    command[command.index('--draft-source') + 1] = str(Path(native[1]) / 'draft.c')
         result = _result(net, slug, name, fn, state, function_log, started)
         _room_note(net, slug, name, fn, result, function_log)
         return result
@@ -1618,6 +1660,21 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
             _clear_claims(net, fn)
             _leave()
             semaphore.release()
+
+
+def _carry_on(command, state, started):
+    """After a turn that was stopped to leave an over-cap lane process: point `command` at what is left of the budget and keep
+    what was counted. False when the turn ended for any other reason, or nothing is left."""
+    if not state.pop('recycle', False) or state['done'].get('reason') != 'stopped':
+        return False  # (it matched, or finished on its own, while the stop was on its way)
+    elapsed = time.monotonic() - started
+    minutes, variants = (state['budget_s'] - elapsed) / 60, state['limit'] - state['tried']
+    if minutes <= 0 or variants <= 0:
+        return False
+    command[command.index('--minutes') + 1] = f'{minutes:g}'
+    command[command.index('--max-variants') + 1] = str(int(variants))
+    state.update(done=None, earlier_tried=state['tried'], earlier_seconds=elapsed)
+    return True
 
 
 def _waiting(function_log, state, quiet, minutes, variants, started):
@@ -1657,6 +1714,8 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
     state.setdefault('limit', int(max_variants))
     last_line = 0.0
     last_event = time.monotonic()
+    checked = last_event
+    recycling = None  # when this turn was asked to stop so that it can move to a fresh lane process
     while True:
         try:
             function_log.check_cancel()
@@ -1664,6 +1723,17 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
             process.stop()  # (Stop: the child saves what it verified, then says done; `end` waits for that)
             raise
         now = time.monotonic()
+        if recycling is None and now - checked >= RSS_CHECK_INTERVAL:
+            checked = now
+            due = getattr(process, 'recycle_due', None)
+            if due is not None and due() and state['done'] is None:
+                recycling = now
+                state['recycle'] = True
+                function_log('The Rust search process is over its memory limit; this search moves to a fresh one.')
+                process.stop()
+        if recycling is not None and now - recycling > STOP_SECONDS * 2 and state['done'] is None:
+            state['done'] = {'reason': 'stopped'}  # it would not stop: `end` abandons it and the process is closed
+            return
         if now > started + state['budget_s'] + GRACE_SECONDS:
             _hung(function_log, errors, state, now - last_event)
             raise NetworkError(f"The Rust search ran {GRACE_SECONDS:.0f} seconds past its {state['budget_s'] / 60:g}-minute budget and was stopped. "
@@ -1698,10 +1768,11 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
                     log.warning(warning)
         elif kind == 'progress':
             if event.get('limit') is not None:  # the budget as it stands now (it grows with each verified improvement)
-                state['limit'] = int(event['limit'])
+                state['limit'] = state.get('earlier_tried', 0) + int(event['limit'])
             if event.get('budget_s') is not None:
-                state['budget_s'] = float(event['budget_s'])
-            state['tried'] = int(event.get('tried') or state['tried'])
+                state['budget_s'] = state.get('earlier_seconds', 0.0) + float(event['budget_s'])
+            if event.get('tried'):
+                state['tried'] = state.get('earlier_tried', 0) + int(event['tried'])
             if event.get('best') is not None:
                 if state['best'] is not None and event['best'] < state['best']:
                     state['improvements'] = state.get('improvements', 0) + 1
@@ -1714,8 +1785,10 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
                 function_log(f"Rust search: {state['tried']:,} tried, best {event.get('best')}, {event.get('family') or 'starting'}.")
         elif kind == 'extended':
             state['extensions'] = int(event.get('extensions') or state['extensions'])
-            state['limit'] = int(event.get('limit') or state['limit'])
-            state['budget_s'] = float(event.get('budget_s') or state['budget_s'])
+            if event.get('limit'):
+                state['limit'] = state.get('earlier_tried', 0) + int(event['limit'])
+            if event.get('budget_s'):
+                state['budget_s'] = state.get('earlier_seconds', 0.0) + float(event['budget_s'])
             function_log(f"Budget extended after an improvement (best {event.get('best')}): up to {state['limit']:,} candidates, "
                          f"{float(event.get('added_s') or 0):.0f} more seconds (extension {state['extensions']}).")
         elif kind == 'improved':
@@ -1725,7 +1798,8 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
             state['match'] = event
         elif kind == 'done':
             state['done'] = event
-            state['tried'] = int(event.get('tried') or state['tried'])
+            if event.get('tried'):
+                state['tried'] = state.get('earlier_tried', 0) + int(event['tried'])
             state['reused'] = int(event.get('reused') or 0)
             state['extensions'] = int(event.get('extensions') or state['extensions'])
             state['extra_variants'] = int(event.get('extra_variants') or 0)
