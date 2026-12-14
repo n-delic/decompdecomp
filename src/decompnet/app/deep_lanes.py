@@ -89,6 +89,20 @@ class Unavailable(Exception):
     """The lane could not take the turn: the caller runs it in this process."""
 
 
+class LaneFailure(Exception):
+    """What a lane's child raised: its type's name and its frames, written as crash reports write them (no paths). The
+    app raises the turn's error from it, so a report says what failed in the child, not only that a lane failed."""
+
+    def __init__(self, remote_type, message, frames=()):
+        super().__init__(message)
+        self.remote_type, self.remote_frames = remote_type, list(frames)
+
+
+def failure_frames(error):
+    from .error_reports import _frames
+    return _frames(error.__traceback__)[-20:]
+
+
 class Lane:
     def __init__(self, net, *, background, shared_slots=None, coordinator=False, slug=None):
         home = str(net.workspace)
@@ -495,7 +509,9 @@ class Lanes:
                     if 'error' in message:
                         if message.get('type') == 'NetworkError':
                             raise NetworkError(message['error'])
-                        raise RuntimeError(message['error'])
+                        # The child's type and frames go with it (an error report showed only this RuntimeError).
+                        raise RuntimeError(message['error']) from LaneFailure(
+                            message.get('type') or 'Exception', message['error'], message.get('trace') or ())
                     return message['result']
         finally:
             if metrics is not None:
@@ -722,7 +738,8 @@ def child(db_path, workspace, background, shared_compiles=False, coordinator=Fal
             if not isinstance(error, (_Cancelled, NetworkError)):
                 log.exception('Deep lane turn failed')
             emit({'kind': 'reply', 'ident': ident, 'error': str(error) or type(error).__name__,
-                  'type': 'NetworkError' if isinstance(error, NetworkError) else type(error).__name__})
+                  'type': 'NetworkError' if isinstance(error, NetworkError) else type(error).__name__,
+                  'trace': failure_frames(error)})
             if not isinstance(error, Exception):
                 raise
         finally:
@@ -741,7 +758,8 @@ def child(db_path, workspace, background, shared_compiles=False, coordinator=Fal
         except Exception as error:
             log.exception('Cross-game search lane failed')
             emit({'kind': 'reply', 'ident': ident, 'error': str(error),
-                  'type': 'NetworkError' if isinstance(error, NetworkError) else type(error).__name__})
+                  'type': 'NetworkError' if isinstance(error, NetworkError) else type(error).__name__,
+                  'trace': failure_frames(error)})
         finally:
             cancels.pop(ident, None)
 

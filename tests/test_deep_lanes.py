@@ -1,5 +1,6 @@
 """A deep pass's turns in child processes: the same errors and results as in the app, lanes reused, fallbacks."""
 import json
+import sys
 import threading
 from pathlib import Path
 
@@ -193,6 +194,7 @@ def test_worker_processes_share_one_permit_and_a_dead_lane_returns_it(net, monke
     # Exercise the real lane pipes and the child's compiler admission without needing a compiler.
     worker = """
 import json
+import sys
 import sys
 import threading
 
@@ -567,3 +569,44 @@ def test_deep_sweep_uses_direct_rust_lanes_by_default_and_respects_opt_out(net, 
     assert len(seen_lanes) == 1
     assert seen_lanes[0].coordinated and not seen_lanes[0].direct
     assert any('share one Python coordinator process' in line for line in log_off.lines)
+
+
+def test_a_childs_unexpected_error_keeps_its_type_and_frames_for_a_crash_report(net):
+    # An error report showed only "RuntimeError" from _request: the child's type and where it failed were lost.
+    import logging
+    import queue
+
+    from decompnet.app import error_reports
+
+    class Fake:
+        messages = queue.Queue()
+
+        def alive(self):
+            return True
+
+        def send(self, message):
+            if message.get('action') == 'search':
+                self.messages.put({'kind': 'reply', 'ident': message['ident'], 'error': 'boom', 'type': 'KeyError',
+                                   'trace': ['decompnet/app/deep_permuter.py:12 in run']})
+
+    lanes = deep_lanes.Lanes(net, 1, 4)
+    lanes._take = lambda check: Fake()
+    with pytest.raises(RuntimeError) as caught:
+        lanes.search('game', 'f', 1, 10, Log())
+    cause = caught.value.__cause__
+    assert isinstance(cause, deep_lanes.LaneFailure) and cause.remote_type == 'KeyError'
+    try:
+        raise caught.value
+    except RuntimeError:
+        record = logging.LogRecord('decompdecomp', logging.ERROR, __file__, 1, 'Deep search failed for %s', ('f',),
+                                   sys.exc_info())
+    trace = error_reports.report(record)['trace']
+    assert 'caused by KeyError: boom' in trace and trace.endswith('decompnet/app/deep_permuter.py:12 in run')
+
+
+def test_a_lane_sends_its_errors_frames():
+    try:
+        raise KeyError('x')
+    except KeyError as error:
+        frames = deep_lanes.failure_frames(error)
+    assert frames and 'test_deep_lanes.py' in frames[-1] and '/' not in frames[-1].split(':')[0]

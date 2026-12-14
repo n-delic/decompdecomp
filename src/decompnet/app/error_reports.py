@@ -83,7 +83,9 @@ def report(record: logging.LogRecord, commit: str = "") -> dict | None:
         if value is None or id(value) in seen:
             break
         seen.add(id(value))
-        frames += [f"caused by {type(value).__name__}: {_said(value)}", *_frames(value.__traceback__)]
+        # A worker process's error (deep_lanes.LaneFailure) carries its own type's name and frames.
+        frames += [f"caused by {getattr(value, 'remote_type', None) or type(value).__name__}: {_said(value)}",
+                   *_frames(value.__traceback__), *getattr(value, "remote_frames", ())]
     return _report(record.name, record.levelname, name, said, template, frames, commit)
 
 
