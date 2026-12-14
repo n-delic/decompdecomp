@@ -24,7 +24,10 @@ class TranscriptStore(Store):
         if not self.require_existing:
             if self.conn.execute('PRAGMA page_count').fetchone()[0] == 0:
                 self.conn.execute('PRAGMA auto_vacuum=INCREMENTAL').close()
-        self.conn.execute('PRAGMA journal_mode=WAL')
+        # Closed, not left to the garbage collector: PRAGMA journal_mode is a writing statement that returns a row,
+        # and while its cursor lives (a sampled stack frame or a kept traceback holds the frame that returned it)
+        # SQLite refuses every SAVEPOINT on this connection: "cannot open savepoint - SQL statements in progress".
+        self.conn.execute('PRAGMA journal_mode=WAL').close()
         self.conn.execute(f'PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}')
         self.conn.execute('PRAGMA foreign_keys=ON')
         self.conn.executescript('''

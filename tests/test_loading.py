@@ -336,3 +336,50 @@ def test_the_database_keeps_its_planner_statistics_up_to_date(tmp_path, monkeypa
     autosave.stop.wait = lambda seconds: autosave.stop.set()  # one pass
     autosave._loop()
     assert asked == [1]
+
+
+def test_statistics_refresh_skips_while_another_writer_holds_the_database(tmp_path, monkeypatch):
+    """A crash report: the hourly PRAGMA optimize failed with "database is locked" behind another process's write.
+    Statistics are a nicety: it gives way, and the autosave asks again in a few minutes rather than an hour."""
+    import sqlite3
+    import threading
+
+    from decompnet.app import saves
+
+    store = Store(tmp_path / "app.db")
+    with store.tx() as db:
+        db.execute("CREATE TABLE grown(a INTEGER, b INTEGER)")
+        db.execute("CREATE INDEX grown_a ON grown(a)")
+        db.executemany("INSERT INTO grown VALUES(?,?)", [(i % 7, i) for i in range(5000)])
+    store.one("SELECT * FROM grown WHERE a=3")
+    other = sqlite3.connect(tmp_path / "app.db", isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("INSERT INTO grown VALUES(1,1)")
+    try:
+        assert store.optimize() is False
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+    held, release = threading.Event(), threading.Event()
+    def hold():
+        with store.lock:
+            held.set()
+            release.wait(10)
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(10)
+    try:
+        assert store.optimize() is False
+    finally:
+        release.set()
+        thread.join()
+    assert store.optimize() is True
+    assert store.conn.execute("PRAGMA busy_timeout").fetchone()[0] > 0
+    net = RomNetwork(tmp_path / "app2.db", tmp_path)
+    monkeypatch.setattr(net.store, "optimize", lambda: False)
+    autosave = saves.Autosave(net)
+    autosave.optimized -= saves.Autosave.OPTIMIZE_SECONDS + 1
+    autosave.stop.wait = lambda seconds: autosave.stop.set()  # one pass
+    autosave._loop()
+    import time
+    assert time.monotonic() - autosave.optimized > saves.Autosave.OPTIMIZE_SECONDS - saves.Autosave.OPTIMIZE_RETRY_SECONDS - 5

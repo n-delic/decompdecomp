@@ -2040,6 +2040,7 @@ class Autosave:
     project whose folder was deleted (#265) has nothing to save into and is skipped."""
 
     OPTIMIZE_SECONDS = 3600  # how often the database refreshes its statistics (Store.optimize)
+    OPTIMIZE_RETRY_SECONDS = 300  # sooner again when another writer held the database
 
     def __init__(self, net, settings=None):
         self.net, self.settings = net, settings
@@ -2313,7 +2314,9 @@ class Autosave:
             if time.monotonic() - self.optimized > self.OPTIMIZE_SECONDS:
                 self.optimized = time.monotonic()
                 try:
-                    self.net.store.optimize()
+                    if self.net.store.optimize() is False:
+                        # Another writer held the database: ask again in a few minutes, not an hour.
+                        self.optimized -= self.OPTIMIZE_SECONDS - self.OPTIMIZE_RETRY_SECONDS
                 except Exception:  # (statistics are a nicety)
                     log.exception("refreshing the database's statistics failed")
             self.stop.wait(2)

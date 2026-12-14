@@ -111,12 +111,12 @@ def merge(live: Path, fresh: Path) -> int:
     if not live.exists():
         fresh.replace(live)
         db = sqlite3.connect(live)
-        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA journal_mode=WAL").close()
         db.close()
         return 0
     db = sqlite3.connect(live, timeout=30, isolation_level=None)
     try:
-        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA journal_mode=WAL").close()
         db.executescript(SCHEMA)  # (a file from before a column was added)
         db.execute("ATTACH DATABASE ? AS incoming", (str(fresh),))
         db.execute("BEGIN IMMEDIATE")

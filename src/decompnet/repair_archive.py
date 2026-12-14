@@ -55,7 +55,7 @@ class Archive:
                 try:
                     if write:
                         if conn.execute('PRAGMA user_version').fetchone()[0] not in (0,1):raise ValueError('Repair evidence database requires a newer app.')
-                        conn.execute('PRAGMA journal_mode=WAL')
+                        conn.execute('PRAGMA journal_mode=WAL').close()
                         conn.executescript(SCHEMA)
                         opened=os.stat(self.path)
                 except BaseException:

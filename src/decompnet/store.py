@@ -628,7 +628,7 @@ class Store:
         if not self.require_existing and self.project_namespace is not None:
             if self.conn.execute("PRAGMA page_count").fetchone()[0] == 0:
                 self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL").close()
-        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA journal_mode=WAL").close()  # see transcript_storage: an open one blocks SAVEPOINT
         self.conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
         self.conn.execute("PRAGMA foreign_keys=ON")
         tune(self.conn, WRITER_CACHE_KIB)
@@ -991,10 +991,25 @@ class Store:
         finally:
             _held_versions.reset(token)
 
-    def optimize(self) -> None:
-        """Refresh the planner's statistics where they went stale (cheap when nothing did): the autosave, hourly."""
-        with self.lock:
-            self.conn.execute("PRAGMA optimize")
+    def optimize(self) -> bool:
+        """Refresh the planner's statistics where they went stale (cheap when nothing did): the autosave, hourly.
+
+        Returns False, having done nothing, when another writer holds the database: PRAGMA optimize may write
+        (ANALYZE), and a crash report showed it failing with "database is locked" behind a long write. Statistics
+        are a nicety, so it never queues behind real work; the caller asks again a little later."""
+        with self.writer_gate.hold(blocking=False) as admitted:
+            if not admitted or not self.lock.acquire(blocking=False):return False
+            try:
+                cursor=self.conn.execute('PRAGMA busy_timeout')
+                timeout=cursor.fetchone()[0];cursor.close()
+                self.conn.execute('PRAGMA busy_timeout=0').close()
+                try:self.conn.execute("PRAGMA optimize").close()
+                except sqlite3.OperationalError as error:
+                    if getattr(error,'sqlite_errorcode',0) & 255 not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):raise
+                    return False
+                finally:self.conn.execute(f'PRAGMA busy_timeout={timeout}').close()
+                return True
+            finally:self.lock.release()
 
     @contextmanager
     def try_tx(self):

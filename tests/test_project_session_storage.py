@@ -199,3 +199,13 @@ def test_automatic_cleanup_reads_only_active_projects_and_skips_unchanged_ones(s
     active.add('first')
     retention.tick(1204)
     assert reads == ['first'] and started[-1] == {1, 2}
+
+
+def test_history_of_a_helper_whose_first_session_has_not_begun_is_empty(scoped):
+    """A crash report: the live poll listed a helper just started in a project whose file had no sessions table yet
+    (its first session not yet begun), and the history read failed with "no such table: helper_sessions"."""
+    net, stores = scoped
+    assert not stores[2].one("SELECT 1 FROM sqlite_master WHERE name='helper_sessions'")
+    version, history = session_history.records(net,7,'worker',project='second')
+    assert list(history) == []
+    session_history.efficiency(net,7,'worker',version,0,history,project='second')

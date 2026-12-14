@@ -157,7 +157,7 @@ def _compact_store(net,store,log, *, shared=False):
             raise
         finally:
             store.conn.set_progress_handler(None, 0)
-        store.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        store.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').close()
     if library is not None and library.is_file():
         from .match_library import Library
         log.check_cancel()
@@ -169,7 +169,7 @@ def _compact_store(net,store,log, *, shared=False):
                 log.check_cancel()
                 raise
             finally:db.set_progress_handler(None,0)
-            db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            db.execute('PRAGMA wal_checkpoint(TRUNCATE)').close()
     if repair is not None and repair.is_file():
         archive=store.conn.repair_archive
         log.check_cancel()
@@ -181,7 +181,7 @@ def _compact_store(net,store,log, *, shared=False):
                 log.check_cancel()
                 raise
             finally:db.set_progress_handler(None,0)
-            db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            db.execute('PRAGMA wal_checkpoint(TRUNCATE)').close()
     after = sum(disk_bytes(p) for p in paths)
     log(f'Compaction complete: {max(0, before-after):,} bytes reclaimed. Saved work retained.')
     return {'before_bytes': before, 'after_bytes': after, 'reclaimed_bytes': max(0, before-after)}

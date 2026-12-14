@@ -14,8 +14,17 @@ def prepare(db):
                    "ON CONFLICT(kind) DO UPDATE SET revision=revision+1; END")
 
 
+def _store(net, project):
+    """A project's file gets its sessions table (and these revision triggers) when a helper's first session
+    begins there. A crash report: the live poll read a helper that had just been started in a project added since
+    the app opened, before its session began, and failed with "no such table: helper_sessions"."""
+    if project is None:return net.store
+    from .session_storage import prepare
+    return prepare(net, project)
+
+
 def records(net, sid, agent, *, project=None):
-    store = net.project_store(project) if project is not None else net.store
+    store = _store(net, project)
     version=store.read_version('helper-history',sid)
     columns='id,kind,model,started_at,ended_at,tokens,tool_calls,compiles,matches,usage_coverage,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens'
     def load():
@@ -24,7 +33,7 @@ def records(net, sid, agent, *, project=None):
 
 
 def efficiency(net, sid, agent, version, baseline, history, *, project=None):
-    store = net.project_store(project) if project is not None else net.store
+    store = _store(net, project)
     from .session_efficiency import for_sessions
     stamp=(version,baseline,store.read_version('session-efficiency'))
     return store.read_cache.get(('helper-efficiency',sid,agent),stamp,

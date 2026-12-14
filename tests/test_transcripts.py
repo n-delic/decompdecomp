@@ -379,3 +379,23 @@ def test_managed_messages_batch_without_losing_replies_or_errors(setup, monkeypa
     target.finish(row, session.id)
     assert target.store.one('SELECT text FROM helper_messages WHERE session_id=? ORDER BY id DESC LIMIT 1',
                             row)['text'] == 'last reply [redacted]'
+
+
+def test_opening_a_transcript_file_leaves_no_statement_running(tmp_path, monkeypatch):
+    """A crash report: "cannot open savepoint - SQL statements in progress" while storage maintenance opened a
+    project's transcript file. PRAGMA journal_mode=WAL is a writing statement that returns a row; its cursor was
+    left for the garbage collector, and while anything kept it (a stack frame the CPU sampler captured, a kept
+    traceback) SQLite refused the SAVEPOINT Transcripts' schema needs. Keep every cursor alive to stand for that."""
+    from decompnet import payload_storage
+    from decompnet.app.transcript_storage import TranscriptStore
+    from decompnet.app.transcripts import Transcripts
+    kept = []
+    cursor = payload_storage.Connection.cursor
+    def keep(self, *args, **kwargs):
+        kept.append(cursor(self, *args, **kwargs))
+        return kept[-1]
+    monkeypatch.setattr(payload_storage.Connection, 'cursor', keep)
+    store = TranscriptStore(str(tmp_path / 'project.sqlite3.transcripts.sqlite3'))
+    Transcripts(store)
+    assert kept
+    store.conn.close()
