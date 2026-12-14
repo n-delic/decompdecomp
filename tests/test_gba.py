@@ -900,6 +900,45 @@ def test_arm_functions_are_found_by_their_prologue_and_read_to_their_return():
     assert gba_split.function_at(thumb, header.BASE + 0x10, header.BASE + len(thumb), "t").thumb
 
 
+def test_data_shaped_like_an_arm_push_is_no_function():
+    """A GBA game's data held `push {..., pc}` with no frame, then `ldmdb` on a register: read as a function."""
+    garbage = _arm_words(0xE92DE92C, 0xE92FE92E, 0xE911D0AF, 0xE91BE92A)
+    rom = bytes(0x10) + garbage + bytes(0x20)
+    assert gba_split.arm_functions(rom, []) == []
+    assert gba_split.function_at(rom, header.BASE + 0x10, header.BASE + len(rom), "f") is None \
+        or gba_split.function_at(rom, header.BASE + 0x10, header.BASE + len(rom), "f").thumb
+    frame = _arm_words(0xE1A0C00D, 0xE92DD800, 0xE24CB004, 0xE89BA800)  # ... ldmea fp, {fp, sp, pc}: compiled
+    assert gba_split.arm_functions(bytes(0x10) + frame, []) == [(0x10, 0x10 + len(frame))]
+
+
+def test_hand_written_arm_is_assembly_not_an_open_function():
+    # push {r4, lr}; ldr r0, [r5] (r5 is the caller's and never set); pop {r4, lr}; bx lr
+    live_in = _arm_words(0xE92D4010, 0xE5950000, 0xE8BD4010, 0xE12FFF1E)
+    assert "reads r5" in GBA.asm_reason(live_in)
+    # push {r4-r11, lr}; ldm r0, {r1-r8}: more registers at once than a compiler's block copy
+    blit = _arm_words(0xE92D4FF0, 0xE89001FE, 0xE8BD4FF0, 0xE12FFF1E)
+    assert "8 registers" in GBA.asm_reason(blit)
+    # push {r4, lr}; mov r4, r0; ldm r4, {r0-r3}: what agbcc_arm writes
+    compiled = _arm_words(0xE92D4010, 0xE1A04000, 0xE894000F, 0xE8BD4010, 0xE12FFF1E)
+    assert GBA.asm_reason(compiled) is None
+    assert GBA.asm_reason(bytes.fromhex("10b5012010bd")) is None  # Thumb isn't read as ARM
+
+
+def test_a_thumb_stub_before_an_arm_function_ends_at_its_mov_pc_lr():
+    """One ran on into the ARM function after it, which then was never found."""
+    arm = _arm_words(0xE92D4010, 0xE8BD4010, 0xE12FFF1E)  # push {r4, lr}; pop {r4, lr}; bx lr
+    rom = bytes(0xC0) + bytes.fromhex("0120f746") + arm  # movs r0, #1; mov pc, lr
+    assert gba_split.thumb_end_before_arm(rom, 0xC0, len(rom)) == 0xC4
+    assert gba_split.arm_functions(rom, [(0xC0, 0xC4)]) == [(0xC4, len(rom))]
+    padded = bytes(0xC0) + bytes.fromhex("0120f7460000") + bytes(2) + arm  # a literal word before the ARM code
+    assert gba_split.thumb_end_before_arm(padded, 0xC0, len(padded)) == 0xC8
+    # an early return (`beq` past it) and a `mov pc, lr` before Thumb code leave the function as it was
+    early = bytes(0xC0) + bytes.fromhex("00d0f7460120f746") + arm
+    assert gba_split.thumb_end_before_arm(early, 0xC0, 0xC8) == 0xC8
+    plain = bytes(0xC0) + bytes.fromhex("f7460120f746")
+    assert gba_split.thumb_end_before_arm(plain, 0xC0, len(plain)) == len(plain)
+
+
 def test_a_split_gives_each_run_of_arm_functions_an_agbcc_arm_range():
     def fn(vram, thumb):
         return gba_split.GbaFunction("f", vram, 0, bytes(8), "", 2, thumb)

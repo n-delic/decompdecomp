@@ -11,7 +11,7 @@ checksum; its built ROM isn't committed).
 - split.py: luvdis (with luvdis_run.py and candidates.py) finds the functions, and names the code nothing calls
   directly; a function's assembly, bytes, Thumb/ARM mode and references come from it, and it cuts/adds functions at
   Thumb's 2-byte boundaries. luvdis only reads Thumb: ARM functions are found by their prologue in what it left
-  (and read to their return), listed by split.py itself.
+  (and read to their return), listed by split.py itself; hand-written ones are set aside (arch/arm.hand_written).
 - export.py, export_build.py: luvdis assembly for the functions still in assembly, the matched C built with agbcc, and
   a tree whose build rebuilds the cartridge byte for byte. Its objdiff.json (one unit per function, the target object
   made by `build.py targets`) lets a repository sync report progress to ByteMatch like an N64 one; an older export is
@@ -32,6 +32,7 @@ import json
 from pathlib import Path
 
 from ... import arch as processors
+from ...arch import arm as arm_processor
 from ...rom import Picked, RomError
 from .. import BETA, EXPORT, ROM, Compiler, Console
 
@@ -105,6 +106,11 @@ class GameBoyAdvance(Console):
                        "flags": self.default_flags("agbcc_arm", 0)}
                 ranges.append(run)
         return ranges
+
+    def asm_reason(self, code: bytes) -> str | None:
+        """The processor's reasons, and for ARM functions (told by their opening push: the callers pass no mode) the
+        hand-written routines that save what they use."""
+        return arm_processor.hand_written(code) or super().asm_reason(code)
 
     def draft_call_names(self, asm: str, name_at) -> str:
         from .split import label_calls, thunk_calls

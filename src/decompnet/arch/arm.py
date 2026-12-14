@@ -110,6 +110,42 @@ def asm_reason(code: bytes, big_endian: bool = False, thumb: bool | None = None,
     return None
 
 
+_HAND = "no compiler emits that, so it's hand-written assembly"
+
+
+def hand_written(code: bytes) -> str | None:
+    """Why this ARM function can't come from a compiler, or None. Only code that opens with an ARM push (after
+    `mov ip, sp` or not) is judged, so it needs no mode: Thumb bytes don't read as one.
+
+    Two habits of hand-written routines (a GBA game's blitters, which saved what they read and so passed `piece`):
+    reading one of the caller's registers (CALLEE_SAVED) before setting it, on the way in up to the first branch;
+    and ldm/stm of more than four registers anywhere but the stack and frame (GCC's ARM block moves take four)."""
+    words = [int.from_bytes(code[i:i + 4], "little") for i in range(0, min(len(code), 8), 4)]
+    if len(words) < 2 or words[words[0] == 0xE1A0C00D] & 0xFFFF4000 != 0xE92D4000:
+        return None
+    ready: set[str] = set()
+    straight = True
+    for i in _READERS[False].disasm(code, 0):
+        name, ops = i.mnemonic, i.op_str
+        if name.startswith(("ldm", "stm")) and not ops.startswith(("sp", "fp")):
+            count = sum(1 for op in i.operands[1:] if op.type == capstone.arm.ARM_OP_REG)
+            if count > 4:
+                return f"copies {count} registers at once with {name}: {_HAND}"
+        if not straight:
+            continue
+        if name in ("push", "stmdb", "stmfd") and (name == "push" or ops.startswith("sp!")) \
+                or name.startswith("str") and "[sp" in ops:
+            continue  # saving the caller's registers
+        read, written = ({i.reg_name(r) for r in regs} & CALLEE_SAVED for regs in i.regs_access())
+        if used := sorted(read - ready):
+            return f"reads {used[0]}, which it never set: {_HAND}"
+        ready |= written
+        if name.startswith("b") and not name.startswith(("bic", "bkpt")) or name.startswith(("pop", "ldm")) \
+                and "pc" in ops or ops.startswith("pc,"):
+            straight = False
+    return None
+
+
 def piece(code: bytes, thumb: bool) -> str | None:
     """Why this code is a piece of a function rather than one, or None: it pops pc without having pushed anything,
     starts with a jump through a register its caller set (an interworking veneer), uses one of the caller's registers

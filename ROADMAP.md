@@ -3187,7 +3187,9 @@ functions as C. What's left:
   (docs/learnings/finding/agbcc-arm-float-pool-words.md); only the Mac build, made from source, is fixed.
 - **ARM functions.** A split finds those that save their return address on the stack, and gives them an
   `agbcc_arm` range; ARM leaf functions have to be added by an agent (`split_function`), and projects imported
-  before need a reimport to get any. Not run on a real game yet.
+  before need a reimport to get any. Hand-written routines that save what they use are set aside as assembly. Run on
+  one real game (4 MiB): its five ARM functions, all hand-written, were found and set aside, and the export rebuilt
+  it byte for byte; no ARM function compiled from C has been seen in a real game yet.
 - **Free matches.** ARM/Thumb look-alikes and twins, and the permuter's GBA weights (`agbcc` now maps to GCC's
   weights, but it wasn't run here); twins across games need the per-function Thumb mode too.
 - **Code readers.** C++ classes (`get_class`), struct layouts (`guess_struct`, no `Arch.field_accesses` for ARM) and

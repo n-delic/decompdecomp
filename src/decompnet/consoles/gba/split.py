@@ -244,12 +244,25 @@ _ARM_MOV_IP_SP = 0xE1A0C00D  # agbcc_arm's frame: `mov ip, sp` before the push
 
 def arm_prologue(rom: bytes, off: int) -> bool:
     """Whether the words at `off` open an ARM function that saves its return address: `stmfd sp!, {..., lr}`,
-    alone or after `mov ip, sp`."""
+    alone or after `mov ip, sp`. A push that takes pc too is only the frame after `mov ip, sp`: without it, it is
+    data that looks like code (one of a GBA game's "functions" was)."""
     if off % 4 or not 0 <= off <= len(rom) - 8:
         return False
     if _word(rom, off) == _ARM_MOV_IP_SP:
         off += 4
-    return _word(rom, off) & 0xFFFF4000 == 0xE92D4000
+    word = _word(rom, off)
+    if word & 0xFFFF4000 != 0xE92D4000:
+        return False
+    return not word & 0x8000 or off >= 4 and _word(rom, off - 4) == _ARM_MOV_IP_SP
+
+
+def _returns_by_ldm(word: int) -> bool:
+    """`ldm` that loads pc as compilers return: from the stack it pops (`ldmfd sp!`), or from the frame pointer,
+    taking sp back and leaving the base alone (`ldmea fp`)."""
+    if word & 0xFE108000 != 0xE8108000:
+        return False
+    base, writes_back = (word >> 16) & 0xF, bool(word & 0x00200000)
+    return base == 13 and writes_back or base == 11 and not writes_back and bool(word & 0x2000)
 
 
 def arm_end(rom: bytes, off: int, limit: int) -> int | None:
@@ -270,6 +283,8 @@ def arm_end(rom: bytes, off: int, limit: int) -> int | None:
         word = _word(rom, pos)
         if word >> 28 == 0xF or not word or next(md.disasm(rom[pos:pos + 4], BASE + pos, 1), None) is None:
             return None
+        if word & 0x0E000000 == 0x08000000 and ((word >> 16) & 0xF == 15 or not word & 0xFFFF):
+            return None  # ldm/stm on pc, or of no registers: not an instruction anything runs
         always = word >> 28 == 0xE
         if word & 0x0F7F0000 == 0x051F0000:  # ldr rX, [pc, #imm]: a pool word
             at = pos + 8 + (word & 0xFFF) * (1 if word & 0x00800000 else -1)
@@ -280,7 +295,7 @@ def arm_end(rom: bytes, off: int, limit: int) -> int | None:
             if off <= target < limit:
                 furthest = max(furthest, target)
         returns = (word == _ARM_BX_LR
-                   or word & 0xFE108000 == 0xE8108000 and (word >> 16) & 0xF in (11, 13)  # ldm fp/sp, {..., pc}
+                   or _returns_by_ldm(word)
                    or word & 0x0FFFFFF0 == 0x012FFF10 and always and pos - 4 >= off  # ldm {.., lr} then bx lr/rN
                    and _word(rom, pos - 4) & 0x0E100000 == 0x08100000)
         if word & 0x0FFFFFF0 == 0x008FF100 or word & 0x0FFFFFF0 == 0x079FF100:  # add/ldr pc, pc, rX, lsl #2: a switch
@@ -383,6 +398,29 @@ def arm_functions(rom: bytes, taken: list[tuple[int, int]]) -> list[tuple[int, i
     return out
 
 
+_MOV_PC_LR = b"\xf7\x46"
+
+
+def thumb_end_before_arm(rom: bytes, start: int, end: int) -> int:
+    """Where the Thumb function at `start` really ends when an ARM function lies inside what was taken for it: a stub
+    that returns with `mov pc, lr` isn't read as returning, so it ran on into the ARM code after it (three of a GBA
+    game's five ARM functions). Only an ARM function after such a return cuts it; elsewhere a `mov pc, lr` stays as
+    it was, since treating it as a return everywhere left the code after other stubs in no function."""
+    for off in range((start + 5) & ~3, end, 4):
+        if not arm_prologue(rom, off) or arm_end(rom, off, len(rom)) is None:
+            continue
+        returned = rom.rfind(_MOV_PC_LR, start, off)
+        if returned < 0 or returned % 2:
+            continue
+        # a branch of its own past that return: an early return, with more of this function after it
+        md = candidates._md()
+        if any((target := candidates._target(ins)) is not None and returned + BASE < target < off + BASE
+               for ins in md.disasm(rom[start:returned], BASE + start)):
+            continue
+        return returned + 2 if rom[returned + 2:off] == b"\0\0" else off
+    return end
+
+
 def split(rom_path: Path, workdir: Path, log=print) -> list[GbaFunction]:
     """Every function in the ROM: its bytes (code and the literal pool it loads), assembly, mode and size."""
     rom = rom_path.read_bytes()
@@ -406,6 +444,9 @@ def split(rom_path: Path, workdir: Path, log=print) -> list[GbaFunction]:
         if end <= off:  # nothing decodes there (data something points at): a function of no bytes broke every save
             continue
         text, thumb = blocks.get(addr, (f"\tthumb_func_start sub_{addr:08X}\n", True))
+        if (cut := thumb_end_before_arm(rom, off, end)) < end:
+            end = cut
+            text = _asm_upto(text, end - off)
         code = rom[off:end]
         helper = call_via(code)
         name = helper or f"sub_{addr:08X}"
@@ -460,6 +501,13 @@ def parse_function(name: str, text: str, segment: str) -> GbaFunction:
     vram, thumb = (int(m.group(2), 16), m.group(1) != "arm") if m else (BASE, True)
     return GbaFunction(name, vram, 0, b"", text, max(1, sum(1 for line in text.splitlines() if line.strip())),
                        thumb, [], segment=segment)
+
+
+def _asm_upto(text: str, size: int) -> str:
+    """luvdis's assembly of a Thumb function cut to its first `size` bytes (the listing as it was when they can't be
+    told apart)."""
+    head, tail = _asm_split(text, b"", size, True, "cut")
+    return head + "\n" if tail.startswith("\tthumb_func_start cut\n") and "split from" not in tail else text
 
 
 def _asm_split(text: str, code: bytes, off: int, thumb: bool, new_name: str) -> tuple[str, str]:
@@ -531,7 +579,10 @@ def function_at(rom: bytes, addr: int, limit: int, name: str) -> GbaFunction | N
     off = addr - BASE
     if not BASE <= addr < BASE + len(rom):
         return None
-    arm = arm_end(rom, off, limit - BASE)
+    if arm_prologue(rom, off) or _word(rom, off) & 0xFFFF0000 != 0xE92D0000:  # (a push of pc without its frame)
+        arm = arm_end(rom, off, limit - BASE)
+    else:
+        arm = None
     if arm is not None:
         return _arm_function(rom, off, arm, name)
     literals = candidates.literal_words(rom, [addr])
