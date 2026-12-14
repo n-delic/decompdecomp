@@ -22,20 +22,30 @@ TOKEN = "t" * 32
 @pytest.fixture
 def worker(tmp_path, monkeypatch):
     """A worker on a free localhost port whose search finds `ret 0` for every function, improving its score to 1."""
-    calls = []
+    calls, options = [], []
 
     def search(net, slug, name, minutes, variants, log, *args, **kwargs):
         calls.append((name, minutes, variants))
+        options.append((kwargs, log.maximum_seconds))
+        search.asm.append(net._function(name, slug)["asm"])
         fn = net._function(name, slug)
         with net.project_store(fn["project_id"]).tx() as db:
             db.execute("UPDATE functions SET best_source=?, best_score=1 WHERE id=?", ("int found(void) { return 0; }", fn["id"]))
         return {"matched": False, "tested": 7, "reason": "Candidate limit reached"}
 
     monkeypatch.setattr(deep_permuter, "run", search)
+    search.options, search.asm = options, []
     server = ThreadingHTTPServer(("127.0.0.1", 0), offload_worker.handler(offload_worker.Worker(tmp_path / "worker", TOKEN)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}", calls
+    worker_url = f"http://127.0.0.1:{server.server_address[1]}"
+    yield worker_url, calls
     server.shutdown()
+
+
+@pytest.fixture
+def searched(worker, monkeypatch):
+    """The Deep Permuter options and time cap each stubbed search was given."""
+    return deep_permuter.run.options
 
 
 def _pack(tmp_path):
@@ -138,3 +148,150 @@ def test_choose_takes_the_share_closest_to_matching():
     assert [r["name"] for r in cloud_offload.choose(rows, 100)] == ["e", "b", "a"]
     assert [r["name"] for r in cloud_offload.choose(rows, 1)] == ["e"]
     assert json.dumps(cloud_offload.choose([], 50)) == "[]"
+
+
+class _Log:
+    cancel_event = threading.Event()
+
+    def __init__(self):
+        self.lines = []
+
+    def __call__(self, line):
+        self.lines.append(line)
+
+    def progress(self, value):
+        pass
+
+    def check_cancel(self):
+        pass
+
+
+def _scored(tmp_path, url):
+    net = game(tmp_path)
+    with net.project_store(1).tx() as db:
+        for name, score in (("f2", 2), ("f5", 8)):
+            db.execute("UPDATE functions SET best_source=?, best_score=? WHERE name=?", (f"int {name}(void);", score, name))
+    cloud_offload.save_settings(net, url, TOKEN, 1)
+    return net
+
+
+def test_a_cloud_search_uses_the_deep_permuters_own_options(tmp_path, worker, searched, monkeypatch):
+    url, calls = worker
+    net = _scored(tmp_path, url)
+    monkeypatch.setattr(net, "attempt", lambda *a: {"score": 1})
+    cloud_offload.run(net, "game", 100, 5, 30, _Log(), options={
+        "all_repairs": True, "compiler_profiles": 3, "threads_per_function": 2, "maximum_throughput": False})
+    assert [kwargs for kwargs, _ in searched] == [{"all_repairs": True, "compiler_profiles": 3, "threads_per_function": 2,
+                                                   "maximum_throughput": False}] * 2
+    assert {seconds for _, seconds in searched} == {300}  # every repair, but still within the minutes asked
+
+
+def test_a_worker_drops_options_it_does_not_know_or_that_are_out_of_range():
+    assert offload_worker.search_options({"all_repairs": "yes", "compiler_profiles": 99, "threads_per_function": 4,
+                                          "shell": "rm -rf /"}) == {"threads_per_function": 4}
+    assert offload_worker.search_options(None) == {}
+
+
+def test_a_run_time_limit_gives_each_search_only_the_time_left_and_sends_none_after_it(tmp_path, worker, monkeypatch):
+    url, calls = worker
+    net = _scored(tmp_path, url)
+    monkeypatch.setattr(net, "attempt", lambda *a: {"score": 1})
+    clock = [1000.0]
+    monkeypatch.setattr(cloud_offload.time, "monotonic", lambda: clock[0])
+    original = cloud_offload.Client.search
+
+    def search(self, sha, path, request):  # the first search uses up the run's time
+        reply = original(self, sha, path, request)
+        clock[0] += 3 * 60
+        return reply
+
+    monkeypatch.setattr(cloud_offload.Client, "search", search)
+    result = cloud_offload.run(net, "game", 100, 10, 30, _Log(), hours=0.05)  # three minutes
+    assert calls == [("f2", 3, 30)]
+    assert result["sent"] == 1 and result["skipped"] == 1
+    assert "not sent before the run's time limit" in result["reason"]
+
+
+def test_a_run_time_limit_must_be_sensible(tmp_path):
+    net = game(tmp_path)
+    cloud_offload.save_settings(net, "http://127.0.0.1:1", TOKEN, 1)
+    with pytest.raises(NetworkError, match="run time limit"):
+        cloud_offload.validate(net, "game", 10, 5, 30, hours=0)
+    with pytest.raises(NetworkError, match="run time limit"):
+        cloud_offload.validate(net, "game", 10, 5, 30, hours=500)
+
+
+def test_only_the_named_proprietary_compilers_go_in_the_image(monkeypatch):
+    import runpy
+    from pathlib import Path
+
+    from decompnet import toolchains
+    installed = []
+    monkeypatch.setattr(toolchains, "install", lambda tid, accept_license=False, log=print: installed.append((tid, accept_license)))
+    script = str(Path(__file__).parents[1] / "packaging" / "offload" / "install_free.py")
+    monkeypatch.delenv("ACCEPT_PROPRIETARY", raising=False)
+    runpy.run_path(script)
+    assert not any(toolchains.get(tid).proprietary for tid, _ in installed)
+    installed.clear()
+    monkeypatch.setenv("ACCEPT_PROPRIETARY", "ido")
+    runpy.run_path(script)
+    accepted = {tid for tid, accepted in installed if accepted}
+    assert "ido-7.1" in accepted and all(tid.startswith("ido-") for tid in accepted)
+
+
+def test_the_search_gets_the_functions_disassembly_which_the_pack_leaves_out(tmp_path, worker):
+    """A real cloud run: every search failed at once ("expected string or bytes-like object, got 'NoneType'")
+    because the search reads the disassembly the judge's pack doesn't carry."""
+    url, calls = worker
+    _, path, sha = _pack(tmp_path)
+    cloud_offload.Client(url, TOKEN).search(sha, path, {"function": "f3", "source": "int f3(void);", "score": 9,
+                                                         "minutes": 1, "variants": 5, "asm": "glabel f3\n jr $ra"})
+    assert deep_permuter.run.asm == ["glabel f3\n jr $ra"]
+
+
+def test_a_new_instance_gets_the_pack_in_the_same_request_as_the_search(tmp_path, worker):
+    """Cloud Run sends each request to any instance: an upload, then a search, can reach two different ones."""
+    url, calls = worker
+    _, path, sha = _pack(tmp_path)
+    sent = []
+
+    class Spy(httpx.Client):
+        def post(self, address, **kwargs):
+            sent.append(address.rsplit("/", 1)[1])
+            return super().post(address, **kwargs)
+
+    client = cloud_offload.Client(url, TOKEN, http=Spy(headers={"Authorization": f"Bearer {TOKEN}"}))
+    reply = client.search(sha, path, {"function": "f3", "source": "x", "score": 9, "minutes": 1, "variants": 5})
+    assert sent == ["search", "search-with-pack"] and reply["best_score"] == 1
+    client.search(sha, path, {"function": "f4", "source": "x", "score": 9, "minutes": 1, "variants": 5})
+    assert sent[2:] == ["search"]  # that instance keeps it
+
+
+def test_a_busy_host_is_waited_out_not_reported_as_a_failure(monkeypatch):
+    monkeypatch.setattr(cloud_offload.time, "sleep", lambda seconds: None)
+    answers = [429, 503, 200]
+
+    def reply(request):
+        status = answers.pop(0)
+        return httpx.Response(status, json={"error": "Rate exceeded."} if status != 200 else {"best_score": 3})
+
+    client = cloud_offload.Client("https://w.example", TOKEN, http=httpx.Client(transport=httpx.MockTransport(reply)))
+    assert client.search("a" * 64, None, {"function": "f"}) == {"best_score": 3}
+
+
+def test_a_run_whose_searches_all_fail_alike_stops_and_says_why_once(tmp_path, worker, monkeypatch):
+    url, calls = worker
+    net = game(tmp_path)
+    with net.project_store(1).tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);', best_score=5")
+    cloud_offload.save_settings(net, url, TOKEN, 1)
+
+    def broken(self, sha, path, request):
+        raise NetworkError("The offload worker could not search: broken")
+
+    monkeypatch.setattr(cloud_offload.Client, "search", broken)
+    monkeypatch.setattr(cloud_offload, "GIVE_UP_AFTER", 2)
+    log = _Log()
+    with pytest.raises(NetworkError, match="Stopped after 2 searches all failed the same way: .*broken"):
+        cloud_offload.run(net, "game", 100, 1, 5, log)
+    assert sum("broken" in line for line in log.lines) == 1

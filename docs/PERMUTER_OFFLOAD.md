@@ -31,10 +31,14 @@ docker run -p 8080:8080 -e DECOMP_OFFLOAD_TOKEN=$(openssl rand -hex 24) decomp-o
 
 It listens on `$PORT` (8080 by default) and needs `DECOMP_OFFLOAD_TOKEN`, at least 16 characters. Each request runs
 one function's deep search, at most 60 minutes. Instances are interchangeable: one without the project's pack
-answers 409 and the app uploads the pack to it, so hosts that start and stop instances by themselves work.
+answers 409 and the app sends the pack again inside that same search request (`/v1/search-with-pack`): a host
+that sends each request to any instance (Cloud Run) could otherwise take the upload on one and the search on
+another. A host that is full (429 "Rate exceeded", 503) is waited out, not counted as a failure.
 
-It is x86-64 only, since the Linux compiler builds are. Proprietary compilers (IDO and others you accepted in
-Setup) are never put in the image; a function that needs one fails on the worker with a message saying so.
+It is x86-64 only, since the Linux compiler builds are. It has every free compiler. Proprietary ones (IDO and
+others) go in only when you name them, as you would accept them in Setup, for an image you keep private for your
+own games: `--build-arg ACCEPT_PROPRIETARY=ido` (every IDO) or a comma-separated list of toolchain ids. Never push
+such an image to a public registry. Without one, a function that needs it fails on the worker saying so.
 
 ## Providers
 
@@ -68,6 +72,15 @@ project whose pack is larger (some PS2 games) needs another host for now.
 **Fly.io, AWS (ECS/Fargate or App Runner), Azure Container Apps, a VPS.** Run the same image with the token set and
 an HTTPS address in front. On a VPS, `docker run` behind Caddy or an SSH tunnel (`http://127.0.0.1:...` is accepted
 for a worker on your own computer).
+
+## Search options and the run's time limit
+
+A cloud search searches the way your Deep permuter does: the card sends its options (Try every known repair,
+compiler profiles per candidate, threads per function, Maximum throughput, CPU constant ranking, concurrent
+compiles) with every function. The card's minutes per function still bound each search, every-repair ones too.
+
+"Stop the whole run after" bounds the run: no search starts after it, and each is given only the time left, so on
+a scale-to-zero host (Cloud Run, Cloudflare) the instances are idle and shut down by then, and the bill stops.
 
 ## Limits
 

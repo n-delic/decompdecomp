@@ -42,14 +42,14 @@ async function startOffload(slug) {
   try {
     const {job} = await api("/api/permuter/offload", {method: "POST", body: {slug, action: "start",
       percent: Number($("offloadPercent").value), minutes: Number($("offloadMinutes").value),
-      variants: Number($("offloadVariants").value)}});
+      variants: Number($("offloadVariants").value), hours: offloadHours(), options: offloadSearchOptions()}});
     await followOffload(slug, job);
   } catch (e) { showJobError(log, e.message); start.disabled = false; }
 }
 
 async function followOffload(slug, job) {
   const start = $("offloadStart"), stop = $("offloadStop"), log = $("offloadLog"), fields =
-    [start, $("offloadPercent"), $("offloadMinutes"), $("offloadVariants")];
+    [start, $("offloadPercent"), $("offloadMinutes"), $("offloadVariants"), $("offloadHours")];
   offloadFollowing = job;
   log.hidden = false;
   const finish = beginWork(log, "Sending functions to the cloud", fields, "Cloud run ended");
@@ -70,4 +70,21 @@ async function followOffload(slug, job) {
     if (offloadFollowing === job) offloadFollowing = null;
     if (S.slug === slug) $("offloadState").textContent = "Ready";
   }
+}
+
+// The Deep permuter card's own search options, so a cloud search searches the way a local one would.
+function offloadSearchOptions() {
+  const checked = id => Boolean($(id)?.checked), number = id => {
+    const value = Number($(id)?.value);
+    return $(id)?.value !== "" && Number.isInteger(value) ? value : undefined;
+  };
+  const options = {all_repairs: checked("deepSweepAllRepairs"), rank_candidates: checked("deepSweepRankCandidates"),
+    maximum_throughput: checked("deepSweepMaximum"), compiler_profiles: number("deepSweepProfiles"),
+    threads_per_function: number("deepSweepFunctionThreads"), compile_slots: number("deepSweepCompileSlots")};
+  return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
+}
+
+function offloadHours() {
+  const value = $("offloadHours").value.trim();
+  return value === "" ? null : Number(value);
 }

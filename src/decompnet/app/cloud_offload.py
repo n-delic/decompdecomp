@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
@@ -72,6 +73,10 @@ def choose(rows: list[dict], percent: int) -> list[dict]:
     return eligible[:count]
 
 
+GIVE_UP_AFTER = 8  # searches that all failed alike before a run stops
+BUSY_WAITS = (2, 5, 10, 20, 30, 60, 60, 60)
+
+
 class Client:
     """The worker's HTTP API."""
 
@@ -111,18 +116,30 @@ class Client:
                                    headers={"Content-Length": str(path.stat().st_size)}), "take the project")
         return True
 
+    def _post(self, address: str, **kwargs):
+        """A POST that waits out a busy host: Cloud Run answers 429 ("Rate exceeded") while every instance it may
+        start is searching, and 503 while one starts. The search is queued again, never reported as failed."""
+        for wait_seconds in BUSY_WAITS:
+            response = self._call("post", address, "search", **kwargs)
+            if response.status_code not in (429, 503):
+                return self._check(response, "search")
+            time.sleep(wait_seconds)
+        return self._check(response, "search")
+
     def search(self, sha: str, path: Path, request: dict) -> dict:
         body = {"pack": sha, **request}
-        response = self._check(self._call("post", "/v1/search", "search", json=body), "search")
-        if response.status_code == 409:  # a new serverless instance without the pack
-            self.ensure_pack(sha, path)
-            response = self._check(self._call("post", "/v1/search", "search", json=body), "search")
-            if response.status_code == 409:
-                raise NetworkError("The offload worker lost the project's pack twice: give it more disk, or one instance.")
+        response = self._post("/v1/search", json=body)
+        if response.status_code == 409:  # an instance without the pack: send it with the search, to that same request
+            line = json.dumps(body).encode() + b"\n"
+            response = self._post("/v1/search-with-pack", content=line + path.read_bytes(),
+                                  headers={"X-Search-Length": str(len(line))})
         return response.json()
 
 
-def validate(net, slug: str, percent, minutes, variants) -> None:
+MAX_HOURS = 72
+
+
+def validate(net, slug: str, percent, minutes, variants, hours=None) -> None:
     if not settings(net)["url"] or not settings(net)["token"]:
         raise NetworkError("Set the offload worker's address and token in Deep Permuter → Cloud first.")
     if isinstance(percent, bool) or not isinstance(percent, int) or not 1 <= percent <= 100:
@@ -131,18 +148,25 @@ def validate(net, slug: str, percent, minutes, variants) -> None:
         raise NetworkError(f"Choose a time limit from 1 to {MAX_MINUTES} minutes per function.")
     if isinstance(variants, bool) or not isinstance(variants, int) or not 1 <= variants <= 1_000_000:
         raise NetworkError("Choose a variant limit from 1 to 1,000,000.")
+    if hours is not None and (isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= MAX_HOURS):
+        raise NetworkError(f"Choose a run time limit from a few minutes to {MAX_HOURS} hours, or none.")
     if net.cfg(net.project_row(slug, sync=False)).get("kind") == "fork":
         raise NetworkError("Cloud runs take ROM projects (N64, PS1, PS2, PSP) for now; this project builds from its own source tree.")
 
 
-def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=None) -> dict:
-    """Offload `percent` of the project's eligible functions; every returned C is judged here before it counts."""
-    validate(net, slug, percent, minutes, variants)
+def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=None, options=None, hours=None) -> dict:
+    """Offload `percent` of the project's eligible functions; every returned C is judged here before it counts.
+
+    `options` are the Deep Permuter card's own (all repairs, profiles, threads...), passed to each search as they are.
+    `hours` bounds the whole run: no search starts after it, and each one is given only the time left, so the
+    worker is idle (and a scale-to-zero host shuts its instances down) by then."""
+    validate(net, slug, percent, minutes, variants, hours)
+    deadline = time.monotonic() + hours * 3600 if hours else None
     current = settings(net)
     client = client or Client(current["url"], current["token"])
     proj = net.project_row(slug, sync=False)
     rows = [dict(r) for r in net.project_store(proj["id"]).all(
-        "SELECT name,status,best_source,best_score,n_insns FROM functions WHERE project_id=? AND gone_mark IS NULL", proj["id"])]
+        "SELECT name,status,best_source,best_score,n_insns,asm FROM functions WHERE project_id=? AND gone_mark IS NULL", proj["id"])]
     chosen = choose(rows, percent)
     if not chosen:
         return {"sent": 0, "improved": 0, "matched": 0, "reason": "No open function has saved, scored C to start from."}
@@ -155,12 +179,19 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
     if client.ensure_pack(sha, path):
         log("Uploaded the project's pack to the worker")
     agent, _ = net.local_agent("permuter")
-    done = {"sent": 0, "improved": 0, "matched": 0, "failed": 0, "results": []}
+    done = {"sent": 0, "improved": 0, "matched": 0, "failed": 0, "skipped": 0, "results": []}
     lock = threading.Lock()
 
     def one(row):
+        budget = minutes
+        if deadline is not None:
+            left = int((deadline - time.monotonic()) // 60)
+            if left < 1 or log.cancel_event.is_set():
+                return {"function": row["name"], "skipped": True}
+            budget = min(minutes, left)
         reply = client.search(sha, path, {"function": row["name"], "source": row["best_source"], "score": row["best_score"],
-                                          "minutes": minutes, "variants": variants})
+                                          "minutes": budget, "variants": variants, "options": dict(options or {}),
+                                          "asm": row.get("asm")})
         outcome = {"function": row["name"], "starting_score": row["best_score"], "worker_score": reply.get("best_score"),
                    "tested": reply.get("tested", 0)}
         if reply.get("source"):
@@ -169,6 +200,7 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
             outcome["matched"] = judged.get("score") == 0
         return outcome
 
+    errors: dict[str, int] = {}
     with ThreadPoolExecutor(max_workers=min(current["parallel"], len(chosen))) as pool:
         pending = {pool.submit(one, row): row for row in chosen}
         while pending:
@@ -179,6 +211,9 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
                 log.check_cancel()
             for future in finished:
                 row = pending.pop(future)
+                if not future.cancelled() and future.exception() is None and future.result().get("skipped"):
+                    done["skipped"] += 1
+                    continue
                 with lock:
                     done["sent"] += 1
                     try:
@@ -186,15 +221,25 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
                     except NetworkError as error:
                         done["failed"] += 1
                         outcome = {"function": row["name"], "error": str(error)}
+                        errors[str(error)] = errors.get(str(error), 0) + 1
+                        if errors[str(error)] == 1:  # each kind of failure once, not once per function
+                            log(f"{row['name']}: {error}")
                     improved = outcome.get("score") is not None and outcome["score"] < row["best_score"]
                     done["improved"] += int(improved)
                     done["matched"] += int(bool(outcome.get("matched")))
                     done["results"].append(outcome)
-                    log(f"{row['name']}: " + (outcome.get("error") or (
-                        "matched" if outcome.get("matched") else
-                        f"{row['best_score']} → {outcome['score']}" if improved else "no improvement")))
+                    if improved:  # the news; a search that found nothing better needs no line of its own
+                        log(f"{row['name']}: " + ("matched" if outcome.get("matched") else f"{row['best_score']} → {outcome['score']}"))
                     log.progress({"phase": "Searching in the cloud", "done": done["sent"], "total": len(chosen), "improved": done["improved"],
-                                  "matched": done["matched"]})
+                                  "matched": done["matched"], "failed": done["failed"]})
+                    if done["sent"] >= GIVE_UP_AFTER and done["failed"] == done["sent"] and len(errors) == 1:
+                        # The same failure for every function so far is the worker's, not theirs: stop paying for it.
+                        for waiting in pending:
+                            waiting.cancel()
+                        stop = next(iter(errors))
+                        raise NetworkError(f"Stopped after {done['sent']} searches all failed the same way: {stop}")
     done["reason"] = f"{done['sent']} sent, {done['improved']} improved, {done['matched']} matched" + (
-        f", {done['failed']} failed" if done["failed"] else "")
+        f", {done['failed']} failed" if done["failed"] else "") + (
+        f", {done['skipped']} not sent before the run's time limit" if done["skipped"] else "") + "".join(
+        f"\n{count} × {error}" for error, count in errors.items() if count > 1)
     return done

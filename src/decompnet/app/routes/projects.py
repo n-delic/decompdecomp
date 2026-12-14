@@ -1721,11 +1721,12 @@ def register(app: App) -> None:
         if action != 'start':
             raise ValueError('Choose settings, test or start.')
         percent, minutes, variants = data.get('percent', 25), data.get('minutes', 10), data.get('variants', 500)
-        offload.validate(net, slug, percent, minutes, variants)
+        options, hours = data.get('options') if isinstance(data.get('options'), dict) else {}, data.get('hours') or None
+        offload.validate(net, slug, percent, minutes, variants, hours)
         previous = active.get(slug)
         if previous and jobs.jobs.get(previous, {}).get('state') == 'running':
             return {'job': previous}
-        active[slug] = jobs.start('offload', lambda log: offload.run(net, slug, percent, minutes, variants, log), project=slug,
+        active[slug] = jobs.start('offload', lambda log: offload.run(net, slug, percent, minutes, variants, log, options=options, hours=hours), project=slug,
                                   cancel_message='Cloud run stopped. Results already judged here are saved.')
         return {'job': active[slug]}
 

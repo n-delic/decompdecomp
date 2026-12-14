@@ -21,7 +21,9 @@ COPY --from=build /usr/local/bin/uv /usr/local/bin/uv
 # never fetched here: decompdecomp installs them only after their owner accepts the licence in Setup.
 ENV HOME=/data DECOMP_HOME=/data/home DECOMPNET_TOOLCHAINS=/opt/toolchains DECOMP_WINDOW=0 DECOMP_TRAY=0 PATH=/app/.venv/bin:$PATH
 RUN mkdir -p /data && decomp setup
+# Proprietary compilers only by name, for a private image of your own: --build-arg ACCEPT_PROPRIETARY=ido
+ARG ACCEPT_PROPRIETARY=""
 COPY packaging/offload/install_free.py /tmp/install_free.py
-RUN python /tmp/install_free.py && rm /tmp/install_free.py
+RUN ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" python /tmp/install_free.py && rm /tmp/install_free.py
 EXPOSE 8080
 CMD ["decomp", "offload-worker"]

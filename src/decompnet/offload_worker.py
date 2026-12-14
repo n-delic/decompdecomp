@@ -14,7 +14,10 @@ Requests (every one needs `Authorization: Bearer <token>`):
 - GET  /health                 -> {"app": "decompdecomp-offload", "version", "toolchains": [...]}
 - HEAD /v1/packs/<sha256>      -> 200 when this instance has the pack, 404 when not
 - PUT  /v1/packs/<sha256>      body: the pack; refused when the body's SHA-256 is not <sha256>
-- POST /v1/search  {"pack": sha256, "function": name, "source": C, "score": int, "minutes": int, "variants": int}
+- POST /v1/search-with-pack: one line of the search's JSON, then the pack's bytes (X-Search-Length: that line's
+  length with its newline), for an instance that answered 409
+- POST /v1/search  {"pack": sha256, "function": name, "source": C, "score": int, "minutes": int, "variants": int,
+                                  "options": {all_repairs, compiler_profiles, threads_per_function, ...}}
        -> {"function", "matched", "starting_score", "best_score", "source" (only when better), "tested", "reason"}
           409 {"error": "pack missing"} when this instance lacks the pack: serverless instances come and go, so the
           app uploads it again and repeats the request.
@@ -113,11 +116,15 @@ class Worker:
         fn = net._function(name, slug)
         # The scratch project starts with every function open and unscored: give this one the app's saved attempt,
         # which the search judges again before it starts from it.
+        # The pack carries what the judge needs, not the disassembly the search reads (its advice and repairs run
+        # text checks on it: without it every search failed at once), so the app sends that too.
+        asm = request.get("asm") if isinstance(request.get("asm"), str) else None
         with net.project_store(fn["project_id"]).tx() as db:
-            db.execute("UPDATE functions SET status='open', best_source=?, best_score=? WHERE id=?", (source, score, fn["id"]))
+            db.execute("UPDATE functions SET status='open', best_source=?, best_score=?, asm=COALESCE(?, asm) WHERE id=?",
+                       (source, score, asm, fn["id"]))
         from .app import deep_permuter
         started = time.monotonic()
-        result = deep_permuter.run(net, slug, name, minutes, variants, _Log(minutes))
+        result = deep_permuter.run(net, slug, name, minutes, variants, _Log(minutes), **search_options(request.get("options")))
         current = net._function(name, slug)
         best = current["best_score"]
         reply = {"function": name, "starting_score": score, "best_score": best,
@@ -128,6 +135,25 @@ class Worker:
         if best is not None and best < score and current["best_source"]:
             reply["source"] = current["best_source"]
         return 200, reply
+
+
+OPTIONS = {"all_repairs": bool, "rank_candidates": bool, "maximum_throughput": bool,
+           "compiler_profiles": (1, 16), "threads_per_function": (1, 256), "compile_slots": (0, 256)}
+
+
+def search_options(given) -> dict:
+    """The Deep Permuter's own options for one search (the app sends the ones set in its Deep Permuter card), each
+    checked here: a worker runs on someone's bill, so an unknown or out-of-range one is dropped, never passed on.
+    The request's minutes still bound every search, all-repairs ones too (_Log.maximum_seconds)."""
+    chosen = {}
+    for key, kind in OPTIONS.items():
+        value = (given or {}).get(key) if isinstance(given, dict) else None
+        if kind is bool:
+            if isinstance(value, bool):
+                chosen[key] = value
+        elif isinstance(value, int) and not isinstance(value, bool) and kind[0] <= value <= kind[1]:
+            chosen[key] = value
+    return chosen
 
 
 class _Log:
@@ -204,16 +230,33 @@ def handler(worker: Worker):
         def do_POST(self):
             if not self._guard():
                 return
+            length = int(self.headers.get("Content-Length") or 0)
+            if self.path == "/v1/search-with-pack":
+                # A serverless host sends each request to any instance, so an upload and the search after it can land
+                # on different ones: this request brings the pack, one line of JSON (the search), then its bytes.
+                try:
+                    line = self.rfile.readline(MAX_REQUEST_BYTES)
+                    if len(line) != int(self.headers.get("X-Search-Length") or -1):
+                        raise ValueError("X-Search-Length must be the length of the search's line, newline included")
+                    request = json.loads(line)
+                    worker.store_pack(str(request.get("pack") or ""), self.rfile, length - len(line))
+                    status, body = worker.search(request)
+                except (ValueError, TypeError) as error:
+                    status, body = 400, {"error": str(error)}
+                except Exception as error:
+                    log.exception("search failed")
+                    status, body = 500, {"error": f"{type(error).__name__}: {error}"}
+                return self._reply(status, body)
             if self.path != "/v1/search":
                 return self._reply(404, {"error": "no such address"})
-            length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_REQUEST_BYTES:
                 return self._reply(413, {"error": "the request is too large"})
             try:
                 request = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError as error:
+                return self._reply(400, {"error": str(error)})
+            try:
                 status, body = worker.search(request)
-            except (ValueError, TypeError) as error:
-                status, body = 400, {"error": str(error)}
             except Exception as error:  # this search only; the worker keeps serving
                 log.exception("search failed")
                 status, body = 500, {"error": f"{type(error).__name__}: {error}"}
