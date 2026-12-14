@@ -322,3 +322,29 @@ def test_refined_draft_compiles_a_store_after_a_block(tmp_path):
     refined = m2cfix.refine_draft(source, 'f', '')
     result = compile_source(cfg, header, refined)
     assert result.ok, result.log
+
+
+def test_m2c_refinement_is_generated_before_a_small_goal_is_filled():
+    """A generation session asking for one child stopped before the m2c refinement at the end of the
+    pass, though the ranking puts it first: a saved m2c draft that only lacked a skipped parameter
+    (`arg0, arg2`, an SN 2.8.1 loop) kept its score through every local-repair trial."""
+    import time
+    import types
+
+    from decompnet.app import draft_repairs, repair_generation
+    draft = ("void func_80002000(void *);\nvoid func_80003000(void *, s32);\nextern M2C_UNK D_80100000;\n"
+             "s32 func_80001000(void *arg0, s32 arg2) {\n"
+             "    M2C_UNK (*temp_v0)();\n    s32 var_s1;\n    void *var_s0;\n\n    var_s1 = 0;\n"
+             "    if (M2C_FIELD(arg0, s32 *, 0x3C) > 0) {\n        var_s0 = arg0;\n        do {\n"
+             "            if (arg2 == M2C_FIELD(var_s0, s32 *, var_s1 * 4 + 0x24)) {\n"
+             "                func_80003000(&D_80100000, 1);\n                func_80002000(arg0);\n"
+             "                temp_v0 = M2C_FIELD(var_s0, M2C_UNK (**)(), var_s1 * 4 + 0x30);\n"
+             "                if (temp_v0 != NULL) {\n                    temp_v0();\n                }\n            }\n            var_s1 += 1;\n"
+             "        } while (var_s1 < M2C_FIELD(arg0, s32 *, 0x3C));\n    }\n    return 0;\n}\n")
+    families = {'m2c_refinement', 'm2c_spelling', 'address_temporary', 'comparison_operand_order', 'constant_local'}
+    labels = {}
+    with repair_generation.session(types.SimpleNamespace(), 'test', time.monotonic() + 120, families,
+                                   accept=lambda family, candidate: True, goal=1):
+        candidates = draft_repairs.variants(draft, 'func_80001000', 'mips', '', labels=labels)
+    assert any(labels.get(candidate) == 'm2c_refinement' and
+               'func_80001000(void *arg0, s32 arg1, s32 arg2)' in candidate for candidate in candidates)

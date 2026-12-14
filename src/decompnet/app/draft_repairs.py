@@ -877,6 +877,21 @@ def _spelled_body(source: str, name: str, arch: str, asm: str, flags, labels, st
     offset = opening + 1
     proposals = []
     labels = labels if labels is not None else {}
+    # Fresh m2c drafts already get this alternative in autopilot. Saved/transferred drafts need the
+    # same chance, with their macro typedef block kept out of the refinement's type substitutions.
+    # It runs first: the ranking puts it first, and a session whose goal the earlier stages filled
+    # (try_local_repairs asks for a few) never reached it at the end, so a saved m2c draft that only
+    # lacked a parameter m2c skipped (`arg0, arg2`) kept its score.
+    from .repair_generation import wanted
+    if wanted('m2c_refinement') and arch == 'mips' and ('M2C_FIELD(' in source or 'M2C_UNK' in source or re.search(r'\barg[0-3]\b',source)):
+        plain = re.sub(r'#ifndef M2C_DEFINES.*?#endif\n?', '', source, flags=re.S)
+        refined = m2cfix.refine_draft(plain, name, asm)
+        if refined and refined != plain:
+            proposals.append(seeds.M2C_MACROS + refined)
+            labels[proposals[-1]] = 'm2c_refinement'
+            from .repair_generation import ACTIVE, count
+            if (state := ACTIVE.get()) is not None:
+                count(state, [('m2c_refinement', proposals[-1])])
     early = (_generated(record_layout_search.variants,source,name,header,arch)
              + _generated(branch_tail_distribution.variants,source,name,header,arch)
              + _generated(call_preparation_repairs.variants,source,name,header,arch)
@@ -1314,15 +1329,6 @@ def _spelled_body(source: str, name: str, arch: str, asm: str, flags, labels, st
     from .repair_generation import exhausted
     if exhausted():
         return _finish(source,name,proposals,labels,allocation_candidates,limit)
-    # Fresh m2c drafts already get this alternative in autopilot. Saved/transferred drafts need the
-    # same chance, with their macro typedef block kept out of the refinement's type substitutions.
-    from .repair_generation import wanted
-    if wanted('m2c_refinement') and arch == 'mips' and ('M2C_FIELD(' in source or 'M2C_UNK' in source or re.search(r'\barg[0-3]\b',source)):
-        plain = re.sub(r'#ifndef M2C_DEFINES.*?#endif\n?', '', source, flags=re.S)
-        refined = m2cfix.refine_draft(plain, name, asm)
-        if refined and refined != plain:
-            proposals.append(seeds.M2C_MACROS + refined)
-            labels[proposals[-1]] = 'm2c_refinement'
     if arch == "mips":
         for family, text in _generated(inline_scheduling_repairs.variants, source, name, header):
             proposals.append(text)
