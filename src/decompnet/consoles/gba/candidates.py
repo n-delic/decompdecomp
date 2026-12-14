@@ -145,16 +145,42 @@ def bodies(rom: bytes, known: list[int], literals: set[int] | None = None):
         yield start, max(end, furthest), body
 
 
+# How much of the ROM one capstone call reads in a whole-ROM sweep: capstone builds every instruction of a call before
+# it hands out the first, and one call for a 16 MiB cartridge took over 4 GB (32 MiB is the largest).
+SWEEP_BYTES = 1 << 16
+
+
+def _sweep(rom: bytes, start: int):
+    """(address, mnemonic, operands) of a linear Thumb sweep from offset `start`, data skipped, as one disassembly of
+    the whole ROM gives them: each chunk reads one instruction past its end, and the next one begins where the last
+    instruction taken ended. (Only a mnemonic's condition suffix can differ: an `it` block cut by a chunk's end loses it,
+    and the GBA's processor has no `it`.)"""
+    md = _md()
+    md.skipdata = True
+    pos = start
+    while pos < len(rom):
+        end = pos + SWEEP_BYTES
+        chunk = rom[pos:end + 4]  # an instruction that starts before `end` is all here
+        last = end + 4 >= len(rom)
+        at = pos
+        for address, size, mnemonic, op_str in md.disasm_lite(chunk, BASE + pos):
+            if not last and address - BASE >= end:
+                break
+            yield address, mnemonic, op_str
+            at = address - BASE + size
+        if last or at == pos:
+            return
+        pos = at
+
+
 def literal_words(rom: bytes, known: list[int]) -> set[int]:
     """ROM offsets of literal-pool words: every `ldr rX, [pc, #imm]` target in a linear Thumb sweep of the whole ROM
     (also through functions nobody found yet). Junk decoded from data only adds entries, which is the safe side."""
-    md = _md()
-    md.skipdata = True
     out = set()
-    for ins in md.disasm(rom[0xC0:], BASE + 0xC0):
-        if ins.mnemonic.startswith("ldr") and "[pc" in ins.op_str:
-            m = re.search(r"#(0x[0-9a-f]+|\d+)", ins.op_str)
-            at = ((ins.address + 4) & ~3) + (int(m.group(1), 0) if m else 0) - BASE
+    for address, mnemonic, op_str in _sweep(rom, 0xC0):
+        if mnemonic.startswith("ldr") and "[pc" in op_str:
+            m = re.search(r"#(0x[0-9a-f]+|\d+)", op_str)
+            at = ((address + 4) & ~3) + (int(m.group(1), 0) if m else 0) - BASE
             out.update((at, at + 2))
     return out
 

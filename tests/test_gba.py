@@ -939,6 +939,25 @@ def test_a_thumb_stub_before_an_arm_function_ends_at_its_mov_pc_lr():
     assert gba_split.thumb_end_before_arm(plain, 0xC0, len(plain)) == len(plain)
 
 
+def test_the_literal_pool_sweep_in_chunks_reads_what_one_disassembly_reads(monkeypatch):
+    """One capstone call over a whole cartridge took over 4 GB; in chunks it has to find the same pool words, 4-byte
+    instructions that straddle a chunk's end included."""
+    import random
+
+    rom = random.Random(188).randbytes(0x8000)
+    rom = rom[:0x1000] + bytes.fromhex("dff80c00") * 0x400 + rom[0x2000:] + b"\x01"  # `ldr.w r0, [pc, #0xc]`
+    md = candidates._md()
+    md.skipdata = True
+    # (not the mnemonics: an `it` block, which random data holds and a GBA game's code can't, suffixes what follows)
+    whole = [(i.address, i.op_str) for i in md.disasm(rom[0xC0:], header.BASE + 0xC0)]
+    words = candidates.literal_words(rom, [])
+    assert words
+    for size in (2, 6, 1022, len(rom)):
+        monkeypatch.setattr(candidates, "SWEEP_BYTES", size)
+        assert [(address, op_str) for address, _, op_str in candidates._sweep(rom, 0xC0)] == whole, size
+        assert candidates.literal_words(rom, []) == words, size
+
+
 def test_a_split_gives_each_run_of_arm_functions_an_agbcc_arm_range():
     def fn(vram, thumb):
         return gba_split.GbaFunction("f", vram, 0, bytes(8), "", 2, thumb)
