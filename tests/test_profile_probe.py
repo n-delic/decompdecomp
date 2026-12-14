@@ -986,6 +986,13 @@ NEIGHBOURS = [{'toolchain': 'kmc', 'flags': ['-g'], 'family': 'neighbours', 'why
 def adopting(monkeypatch, scores, *, rom_offset=0x1000, auto=True, refuse=None, plan=NEIGHBOURS, limit=20):
     search, seen = arrange(monkeypatch, scores, plan=plan, limit=limit)
     applied = []
+    from decompnet.app import profile_climb
+    search.climbed = []
+
+    def explore(search_, agent, proj, fn, leads):  # (a profile left unadopted is searched under: recorded, not run)
+        search_.climbed.extend(leads)
+        return False
+    monkeypatch.setattr(profile_climb, 'explore_level', explore)
     current = {**FN, 'rom_offset': rom_offset}
 
     def apply(slug, name, toolchain, flags, **kw):
@@ -1035,6 +1042,19 @@ def test_no_rom_position_no_automatic_changes_or_no_allowance_applies_nothing(mo
     search, applied = adopting(monkeypatch, {'-g': 200, '-b': None}, **kw)
     profile_probe.run(search, None, PROJ, FN, 'C')
     assert not applied
+
+
+def test_an_unadopted_closer_neighbour_profile_is_searched_under(monkeypatch):
+    """A project that leaves compiler changes to review: the neighbours' profile was only noted, never searched (an N64
+    setter at 260 was 200 under its SN neighbours' profile and one repair from exact there)."""
+    search, applied = adopting(monkeypatch, {'-g': 200, '-b': None}, auto=False)
+    assert profile_probe.run(search, None, PROJ, FN, 'C') is False
+    assert not applied and search.climbed == [({'toolchain': 'kmc', 'flags': ['-g']}, 'C', 200)]
+    assert json.loads(search.stored[-1][4])['lead']
+    # not closer (more than NOTE_AT of the own score): only the note, no search
+    search, applied = adopting(monkeypatch, {'-g': 370, '-b': None}, auto=False)
+    profile_probe.run(search, None, PROJ, FN, 'C')
+    assert not search.climbed
 
 
 def test_a_refused_apply_leaves_the_note_and_the_settings(monkeypatch):

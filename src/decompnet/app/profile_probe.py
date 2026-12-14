@@ -82,7 +82,9 @@ RESERVE = 3  # compiles left in a search's allowance before one more profile: it
 # v10: kept other-profile attempts, missing draft externs, and clean_rewrite under -O0/-O1
 # v11: a clearly closer project profile is searched under too (climb_keys), so passes that only noted one
 # run again (cached verdicts need no compile) and hand it to the search
-SIGNATURE = 'profile-probe-v11:'
+# v12: a closer neighbours' profile that was not adopted (no automatic compiler changes, or the function was held) is
+# searched under too (neighbour_lead_unadopted)
+SIGNATURE = 'profile-probe-v12:'
 FP_FLAGS = ('-mfp32', '-mfp64')
 # libultra's own names: osXxx, __osXxx, __rmon*, __sc*, the routines whose compiler was the library's, not the game's
 LIBRARY_NAME = re.compile(r'^_{0,2}(?:os[A-Z]|rmon|sc[A-Z])')
@@ -315,6 +317,17 @@ def climb_keys(planned, levels) -> set:
     scored 2-10 under 5.3 against 30-215 under their own settings; the probe only noted them, since a profile other
     than a level was never searched, and the C that is exact under 5.3 is spelled differently from the 7.1 best."""
     return {key(item) for item in levels} | {key(item) for item in planned if item.get('family') in CLIMB_FAMILIES}
+
+
+def neighbour_lead_unadopted(scores, own_score, draft_own) -> list[dict]:
+    """The entries to search under when the profile most of the function's matched neighbours use is clearly closer
+    but was not adopted (adopt_neighbours: the project leaves compiler changes to review, or an agent held the
+    function). Such a profile was only noted, never searched: an N64 bit-field setter scored 200 under its SN GCC
+    2.8.1 neighbours' profile against 260 under its own, noted four times over ten days, and one library repair
+    (store_tail_into_arms, or call_into_arms) made it exact there. The search proposes; only an exact, rechecked
+    pair is applied, by the project's own rule (deep_profiles.probe)."""
+    keys = {key(entry) for entry in scores if entry.get('family') == 'neighbours'}
+    return closer_level(scores, keys, own_score, draft_own) if keys else []
 
 
 def closer_level(scores, level_keys, own_score, draft_own) -> list[dict]:
@@ -689,6 +702,11 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
             lead = closer_level(scores, level_keys, fn['best_score'], draft_own)
             record = diagnose(search, agent, proj, fn, source, facts.own, scores, complete, lead=lead,
                               draft_own=draft_own, said=before is not None)
+            if not lead and complete and not record.get('adopted'):
+                lead = neighbour_lead_unadopted(scores, fn['best_score'], draft_own)
+                if lead:
+                    record['lead'] = True
+                    keep(net, proj, fn, source, facts.own, record)
     if record.get('adopted'):  # (a closer level of the old settings no longer applies: the next pass probes the new ones)
         return bool(record['adopted'].get('matched'))
     if not (climb and complete and lead):
