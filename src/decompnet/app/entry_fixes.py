@@ -134,6 +134,12 @@ def _unconditional(word):
     return op == 2 or (op == 0 and word & 63 == 8) or (word >> 16) == 0x1000
 
 
+def _zero_shift(word):
+    """Whether `word` is a shift into $zero other than the canonical nop (0): `sll $zero,$a1,0` (0x00050000). Every
+    compiler writes its nop as 0, so such a word is filler a tool left between objects, never compiled code."""
+    return word != 0 and word >> 26 == 0 and word & 0x3F in (0, 2, 3) and (word >> 11) & 31 == 0
+
+
 def _calls(word):
     return word >> 26 == 3 or (word >> 26 == 0 and word & 63 == 9)
 
@@ -211,6 +217,8 @@ def _reasons(words, base, stop, frame_after):
         store = bool(_try(ins.doesStore))
         base_reg = word >> 21 & 31
         data = word >> 16 & 31 if store else None
+        if stop == 1 and _zero_shift(word):  # (one stray word: a longer run with it may hold a real function)
+            yield Why(f'is a no-op no compiler emits ({word:#010x}: a shift into $zero; compiled code writes its nop as 0)')
         if name in ('break', 'syscall') or _try(ins.isTrap):
             yield Why(f'`{name}` traps; a function never begins with one (the previous one\'s divide check left it)')
         step = _sp_step(word)
@@ -555,8 +563,12 @@ def _start(e, words, pointed, entered, returned_before, starts, owner_words):
             continue  # the code from E doesn't read like an entry either
         if not (callers or why and (why.hard or framed)):
             continue
-        if not callers and leaf and stop - k <= 2:
-            continue  # a bare `jr $ra` nothing calls may be the end of the code before: no evidence of an entry
+        # A bare `jr $ra` nothing calls may be the end of the code before: no evidence of an entry. Unless the one
+        # word before it is filler no compiler emits and the entry sits where alignment puts it (a PS1 game left
+        # `sll $zero,$a1,0` before an empty function at a 16-byte boundary, after a function that returned).
+        filler = k == 1 and _zero_shift(words[0]) and E % 8 == 0
+        if not callers and leaf and stop - k <= 2 and not filler:
+            continue
         evidence = []
         if callers:
             evidence.append(f'{", ".join(callers[:3])}{" and others" if len(callers) > 3 else ""} '

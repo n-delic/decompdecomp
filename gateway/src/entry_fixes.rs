@@ -539,6 +539,12 @@ fn overwritten(words: &[u32], i: usize, reg: u8) -> bool {
     false
 }
 
+/// A shift into $zero other than the canonical nop (0), such as `sll $zero,$a1,0` (0x00050000). Every compiler
+/// writes its nop as 0, so such a word is filler a tool left between objects (entry_fixes.py `_zero_shift`).
+fn zero_shift(word: u32) -> bool {
+    word != 0 && word >> 26 == 0 && matches!(word & 0x3F, 0 | 2 | 3) && (word >> 11) & 31 == 0
+}
+
 struct Why {
     text: String,
     hard: bool,
@@ -580,6 +586,13 @@ fn contradiction(words: &[u32], base: u32, stop: usize, frame_after: bool) -> Op
         let base_reg = ((word >> 21) & 31) as u8;
         let data = if ins.does_store { Some(((word >> 16) & 31) as u8) } else { None };
 
+        // One stray word only: a longer run with it may hold a real function.
+        if stop == 1 && zero_shift(word) {
+            yield_why!(
+                format!("is a no-op no compiler emits ({:#010x}: a shift into $zero; compiled code writes its nop as 0)", word),
+                true
+            );
+        }
         if ins.opcode_name == "break" || ins.opcode_name == "syscall" || ins.is_trap {
             yield_why!(
                 format!("`{}` traps; a function never begins with one (the previous one's divide check left it)", ins.opcode_name),
@@ -1149,7 +1162,10 @@ fn start_fix(
         if callers.is_empty() && !why.as_ref().is_some_and(|w| w.hard || framed) {
             continue;
         }
-        if callers.is_empty() && leaf && stop - k <= 2 {
+        // A bare `jr $ra` nothing calls may be the end of the code before, unless the one word before it is filler
+        // no compiler emits and the entry sits where alignment puts it (entry_fixes.py `_start`).
+        let filler = k == 1 && zero_shift(words[0]) && e_addr % 8 == 0;
+        if callers.is_empty() && leaf && stop - k <= 2 && !filler {
             continue;
         }
         let mut evidence = Vec::new();
@@ -1784,6 +1800,38 @@ mod tests {
         let fix = fixes.get("f").expect("expected trim_start fix");
         assert_eq!((fix.kind.as_str(), fix.at, fix.confidence.as_str()), ("trim_start", 0x8000101C, "auto"));
         assert!(decide(input(false)).unwrap().get("f").is_none());
+    }
+
+    #[test]
+    fn test_shift_into_zero_before_aligned_empty_function() {
+        // A PS1 game: prev returns at 0x8000100C, then `sll $zero,$a1,0` and an empty function at 0x80001010
+        // that nothing calls (entry_fixes.py test_a_shift_into_zero_before_an_aligned_empty_function_is_cut_off).
+        let entry = |name: &str, vram: u32, words: &[u32]| EntryInput {
+            name: name.to_string(),
+            vram,
+            code_hex: words_to_hex(words, true),
+            relocs: vec![],
+            status: "open".to_string(),
+        };
+        let input = |stray: u32, vram: u32| DecideInput {
+            entries: vec![
+                entry("prev", 0x80001000, &vec![0x24020001; ((vram - 0x80001000) / 4 - 2) as usize]
+                    .into_iter().chain([JR_RA, 0]).collect::<Vec<_>>()),
+                entry("f", vram, &[stray, JR_RA, 0]),
+                entry("after", vram + 12, &[0x27bdffe8, JR_RA, 0x27bd0018]),
+            ],
+            big_endian: true,
+            rom_path: None,
+            image_hex: None,
+            segments: vec![],
+            reviewed: vec![],
+            stored_addrs: None,
+        };
+        let fixes = decide(input(0x00050000, 0x8000100C)).unwrap();
+        let fix = fixes.get("f").expect("expected trim_start fix");
+        assert_eq!((fix.kind.as_str(), fix.at, fix.confidence.as_str()), ("trim_start", 0x80001010, "auto"));
+        assert!(decide(input(0, 0x8000100C)).unwrap().get("f").is_none());
+        assert!(decide(input(0x00050000, 0x80001010)).unwrap().get("f").is_none());
     }
 
     #[test]

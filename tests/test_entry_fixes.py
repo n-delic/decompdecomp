@@ -413,3 +413,23 @@ def test_decide_rust_parity_late_frame():
         return
     assert {n: (f.kind, f.at, f.confidence) for n, f in rust.items()} == {
         n: (f.kind, f.at, f.confidence) for n, f in ef.decide(entries).items()}
+
+
+def test_a_shift_into_zero_before_an_aligned_empty_function_is_cut_off():
+    """A PS1 game left `sll $zero,$a1,0` (0x00050000) between a function that returned and an empty function at a
+    16-byte boundary; nothing calls either. No compiler writes its nop that way, so the word is filler."""
+    def fixes(stray, vram=0x8000100C):
+        prev = entry('prev', 0x80001000, returning(0x80001000, (vram - 0x80001000) // 4))
+        fn = entry('f', vram, [stray, JR_RA, NOP])
+        after = entry('after', vram + 12, body())
+        return ef.decide([prev, fn, after])
+    f = fixes(0x00050000)['f']
+    assert (f.kind, f.at, f.confidence) == ('trim_start', 0x80001010, 'auto')
+    assert any('no-op no compiler emits' in line for line in f.evidence)
+    assert 'f' not in fixes(NOP)  # the canonical nop: maybe the end of the code before
+    assert 'f' not in fixes(0x00050000, vram=0x80001010)  # the empty function would not sit on an alignment
+
+
+def test_a_shift_into_zero_before_a_prologue_is_cut_off():
+    f = ef.decide(game([0x00050000]))['f']
+    assert (f.kind, f.at, f.confidence) == ('trim_start', 0x80001014, 'auto')
