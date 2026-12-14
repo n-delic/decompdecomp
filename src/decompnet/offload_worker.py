@@ -25,6 +25,7 @@ Requests (every one needs `Authorization: Bearer <token>`):
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -34,6 +35,7 @@ import re
 import sys
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,7 +43,7 @@ log = logging.getLogger("decompdecomp")
 
 APP = "decompdecomp-offload"
 MAX_PACK_BYTES = 2 * 1024 * 1024 * 1024  # a large PS2 game's pack is a few hundred MB
-MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_REQUEST_BYTES = 32 * 1024 * 1024  # a search brings the previous chunk's history
 MAX_MINUTES = 60  # Cloud Run and most serverless hosts end a request after an hour
 SHA = re.compile(r"[0-9a-f]{64}")
 
@@ -122,7 +124,9 @@ class Worker:
         with net.project_store(fn["project_id"]).tx() as db:
             db.execute("UPDATE functions SET status='open', best_source=?, best_score=?, asm=COALESCE(?, asm) WHERE id=?",
                        (source, score, asm, fn["id"]))
-        from .app import deep_permuter
+        from .app import deep_cache, deep_permuter
+        cache = deep_cache.for_store(net.project_store(fn["project_id"]))
+        resumed = load_history(cache, fn["id"], request.get("history"))
         started = time.monotonic()
         result = deep_permuter.run(net, slug, name, minutes, variants, _Log(minutes), **search_options(request.get("options")))
         current = net._function(name, slug)
@@ -131,10 +135,40 @@ class Worker:
                  "matched": bool(result.get("matched")) if isinstance(result, dict) else False,
                  "tested": int(result.get("tested") or 0) if isinstance(result, dict) else 0,
                  "reason": str(result.get("reason") or "") if isinstance(result, dict) else "",
-                 "seconds": round(time.monotonic() - started, 1)}
+                 "seconds": round(time.monotonic() - started, 1), "resumed": resumed}
+        if isinstance(result, dict) and result.get("reason") == TIME_LIMIT and not reply["matched"]:
+            # Cut off by this request's time, not finished: what it compiled goes back, so the next chunk (on any
+            # instance) answers those from the cache and goes on where this one stopped.
+            reply["history"] = save_history(cache, fn["id"])
         if best is not None and best < score and current["best_source"]:
             reply["source"] = current["best_source"]
         return 200, reply
+
+
+TIME_LIMIT = "Time limit reached"  # deep_permuter's reason for a search its time ended
+MAX_HISTORY_BYTES = 24 * 1024 * 1024  # under Cloud Run's 32 MiB response limit
+
+
+def save_history(cache, fid: int) -> str | None:
+    """The function's compiled candidates (the deep search's cache rows), compressed for the next chunk; None
+    when too large to send, and the next chunk then compiles them again (slower, never wrong)."""
+    cache.flush()
+    rows = cache.misses(fid)
+    missing = [signature for signature, _, feedback in rows if feedback is None]
+    texts = cache.get(fid, missing) if missing else {}
+    rows = [[signature, outcome, feedback if feedback is not None else (texts.get(signature) or (None, None))[1]]
+            for signature, outcome, feedback in rows]
+    data = base64.b64encode(zlib.compress(json.dumps(rows).encode(), 6)).decode()
+    return data if len(data) <= MAX_HISTORY_BYTES else None
+
+
+def load_history(cache, fid: int, data) -> int:
+    """Put a previous chunk's rows into this instance's cache; how many."""
+    if not isinstance(data, str) or not data:
+        return 0
+    rows = json.loads(zlib.decompress(base64.b64decode(data)))
+    cache.put([(fid, signature, outcome, "", feedback) for signature, outcome, feedback in rows])
+    return len(rows)
 
 
 OPTIONS = {"all_repairs": bool, "rank_candidates": bool, "maximum_throughput": bool,

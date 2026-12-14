@@ -35,7 +35,10 @@ answers 409 and the app sends the pack again inside that same search request (`/
 that sends each request to any instance (Cloud Run) could otherwise take the upload on one and the search on
 another. A host that is full (429 "Rate exceeded", 503) is waited out, not counted as a failure.
 
-It is x86-64 only, since the Linux compiler builds are. It has every free compiler. Proprietary ones (IDO and
+It is x86-64 only, since the Linux compiler builds are. It builds the Rust gateway (the deep search's Rust engine
+and its candidate cache) and the pinned decomp-repair library in stages of their own, reused until their source or
+pin changes, and installs the compilers before the app's code goes in, so a code-only rebuild takes minutes, with no
+rustc. `packaging/offload/cloudbuild.yaml` keeps that layer cache in your registry between Cloud Build runs. It has every free compiler. Proprietary ones (IDO and
 others) go in only when you name them, as you would accept them in Setup, for an image you keep private for your
 own games: `--build-arg ACCEPT_PROPRIETARY=ido` (every IDO) or a comma-separated list of toolchain ids. Never push
 such an image to a public registry. Without one, a function that needs it fails on the worker saying so.
@@ -49,7 +52,8 @@ zero**, so you pay only while searches run.
 
 ```sh
 IMAGE=us-central1-docker.pkg.dev/<project>/<repository>/decomp-offload
-docker build --platform linux/amd64 -f packaging/offload/Dockerfile -t $IMAGE . && docker push $IMAGE
+# builds on Google's x86 machines, reusing the last build's unchanged layers (or: docker build ... && docker push)
+gcloud builds submit --config packaging/offload/cloudbuild.yaml --substitutions=_IMAGE=$IMAGE .
 gcloud run deploy decomp-offload --image $IMAGE --region us-central1 \
   --cpu 4 --memory 8Gi --timeout 3600 --concurrency 1 --max-instances 8 \
   --set-env-vars DECOMP_OFFLOAD_TOKEN=<token> --allow-unauthenticated
@@ -77,7 +81,12 @@ for a worker on your own computer).
 
 A cloud search searches the way your Deep permuter does: the card sends its options (Try every known repair,
 compiler profiles per candidate, threads per function, Maximum throughput, CPU constant ranking, concurrent
-compiles) with every function. The card's minutes per function still bound each search, every-repair ones too.
+compiles) with every function. The card's minutes per function bound each search, except with every repair on:
+that search has no time limit of its own. A serverless host ends a request within the hour, so it runs as chunks of
+55 minutes. A chunk cut off by its time sends back the candidates it compiled (the deep search's cache rows,
+compressed); the next chunk, on whatever instance, starts from the best C so far with those answered from the cache,
+so it goes on where the last stopped instead of compiling them again. It ends when the repairs run out, it matches,
+the run's time limit comes or you stop it.
 
 "Stop the whole run after" bounds the run: no search starts after it, and each is given only the time left, so on
 a scale-to-zero host (Cloud Run, Cloudflare) the instances are idle and shut down by then, and the bill stops.

@@ -183,7 +183,8 @@ def test_a_cloud_search_uses_the_deep_permuters_own_options(tmp_path, worker, se
         "all_repairs": True, "compiler_profiles": 3, "threads_per_function": 2, "maximum_throughput": False})
     assert [kwargs for kwargs, _ in searched] == [{"all_repairs": True, "compiler_profiles": 3, "threads_per_function": 2,
                                                    "maximum_throughput": False}] * 2
-    assert {seconds for _, seconds in searched} == {300}  # every repair, but still within the minutes asked
+    # every repair isn't held to the card's 5 minutes: each request gets a whole chunk
+    assert {seconds for _, seconds in searched} == {cloud_offload.CHUNK_MINUTES * 60}
 
 
 def test_a_worker_drops_options_it_does_not_know_or_that_are_out_of_range():
@@ -295,3 +296,83 @@ def test_a_run_whose_searches_all_fail_alike_stops_and_says_why_once(tmp_path, w
     with pytest.raises(NetworkError, match="Stopped after 2 searches all failed the same way: .*broken"):
         cloud_offload.run(net, "game", 100, 1, 5, log)
     assert sum("broken" in line for line in log.lines) == 1
+
+
+class _Cache:
+    """deep_cache's client, in memory: what a chunk compiled, by function."""
+
+    def __init__(self):
+        self.rows = {}
+
+    def flush(self):
+        pass
+
+    def misses(self, fid):
+        return [(signature, outcome, None) for signature, (outcome, _) in self.rows.get(fid, {}).items()]
+
+    def get(self, fid, signatures):
+        return {signature: self.rows[fid][signature] for signature in signatures if signature in self.rows.get(fid, {})}
+
+    def put(self, rows, mode="miss"):
+        for fid, signature, outcome, reason, feedback in rows:
+            self.rows.setdefault(fid, {})[signature] = (outcome, feedback)
+
+
+def test_an_unfinished_chunk_hands_its_compiled_candidates_on():
+    first, second = _Cache(), _Cache()
+    first.put([(7, "deep-v1:a", "miss", "", '{"score": 9}'), (7, "deep-v1:b", "failed", "", '{"score": null}')])
+    history = offload_worker.save_history(first, 7)
+    assert offload_worker.load_history(second, 7, history) == 2
+    assert second.rows == first.rows
+    assert offload_worker.load_history(second, 7, None) == 0
+
+
+def test_every_repair_runs_as_hour_chunks_until_its_repairs_run_out(tmp_path, monkeypatch):
+    """Every repair has no time limit of its own: a serverless host ends a request within the hour, so the search
+    goes on in chunks, each from the last one's best C and with its compiled candidates."""
+    net = game(tmp_path)
+    with net.project_store(1).tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);', best_score=5 WHERE name='f2'")
+        db.execute("UPDATE functions SET best_source=NULL, best_score=NULL WHERE name!='f2'")
+    cloud_offload.save_settings(net, "http://127.0.0.1:1", TOKEN, 1)
+    sent, replies = [], [
+        {"best_score": 3, "source": "int f(void) { return 3; }", "tested": 40, "history": "h1"},
+        {"best_score": 3, "tested": 30, "history": "h2"},
+        {"best_score": 2, "source": "int f(void) { return 2; }", "tested": 5},  # its repairs ran out
+    ]
+
+    class Client:
+        def ensure_pack(self, sha, path):
+            return False
+
+        def search(self, sha, path, request):
+            sent.append(request)
+            return replies[len(sent) - 1]
+
+    monkeypatch.setattr(net, "attempt", lambda agent, name, source, slug: {"score": int(source.split("return ")[1][0])})
+    log = _Log()
+    result = cloud_offload.run(net, "game", 100, 10, 30, log, client=Client(), options={"all_repairs": True})
+    assert [r["minutes"] for r in sent] == [cloud_offload.CHUNK_MINUTES] * 3  # not the card's 10 minutes
+    assert [r["history"] for r in sent] == [None, "h1", "h2"]
+    assert [r["score"] for r in sent] == [5, 3, 3] and sent[1]["source"] == "int f(void) { return 3; }"
+    assert result["results"][0]["chunks"] == 3 and result["results"][0]["score"] == 2 and result["improved"] == 1
+
+
+def test_without_every_repair_a_search_is_one_request(tmp_path, monkeypatch):
+    net = game(tmp_path)
+    with net.project_store(1).tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);', best_score=5 WHERE name='f2'")
+        db.execute("UPDATE functions SET best_source=NULL, best_score=NULL WHERE name!='f2'")
+    cloud_offload.save_settings(net, "http://127.0.0.1:1", TOKEN, 1)
+    sent = []
+
+    class Client:
+        def ensure_pack(self, sha, path):
+            return False
+
+        def search(self, sha, path, request):
+            sent.append(request)
+            return {"best_score": 5, "tested": 3, "history": "h"}
+
+    cloud_offload.run(net, "game", 100, 10, 30, _Log(), client=Client())
+    assert [r["minutes"] for r in sent] == [10]

@@ -1,0 +1,22 @@
+# Google Cloud Build for the offload worker's image, with a registry layer cache so a rebuild reuses the Rust stages
+# and the compiler layer until their inputs change (docs/PERMUTER_OFFLOAD.md, "Cloud Run"):
+#   gcloud builds submit --config packaging/offload/cloudbuild.yaml --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT/REPO/offload-worker .
+# A private image of your own with IDO: add ,_ACCEPT_PROPRIETARY=ido
+steps:
+- name: gcr.io/cloud-builders/docker
+  entrypoint: bash
+  args:
+  - -c
+  - |
+    docker buildx create --use --driver docker-container >/dev/null &&
+    docker buildx build --platform linux/amd64 -f packaging/offload/Dockerfile \
+      --build-arg ACCEPT_PROPRIETARY=${_ACCEPT_PROPRIETARY} \
+      --cache-from type=registry,ref=${_IMAGE}:buildcache \
+      --cache-to type=registry,ref=${_IMAGE}:buildcache,mode=max \
+      -t ${_IMAGE}:latest --push .
+substitutions:
+  _IMAGE: ''
+  _ACCEPT_PROPRIETARY: ''
+options:
+  machineType: E2_HIGHCPU_32
+timeout: 5400s

@@ -1067,7 +1067,7 @@
           <label class="field"><span>Candidates per function (1–1,000,000)</span><input id="offloadVariants" type="number" min="1" max="1000000" value="2000"></label>
           <label class="field"><span>Stop the whole run after (hours, 0.1–72)</span><input id="offloadHours" type="number" min="0.1" max="72" step="0.1" value="2"><small>No search starts after this, and each gets only the time left, so the workers shut down by then. Blank: no limit.</small></label>
         </div>
-        <p class="small muted" id="offloadOptions">Uses the Deep permuter's search options above (Try every known repair, compiler profiles, threads per function, Maximum throughput). With every repair on, the minutes above cap each function's search.</p>
+        <p class="small muted" id="offloadOptions">Uses the Deep permuter's search options above (Try every known repair, compiler profiles, threads per function, Maximum throughput). With every repair on, a function has no time limit of its own: it runs in hour-long chunks, each going on where the last stopped, until its repairs run out or the run's time limit comes.</p>
         <button id="offloadStart" type="button" class="primary small-btn">Send to cloud</button>
         <button id="offloadStop" type="button" class="primary small-btn" hidden>Stop</button>
         <pre id="offloadLog" class="joblog" hidden></pre>

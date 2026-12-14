@@ -73,6 +73,7 @@ def choose(rows: list[dict], percent: int) -> list[dict]:
     return eligible[:count]
 
 
+CHUNK_MINUTES = 55  # one request's search, inside a serverless host's hour, with time to hand its history back
 GIVE_UP_AFTER = 8  # searches that all failed alike before a run stops
 BUSY_WAITS = (2, 5, 10, 20, 30, 60, 60, 60)
 
@@ -182,23 +183,40 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
     done = {"sent": 0, "improved": 0, "matched": 0, "failed": 0, "skipped": 0, "results": []}
     lock = threading.Lock()
 
+    every = bool((options or {}).get("all_repairs"))
+
     def one(row):
-        budget = minutes
-        if deadline is not None:
-            left = int((deadline - time.monotonic()) // 60)
-            if left < 1 or log.cancel_event.is_set():
-                return {"function": row["name"], "skipped": True}
-            budget = min(minutes, left)
-        reply = client.search(sha, path, {"function": row["name"], "source": row["best_source"], "score": row["best_score"],
-                                          "minutes": budget, "variants": variants, "options": dict(options or {}),
-                                          "asm": row.get("asm")})
-        outcome = {"function": row["name"], "starting_score": row["best_score"], "worker_score": reply.get("best_score"),
-                   "tested": reply.get("tested", 0)}
-        if reply.get("source"):
-            judged = net.attempt(agent, row["name"], reply["source"], slug)  # this app's judge decides
-            outcome["score"] = judged.get("score")
-            outcome["matched"] = judged.get("score") == 0
-        return outcome
+        """One function's search. With every repair on it has no time limit of its own: it runs as chunks of at most
+        CHUNK_MINUTES (a host's request limit), each carrying the last one's compiled candidates on, until the
+        repairs run out, it matches, the run's own time limit comes or the user stops it."""
+        source, score, history = row["best_source"], row["best_score"], None
+        outcome = {"function": row["name"], "starting_score": row["best_score"], "tested": 0, "chunks": 0}
+        while True:
+            budget = CHUNK_MINUTES if every else minutes
+            if deadline is not None:
+                left = int((deadline - time.monotonic()) // 60)
+                if left < 1:
+                    return outcome if outcome["chunks"] else {"function": row["name"], "skipped": True}
+                budget = min(budget, left)
+            if log.cancel_event.is_set():
+                return outcome if outcome["chunks"] else {"function": row["name"], "skipped": True}
+            reply = client.search(sha, path, {"function": row["name"], "source": source, "score": score,
+                                              "minutes": budget, "variants": variants, "options": dict(options or {}),
+                                              "asm": row.get("asm"), "history": history})
+            outcome["chunks"] += 1
+            outcome["tested"] += int(reply.get("tested") or 0)
+            outcome["worker_score"] = reply.get("best_score")
+            if reply.get("source"):
+                judged = net.attempt(agent, row["name"], reply["source"], slug)  # this app's judge decides
+                if judged.get("score") is not None and judged["score"] < score:
+                    source, score = reply["source"], judged["score"]  # the next chunk starts from it
+                outcome["score"] = score
+                outcome["matched"] = score == 0
+            if not every or outcome.get("matched") or "history" not in reply:
+                return outcome  # finished: not cut off by its chunk's time
+            history = reply["history"]
+            log(f"{row['name']}: still searching every repair after {outcome['chunks']} hour-long chunks"
+                if outcome["chunks"] > 1 else f"{row['name']}: every repair takes more than an hour; going on")
 
     errors: dict[str, int] = {}
     with ThreadPoolExecutor(max_workers=min(current["parallel"], len(chosen))) as pool:
