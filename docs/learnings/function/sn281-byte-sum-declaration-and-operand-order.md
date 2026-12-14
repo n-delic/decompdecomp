@@ -29,10 +29,14 @@ The rows were three register swaps between the `0xF` and `0x10` loads (`$v1`/`$a
 compiler source): the two pseudos tie in global.c's priority, so the declaration order (pseudo numbers) breaks the tie,
 while the operand order decides which pseudo combine keeps as the first source of the add.
 
-Folding the trailing `extra = var + extra;` statement into both arms' sums was also needed from the KMC best (25 -> 10
-under SN with the split statement kept).
+The fourth byte had to be added inside each arm's sum too. Under the SN profile, from the KMC best's shape: the split
+statement (`extra = var + extra;` after the arms) scores 60, the accumulate written `var += extra;` scores 25, the
+fold into both arms alone (`var = ... + extra;`) scores 25, and the fold plus the declaration swap (`a` before `b`)
+scores 0.
 
-decomp-repair family `commuted_operand_declaration_swap` emits both edits as one child.
+decomp-repair family `commuted_operand_declaration_swap` emits the operand and declaration swaps as one child;
+`accumulate_into_arms` folds the trailing accumulate into both arms and offers the fold combined with those swaps,
+whose children reach 0 from both the score-25 and the score-60 source.
 
 Failed experiments that would otherwise be repeated:
 
