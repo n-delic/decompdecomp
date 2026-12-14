@@ -45,6 +45,9 @@ def test_only_changes_are_sent_and_lost_matches_come_down(tmp_path, monkeypatch)
     functions["k2"] = {**functions["k2"], "size": 8}
     run()
     assert [f["key"] for f in sent[0]["upsert"]] == ["k2"] and sent[0]["remove"] == ["k1"]
+    sent.clear()
+    run()
+    assert sent == []  # nothing changed: nothing goes to the page
     assert "s3cret" not in public_progress.status(tmp_path, "g").values()  # the session never reaches the page
 
 

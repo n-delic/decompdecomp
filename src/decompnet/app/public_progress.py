@@ -807,7 +807,11 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     gone = [k for k in sent if k not in functions]
     total, done = len(changed) + len(gone), 0
     log(f"{len(changed)} new or changed matches to send, {len(gone)} to take down.")
-    batches, limited = list(_batches(changed, gone)), False
+    # A quiet project (no match changed, same totals and header chips) sends nothing at all: each such request
+    # still rewrote the game's row and the day's history on the page, every 15 minutes, for nothing.
+    totals = hashlib.sha256(json.dumps(game, sort_keys=True).encode()).hexdigest()[:16]
+    quiet = not changed and not gone and kept.get("game") == totals
+    batches, limited = ([] if quiet else list(_batches(changed, gone))), False
     for i, (upsert, remove) in enumerate(batches):
         _progress(log, done, total)
         last = i == len(batches) - 1
@@ -822,6 +826,9 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
         if len(taken) < len(upsert):
             limited = True
             break
+    if not limited and not quiet:
+        kept["game"] = totals
+        _write(sent_path, {"url": data["url"], "functions": sent, "details": kept})
     if limited:  # today's allowance is used up: still take down what stopped matching, and have the page count
         rest = [k for k in gone if k in sent]
         for _, remove in _batches([], rest):
