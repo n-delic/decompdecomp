@@ -12,6 +12,7 @@ to ask and nothing is sent."""
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -69,6 +70,10 @@ def report(record: logging.LogRecord, commit: str = "") -> dict | None:
     if kind is None and not record.name.startswith(("decompdecomp", "decompnet")):
         return None
     if kind is not None and EXPECTED & {c.__name__ for c in kind.__mro__}:
+        return None
+    # A full disk or quota (a crash report: publishing settings could not be written) is the computer's state, not a
+    # fault in the app; the job shows the user what to free (storage_errors). Too many open files still reports: a leak.
+    if getattr(value, "errno", None) in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
         return None
     frames = _frames(tb)
     # With values to fill in, `msg` is the code's own words; without, it may be a finished sentence.

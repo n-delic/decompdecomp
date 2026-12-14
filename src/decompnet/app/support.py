@@ -99,6 +99,9 @@ def job_error(e: BaseException, log_path: Path | None = None) -> str:
         said = e.stderr or e.output or ""  # what the command said, so the error shows why
         said = (said.decode("utf-8", "replace") if isinstance(said, bytes) else said).strip()
         return f"{_tool_of(e.cmd)} failed ({e.returncode})" + (f": {said[-TOOL_SAID_CHARS:]}" if said else "")
+    from ..storage_errors import message as storage_error
+    if storage := storage_error(e):  # a full disk is the user's to free, not the app's fault
+        return storage
     if isinstance(e, MemoryError):
         return "this computer ran out of memory: close other programs and try again"
     if isinstance(e, (NetworkError, RomError, toolchains.ToolchainError, ValueError, RuntimeError, OSError)):

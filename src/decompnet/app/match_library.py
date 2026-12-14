@@ -18,6 +18,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..network import NetworkError
+from .maintenance import Cancelled
 
 log = logging.getLogger(__name__)
 ARCHIVE_BATCH = 256
@@ -260,6 +261,11 @@ class Library:
                     except (sqlite3.Error, OSError):log.exception('Could not archive verified match; startup will retry')
                     else:self.propagate(item)
                 self.net.project_store(proj['id']).after_commit(publish)
+        except Cancelled:
+            # A stopped maintenance task (the twins pass that judged this match) is not a failure, and raising here
+            # would undo the verdict inside the enclosing judge. The match stays pending: it changed the project's
+            # matched-evidence revision, so the next startup's "Archive verified matches" scan archives it.
+            log.info('Verified match left for the next library scan: its maintenance task was stopped')
         except Exception:  # archiving must never turn a committed exact verdict into a judge failure
             log.exception('Could not snapshot verified match for the local library')
 

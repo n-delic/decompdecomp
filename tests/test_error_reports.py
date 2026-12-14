@@ -108,3 +108,22 @@ def test_a_wrapped_errors_cause_is_reported_without_its_private_words():
         record = logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1, "tool failed", (), sys.exc_info())
     trace = error_reports.report(record)["trace"]
     assert "caused by ValueError: cannot read <text>" in trace and "someone" not in trace
+
+
+def test_a_full_disk_is_not_a_crash_report_and_its_job_says_what_to_free(tmp_path):
+    """A crash report: writing the publishing settings hit ENOSPC. The user frees space; nothing is reported."""
+    import errno
+
+    from decompnet.app.support import job_error
+    full = OSError(errno.ENOSPC, "No space left on device", str(tmp_path / "public-progress.json.tmp"))
+    try:
+        raise full
+    except OSError:
+        record = logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1, "job %s failed", ("x",), sys.exc_info())
+    assert error_reports.report(record) is None
+    assert job_error(full).startswith(f"Not enough disk space at {tmp_path}.")
+    try:
+        raise OSError(errno.EMFILE, "Too many open files")
+    except OSError:
+        record = logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1, "job %s failed", ("x",), sys.exc_info())
+    assert error_reports.report(record) is not None  # can be a leak in the app

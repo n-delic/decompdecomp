@@ -57,6 +57,26 @@ def test_only_committed_matches_are_archived(library):
     assert lib.summary()['functions']==1
 
 
+def test_stopped_maintenance_task_leaves_capture_pending_without_an_error_report(library,monkeypatch,caplog):
+    """A crash report: a startup task stopped while a match was captured logged Cancelled at ERROR (a crash
+    report). Stopping is not a failure; the match stays for the next library scan."""
+    import logging
+
+    from decompnet.app import maintenance
+    net,lib=library
+    prints=net.twins.prints
+    def stopped(proj):raise maintenance.Cancelled('Startup task stopped')
+    monkeypatch.setattr(net.twins,'prints',stopped)
+    with caplog.at_level(logging.INFO,logger='decompnet.app.match_library'):
+        with net.store.tx():
+            lib.capture(net.project_row('game1'),1)
+    assert not [r for r in caplog.records if r.levelno>=logging.ERROR]
+    assert lib.summary()['functions']==0
+    monkeypatch.setattr(net.twins,'prints',prints)
+    lib.backfill(only_changed=True)
+    assert lib.summary()['functions']==1
+
+
 def test_store_nested_commit_callbacks_run_once_and_not_on_rollback(tmp_path):
     store=Store(tmp_path/'db.sqlite');calls=[]
     with store.tx():
