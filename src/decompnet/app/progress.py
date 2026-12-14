@@ -818,6 +818,43 @@ def _merge_manifest(old, new, current, key: str = ""):
     return new
 
 
+def _adopt_build_copies(folder: Path, local: dict, disk: dict[str, str], pending: dict[str, str],
+                        removed: dict) -> int:
+    """Drop a full repository save's copies of matches its build already holds, as the database renders them.
+
+    A save from before build copies (build_copies.py), or one a pull or restore brought back, keeps every match's C in
+    progress/src/ while the database renders those matches with `build` and no file. Every full check then saw each
+    copy as changed saved C: one game's 2,056 identical copies were planned for verification on every progress commit,
+    under the project's lock for over ten minutes, judged nothing, and stayed, so the next commit planned them again.
+    A copy that is the build's own C is removed here and its manifest entry names the build file, as the render does;
+    a copy that differs from the build (an edit, a newer match) is left as a contribution. Returns how many."""
+    from . import build_copies
+    root = build_copies.root_of(folder)
+    held = {name: info["build"] for name, info in (local.get("functions") or {}).items()
+            if isinstance(info, dict) and "matched_by" in info and isinstance(info.get("build"), str)}
+    if root is None or not held or saves.MANIFEST not in disk:
+        return 0
+    manifest = json.loads(pending.get(saves.MANIFEST, disk[saves.MANIFEST]))
+    functions = manifest.get("functions")
+    if not isinstance(functions, dict):
+        return 0
+    adopted = 0
+    for name, relative in held.items():
+        path = f"src/{saves._source_file(name)}"
+        info = functions.get(name)
+        text = pending.get(path, disk.get(path))
+        if (text is None or path in removed or not isinstance(info, dict) or "matched_by" not in info
+                or not build_copies.same(build_copies.read(root, relative), saves._source_text(text))):
+            continue
+        pending.pop(path, None)
+        removed[path] = None
+        info["build"] = relative
+        adopted += 1
+    if adopted:
+        pending[saves.MANIFEST] = saves.manifest_text(manifest)
+    return adopted
+
+
 def _reconcile_renames(store, pid, saved, rendered, disk, before, pending, removed, *, local=None):
     """Carry saved files through a database rename, preserving edits under the old filename."""
     if local is None:
@@ -3037,6 +3074,7 @@ class Progress:
                 reconciled_renames = _reconcile_renames(
                     store, pid, parsed(disk[saves.MANIFEST]), rendered, disk, before, pending, removed,
                     local=parsed(rendered[saves.MANIFEST]))
+                _adopt_build_copies(folder, parsed(rendered[saves.MANIFEST]), disk, pending, removed)
                 candidate = {name: text for name, text in (disk | pending).items() if name not in removed}
                 # (the merge keeps a header entry the last sync's manifest had, after its function matched and the
                 # database's render dropped it: no file anywhere, and every sync after refused the folder)

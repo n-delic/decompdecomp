@@ -4,6 +4,7 @@ import shutil
 
 from decompnet.app import build_copies, repository_progress, saves
 from decompnet.app.engine import RomNetwork
+from decompnet.app.progress import _adopt_build_copies, _read
 
 MATCH = 'void f(void) { return; }\n'
 
@@ -63,6 +64,67 @@ def test_an_edited_build_file_brings_the_copy_back(tmp_path):
     manifest = json.loads((root/'progress'/saves.MANIFEST).read_text())
     assert 'build' not in manifest['functions']['f']
     assert (root/'progress/src'/saves._source_file('f')).read_text().strip() == MATCH.strip()
+
+
+def _copies_from_before_build_copies(net, root, texts):
+    """The save as one from before build copies holds it (or a pull or restore brings back): each match's copy."""
+    folder = root/'progress'
+    manifest = json.loads((folder/saves.MANIFEST).read_text())
+    (folder/'src').mkdir(exist_ok=True)
+    for name, info in manifest['functions'].items():
+        info.pop('build', None)
+        (folder/'src'/saves._source_file(name)).write_text(texts[name])
+    (folder/saves.MANIFEST).write_text(saves.manifest_text(manifest))
+    return folder
+
+
+def _planned(caplog):
+    found = [r.getMessage() for r in caplog.records if 'Saved verification planned' in r.getMessage()]
+    caplog.clear()
+    return found
+
+
+def test_copies_the_build_holds_are_dropped_not_rechecked_every_sync(tmp_path, caplog):
+    # A save holding a copy of every match the build holds planned each copy for verification on every full check
+    # (2,056 functions of one game, under the project lock for over ten minutes per progress commit) and kept them.
+    import logging
+    caplog.set_level(logging.INFO, logger='decompdecomp')
+    net, root = full_repository(tmp_path)
+    (root/'src/main/f.c').write_text(MATCH)
+    (root/'src/main/g.c').write_text(MATCH)
+    net.progress.sync('game', force=True)
+    folder = _copies_from_before_build_copies(net, root, {'f': MATCH, 'g': MATCH})
+    caplog.clear()
+    try:
+        net.progress.sync('game', force=True)
+    except KeyError:
+        pass  # (this homemade game has no compiler to judge with; what was planned is the point)
+    assert not any('matched-source' in line for line in _planned(caplog))
+    manifest = json.loads((folder/saves.MANIFEST).read_text())
+    assert {name: info.get('build') for name, info in manifest['functions'].items()} == {
+        'f': 'src/main/f.c', 'g': 'src/main/g.c'}
+    assert not list((folder/'src').glob('*.c'))
+    (folder/'README.md').write_text('another change to the folder\n')
+    net.progress.sync('game', force=True)
+    assert not any('matched-source' in line for line in _planned(caplog))
+
+
+def test_a_copy_that_differs_from_the_build_is_kept(tmp_path):
+    net, root = full_repository(tmp_path)
+    (root/'src/main/f.c').write_text(MATCH)
+    (root/'src/main/g.c').write_text(MATCH)
+    net.progress.sync('game', force=True)
+    edited = 'void g(void) { /* a contributor */ }\n'
+    folder = _copies_from_before_build_copies(net, root, {'f': MATCH, 'g': edited})
+    manifest = json.loads((folder/saves.MANIFEST).read_text())
+    disk, pending, removed = _read(folder), {}, {}
+    local = json.loads(saves.manifest_text({**manifest, 'functions': {
+        'f': {**manifest['functions']['f'], 'build': 'src/main/f.c'},
+        'g': {**manifest['functions']['g'], 'build': 'src/main/g.c'}}}))
+    assert _adopt_build_copies(folder, local, disk, pending, removed) == 1
+    assert set(removed) == {'src/' + saves._source_file('f')}
+    written = json.loads(pending[saves.MANIFEST])['functions']
+    assert written['f']['build'] == 'src/main/f.c' and 'build' not in written['g']
 
 
 def test_a_save_of_its_own_keeps_every_match(tmp_path):
