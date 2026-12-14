@@ -52,6 +52,21 @@ def judge_settings(cfg: dict) -> dict:
     return out
 
 
+def _expected_sha1(root: Path, rom_cfg: dict, image: bytes) -> str:
+    """The SHA-1 the analysis image `rom.file` must have. `rom.sha1` is the game file the owner picked (`rom.program`); when the
+    import made a flat image from it (a compressed cartridge, a disc's program), `file` is that image and its own digest is
+    `analysis_sha1` (engine/importing.py). Comparing the image with `sha1` refused every such project (an error report)."""
+    program = rom_cfg.get("program") or rom_cfg.get("file")
+    if program == rom_cfg.get("file"):
+        return rom_cfg.get("sha1") or hashlib.sha1(image).hexdigest()
+    if rom_cfg.get("analysis_sha1"):
+        return rom_cfg["analysis_sha1"]
+    original = root / program  # an older import without analysis_sha1: the game file itself must still be the one picked
+    if rom_cfg.get("sha1") and (not original.is_file() or hashlib.sha1(original.read_bytes()).hexdigest() != rom_cfg["sha1"]):
+        return rom_cfg["sha1"]
+    return hashlib.sha1(image).hexdigest()
+
+
 def export_pack(net, slug: str, path: Path) -> dict:
     """Write a project's verification pack (replacing an older one whole: a verifier downloads it whole)."""
     from .network import Network
@@ -61,7 +76,7 @@ def export_pack(net, slug: str, path: Path) -> dict:
         raise ValueError(f"{slug} builds from its own source tree; only ROM projects can be hosted yet")
     root = Path(proj["root"])
     rom = (root / cfg["rom"]["file"]).read_bytes()
-    if hashlib.sha1(rom).hexdigest() != cfg["rom"].get("sha1", hashlib.sha1(rom).hexdigest()):
+    if hashlib.sha1(rom).hexdigest() != _expected_sha1(root, cfg["rom"], rom):
         raise ValueError(f"{slug}'s game file isn't the one it was imported from")
     store = net.project_store(proj["id"])
     path = Path(path)

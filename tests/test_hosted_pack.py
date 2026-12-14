@@ -210,3 +210,35 @@ def test_only_verifiers_get_packs_and_a_verifier_keeps_them_current(tmp_path, ma
     finally:
         server.terminate()
         server.wait(5)
+
+
+def _flat_image(tmp_path, **extra):
+    """The project as an import that made a flat analysis image from the picked game file leaves it."""
+    tmp_path.mkdir(exist_ok=True)
+    net = game(tmp_path)
+    original = b"packed" + ROM[:512]
+    (tmp_path / "game.n64").write_bytes(original)
+    with net.store.tx() as db:
+        config = json.loads(db.execute("SELECT config FROM projects").fetchone()[0])
+        config["rom"] = {"file": "rom.z64", "program": "game.n64", "sha1": hashlib.sha1(original).hexdigest(),
+                         "size": len(original), **extra}
+        db.execute("UPDATE projects SET config=?", (json.dumps(config),))
+    return net
+
+
+def test_a_pack_is_made_from_an_analysis_image_that_differs_from_the_game_file(tmp_path):
+    # An error report: the image was compared with the picked game file's SHA-1, so every such project was refused.
+    net = _flat_image(tmp_path, analysis_sha1=hashlib.sha1(ROM).hexdigest())
+    assert hosted_pack.export_pack(net, "game", tmp_path / "pack.sqlite3")["segments"] == 1
+    old = _flat_image(tmp_path / "old")  # an older import, without analysis_sha1: the game file is checked instead
+    assert hosted_pack.export_pack(old, "game", tmp_path / "old.sqlite3")["segments"] == 1
+
+
+def test_a_changed_analysis_image_or_game_file_is_still_refused(tmp_path):
+    net = _flat_image(tmp_path, analysis_sha1=hashlib.sha1(b"another image").hexdigest())
+    with pytest.raises(ValueError, match="isn't the one it was imported from"):
+        hosted_pack.export_pack(net, "game", tmp_path / "pack.sqlite3")
+    old = _flat_image(tmp_path / "old")
+    (tmp_path / "old" / "game.n64").write_bytes(b"another game")
+    with pytest.raises(ValueError, match="isn't the one it was imported from"):
+        hosted_pack.export_pack(old, "game", tmp_path / "old.sqlite3")
