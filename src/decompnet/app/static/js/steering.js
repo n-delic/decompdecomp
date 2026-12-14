@@ -307,8 +307,11 @@ $("suggestList").onclick = $("compilerWaiting").onclick = async (e) => {
       });
       body.querySelector('[data-suggestion-progress]').textContent = 'Compiler settings applied; project progress saved.';
       body.querySelector('[data-suggestion-meter]').value = 100;
-      if (S.slug === slug) {
-        S.ov = overview;
+      // No overview: the settings are saved but the project view was still being prepared; load it on its own.
+      const refreshed = overview || (S.slug === slug ? await api(`/api/project?slug=${encodeURIComponent(slug)}`)
+        .catch(error => { toast(`Settings saved, but the page could not refresh: ${error.message}`); return null; }) : null);
+      if (S.slug === slug && refreshed) {
+        S.ov = refreshed;
         renderStats(S.ov);
         renderProjectSettings();
       }

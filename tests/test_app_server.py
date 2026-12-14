@@ -2846,6 +2846,27 @@ def test_compiler_suggestion_background_reports_progress_and_reuses_job(app, mon
     assert calls == [(payload['slug'], 1, True)] and saves == [(payload['slug'],)]
 
 
+def test_compiler_suggestion_job_succeeds_when_the_view_is_still_being_prepared(app, monkeypatch):
+    # An error report: the settings were applied and saved, then the job failed because the overview was busy.
+    from decompnet.read_cache import ReadPending
+    client, net, *_ = app
+    applied = []
+    monkeypatch.setattr(net, 'resolve_suggestion', lambda slug, sid, apply, log: applied.append(sid))
+    monkeypatch.setattr(net.progress, 'sync', lambda *a, **kw: None)
+    def busy(slug):
+        raise ReadPending('The project view is still being prepared. Try again shortly.')
+    monkeypatch.setattr(net, 'overview', busy)
+    response = client.post('/api/suggestion', json={'slug': 'busy-view', 'id': 3, 'action': 'apply',
+                           'background': True}, headers={'X-Decomp': '1'})
+    for _ in range(200):
+        status = client.get('/api/job', params={'id': response.json()['job']}).json()
+        if status['state'] != 'running':
+            break
+        time.sleep(.01)
+    assert status['state'] == 'done' and status['result'] is None and applied == [3]
+    assert any('still being prepared' in line for line in status['log'])
+
+
 def test_failed_compiler_suggestion_keeps_job_error_visible(app, monkeypatch):
     from decompnet.network import NetworkError
     client, net, *_ = app

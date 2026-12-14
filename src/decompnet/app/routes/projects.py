@@ -21,6 +21,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from ... import consoles, hostenv, toolchains
 from ...forks.project import SCOPES
 from ...network import NetworkError
+from ...read_cache import ReadPending
 from .. import compiler_cleanup, saves, window, window_reads
 from ..engine import parse_ranges
 from ..live_sections import changed, message
@@ -1502,7 +1503,13 @@ def register(app: App) -> None:
                     net.progress.sync(slug, force=True, logger=log)
                     log.progress({'phase':'Refreshing project results', 'done':0, 'total':1})
                     log("Refreshing project results.")
-                    return net.overview(slug)
+                    try:
+                        return net.overview(slug)
+                    except ReadPending:
+                        # The settings are applied and saved; only the page's refresh waits for a busy view (an
+                        # error report: the job failed after its work was done). The page reloads the overview.
+                        log("Settings saved; the project view is still being prepared and refreshes shortly.")
+                        return None
                 job = jobs.start("Apply compiler suggestion", apply_suggestion)
                 suggestion_jobs[slug, sid] = job
                 return {"job": job}
