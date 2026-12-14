@@ -26,11 +26,16 @@ What runs, for each open function, smallest first:
 - for a function far from matching whose nearest matched neighbours mostly share another optimisation level
   (neighbour_levels.py), its own flags at that level are judged first, and the closest text at that level is then
   repaired under it (draft repairs, bounded), an exact child applied the same way, for that function only;
+- otherwise, when the closest pair, or the attempt kept under another profile (an agent's try_compiler or a trial),
+  beats the function's own best, that text is repaired under its profile the same way (bounded, an exact child applied
+  for that function only). A function at 465 under its KMC profile had a 50 kept under SN 2.8.1 whose two-register swap
+  one library child closed (a `do { } while (0)` on one assignment), and nothing ever repaired it: the agents' search
+  and the Deep Permuter run under the function's own profile only;
 - the closest pair that was not exact is kept as the function's closest attempt under another profile
   (profile_attempts.py), which briefs hand on. It changes no score and no setting.
 
-A function's pass is recorded as finished (a `reuse_trials` marker over its target, its draft's inputs, its saved C
-and the profiles) only when every pair was judged, so a Stop or an idle project leaves it for the next pass, and a new
+A function's pass is recorded as finished (a `reuse_trials` marker over its target, its draft's inputs, its saved C,
+the kept attempt and the profiles) only when every pair was judged, so a Stop or an idle project leaves it for the next pass, and a new
 draft, a new saved C or a profile's first match makes it worth one more pass (whose old pairs need no compile). A
 function another worker holds is left for the next look. The drafter runs the pass while the project is being worked
 on (project_activity), on its own low-priority worker group ("Drafts under other profiles" in Background work, whose
@@ -58,7 +63,8 @@ from .deep_profile_sweep import _ready
 
 log = logging.getLogger("decompdecomp")
 
-SIGNATURE = "profile-drafts-v2:"  # v2: a level that beats the best on a plain draft is repaired too
+SIGNATURE = "profile-drafts-v3:"  # v2: a level that beats the best on a plain draft is repaired too; v3: a closer
+# attempt under another profile is repaired too, and a newly kept one is worth another pass
 MAX_USED = 4  # the project's most used profiles judged per function (their float-register variants come on top)
 NEIGHBOURS = 2  # the matched functions on each side of a function whose profiles are judged too
 HOLD_SECONDS = 600  # one function's hold: every pair below compiles in far less
@@ -143,24 +149,26 @@ def _digest(text) -> str:
     return hashlib.sha256((text or "").encode()).hexdigest()
 
 
-def marker(fn, profiles) -> str:
+def marker(fn, profiles, kept=None) -> str:
     """What a finished pass over this function was made from: its target, its draft's inputs and text, its saved C,
-    and the profiles."""
+    the attempt kept under another profile, and the profiles."""
     row = dict(fn)
     inputs = (profile_attempts._target(fn), row.get("seed_key"), _digest(row.get("seed")), _digest(row.get("best_source")),
               sorted(key(p) for p in profiles))
+    if kept:
+        inputs += (kept["toolchain"], tuple(kept["flags"]), kept["score"], _digest(kept["source"]))
     return SIGNATURE + hashlib.sha256(repr(inputs).encode()).hexdigest()
 
 
-def finished(net, proj, fn, profiles) -> bool:
+def finished(net, proj, fn, profiles, kept=None) -> bool:
     return net.project_store(proj["id"]).one("SELECT 1 FROM reuse_trials WHERE function_id=? AND signature=?",
-                                             fn["id"], marker(fn, profiles)) is not None
+                                             fn["id"], marker(fn, profiles, kept)) is not None
 
 
-def _record(net, proj, fn, profiles, outcome, best) -> None:
+def _record(net, proj, fn, profiles, outcome, best, kept=None) -> None:
     with net.project_store(proj["id"]).tx() as db:
         db.execute("INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)",
-                   (fn["id"], marker(fn, profiles), outcome, "drafts under other profiles", json.dumps({"best": best})))
+                   (fn["id"], marker(fn, profiles, kept), outcome, "drafts under other profiles", json.dumps({"best": best})))
 
 
 def texts(net, proj, fn) -> list[tuple[str, str]]:
@@ -224,7 +232,8 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                     probe_level)
     if not profiles:
         return "skip"
-    if finished(net, proj, fn, profiles):
+    prior = profile_attempts.kept(net, fn)  # (the closest attempt kept under another profile: repaired below)
+    if finished(net, proj, fn, profiles, prior):
         return "done"
     if not net.permuter._hold(agent, fn, count_turn=False, seconds=HOLD_SECONDS):
         return "busy"
@@ -232,9 +241,9 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     try:
         candidates = texts(net, proj, fn)
         if not candidates:  # (a draft or saved C changes the marker, and then it is looked at again)
-            _record(net, proj, fn, profiles, "nothing", None)
+            _record(net, proj, fn, profiles, "nothing", None, prior)
             return "skip"
-        repairs = neighbour_levels.REPAIR_BUDGET if probe_level else 0
+        repairs = neighbour_levels.REPAIR_BUDGET  # (the level's or the closer profile's: one of them at most)
         search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
@@ -247,19 +256,22 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                     if score == 0:
                         if probe_level and key(profile) == key(probe_level["profile"]):
                             neighbour_levels.remember(net, proj, fn, probe_level, 0, which)
-                        _record(net, proj, fn, profiles, "matched", {**profile, "score": 0, "text": which})
+                        _record(net, proj, fn, profiles, "matched", {**profile, "score": 0, "text": which}, prior)
                         return "matched"
                     if score is not None and (best is None or score < best["score"]):
                         best = {**profile, "score": score, "text": which, "source": text}
                     if (probe_level and score is not None and key(profile) == key(probe_level["profile"])
                             and (level_best is None or score < level_best["score"])):
                         level_best = {**profile, "score": score, "text": which, "source": text}
-            prior = profile_attempts.kept(net, fn) if probe_level else None  # (the repairs go on from the closest kept there)
-            if (prior and key(prior) == key(probe_level["profile"]) and prior["source"].strip()
+            if (probe_level and prior and key(prior) == key(probe_level["profile"]) and prior["source"].strip()
                     and (level_best is None or prior["score"] < level_best["score"])):
                 level_best = {**probe_level["profile"], "score": prior["score"], "text": "kept attempt",
                               "source": prior["source"]}
             beats = level_best is not None and (fn["best_score"] is None or level_best["score"] < fn["best_score"])
+            closest = best
+            if prior and prior["source"].strip() and (closest is None or prior["score"] < closest["score"]):
+                closest = {"toolchain": prior["toolchain"], "flags": list(prior["flags"]), "score": prior["score"],
+                           "text": "kept attempt", "source": prior["source"]}
             if level_best is not None and (found or beats):  # (the closest draft at the neighbours' level, repaired under it)
                 found = probe_level
                 level = found["profile"]
@@ -273,11 +285,25 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                         best = level_best
                 neighbour_levels.remember(net, proj, fn, found, score, level_best["text"])
                 if score == 0:
-                    _record(net, proj, fn, profiles, "matched", {**level, "score": 0, "text": level_best["text"]})
+                    _record(net, proj, fn, profiles, "matched", {**level, "score": 0, "text": level_best["text"]}, prior)
                     return "matched"
+            elif closest is not None and closest["score"] and (fn["best_score"] is None
+                                                                or closest["score"] < fn["best_score"]):
+                # (closer under another profile than under its own: repaired under that profile, as a level's draft is)
+                other = {"toolchain": closest["toolchain"], "flags": list(closest["flags"])}
+                score, text = neighbour_levels.repair(
+                    search, agent, proj, fn, other, closest["source"], closest["score"],
+                    lambda child: deep_profiles.probe(search, agent, proj, fn, child, other, scored=True,
+                                                      review_variants=False))
+                if score == 0:
+                    _record(net, proj, fn, profiles, "matched", {**other, "score": 0, "text": "repaired " + closest["text"]},
+                            prior)
+                    return "matched"
+                if text != closest["source"] and score is not None and (best is None or score < best["score"]):
+                    best = {**other, "score": score, "text": "repaired " + closest["text"], "source": text}
     except deep_permuter.SearchLimit as error:
         if str(error).startswith(WAITING):  # (the exact pair is on the project page: judging on would only repeat it)
-            _record(net, proj, fn, profiles, "waiting", None)
+            _record(net, proj, fn, profiles, "waiting", None, prior)
             return "waiting"
         if cancelled():
             return "stopped"
@@ -293,7 +319,8 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     if level_best is not None and level_best is not best:  # (kept when closer than the attempt kept before)
         profile_attempts.keep(net, proj, fn, level_best["toolchain"], level_best["flags"], level_best["score"],
                               level_best["source"])
-    _record(net, proj, fn, profiles, "tried", best and {k: best[k] for k in ("toolchain", "flags", "score", "text")})
+    _record(net, proj, fn, profiles, "tried", best and {k: best[k] for k in ("toolchain", "flags", "score", "text")},
+            profile_attempts.kept(net, fn))
     return "tried"
 
 

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from decompnet.app import deep_permuter, deep_profiles, drafts, profile_attempts, profile_drafts
+from decompnet.app import deep_permuter, deep_profiles, draft_repairs, drafts, profile_attempts, profile_drafts
 
 SN = {'toolchain': 'sn-n64-281', 'flags': '-G0 -mips3 -O2 -mgas -meb -mcpu=VR4300 -mhard-float -mfp64'.split()}
 KMC = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O2']}
@@ -133,9 +133,12 @@ FN = {'id': 7, 'name': 'func_80001000', 'status': 'open', 'vram': 0x80001000, 's
 PROJ = {'id': 1, 'slug': 'p', 'arch': 'mips', 'big_endian': 1}
 
 
-def arrange(monkeypatch, scores, *, hold=True):
-    """A function under KMC with SN used by matched functions; `scores[(flags, text)]` is each pair's verdict."""
+def arrange(monkeypatch, scores, *, hold=True, children=None, prior=None):
+    """A function under KMC with SN used by matched functions; `scores[(flags, text)]` is each pair's verdict,
+    `children[text]` its repairs and `prior` the attempt kept under another profile."""
     store, held, judged, kept = Store(), [], [], []
+    monkeypatch.setattr(draft_repairs, 'variants', lambda source, *a, **kw: (children or {}).get(source, []))
+    monkeypatch.setattr(profile_attempts, 'kept', lambda n, fn: prior)
     net = SimpleNamespace(project_store=lambda pid: store, cfg=lambda proj: {'compiler': KMC},
                           permuter=SimpleNamespace(_hold=lambda agent, fn, **kw: held.append('hold') or hold,
                                                    _let_go=lambda agent, fn: held.append('let go')))
@@ -181,6 +184,38 @@ def test_a_new_profile_or_a_new_draft_makes_the_function_worth_another_pass(monk
     assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40), (other, 1))) == 'tried'
     assert profile_drafts.run_one(net, None, PROJ, {**FN, 'seed': 'new'}, used((SN, 40), (other, 1))) == 'tried'
     assert len(store.trials) == 3
+
+
+def test_a_closer_attempt_kept_under_another_profile_is_repaired_there_until_a_child_is_exact(monkeypatch):
+    """A function at 465 under KMC had a 50 kept under SN 2.8.1 (an agent's try_compiler) that one library child made
+    exact, and nothing repaired it: the pairs here scored worse than its best and the repairs ran at a level only."""
+    prior = {**SN, 'score': 50, 'source': 'K'}
+    net, store, held, judged, kept = arrange(monkeypatch, {('-mfp64', 'K1'): 0}, children={'K': ['K0', 'K1']},
+                                             prior=prior)
+    assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'matched'
+    assert judged[-2:] == [('-mfp64', 'K0'), ('-mfp64', 'K1')]
+    (outcome, feedback), = store.trials.values()
+    assert outcome == 'matched' and feedback['best']['text'] == 'repaired kept attempt'
+
+
+def test_a_closer_pair_is_repaired_and_its_better_child_kept(monkeypatch):
+    net, store, held, judged, kept = arrange(monkeypatch, {('-mfp64', 'S'): 40, ('-mfp64', 'S1'): 20},
+                                             children={'S': ['S1'], 'S1': []})
+    assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'tried'
+    assert kept == [(20, 'S1')]
+
+
+def test_nothing_is_repaired_under_another_profile_when_no_attempt_there_beats_the_best(monkeypatch):
+    net, store, held, judged, kept = arrange(monkeypatch, {}, children={'D': ['X'], 'S': ['X']},
+                                             prior={**SN, 'score': 900, 'source': 'K'})
+    assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'tried'
+    assert ('-mfp64', 'X') not in judged and ('-mfp64', 'K') not in judged
+
+
+def test_a_newly_kept_attempt_makes_the_function_worth_another_pass():
+    assert profile_drafts.marker(FN, [SN]) != profile_drafts.marker(FN, [SN], {**SN, 'score': 50, 'source': 'K'})
+    assert (profile_drafts.marker(FN, [SN], {**SN, 'score': 50, 'source': 'K'})
+            != profile_drafts.marker(FN, [SN], {**SN, 'score': 50, 'source': 'K2'}))
 
 
 def test_an_exact_pair_waiting_for_approval_is_recorded_and_not_judged_again(monkeypatch):
