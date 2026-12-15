@@ -214,6 +214,43 @@ class _Log:
             raise RuntimeError("Cancelled")
 
 
+class Idle:
+    """When the worker last had something to do: a worker on a rented machine (a spot VM) exits once it has been
+    idle this long, and the machine's start script then powers it off, so a run's end stops the bill."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.searching = 0
+        self.last = time.monotonic()
+
+    def touch(self) -> None:
+        with self.lock:
+            self.last = time.monotonic()
+
+    def begin(self) -> None:
+        with self.lock:
+            self.searching += 1
+            self.last = time.monotonic()
+
+    def end(self) -> None:
+        with self.lock:
+            self.searching -= 1
+            self.last = time.monotonic()
+
+    def idle_for(self) -> float:
+        with self.lock:
+            return 0.0 if self.searching else time.monotonic() - self.last
+
+
+def stop_when_idle(server, idle: Idle, minutes: float, every: float = 10.0) -> None:
+    while True:
+        time.sleep(every)
+        if idle.idle_for() >= minutes * 60:
+            log.info("Idle for %s minutes: stopping", minutes)
+            server.shutdown()
+            return
+
+
 def watch_caller(connection, cancel: threading.Event, done: threading.Event, every: float = 1.0) -> None:
     """Set `cancel` once the caller closes its connection: a stopped run closes them, and the search should stop
     with it instead of running (and billing) to its time limit."""
@@ -230,9 +267,15 @@ def watch_caller(connection, cancel: threading.Event, done: threading.Event, eve
             return
 
 
-def handler(worker: Worker):
+def handler(worker: Worker, idle: Idle | None = None):
+    idle = idle or Idle()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = APP
+
+        def parse_request(self):
+            idle.touch()
+            return super().parse_request()
 
         def log_message(self, fmt, *args):  # the access log, without query strings or headers
             log.info("%s %s", self.command, self.path.split("?")[0])
@@ -286,9 +329,11 @@ def handler(worker: Worker):
         def _search(self, request: dict):
             cancel, done = threading.Event(), threading.Event()
             threading.Thread(target=watch_caller, args=(self.connection, cancel, done), daemon=True).start()
+            idle.begin()
             try:
                 return worker.search(request, cancel)
             finally:
+                idle.end()
                 done.set()
 
         def do_POST(self):
@@ -336,10 +381,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--data", default=os.environ.get("DECOMP_OFFLOAD_DATA") or "/tmp/decomp-offload",
                     help="where packs and scratch projects go")
+    ap.add_argument("--idle-minutes", type=float, default=float(os.environ.get("DECOMP_OFFLOAD_IDLE_MINUTES") or 0),
+                    help="exit after this many minutes with no request and no search running (a spot VM's start "
+                         "script then powers the machine off); default $DECOMP_OFFLOAD_IDLE_MINUTES, 0: never")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
     worker = Worker(Path(args.data), os.environ.get("DECOMP_OFFLOAD_TOKEN", ""))
-    server = ThreadingHTTPServer((args.host, args.port), handler(worker))
+    idle = Idle()
+    server = ThreadingHTTPServer((args.host, args.port), handler(worker, idle))
     log.info("decompdecomp offload worker on port %d", args.port)
+    if args.idle_minutes > 0:
+        threading.Thread(target=stop_when_idle, args=(server, idle, args.idle_minutes), daemon=True).start()
     server.serve_forever()
+    server.server_close()
     return 0

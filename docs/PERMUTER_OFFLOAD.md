@@ -73,6 +73,26 @@ npx wrangler deploy
 Instances sleep ten minutes after their last search. Cloudflare limits a request body to 100 MB on most plans, so a
 project whose pack is larger (some PS2 games) needs another host for now.
 
+**A spot VM (cheapest for long runs).** Spot machines cost a fraction of a serverless host per core-hour, but don't
+stop by themselves. `packaging/offload/spot-vm-startup.sh` runs the worker with `DECOMP_OFFLOAD_IDLE_MINUTES` set:
+the worker exits once it has had no request and no search for that long, and the script then powers the machine
+off, so after a run ends (or you press Stop) it bills only for its disk. On Google Compute Engine:
+
+```sh
+gcloud compute instances create decomp-offload --zone us-central1-a --machine-type c2d-highcpu-16 \
+  --provisioning-model SPOT --instance-termination-action STOP --image-family cos-stable \
+  --image-project cos-cloud --scopes cloud-platform \
+  --metadata-from-file startup-script=packaging/offload/spot-vm-startup.sh \
+  --metadata offload-image=$IMAGE,offload-token=<token>,offload-idle-minutes=15
+gcloud compute ssh decomp-offload --zone us-central1-a -- -N -L 8080:127.0.0.1:8080   # leave running
+```
+
+Set the worker's address in the app to `http://127.0.0.1:8080` and **Searches at a time** to about the core count
+divided by the threads per function. The worker listens only on the machine itself, so the SSH tunnel is the way
+in. Start the machine again before the next run: `gcloud compute instances start decomp-offload`. Google can
+take a spot machine back at any time; the searches running then fail and the rest of the run stops.
+Elsewhere, give the image `DECOMP_OFFLOAD_IDLE_MINUTES` and power the machine off when the container exits.
+
 **Fly.io, AWS (ECS/Fargate or App Runner), Azure Container Apps, a VPS.** Run the same image with the token set and
 an HTTPS address in front. On a VPS, `docker run` behind Caddy or an SSH tunnel (`http://127.0.0.1:...` is accepted
 for a worker on your own computer).

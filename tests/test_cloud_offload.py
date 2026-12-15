@@ -419,3 +419,23 @@ def test_worker_notices_its_caller_leaving():
     assert cancel.wait(5)
     done.set(); thread.join(5)
     ours.close()
+
+
+def test_worker_stops_when_idle_and_not_while_searching():
+    """A spot VM powers off once the worker exits, so it must exit after a run ends and never during a search."""
+    import threading
+
+    from decompnet.offload_worker import Idle, stop_when_idle
+    idle = Idle()
+    idle.begin()
+    idle.last -= 3600
+    assert idle.idle_for() == 0.0  # a search running for an hour is not idle
+    idle.end()
+    idle.last -= 120
+    stopped = threading.Event()
+
+    class Server:
+        def shutdown(self):
+            stopped.set()
+    stop_when_idle(Server(), idle, 1, every=0.01)
+    assert stopped.is_set()
