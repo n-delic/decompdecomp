@@ -70,3 +70,23 @@ def test_unused_broken_payload_is_not_read_but_selected_comparison_still_validat
         db.execute('DELETE FROM text_payloads WHERE hash=?',(payload_storage.digest(source),))
     with pytest.raises(Exception,match='user-defined function'):
         saves._judge_saved(net,'game',tmp_path,{},rows,entries,lambda _:None,files=files)
+
+
+@pytest.mark.parametrize('when',['before','between'])
+def test_function_removed_since_the_snapshot_is_not_compiled_ahead(saved,monkeypatch,tmp_path,when):
+    """A join, split or rename after by_name was read removed the row: no TypeError on a missing row (crash report)."""
+    net,store,rows,_,_,source=saved
+    original=saves._saved_current
+    def current(*args):
+        if when=='before':
+            with store.tx() as db:db.execute("DELETE FROM functions WHERE name='best'")
+        row=original(*args)
+        if when=='between':
+            with store.tx() as db:db.execute("DELETE FROM functions WHERE name='best'")
+        return row
+    monkeypatch.setattr(saves,'_saved_current',current)
+    monkeypatch.setattr(net,'_compile_snapshot',lambda *_:pytest.fail('a removed function was compiled ahead'))
+    checks=saves._saved_checks(net,net._project('game'),tmp_path,{'best/best.c':'new source'},rows,{},
+                               {'best':{'vram':1,'best_by':'author'}},True,lambda:None)
+    try:assert next(checks)[-1] is None
+    finally:checks.close()

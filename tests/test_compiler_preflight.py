@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from decompnet import toolchains
 from decompnet.app import compiler_preflight
 
@@ -48,3 +50,27 @@ def test_failed_diagnostic_build_cannot_supply_a_warning_or_score(monkeypatch):
                           _compile=lambda *a:SimpleNamespace(ok=False, log='warning: not supported', obj=None))
     fn = {'best_source':'int f(void){return 0;}','unit':'','vram':0}
     assert compiler_preflight.warnings(net, proj, fn) == ''
+
+
+def test_a_stopped_job_ends_instead_of_being_logged_as_a_preflight_failure(monkeypatch, caplog):
+    """A Stop raised inside the diagnostic compile is the job's: it reaches the job, not the error log (crash report)."""
+    from decompnet import compiler
+    monkeypatch.setattr(toolchains, 'diagnostic_flags', lambda tid: ('-Wall',))
+    stopped = []
+    def check():
+        if stopped:
+            raise RuntimeError('handoff cancelled')
+    def compile(*a):
+        stopped.append(True)
+        compiler.check_cancelled()
+    proj = {'id':1,'slug':'game','root':'/scratch','config':json.dumps({'compiler':{'toolchain':'example','flags':[]}})}
+    net = SimpleNamespace(cfg=lambda p:json.loads(p['config']), is_rom=lambda p:True, fork_slug=lambda s:None,
+                          _context=lambda *a:{'header':''}, _compile=compile)
+    fn = {'best_source':'int f(void){return 0;}','unit':'','vram':0}
+    with compiler.cancellable(check), pytest.raises(RuntimeError, match='handoff cancelled'):
+        compiler_preflight.warnings(net, proj, fn)
+    assert 'preflight failed' not in caplog.text
+    # Any other failure stays advisory.
+    net._compile = lambda *a: (_ for _ in ()).throw(OSError('tool missing'))
+    with compiler.cancellable(lambda: None):
+        assert compiler_preflight.warnings(net, proj, fn) == ''

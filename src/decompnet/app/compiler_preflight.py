@@ -8,7 +8,7 @@ import json
 import logging
 import threading
 
-from .. import toolchains
+from .. import compiler, toolchains
 from ..project import compiler_for
 
 log = logging.getLogger('decompdecomp')
@@ -36,6 +36,9 @@ def warnings(net, proj, fn):
         lines = [line for line in result.log.splitlines() if 'warning' in line.lower() or 'uninitialized' in line.lower()]
         text = '\n'.join(lines)[:1000] if result.ok else ''
     except Exception:  # advisory evidence must never stand between the user and the real judge
+        # ...but the job's Stop is not a preflight failure: it reached the job through the compile, so let it end
+        # the job (a stopped CPU repair handoff was logged here as a crash, and its judge then compiled anyway)
+        compiler.check_cancelled()
         log.exception('compiler warning preflight failed')
         return ''  # Tool failures remain retryable.
     # Different functions may compile concurrently. Only publication/eviction needs the lock.

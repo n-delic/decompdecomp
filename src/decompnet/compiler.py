@@ -201,6 +201,12 @@ def donor_declaration_cache():
         _DONOR_DECLARATION_CACHE.reset(token)
 
 
+def check_cancelled() -> None:
+    """Raise the owning job's cancellation, if it was stopped (code that swallows a compile's errors asks first)."""
+    if check := _CANCEL_CHECK.get():
+        check()
+
+
 @contextmanager
 def cancellable(check):
     """Make compiler subprocesses stop promptly when their owning background job is cancelled."""

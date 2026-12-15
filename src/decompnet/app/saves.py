@@ -1660,14 +1660,17 @@ def _saved_checks(net, proj, folder, files, by_name, by_vram, saved, judge_code,
                         text = previous_source
                 prepared = None
                 if judge_code and name is not None and text is not None:
+                    # by_name is a snapshot: a join, split or rename since can have removed the function's row.
+                    # Nothing is compiled ahead for it then; the judging loop reads the row again and skips it.
                     current = _saved_current(store, proj["id"], name, kind)
-                    if name in verifying or (current["status"] != "matched"
-                                             and not (kind == "best" and name not in rejudge_best and _same_saved(current["best_source"], text))):
-                        fn = dict(store.one("SELECT * FROM functions WHERE project_id=? AND name=?", proj["id"], name))
+                    if current is not None and (name in verifying or (current["status"] != "matched"
+                                             and not (kind == "best" and name not in rejudge_best and _same_saved(current["best_source"], text)))):
+                        fn = store.one("SELECT * FROM functions WHERE project_id=? AND name=?", proj["id"], name)
+                        fn = dict(fn) if fn is not None else None
                         # A foreground result can arrive between the narrow read and
                         # the full compiler snapshot. Recheck against that fresh row.
-                        if name in verifying or (fn["status"] != "matched"
-                                                 and not (kind == "best" and name not in rejudge_best and _same_saved(fn["best_source"], text))):
+                        if fn is not None and (name in verifying or (fn["status"] != "matched"
+                                                 and not (kind == "best" and name not in rejudge_best and _same_saved(fn["best_source"], text)))):
                             ctx = net._context(proj["id"], fn["unit"])
                             if ctx is not None:
                                 snapshot = net._compile_snapshot(proj, fn, ctx["header"], text)
