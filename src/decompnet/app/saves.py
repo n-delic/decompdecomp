@@ -2281,6 +2281,14 @@ class Autosave:
             except _AutosavePaused:
                 pass
             except Exception:
+                try:
+                    removed = self.net.store.one('SELECT 1 FROM projects WHERE slug=?', slug) is None
+                except Exception:  # an unreadable catalog is no proof of removal: retry as before
+                    removed = False
+                if removed:
+                    # Removed while its commits ran: nothing to retry, and the reconcile retires this worker.
+                    log.debug('Automatic commits for %s ended: the project was removed', slug)
+                    return
                 if not self.stop.is_set() and slug not in self.paused:
                     worker['commit_retry_after'] = time.monotonic() + COMMIT_RETRY_SECONDS
                     log.exception('Could not process automatic commits for %s; retrying in %s seconds',

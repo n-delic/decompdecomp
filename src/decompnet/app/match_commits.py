@@ -439,6 +439,10 @@ def process(net, slug, output=log.info):
                 with store.tx() as db:
                     db.execute("UPDATE auto_match_commits SET state='done',commit_sha=?,error=NULL WHERE id=?", (commit, job['id']))
         except (NetworkError, OSError, ValueError, KeyError) as error:
+            if net.store.one('SELECT 1 FROM projects WHERE id=?', proj['id']) is None:
+                # The project was removed while this job ran: its database is fenced, and writing the error back
+                # failed with "This project moved to its own database", logged in place of the removal.
+                return
             with store.tx() as db:
                 # A repeated failure waits longer, so the queue keeps moving instead of re-reading the save for it.
                 delay = 300 if job['error'] else 15
