@@ -264,6 +264,18 @@ class Pool:
                 with self.lock:
                     if not self.idle:self.reaper = None;return
 
+    def _shaped_work(self, request, check):
+        """`work`'s result as `result` reads it, shaped before the future completes. Shaping it in the future's done
+        callback raced the waiter: `Future.result` wakes the waiting thread before the callbacks run, so `result`
+        read a Rust or worker reply that still had only 'candidates' and stopped the deep search with KeyError
+        'choices' (a crash report, deep_proposals.result)."""
+        result = self.work(request, check)
+        if 'candidates' in result:
+            records = result.pop('candidates')
+            result['choices'] = [c for c, _ in records]
+            result['labels'] = {c: f for c, f in records if f}
+        return result
+
     def submit(self, args, kwargs, check):
         if self.background:kwargs = {**kwargs, '_background':True}
         request = json.dumps([args,kwargs],sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
@@ -276,7 +288,7 @@ class Pool:
                     future = self.cache.get(key)
                     if future is None:
                         if self.stop.is_set():raise RuntimeError('Proposal pool stopped')
-                        future = self.executor.submit(self.work,request,check)
+                        future = self.executor.submit(self._shaped_work,request,check)
                         self.submitted += 1
                         self.cache[key] = future
                         def finished(value):
@@ -285,10 +297,6 @@ class Pool:
                                 if value.cancelled() or value.exception() is not None:
                                     self.cache.pop(key,None);return
                                 result=value.result()
-                                if 'candidates' in result:
-                                    records=result.pop('candidates')
-                                    result['choices']=[c for c,_ in records]
-                                    result['labels']={c:f for c,f in records if f}
                                 size=sum(len(c.encode()) for c in result['choices'])+sum(len(c.encode())+len(f.encode()) for c,f in result['labels'].items())
                                 self.sizes[key]=size
                                 while len(self.sizes)>16 or sum(self.sizes.values())>MAX_CACHE:

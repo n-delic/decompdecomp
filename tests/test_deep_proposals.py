@@ -426,3 +426,32 @@ def test_the_stage_mark_falls_back_to_pwrite_when_the_file_cannot_be_mapped(tmp_
     repair_generation._mark(['pkg.stage_one'])
     assert marker.read_text().strip('\0 \n') == 'pkg.stage_one'
     assert repair_generation._MARKER[1] is None
+
+
+def test_a_reply_with_candidates_is_shaped_before_its_waiter_wakes(monkeypatch):
+    """A crash report: `result` read a reply that still had only 'candidates' (KeyError 'choices'), because the done
+    callback that shaped it runs after `Future.result` has woken the waiter. Here the callback never runs at all."""
+    from concurrent.futures import Future
+
+    class Worker:
+        closed=threading.Event()
+        def run(self,payload,check):return {'candidates':[['c','family'],['d','']]}
+        def close(self):pass
+
+    class LateCallbacks(Future):
+        def add_done_callback(self, fn):pass  # (the waiter wins the race: the callback hasn't run yet)
+
+    monkeypatch.setattr(deep_proposals,'Worker',Worker)
+    pool=deep_proposals.Pool(1)
+    submit=pool.executor.submit
+    def late(fn,*args):
+        done=submit(fn,*args)
+        future=LateCallbacks()
+        done.add_done_callback(lambda value:future.set_result(value.result()))
+        return future
+    monkeypatch.setattr(pool.executor,'submit',late)
+    try:
+        args,kwargs=request()
+        choices,labels,_=pool.generate(args,kwargs,lambda:None)
+        assert choices==['c','d'] and labels=={'c':'family'}
+    finally:pool.close()
