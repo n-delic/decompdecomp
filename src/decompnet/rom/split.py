@@ -496,6 +496,14 @@ def unrelocated_data(entries, rom: bytes, *, big_endian: bool = True) -> list[tu
 _LO_OPS = {9, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 49, 53, 57, 61}  # addiu, loads and stores (FPU too)
 
 
+def _words(rom: bytes, start: int, end: int, order: str):
+    """(index, word) for each 32-bit word of rom[start:end], one at a time. Unpacking the region at once made a
+    tuple of every word, ~750k ints for one module, as autopilot drafted functions: the app's small-object arenas
+    filled with them and stayed pinned, and its memory grew by gigabytes over a day."""
+    view = memoryview(rom)[start:start + (end - start) // 4 * 4]
+    return enumerate(w for (w,) in struct.iter_unpack(order + "I", view))
+
+
 def _referenced_end(rom: bytes, start: int, end: int, delta: int, code: list[tuple[int, int]],
                     big_endian: bool) -> int | None:
     """The ROM end of the raw bytes rom[start:end] that the code before them reaches with a `lui` and `%lo` pair
@@ -533,7 +541,7 @@ def _jump_tables(rom: bytes, start: int, end: int, big_endian: bool):
     half, a `lw` of the case's entry through it (`%lo`), and a `jr` to what it loaded, a few instructions apart."""
     order = ">" if big_endian else "<"
     uppers, loaded = {}, {}
-    for i, w in enumerate(struct.unpack_from(f"{order}{(end - start) // 4}I", rom, start)):
+    for i, w in _words(rom, start, end, order):
         op, rs, rt = w >> 26, (w >> 21) & 31, (w >> 16) & 31
         if op == 15 and rt:
             uppers[rt] = ((w & 0xffff) << 16, i)
@@ -555,7 +563,7 @@ def _indexed_table_sites(rom: bytes, start: int, end: int, big_endian: bool):
     """Conservatively recognize an indexed table and the ROM offset of its indirect jump."""
     order = ">" if big_endian else "<"
     uppers, tables, loaded = {}, {}, {}
-    for i, w in enumerate(struct.unpack_from(f"{order}{(end - start) // 4}I", rom, start)):
+    for i, w in _words(rom, start, end, order):
         op, rs, rt, rd = w >> 26, (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31
         upper, table = uppers.get(rs), tables.get(rs) or (tables.get(rt) if op == 0 else None)
         written = rd if op == 0 else rt if 8 <= op <= 15 or 32 <= op <= 39 else None
