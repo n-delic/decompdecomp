@@ -2671,6 +2671,210 @@ def test_only_a_leading_run_of_jmp_thunks_is_a_thunk_table():
         assert [(f.addr, f.size) for f in scratch_pe.analyse(pe, rows)] == functions
 
 
+def _incremental_program() -> tuple[bytes, list[dict]]:
+    """A 32-bit program Visual C++ linked incrementally, and Ghidra's rows: its code starts with three `jmp` thunks (to
+    f, to g, and into f's padding, which is no function's start), then f, g (which calls f through its thunk), h (which
+    calls f itself) and i (which calls the third thunk)."""
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x30) + jmp(TEXT + 0xA, TEXT + 0x24)).ljust(0x20, b"\xcc")
+    code += pad(bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x30, TEXT) + bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x40, TEXT + 0x20) + bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x50, TEXT + 0xA) + bytes.fromhex("33c0c3"))
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5, 0xA)]
+    rows += [_row(TEXT + at, TEXT + at + size) for at, size in ((0x20, 3), (0x30, 8), (0x40, 8), (0x50, 8))]
+    return code, rows
+
+
+THUNKS = {"00401000": "00401020", "00401005": "00401030"}  # functions.json's "thunks" for it
+CALLING_F = bytes.fromhex("e8") + bytes(4) + bytes.fromhex("33c0c3")  # as C compiles g and h: call f; xor eax, eax; ret
+
+
+def _c_calling_f(root: Path, *units: str) -> None:
+    """What src/ compiles to for the project's functions `units` (their objects beside the delinked ones): each calls
+    f (`_func_00401020`)."""
+    compiled = root / "build" / "game" / "src" / "auto"
+    compiled.mkdir(parents=True, exist_ok=True)
+    for unit in units:
+        (compiled / f"{unit}.obj").write_bytes(_compiled(CALLING_F, unit.replace("text_", "_func_"),
+                                                          [(1, 2, scratch_pe.REL32)], called="_func_00401020"))
+
+
+def _rebuilt(root: Path) -> list[str]:
+    """The project's rebuild check, which must come out the user's copy byte for byte: the functions it took from C."""
+    result = scratch_pe.check_code(root, "game", log=lambda *_: None)
+    assert result["identical"], result
+    assert (root / "build" / "game" / "game.exe").read_bytes() == (root / "orig" / "game.exe").read_bytes()
+    return json.loads((root / "build" / "game" / "rebuild.json").read_text())["c"]
+
+
+def test_a_call_through_an_incrementally_linked_programs_thunk_is_named_after_the_function_it_reaches():
+    """Visual C++'s /INCREMENTAL (on with /DEBUG): the program calls each function through a `jmp` to it at the start
+    of its code. The call's relocation was named as data (`_D_00401000`, the thunk's address), so briefs and drafts
+    showed every call as a call to data. It names the function now; one to a thunk that reaches no function of the
+    project keeps the thunk's address, as it must to be the game's bytes."""
+    code, rows = _incremental_program()
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.name, f.relocs) for f in found] == [
+        ("_func_00401020", []),
+        ("_func_00401030", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # through f's thunk
+        ("_func_00401040", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # to f itself
+        ("_func_00401050", [(1, scratch_pe.REL32, "_D_0040100A", 0)])]  # a thunk into f's padding
+    assert scratch_pe.thunk_calls({"": pe}, found) == THUNKS
+
+
+def test_a_function_other_functions_call_through_a_thunk_is_no_piece_to_merge():
+    """merge_pieces joins a piece that no other function calls. Their calls went through an incrementally linked
+    program's thunks and were named as data, so it never saw them: a function they called, shaped like a piece (a
+    lone epilogue after a call), was joined to the one before it. The call names the function now."""
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))  # noqa: E731
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))  # noqa: E731
+    # the thunk table (to the piece-shaped function at 0x40101F, to the one that calls it at 0x401030), then OWNER's
+    # shape from 0x401010, the function after it calling the first through its thunk
+    owner = PUSH_FRAME + b"\xb8" + struct.pack("<I", TEXT + 0x1F) + bytes.fromhex("e8130000006a00")
+    code = (jmp(TEXT, TEXT + 0x1F) + jmp(TEXT + 5, TEXT + 0x30)).ljust(0x10, b"\xcc")
+    code += (owner + EH_EPILOGUE).ljust(0x20, b"\x90") + PUSH_FRAME + call(TEXT + 0x33, TEXT) + bytes.fromhex("5dc3")
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    rows = [_row(TEXT + 0x10, TEXT + 0x1F), _row(TEXT + 0x1F, TEXT + 0x27), _row(TEXT + 0x30, TEXT + 0x3A)]
+    found = scratch_pe.analyse(pe, rows)
+    assert found[2].relocs == [(4, scratch_pe.REL32, "_func_0040101F", 0)]
+    assert scratch_pe.merge_pieces(pe, found, log=lambda *_: None)[1] == {}
+
+
+def test_the_rebuild_sends_a_call_through_a_thunk_to_the_thunk_again_and_so_takes_c(tmp_path):
+    """The rebuild fills a relocation in with the address its symbol names: C's `call _func_00401020` got the
+    function's address where the game's code has its thunk's, so it never took the C of a function that calls another.
+    functions.json says which thunk reaches which function ("thunks"): a call the game's code makes through it goes to
+    the thunk again, from the delinked function and from C's alike. A function of the project analysed again (a cut, a
+    join) names it as the others do."""
+    code, rows = _incremental_program()
+    root = _project(tmp_path, code, rows)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == THUNKS
+    assert _rebuilt(root) == []  # (the delinked functions: the game's bytes, the call through the thunk too)
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    # g cut in two at its `xor`: the piece with the call is analysed again, and keeps naming f
+    scratch_pe.cut_function(root, "game", "_func_00401030", TEXT + 0x35)
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert (units["text_00401030"][0]["size"], units["text_00401030"][0]["relocs"]) == (
+        5, [[1, scratch_pe.REL32, "_func_00401020", 0]])
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401040"]  # (C's g is the whole function's, not the piece's)
+    scratch_pe.join_functions(root, "game", "_func_00401030", "_func_00401035")
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert (units["text_00401030"][0]["size"], units["text_00401030"][0]["relocs"]) == (
+        8, [[1, scratch_pe.REL32, "_func_00401020", 0]])  # g, as it was
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+
+
+def _aged(root: Path) -> None:
+    """The project as an older decompdecomp made it: a call through a thunk named as data (the thunk's address), and
+    nothing of thunks in its functions.json."""
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    info["units"]["text_00401030"][0]["relocs"] = [[1, scratch_pe.REL32, "_D_00401000", 0]]
+    del info["thunks"]
+    (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
+    _delink(root)
+
+
+def test_a_project_made_before_names_calls_through_thunks_as_data_until_it_is_reimported(tmp_path):
+    """A project an older decompdecomp made names a call through a thunk as data, and its functions.json says nothing
+    of thunks. Its build tools, which put the program back together from that name, know none: so a function of it
+    analysed again (a cut at start, a join, pieces merged) keeps that name, and it rebuilds as it did. A reimport
+    analyses by today's rules: the calls are named after their functions and "thunks" is written, from which C that
+    calls another function can be the game's code (a matched function keeps its own relocations, and its C is taken
+    all the same)."""
+    code, rows = _incremental_program()
+    root = _project(tmp_path, code, rows)
+    _aged(root)
+    assert _rebuilt(root) == []
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401040"]  # (h calls f itself: its C was the game's code all along)
+    other = _project(tmp_path / "cut", code, rows)
+    _aged(other)
+    scratch_pe.cut_function(other, "game", "_func_00401030", TEXT + 0x35)
+    g = json.loads((other / "config" / "game" / "functions.json").read_text())["units"]["text_00401030"][0]
+    assert (g["size"], g["relocs"]) == (5, [[1, scratch_pe.REL32, "_D_00401000", 0]])
+    assert _rebuilt(other) == []
+    # the reimport: a matched function keeps its relocations, the others get today's names, and the tools the thunks
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}, keep={"_func_00401030"}) == (
+        "4 functions (it had 4), 0 of them new or with another extent; its 1 matched functions kept")
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == THUNKS
+    assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_D_00401000", 0]]
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}) == (
+        "4 functions (it had 4), 0 of them new or with another extent, 1 with other relocations; "
+        "its 0 matched functions kept")
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_func_00401020", 0]]
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}) is None  # (once named: nothing changes again)
+
+
+def test_a_call_through_either_of_two_thunks_that_reach_one_function_goes_to_that_thunk_again(tmp_path):
+    """The analysis names a call through any thunk that reaches a function after the function, so the rebuild has to
+    know them all: with two, each caller's call goes to the thunk the game's code called (knowing one alone made the
+    other caller's delinked function differ from the user's copy), and both callers' C is the game's code."""
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    body = bytes.fromhex("33c0c3")  # xor eax, eax; ret
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x20)).ljust(0x20, b"\xcc")
+    code += pad(body) + pad(call(TEXT + 0x30, TEXT) + body) + pad(call(TEXT + 0x40, TEXT + 5) + body)
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5)]
+    rows += [_row(TEXT + at, TEXT + at + n) for at, n in ((0x20, 3), (0x30, 8), (0x40, 8))]
+    root = _project(tmp_path, code, rows)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == {"00401000": "00401020", "00401005": "00401020"}
+    assert _rebuilt(root) == []
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+
+
+def test_a_call_through_a_thunk_to_an_import_thunk_is_named_after_the_import_and_goes_through_the_table_again(
+        tmp_path, monkeypatch):
+    """An incrementally linked program calls its imports through its table too: the thunk jumps to the import thunk
+    (jmp [__imp__Sleep]), a function of the project named after its import. A call through the table is named after
+    that one, as a call straight to the import thunk is, and the rebuild sends it to the table's thunk again: with
+    the import thunk's own address there, the function wasn't the user's copy."""
+    slot = 0x401F00  # Sleep's slot in the import address table
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    # the table (to f, to Sleep's import thunk), g (Sleep through the table), f, h (Sleep's thunk itself), i (f through
+    # the table), the import thunk
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x50)).ljust(0x10, b"\xcc")
+    code += pad(call(TEXT + 0x10, TEXT + 5) + b"\xc3") + pad(bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x30, TEXT + 0x50) + b"\xc3") + pad(call(TEXT + 0x40, TEXT) + bytes.fromhex("33c0c3"))
+    code += bytes.fromhex("ff25") + struct.pack("<I", slot)
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5)]
+    rows += [_row(TEXT + at, TEXT + at + size) for at, size in ((0x10, 6), (0x20, 3), (0x30, 6), (0x40, 8))]
+    rows += [{**_row(TEXT + 0x50, TEXT + 0x56), "name": "Sleep", "thunk": True, "convention": "__stdcall", "purge": 4}]
+    monkeypatch.setattr(scratch_pe, "_imports", lambda pe: {slot: "Sleep"})
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.name, f.relocs) for f in found] == [
+        ("_func_00401010", [(1, scratch_pe.REL32, "_Sleep@4", 0)]),  # Sleep, through the table
+        ("_func_00401020", []),
+        ("_func_00401030", [(1, scratch_pe.REL32, "_Sleep@4", 0)]),  # the import thunk itself
+        ("_func_00401040", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # f, through the table
+        ("_Sleep@4", [(2, scratch_pe.DIR32, "__imp__Sleep", 0)])]
+    assert scratch_pe.thunk_calls({"": pe}, found) == {"00401000": "00401020", "00401005": "00401050"}
+    root = _project(tmp_path, code, rows)
+    rebuild = _template_tool("rebuild")  # (the tiny program has no import table: the rebuild reads the slot too)
+    monkeypatch.setattr(rebuild.Program, "_imports", lambda self, exe, at, base: {"__imp__Sleep": slot})
+    monkeypatch.setattr(scratch_pe, "_template_tool", lambda name: rebuild)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
 def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_file():
     """Visual C++ 2005 on aligns each function to 16 bytes with int3: a 2005 game got a source file for almost every
     function (19,028 for 20,863). More than that padding still ends a file, and so does int3 where the compiler pads
@@ -2697,10 +2901,12 @@ def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int =
     (root / "orig" / "game.exe").write_bytes(exe)
     pe = scratch_pe.read_pe(exe)
     groups = {}
-    for f in scratch_pe.analyse(pe, rows):  # (one source file per function, to move pieces between them)
+    found = scratch_pe.analyse(pe, rows)
+    for f in found:  # (one source file per function, to move pieces between them)
         groups[f"text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
+    thunks = scratch_pe.thunk_calls({"": pe}, found)
     info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(exe).hexdigest(), "image_base": 0x400000,
-            "units": groups}
+            "units": groups, **({"thunks": thunks} if thunks else {})}
     (root / "config" / "game").mkdir(parents=True)
     (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
     (root / "src" / "auto").mkdir(parents=True)
@@ -2760,22 +2966,27 @@ def test_the_rebuild_check_finds_a_function_delinked_wrong(tmp_path):
     assert not result["identical"] and "_func_0040100F (overlaps _func_00401000)" in result["detail"]
 
 
-def _compiled(code: bytes, name: str, relocs: list[tuple[int, int, int]], data: bytes = b"") -> bytes:
+def _compiled(code: bytes, name: str, relocs: list[tuple[int, int, int]], data: bytes = b"", called: str = "",
+              machine: int = 0x14C) -> bytes:
     """An object as Visual C++ compiles one: .text holding the function `name` (symbol 0), .data holding `data` (a
-    string, $SG1: symbol 1), and the code's relocations as (offset, symbol, type)."""
+    string, $SG1: symbol 1), and the code's relocations as (offset, symbol, type); with `called`, a function the code
+    calls (symbol 2, outside the object)."""
     text_at = 20 + 40 * 2
     rel_at = text_at + len(code)
     data_at = rel_at + 10 * len(relocs)
     table_at = data_at + len(data)
     strings = bytearray(4)
     table = b""
-    for sym, value, section, typ, cls in ((name, 0, 1, 0x20, 2), ("$SG1", 0, 2, 0, 3)):
+    symbols = [(name, 0, 1, 0x20, 2), ("$SG1", 0, 2, 0, 3)]
+    if called:
+        symbols.append((called, 0, 0, 0x20, 2))
+    for sym, value, section, typ, cls in symbols:
         raw = sym.encode()
         field = raw.ljust(8, b"\0") if len(raw) <= 8 else struct.pack("<II", 0, len(strings))
         strings += b"" if len(raw) <= 8 else raw + b"\0"
         table += struct.pack("<8sIhHBB", field, value, section, typ, cls, 0)
     struct.pack_into("<I", strings, 0, len(strings))
-    return (struct.pack("<HHIIIHH", 0x14C, 2, 0, table_at, 2, 0, 0)
+    return (struct.pack("<HHIIIHH", machine, 2, 0, table_at, len(symbols), 0, 0)
             + struct.pack("<8sIIIIIIHHI", b".text", 0, 0, len(code), text_at, rel_at, 0, len(relocs), 0, 0x60500020)
             + struct.pack("<8sIIIIIIHHI", b".data", 0, 0, len(data), data_at, 0, 0, 0, 0, 0xC0300040)
             + code + b"".join(struct.pack("<IIH", *r) for r in relocs) + data + table + bytes(strings))
@@ -5294,6 +5505,49 @@ def test_a_64_bit_incrementally_linked_programs_thunk_table_is_no_function():
     pe = scratch_pe.read_pe(_tiny_exe64(code, unwind + pdata, {scratch_pe.EXCEPTIONS: (0x2008, 24)}))
     entry = {**_row(t + 0x1000, t + 0x1005), "name": "entry", "source": "IMPORTED"}  # (as Ghidra gives it)
     assert [(f.addr - t, f.size) for f in scratch_pe.analyse(pe, [entry])] == [(0x1010, 0xB), (0x1020, 0xE)]
+
+
+def test_a_64_bit_call_through_an_incrementally_linked_programs_thunk_is_named_after_the_function_too():
+    """x64's: a call through one of the thunk table's jumps is named after the function it reaches (its symbol as a
+    64-bit program's), and the rebuild sends it to the thunk again, from the delinked function and from C's. A `lea`
+    straight to a function (a callback's address) keeps naming that function. (An incrementally linked program takes
+    the address through the table too; that is named as data, as before.)"""
+    t = X64_BASE
+    rel = lambda at, size, target: struct.pack("<i", target - (at + size))  # noqa: E731
+    code = (b"\xe9" + rel(t + 0x1000, 5, t + 0x1010) + b"\xe9" + rel(t + 0x1005, 5, t + 0x1020)).ljust(0x10, b"\xcc")
+    body_f = bytes.fromhex("4883ec2833c04883c428c3")  # 0x1010: sub rsp, 0x28; xor eax, eax; add rsp, 0x28; ret
+    # 0x1020: sub rsp, 0x28; call f's thunk; add rsp, 0x28; ret
+    body_g = bytes.fromhex("4883ec28e8") + rel(t + 0x1024, 5, t + 0x1000) + bytes.fromhex("4883c428c3")
+    body_h = bytes.fromhex("488d0d") + rel(t + 0x1033, 4, t + 0x1010) + b"\xc3"  # 0x1030: lea rcx, [f]; ret (no .pdata)
+    code += body_f.ljust(0x10, b"\xcc") + body_g.ljust(0x10, b"\xcc") + body_h
+    unwind = bytes.fromhex("0104010004420000")  # (sub rsp, 0x28)
+    pdata = struct.pack("<6I", 0x1010, 0x101B, 0x2000, 0x1020, 0x102E, 0x2000)
+    exe = _tiny_exe64(code, unwind + pdata, {scratch_pe.EXCEPTIONS: (0x2008, 24)})
+    pe = scratch_pe.read_pe(exe)
+    functions = scratch_pe.analyse(pe, [])
+    assert [(f.name, f.relocs) for f in functions] == [
+        ("func_140001010", []),
+        ("func_140001020", [(5, scratch_pe.REL32_64, "func_140001010", 0)]),  # through f's thunk
+        ("func_140001030", [(3, scratch_pe.REL32_64, "func_140001010", 0)])]  # f's address
+    thunks = {"140001000": "140001010", "140001005": "140001020"}
+    assert scratch_pe.thunk_calls({"": pe}, functions) == thunks
+    delink, rebuild = _template_tool("delink"), _template_tool("rebuild")
+    info = {"machine": "x64", "units": {"text": [scratch_pe._entry(pe, f) for f in functions]}, "thunks": thunks}
+    program = rebuild.Program(info, exe)
+    placed = rebuild.delinked(program, delink.coff(info["units"]["text"], exe, "x64"))
+    assert all(code == pe.read(at, len(code)) for _, at, code in placed)
+    sizes = {f.name: f.size for f in functions}
+
+    def compiled(body: bytes, name: str, off: int) -> bytes:  # as C compiles it, its call or lea of f to be filled in
+        return _compiled(body[:off] + bytes(4) + body[off + 4:], name, [(off, 2, scratch_pe.REL32_64)],
+                         called="func_140001010", machine=0x8664)
+
+    assert rebuild.from_c(program, compiled(body_g, "func_140001020", 5), sizes) == {"func_140001020": body_g}
+    assert rebuild.from_c(program, compiled(body_h, "func_140001030", 3), sizes) == {"func_140001030": body_h}
+    del info["thunks"]  # (a project made before: C's call through the thunk isn't the game's bytes, as it wasn't)
+    program = rebuild.Program(info, exe)
+    assert rebuild.from_c(program, compiled(body_g, "func_140001020", 5), sizes) == {}
+    assert rebuild.from_c(program, compiled(body_h, "func_140001030", 3), sizes) == {"func_140001030": body_h}
 
 
 def test_a_load_through_image_base_into_its_own_register_keeps_its_relocation():
