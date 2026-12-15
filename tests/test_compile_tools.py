@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ from decompnet.app import compile_tools, tools
 from decompnet.app.engine import RomNetwork
 from decompnet.forks.objdiff import ObjdiffError
 from decompnet.forks.project import ForkProject
-from decompnet.network import NetworkError
+from decompnet.network import NetworkError, compile_limit, stall_budget
 
 SOURCE = 'int work(int x) { return x + 1; }\n'
 
@@ -33,12 +34,21 @@ def rig(tmp_path, monkeypatch):
     fp = ForkProject(root)
     unit = fp.unit('unit')
     proj = {'id': 1, 'arch': 'x86_64'}
-    fn = {'id': 1, 'name': 'work', 'unit': 'unit', 'status': 'open', 'best_score': 100, 'n_insns': 5}
+    fn = {'id': 1, 'project_id': 1, 'name': 'work', 'unit': 'unit', 'status': 'open', 'best_score': 100,
+          'n_insns': 5}
+    # the project and function as the network knows them: compile_patch judges through net.attempt, which holds
+    # the claim's compile limit (#286), and a batch of recipes counts against it
+    with net.store.tx() as db:
+        db.execute('INSERT INTO projects(id, slug, root, config) VALUES(1, ?, ?, ?)',
+                   ('test', str(root), json.dumps({'kind': 'fork', 'platform': 'pc'})))
+        db.execute("INSERT INTO functions(id, project_id, name, n_insns, status, best_score) "
+                   "VALUES(1, 1, 'work', 5, 'open', 100)")
+    monkeypatch.setattr(net.progress, 'sync', lambda *args, **kwargs: False)  # (no saves folder in this rig)
     engine.get = lambda slug: (proj, fp, {'platform': 'pc'})
     engine._fn = lambda slug, name: fn
     engine._meta = lambda fn: {}
     engine._names = lambda meta, fn: ['work']
-    agent = SimpleNamespace(id=7)
+    agent = SimpleNamespace(id=7, name='helper')
     state = SimpleNamespace(builds=0, diffs=0, broken=False, literals=False, fail=False,
                             restore_fail=False, raises=False, placements=[], linked=False, verified=True)
     monkeypatch.setattr(fp, 'linkable', lambda: state.linked)
@@ -87,14 +97,65 @@ def recipes():
 
 def test_preview_restores_source_outputs_and_database_even_for_an_exact_match(rig):
     before = rig.path.read_bytes()
-    database = list(rig.net.store.conn.iterdump())
+    function = dict(rig.net.store.one('SELECT * FROM functions WHERE id=1'))
     result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
     assert 'Preview only' in result and '100' in result
     assert rig.path.read_bytes() == before and rig.base.read_bytes() == before.replace(b"\r\n", b"\n")
     assert not rig.state.placements
-    assert list(rig.net.store.conn.iterdump()) == database
-    assert rig.net.store.one('SELECT COUNT(*) n FROM attempts')['n'] == 0
-    assert rig.net.store.one('SELECT COUNT(*) n FROM claims')['n'] == 0
+    # nothing published: the function's status, best and match are as they were. The batch counts as one compile
+    # of the agent's claim (#286): the current definition's score, never a best
+    after = dict(rig.net.store.one('SELECT * FROM functions WHERE id=1'))
+    kept = lambda row: {k: v for k, v in row.items() if k not in ('attempts', 'last_checked')}  # noqa: E731
+    assert kept(after) == kept(function)
+    rows = rig.net.store.all('SELECT agent_id, score, source, via FROM attempts')
+    assert [dict(r) for r in rows] == [{'agent_id': 7, 'score': 100, 'source': SOURCE, 'via': 'try_recipes'}]
+    assert rig.net.store.one('SELECT agent_id FROM claims WHERE function_id=1')['agent_id'] == 7
+
+
+def _no_gain(rig, n):
+    """n compiles of the agent's claim that didn't beat its best (they didn't build)."""
+    with rig.net.store.tx() as db:
+        for _ in range(n):
+            db.execute('INSERT INTO attempts(function_id, agent_id, score, compiled, context_version, source, '
+                       'created_at) VALUES(1, 7, NULL, 0, 0, ?, ?)', (SOURCE, time.time()))
+
+
+def _limit():
+    return compile_limit(stall_budget(5))
+
+
+def test_a_patch_past_the_claims_compile_limit_is_refused_like_compile_and_diff(rig):
+    # #286: compile_patch went to the fork engine's own attempt, which skips the limit compile_and_diff holds
+    rig.net.claim_row(rig.agent, 'test', 'work')
+    time.sleep(0.01)
+    _no_gain(rig, _limit())
+    result = compile_tools.compile_patch(rig.net, rig.agent, 'test', 'work', revision(rig), recipes()[0]['edits'])
+    assert result.startswith('Not compiled') and 'release_function' in result
+    assert not rig.state.placements
+
+
+def test_recipes_past_the_claims_compile_limit_build_nothing(rig):
+    rig.net.claim_row(rig.agent, 'test', 'work')
+    time.sleep(0.01)
+    _no_gain(rig, _limit())
+    before = rig.path.read_bytes()
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    assert result.startswith('Not compiled') and rig.state.builds == 0 and rig.path.read_bytes() == before
+
+
+def test_previews_alone_reach_the_claims_compile_limit(rig):
+    # each batch that keeps nothing counts as one compile, so an agent can't preview one function forever
+    for _ in range(_limit() + 1):  # (the first batch's score is the claim's first: it isn't one without a gain)
+        result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+        assert 'Preview only' in result
+    builds = rig.state.builds
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    assert result.startswith('Not compiled') and rig.state.builds == builds
+
+
+def test_an_applied_recipe_counts_once_as_the_judges_own_compile(rig):
+    compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
+    assert rig.net.store.one("SELECT COUNT(*) n FROM attempts WHERE via='try_recipes'")['n'] == 0
 
 
 def test_applying_rejudges_the_best_recipe_through_the_ordinary_attempt(rig):

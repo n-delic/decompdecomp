@@ -18,9 +18,19 @@ from .test_ps4_workflows import ROOT, ps4_demo  # noqa: F401  builds the shared 
 
 
 def preview_rows(net):
+    """What a preview leaves as it was: every attempt but the one a batch counts against the claim (via try_recipes),
+    the claims (but when they expire: a batch keeps its claim, as a compile does) and each function's status and
+    best."""
     with net.store.lock:
         return [net.store.conn.execute(query).fetchall() for query in (
-            "SELECT * FROM attempts ORDER BY id", "SELECT * FROM claims ORDER BY function_id")]
+            "SELECT * FROM attempts WHERE via IS NOT 'try_recipes' ORDER BY id",
+            "SELECT function_id, agent_id, claimed_at FROM claims ORDER BY function_id",
+            "SELECT id, status, best_score, best_source, best_agent_id, matched_source FROM functions ORDER BY id")]
+
+
+def counted(net):
+    """Batches of recipes counted against claims: one for each that kept nothing (#286's compile limit)."""
+    return net.store.one("SELECT COUNT(*) n FROM attempts WHERE via='try_recipes'")['n']
 
 
 def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbors(ps4_demo):  # noqa: F811 fixture
@@ -38,7 +48,7 @@ def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbor
     result = compile_tools.compile_patch(net, agent, slug, 'demo_sum', initial, [{'old': 'a - b', 'new': 'a ^ b'}])
     assert 'revision:' in result and 'a ^ b' in (fp.root / unit.source).read_text()
     before = (fp.root / unit.source).read_bytes()
-    database = preview_rows(net)
+    database, batches = preview_rows(net), counted(net)
     git_head = fp.git('rev-parse', 'HEAD')
     brief = tools.call(net, agent, slug, 'function_brief', {'function': 'demo_sum'})
     revision = re.search(r'revision: ([0-9a-f]{64})', brief)[1]
@@ -46,7 +56,7 @@ def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbor
     result = compile_tools.try_recipes(net, agent, slug, 'demo_sum', revision, recipes)
     assert 'Preview only' in result and '100%' in result, result
     assert (fp.root / unit.source).read_bytes() == before and fp.git('rev-parse', 'HEAD') == git_head
-    assert preview_rows(net) == database
+    assert preview_rows(net) == database and counted(net) == batches + 1
     result = compile_tools.try_recipes(net, agent, slug, 'demo_sum', revision, recipes, apply=True)
     assert 'Applying add' in result, result
     assert net._function('demo_sum', slug)['status'] == 'matched'
@@ -94,7 +104,7 @@ def test_each_project_demo_dispatches_briefs_patches_and_reversible_recipes(patc
     _, fp, _ = net.forks.get(slug)
     unit = fp.unit(fn['unit'])
     before, head = (fp.root / unit.source).read_bytes(), fp.git('rev-parse', 'HEAD')
-    database = preview_rows(net)
+    database, batches = preview_rows(net), counted(net)
     # A compiler may score +2 worse than +1; the ordinary judge must keep the better source in that case.
     expression = 'v + 2' if 'v + 2' in brief else 'v + 1'
     args = {'function': name, 'revision': revision, 'recipes': [
@@ -102,7 +112,7 @@ def test_each_project_demo_dispatches_briefs_patches_and_reversible_recipes(patc
     result = tools.call(net, agent, slug, 'try_recipes', args)
     assert 'Preview only' in result and '100%' in result, result
     assert (fp.root / unit.source).read_bytes() == before and fp.git('rev-parse', 'HEAD') == head
-    assert preview_rows(net) == database
+    assert preview_rows(net) == database and counted(net) == batches + 1
     result = tools.call(net, agent, slug, 'try_recipes', args | {'apply': True})
     assert 'Applying absolute value' in result, result
     assert net._function(name, slug)['status'] == 'matched'

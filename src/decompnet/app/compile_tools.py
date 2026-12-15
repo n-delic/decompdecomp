@@ -155,6 +155,31 @@ def _claim(engine, agent, fn):
         raise NetworkError('This function is claimed by another helper; wait for it to be released.')
 
 
+def _hold(net, agent, fn, function, slug):
+    """A batch of trials is held to the claim's compile limit like compile_and_diff (#286): the limit counts the
+    claim's attempts, and previews record none, so an agent could otherwise preview a function forever. Refused past
+    the limit (its text, None to go ahead); otherwise the function is claimed or the claim kept, as a compile does."""
+    if (over := net._over_compile_limit(agent, function, slug)):
+        return over
+    now = time.time()
+    with net.store.tx() as db:
+        net._expire_claims(db)
+        claim = db.execute('SELECT agent_id FROM claims WHERE function_id=?', (fn['id'],)).fetchone()
+        if claim is not None and claim['agent_id'] != agent.id:
+            raise NetworkError('This function is claimed by another helper; wait for it to be released.')
+        if claim is None and fn['status'] != 'matched':
+            db.execute('INSERT INTO claims VALUES(?,?,?,?)', (fn['id'], agent.id, now, now + net.claim_ttl))
+        elif claim is not None:
+            db.execute('UPDATE claims SET expires_at=? WHERE function_id=?', (now + net.claim_ttl, fn['id']))
+    return None
+
+
+def _count(net, agent, fn, source, score):
+    """One batch that kept nothing counts as one compile of the claim: the current definition's score, never a best
+    (a better recipe counts when it's applied, through the ordinary judge)."""
+    net._record(fn, agent, score, source, 0, compiled=score is not None, best=False, via='try_recipes')
+
+
 def _fresh_build(engine, proj, fp, unit):
     """Force a real build, even when a custom build omits a header dependency; never unlink an original."""
     base = unit.base
@@ -279,7 +304,9 @@ def compile_patch(net, agent, slug, function, revision, edits):
         source = definition(engine, fn, patch(source, edits))
         # Trials may have changed generated outputs; a keeping attempt always establishes its own baseline.
         engine._scores.pop((proj['id'], fn['unit']), None)
-        result = engine.attempt(agent, slug, function, source)
+        # Through the network, as compile_and_diff is: it holds the claim's compile limit (#286) and lets the
+        # autopilot's draft finish; the fork engine's own attempt does neither
+        result = net.attempt(agent, function, source, slug)
         return _compact(result) + '\nrevision: ' + snapshot(engine, slug, function)[2]
 
 
@@ -308,22 +335,30 @@ def try_recipes(net, agent, slug, function, revision, recipes, apply=False):
                 raise NetworkError('Each recipe must produce a distinct, changed definition.')
             seen.add(candidate)
             variants.append((name, candidate))
+        _claim(engine, agent, fn)
+        if (over := _hold(net, agent, fn, function, slug)):
+            return over
         baseline = preview(engine, agent, slug, function, source)
-        if baseline['score'] is None:
-            return 'Baseline could not be judged; no recipes applied.\n' + _compact(baseline, True)
+        judged = baseline['score'] is not None
         best, winner = baseline['score'], None
         rows = ['Baseline: ' + _compact(baseline, True)]
-        for name, candidate in variants:
+        for name, candidate in variants if judged else ():
             result = preview(engine, agent, slug, function, candidate)
             rows.append(name + ': ' + _compact(result, True))
             if result['score'] is not None and result['score'] < best:
                 best, winner = result['score'], (name, candidate)
             if result['matched']:
                 break
-        if snapshot(engine, slug, function)[2] != revision:
-            raise NetworkError('Project inputs changed during trials; no winner applied. Refresh function_brief.')
-    # Release the batch lock before applying: compile_patch reacquires the current unit's appropriate locks and
+        changed = snapshot(engine, slug, function)[2] != revision
+    # Release the batch lock before counting or applying. Counting records an attempt, which may read the project's
+    # progress and needs none of the batch's locks; compile_patch reacquires the current unit's appropriate locks and
     # rechecks the revision. A different unit can finish/link while the batch is running.
+    if changed or winner is None or not apply:  # (an applied winner counts as the judge's own compile)
+        _count(net, agent, fn, source, baseline['score'])
+    if not judged:
+        return 'Baseline could not be judged; no recipes applied.\n' + _compact(baseline, True)
+    if changed:
+        raise NetworkError('Project inputs changed during trials; no winner applied. Refresh function_brief.')
     if winner is None:
         rows.append('No strictly better candidate; source unchanged.')
     elif apply:
