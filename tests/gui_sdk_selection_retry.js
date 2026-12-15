@@ -23,6 +23,8 @@ const ready={selection:null,libraries:[{corpus:'lib / sha256:1',detected:3,enabl
  assert.equal(r.calls,3);assert.equal(r.slept,2);assert.match(r.els.sdkDetected.textContent,/1 SDK signature/);
  r=await run([busy()]);
  assert.equal(r.calls,6);assert.match(r.els.sdkDetected.textContent,/still being prepared/);
+ // any other refusal (a saved-progress error) is shown in the panel, not thrown out of Settings
  const bad=new Error('no project');bad.status=400;
- await assert.rejects(run([bad]),/no project/);
+ r=await run([bad]);
+ assert.equal(r.calls,1);assert.equal(r.slept,0);assert.match(r.els.sdkDetected.textContent,/Could not read this game's libraries: no project/);
 })().catch(e=>{console.error(e);process.exit(1);});

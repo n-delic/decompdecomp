@@ -74,3 +74,18 @@ def test_manual_trigger_route_saves_selection_before_scheduling_sdk_scan(sdk_pro
     finally:
         manager.shutdown()
         net.deep_sweeps.shutdown()
+
+
+def test_library_state_reads_without_a_saved_progress_sync(sdk_project, monkeypatch):
+    """A crash report: Settings' Libraries panel failed with a saved-progress error ("Could not verify saved C for
+    ...: ... is claimed by autopilot"), as its read synced the saved folder first. The read takes the database as it is."""
+    from decompnet.network import NetworkError
+    net = sdk_project
+    (net.workspace/'selected').mkdir(exist_ok=True)
+
+    def sync(slug, **kwargs):
+        raise NetworkError('Could not verify saved C for func_X: func_X is claimed by autopilot.')
+    monkeypatch.setattr(net.progress, 'sync', sync)
+    with pytest.raises(NetworkError):  # (an ordinary lookup still syncs)
+        net.project_row('selected')
+    assert sdk_library.state(net, 'selected')['selection'] is None

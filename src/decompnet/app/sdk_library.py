@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..network import NetworkError
@@ -44,6 +45,15 @@ def choose(net, slug, selection):
 
 
 def state(net, slug=None):
+    """What Settings' Libraries panel shows. A read: it takes the database as it is, without first syncing the saved
+    folder. A sync that stops (a saved function autopilot was drafting stayed claimed past the verifier's wait) is
+    the saved-progress status's to report and retries on its own; it failed Settings when this lookup synced too."""
+    progress = getattr(net, 'progress', None)
+    with progress.view() if progress is not None else nullcontext():
+        return _state(net, slug)
+
+
+def _state(net, slug):
     from .sdk_builtin import ensure
     ensure(net)
     saved = inventory(net)

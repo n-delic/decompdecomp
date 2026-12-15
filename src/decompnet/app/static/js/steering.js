@@ -1313,8 +1313,12 @@ async function renderSdkSelection() {
   for (let attempt = 0; ; attempt++) {
     try { data = await api(`/api/sdk-library?slug=${encodeURIComponent(slug)}`); break; }
     catch (error) {
-      if (!transientPoll(error)) throw error;
       if (slug !== S.slug || gen !== S.gen) return;
+      if (!transientPoll(error)) {
+        // Any other refusal is the panel's to show: thrown, it ended renderProjectSettings (a crash report from the page).
+        $("sdkDetected").textContent = `Could not read this game's libraries: ${error.message}`;
+        return;
+      }
       if (attempt >= SDK_SELECTION_RETRIES) {
         // Still busy: the rest of Settings stays usable, and the panel says why it's empty; reopening retries.
         $("sdkDetected").textContent = "This game's libraries are still being prepared. Reopen Settings in a moment to see them.";
