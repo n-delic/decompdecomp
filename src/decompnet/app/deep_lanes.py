@@ -114,12 +114,14 @@ class Lane:
         if background:
             argv.append('--background')
         broker_spec = shared_slots.broker_spec() if hasattr(shared_slots, 'broker_spec') else None
-        child_env = None
+        from . import proposal_zygote
+        zygote = proposal_zygote.address()  # the lanes' proposal workers fork from the app's one warm zygote
+        child_env = dict(os.environ, **{proposal_zygote.ENV: zygote}) if zygote else None
         if broker_spec is not None:
             host, port, token, group_name, group_limit = broker_spec
             argv.extend(['--slots-broker', f'{host}:{port}', '--slots-group', group_name,
                          '--slots-group-limit', str(group_limit)])
-            child_env = dict(os.environ, DECOMP_SLOTS_BROKER_TOKEN=token)
+            child_env = dict(child_env or os.environ, DECOMP_SLOTS_BROKER_TOKEN=token)
             pipe_shared_slots = None
         else:
             if shared_slots is not None:

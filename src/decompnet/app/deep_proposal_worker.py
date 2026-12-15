@@ -13,10 +13,22 @@ def ask(op, *args):
     return json.loads(sys.stdin.buffer.readline())['rpc_result']
 
 
+def warm():
+    """Import what every request needs. Importing draft_repairs lists the families of every declared repair and checks the
+    library's native code, about a second of processor per worker: proposal_zygote.py does this once and forks warm workers."""
+    from decompnet.app import (  # noqa: F401  (the cheaper rules.signature)
+        draft_repairs,
+        proposal_wire,
+        repair_generation,  # noqa: F401
+        rules_signature,
+    )
+
+
 def main():
     from decompnet import compile_timing, thread_cpu
     thread_cpu.start_worker('proposal')  # where the repair library's CPU goes: logs/thread-cpu-proposal-<pid>.log
-    from decompnet.app import draft_repairs, proposal_wire, rules_signature  # noqa: F401  (the cheaper rules.signature)
+    warm()
+    from decompnet.app import draft_repairs, proposal_wire
     from decompnet.app.repair_generation import PARTITION, SKIP_STAGES, cut_off, session
     cache_owner = SimpleNamespace()
     background = False

@@ -8,6 +8,13 @@ import pytest
 from decompnet.app import deep_proposals, draft_repairs
 
 
+@pytest.fixture(autouse=True)
+def _started_workers(monkeypatch):
+    """These tests stand in for the started worker (subprocess.Popen): no forked ones (proposal_zygote.py) here."""
+    monkeypatch.setenv('DECOMP_PROPOSAL_FORK', '0')
+    monkeypatch.delenv('DECOMP_PROPOSAL_ZYGOTE', raising=False)
+
+
 def request():
     return ('int f(int x) { int y; y=x+1; return y; }','f','mips','',[]),dict(limit=None,header='',tables=[],callees='',entry_scope={})
 

@@ -39,10 +39,14 @@ class Worker:
         # where the child writes the repair stage it is running, so a crash can be blamed on one (proposal_crashes.py)
         handle,self.stage_file=tempfile.mkstemp(prefix='decomp-stage-')
         os.close(handle)
-        self.process = subprocess.Popen(limits.capped([process_names.python('deep-proposals'),str(Path(__file__).with_name('deep_proposal_worker.py'))],memory=2<<30),
-            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=NO_WINDOW,
-            env={**os.environ,'DECOMP_PROPOSAL_WORKER':'1','DECOMP_PROPOSAL_STAGE_FILE':self.stage_file},
-            start_new_session=os.name!='nt')
+        # forked from the warm zygote where there is one (proposal_zygote.py: a started worker spent a second importing)
+        from . import proposal_zygote
+        self.process = proposal_zygote.spawn({'DECOMP_PROPOSAL_STAGE_FILE':self.stage_file})
+        if self.process is None:
+            self.process = subprocess.Popen(limits.capped([process_names.python('deep-proposals'),str(Path(__file__).with_name('deep_proposal_worker.py'))],memory=2<<30),
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=NO_WINDOW,
+                env={**os.environ,'DECOMP_PROPOSAL_WORKER':'1','DECOMP_PROPOSAL_STAGE_FILE':self.stage_file},
+                start_new_session=os.name!='nt')
         self.lines = queue.Queue(maxsize=1)
         self.closed = threading.Event()
         self.errors = deque(maxlen=30)  # the worker's last words, for when it stops unexpectedly
@@ -61,6 +65,7 @@ class Worker:
         try:code=self.process.wait(timeout=1)
         except subprocess.TimeoutExpired:code=None
         if code is None:what='did not exit'
+        elif getattr(self.process,'exit_unknown',False):what='ended'  # (forked: the zygote reaped it)
         elif code<0:what=f'killed by signal {-code}'
         else:what=f'exit status {code}'
         last=' | '.join(list(self.errors)[-5:])
