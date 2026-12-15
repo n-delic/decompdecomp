@@ -1,4 +1,6 @@
 """In-flight metadata before launch is a local wait, never an agent/model failure."""
+import sqlite3
+
 import pytest
 
 from decompnet.app import agents
@@ -99,3 +101,28 @@ def test_spend_waits_out_pending_metadata_instead_of_failing_the_run(tmp_path, m
     assert net.spend('game') == {'usd': 1.75, 'tokens': 160}
     manager._flush_spend()
     assert net.spend('game') == {'usd': 1.75, 'tokens': 160}
+
+
+def test_spend_waits_out_a_locked_database_instead_of_failing_the_run(tmp_path, monkeypatch):
+    """A crash report: a finished helper's spend met "database is locked" behind another long write, and the helper's
+    run was reported failed. The spend is kept and added at the next report."""
+    net, manager, session, agent = setup(tmp_path, monkeypatch)
+    real = net.add_spend
+    locked = [True]
+    def add_spend(*args):
+        if locked[0]:raise sqlite3.OperationalError('database is locked')
+        return real(*args)
+    monkeypatch.setattr(net, 'add_spend', add_spend)
+    manager.account(session, {'usd': 0.25, 'input': 100})
+    assert session.usd == 0.25 and not (net.spend('game') or {}).get('usd')
+    locked[0] = False
+    manager.account(session, {'usd': 0.5, 'input': 50})
+    assert net.spend('game') == {'usd': 0.75, 'tokens': 150}
+
+
+def test_spend_reports_other_database_faults(tmp_path, monkeypatch):
+    net, manager, session, agent = setup(tmp_path, monkeypatch)
+    def add_spend(*args):raise sqlite3.OperationalError('no such table: projects')
+    monkeypatch.setattr(net, 'add_spend', add_spend)
+    with pytest.raises(sqlite3.OperationalError, match='no such table'):
+        manager.account(session, {'usd': 0.25, 'input': 100})

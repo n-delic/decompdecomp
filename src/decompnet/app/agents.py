@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -1546,14 +1547,18 @@ class Manager:
     def _flush_spend(self) -> None:
         """Add the spend sessions reported to their projects' config. A read of the project row that waits on another
         thread's build (ReadPending) keeps it for the next report or budget check: a helper whose run had finished
-        was ended as failed for that, and its spend never counted."""
+        was ended as failed for that, and its spend never counted. A write that finds the database locked behind
+        another long write is kept the same way (a crash report: "database is locked" failed a finished helper)."""
         with _spend_lock:
             due, self.__dict__['_spend_pending'] = self.__dict__.get('_spend_pending') or {}, {}
         for slug, (usd, tokens) in due.items():
             try:
                 self.net.add_spend(slug, usd, tokens)
-            except ReadPending:
-                log.info('Spend for %s waits for shared project metadata; it is added at the next report', slug)
+            except (ReadPending, sqlite3.OperationalError) as error:
+                if isinstance(error, sqlite3.OperationalError) and not any(
+                        word in str(error).lower() for word in ('locked', 'busy')):
+                    raise
+                log.info('Spend for %s waits for its project database; it is added at the next report', slug)
                 with _spend_lock:
                     kept = self.__dict__.setdefault('_spend_pending', {}).setdefault(slug, [0.0, 0])
                     kept[0] += usd
