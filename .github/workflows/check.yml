@@ -51,6 +51,8 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check src tests projects
       - name: Demo linker and object tools
+        # Homebrew builds no Intel bottles: there llvm builds from source for hours, then fails to link
+        if: runner.arch == 'ARM64'
         run: |
           brew install llvm lld
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
