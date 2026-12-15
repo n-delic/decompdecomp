@@ -16,3 +16,12 @@ The isolated linked score decreased from 57907 to 57752. The
 measured output window gained one equal instruction, from 35 to 36,
 while both builds still emit 11805 instructions. This is a separate
 store run from the variant where depth is written before T and S.
+
+The same scalar S address reduced the isolated linked score from
+57752 to 57622 in a peer quad. That vertex reads its screen position
+through a local pointer and publishes T, S, both colors, then saved
+depth. The linked diff shifted several alignments and has one fewer
+exact row overall. The emitted length stayed at 11805 instructions.
+
+An alternate T, colors, S source order scored 57707. Combining that
+order with the scalar S address scored 57952 under the same profile.
