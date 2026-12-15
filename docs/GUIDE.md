@@ -305,6 +305,71 @@ window; the tray icon where available (or `decomp`) brings it back. **Quit** end
 **Updates.** When a new version is available, the app asks you one time. One click installs it and restarts the app.
 Helper agents continue their work. To change this behavior, go to Settings.
 
+**Compiles and your SSD.** The permuters and a long Deep permuter search compile every variant they try, millions in
+a long search, and each compile writes the function's source, the project's headers and an object. On an SSD that
+adds up: one Mac wrote 36.9 TB in a week. Where those files go:
+
+- The folder chosen in **Settings → Compile folder** (a full path), or `DECOMP_COMPILE_DIR` in its place for one
+  launch. Point it at a RAM disk you made, and what compiles write goes there instead of the SSD: the work folder,
+  the compiler's own temporary files, and the script a WSL compile runs. It takes compiles alone: an import's big
+  temporary files (a disc image, Ghidra's analysis) still go to the system's temp folder, so a small RAM disk is
+  enough.
+- Without one, the folder `TMPDIR` names (or `TEMP` or `TMP`).
+- Without those, on Linux, `/dev/shm`, which is memory: nothing to set up.
+- Otherwise the system's temp folder, which on macOS and Windows is on the SSD.
+- On Windows, the Linux-only compilers that run in WSL (EE-GCC for PS2, the N64 and PS1 GCCs) work in WSL's
+  `/dev/shm` when it has room, reached from Windows as `\\wsl.localhost\<distribution>\dev\shm`: nothing to set up,
+  and nothing written to Windows' temp folder or WSL's virtual disk. A compile folder you choose comes first. The
+  log says which, once per start.
+- In a project built with its own build (PC, Xbox, PS4, GameCube, Wii, DS), each try rebuilds its unit's object,
+  and ninja rewrites its log beside it. When the compile folder is memory (a RAM disk you chose, or `/dev/shm` on
+  Linux), the folder those objects are built in (`build/<version>/src`) lives there, and the project keeps a link to
+  it (a junction on Windows). The original objects split from the game stay on the disk. After a restart the build
+  makes the missing objects again at its first run. They move only when they fit with the 256 MB compiles need left
+  over: a project whose objects don't fit stays on the disk, and the log says so once. A build that fails because
+  the folder filled or went away is built again on the disk (with **Require it**, compiles stop instead): it's never
+  shown to a helper agent as its build error.
+- The drafts m2c makes (for each function a helper claims, and each the autopilot tries) work there too.
+
+A RAM disk is yours to make, and the app leaves it to you: make it 1 GB or more, plus room for your projects' built
+objects. On macOS, `hdiutil attach -nomount ram://2097152` makes a 1 GB one and prints its device (`/dev/disk4`, say);
+`diskutil erasevolume HFS+ DecompRAM /dev/disk4` mounts it at `/Volumes/DecompRAM` (HFS+ rather than APFS: APFS adds a
+container the RAM disk has no use for); `diskutil eject /Volumes/DecompRAM` gives the memory back. Windows has none of
+its own: [AIM Toolkit](https://sourceforge.net/projects/aim-toolkit/), the open-source successor to the long-used ImDisk
+Toolkit, makes one (it installs a driver, so it needs administrator rights). The Linux-only compilers that run in WSL
+copy their files from it, so WSL must see its drive too (`ls /mnt/r` in Ubuntu for R:): when it doesn't, those compiles
+use the system's temp folder, and the log and Settings say why. A RAM disk is gone after a restart, which is fine for
+these files: each is kept for one compile. A folder that was a RAM disk's own mount point when you saved it must still
+be one to be used: on Linux the empty folder a tmpfs was mounted on stays after a restart, on the disk. Saving it again
+in Settings uses it as it is.
+
+**Check** in the Compile folder panel says where compiles work now and how much room is left. Compiles need 256 MB
+free there: several run at once, one per core, each with a copy of the project's headers. When the folder is
+missing, can't be written or has less room, compiles use the next folder on the list meanwhile (`TMPDIR`, `/dev/shm`
+or the system's temp folder), and the log says which, once. Tick **Require it** to have them stop instead, until the
+RAM disk is back: then nothing is written to the SSD without you knowing. The helper agents of a project whose
+compile can't run are stopped, with the reason on their cards, rather than told about it: they can't fix a disk, and
+every try would cost tokens. The permuters and the autopilot stop too, a Deep permuter search ends saying why, and
+the home page shows it until it's fixed. With nothing chosen, **Require it** takes Linux's `/dev/shm` and stops
+compiles anywhere else. A compile whose folder goes away while it runs is done again in `TMPDIR` or the system's
+temp folder, or, with **Require it**, stops the same way. One that fills it is done again there too; with
+**Require it**, once more in the same folder (other compiles' files may have filled it for a moment), and compiles
+stop only when it fills twice in a row. Each fill is counted: Settings and the home page show how many compiles
+filled the folder, and the log says so at the 1st, 10th and 100th, so a RAM disk that's too small is seen. Preparing
+a compiler once, with its much bigger files, stays in the system's temp folder. A compiler run through Wine (the newer
+Visual C++ versions) still writes its own temporary files in Wine's folder for them, on the disk.
+
+**The database waits for the disk less.** decompdecomp writes every attempt, claim and improvement to its database
+(`~/Decomp/.decomp/decomp.db`). It now lets the system write each change out when it's ready, rather than waiting
+for the drive at every change (SQLite's `synchronous=NORMAL`), which was thousands of forced writes an hour. The
+database can't be damaged by this, and quitting or a crash of the app loses nothing. The one trade: if the computer
+itself loses power or crashes, the last few seconds of changes may not be there after the restart. We'd rather that
+than wear out SSDs.
+
+What still goes to the disk: what's worth keeping (matches, improvements, the attempts helper agents make, in the
+database); a project's source file, which a try changes and puts back (only from its first changed 4 KB); and, for a
+compiler run through Wine (the newer Visual C++ versions), its own temporary files in Wine's folder.
+
 ## On a server: decomp serve
 
 decompdecomp needs no desktop. On a machine with no screen to open a window on — a server in a colo, say —

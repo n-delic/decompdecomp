@@ -380,12 +380,17 @@ class JudgeMixin:
     def _judge_with(self, proj, fn, toolchain: str, flags: list[str], source: str):
         """(matched, diff or None, log) for C built with this compiler and flags, judged like an attempt, recording
         nothing."""
-        from ...compiler import compile_source
+        from ...compiler import WorkDirProblem, compile_source
         from ...project import compiler_config
 
         header = self._context(proj["id"], fn["unit"])["header"]
         settings = {"toolchain": toolchain, "flags": flags, "timeout": 20}
-        result = compile_source(compiler_config(Path(proj["root"]), {"compiler": settings}), header, source)
+        try:
+            result = compile_source(compiler_config(Path(proj["root"]), {"compiler": settings}), header, source)
+        except WorkDirProblem as e:  # (try_compiler, search_flags, the range checks: as Network._compile does)
+            if self.on_compiles_stopped is not None:
+                self.on_compiles_stopped(proj["slug"], str(e))
+            raise
         if not result.ok:
             return False, None, result.log
         cand, verdict, _ = self._evaluate(fn, proj, result.obj)

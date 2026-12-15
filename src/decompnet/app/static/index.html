@@ -66,6 +66,7 @@
 <!-- ================================================================ new project -->
 <main id="home" class="view" hidden>
   <div class="notice room" id="bridgesNotice" role="status" hidden></div>
+  <div class="notice room" id="compileDirNotice" role="status" hidden></div>
   <section class="hero">
     <div class="hero-text">
       <p class="eyebrow">Matching decompilation</p>
@@ -523,6 +524,13 @@
         <p class="muted small">Imported projects search this folder and its subfolders for a game with the expected SHA-1. N64 byte orders are normalized for matching. Files stay on this computer; archives must be extracted first.</p>
         <label class="field"><span>Folder path (leave empty to disable)</span><input id="romLibrary" class="mono" placeholder="/Volumes/Data/ROMs"></label>
         <div class="row"><button class="ghost" id="romLibraryPick" type="button">Choose folder…</button><button class="primary" id="romLibrarySave" type="button">Save</button></div>
+      </div></section>
+      <section class="panel"><header class="panel-head"><h2>Compile folder</h2></header><div class="pad">
+        <p class="muted small">The permuters compile every variant they try, and each compile writes a few files. A RAM disk here keeps them off your SSD. You make the RAM disk yourself (the guide says how); leave this empty to use the system's temp folder (on Linux, memory already).</p>
+        <label class="field"><span>Folder path (a RAM disk)</span><input id="compileDir" class="mono" placeholder="/Volumes/DecompRAM"></label>
+        <label class="check"><input type="checkbox" id="compileDirRequired"><span><b>Require it.</b> When it's missing or full, compiles stop and say why, instead of writing to the disk.</span></label>
+        <p class="small" id="compileDirStatus"></p>
+        <div class="row"><button class="ghost" id="compileDirPick" type="button">Choose folder…</button><button class="ghost" id="compileDirCheck" type="button">Check</button><button class="primary" id="compileDirSave" type="button">Save</button></div>
       </div></section>
       <section class="panel"><header class="panel-head"><h2>About</h2></header><div class="pad" id="setAbout"></div></section>
     </div>

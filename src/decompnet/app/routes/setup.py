@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, Response
 from decompnet.hostenv import NO_WINDOW
 
 from ... import agents as kinds
-from ... import hostenv, linuxvm, toolchains
+from ... import compiler, hostenv, linuxvm, toolchains
 from ...agents import api_anthropic
 from ...network import NetworkError
 from .. import agents
@@ -322,5 +322,25 @@ def register(app: App) -> None:
             settings.data["bridges_removed_seen"] = bool(data["bridges_removed_seen"])
         if "rom_library" in data:
             settings.data["rom_library"] = str(data["rom_library"] or "").strip()
+        if "compile_dir" in data or "compile_dir_required" in data:
+            if "compile_dir" in data:  # (a path as the user typed it: ~, quotes, C:\ in WSL)
+                settings.data["compile_dir"] = compiler.normalize_work_dir(data["compile_dir"])
+                # (a RAM disk's own folder: one that's no longer a mount point later is the disk under it)
+                settings.data["compile_dir_mount"] = compiler.is_mount_point(settings.data["compile_dir"])
+            if "compile_dir_required" in data:
+                settings.data["compile_dir_required"] = bool(data["compile_dir_required"])
+            compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"),
+                                        settings.data.get("compile_dir_mount"))
+            compiler.log_work_dir(jobs.logger)  # (the TUI's log pane hears of the change too)
+            from ...forks import memory
+
+            memory.forget()  # (a project whose objects didn't fit is tried again in the folder as it is now)
         settings.save()
         return JSONResponse(settings.public())
+
+    @mcp.custom_route("/api/compile-dir", methods=["GET"])
+    async def api_compile_dir(request: Request) -> Response:
+        """Where compiles work now and why (compiler.work_dir_status): Settings' Compile folder panel."""
+        if (bad := guard(request)):
+            return bad
+        return JSONResponse(await call(compiler.work_dir_status))

@@ -364,7 +364,11 @@ def run_m2c(asm_text: str, name: str, target: str, context_header: str = "", dat
         asm_text = re.sub(r"^\s*arm_func_start\s+(\w+)", r"glabel \1", asm_text, flags=re.M)
         asm_text = re.sub(r"\bld(s[hb])\b", r"ldr\1", asm_text)
     m2c = toolchains.venv_bin(toolchains.path("m2c") / "venv", "m2c")
-    with tempfile.TemporaryDirectory(prefix="decompnet-m2c-") as tmp:
+    from .compiler import active_work_parent
+
+    # (in the compile folder, as compiles are: a draft for every claim and every function the autopilot tries, each
+    # with the project's whole context, wrote megabytes to the system's temp folder, on the disk)
+    with tempfile.TemporaryDirectory(prefix="decompnet-m2c-", dir=active_work_parent()) as tmp:
         asm = Path(tmp) / f"{name}.s"
         asm.write_text(asm_text, encoding="utf-8")
         argv = [str(m2c), *(["--valid-syntax"] if valid else []), "-t", target, "-f", name, str(asm)]

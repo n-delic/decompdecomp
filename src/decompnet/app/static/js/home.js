@@ -19,6 +19,15 @@ function renderBridgesNotice() {
   };
 }
 
+/* When the compile folder chosen in Settings isn't used (missing, full): compiles stop when it's required, else they
+   write to the disk meanwhile. Shown until it's fixed (compiler.work_dir_status). */
+function renderCompileDirNotice() {
+  const d = (S.st || {}).compile_dir, box = $("compileDirNotice");
+  box.hidden = !d || !d.problem;
+  if (box.hidden) return;
+  setHtml(box, `<span>${compileDirText(d)} <a class="link" href="#/settings">Settings, Compile folder</a></span>`);
+}
+
 async function showHome() {
   show("home");
   resetDrop();
