@@ -102,7 +102,7 @@ class Worker:
                 self._nets[sha] = scratch(path, self.cache)
             return self._nets[sha]
 
-    def search(self, request: dict) -> tuple[int, dict]:
+    def search(self, request: dict, cancel: threading.Event | None = None) -> tuple[int, dict]:
         sha = str(request.get("pack") or "")
         opened = self.net(sha)
         if opened is None:
@@ -128,7 +128,13 @@ class Worker:
         cache = deep_cache.for_store(net.project_store(fn["project_id"]))
         resumed = load_history(cache, fn["id"], request.get("history"))
         started = time.monotonic()
-        result = deep_permuter.run(net, slug, name, minutes, variants, _Log(minutes), **search_options(request.get("options")))
+        search_log = _Log(minutes, cancel)
+        try:
+            result = deep_permuter.run(net, slug, name, minutes, variants, search_log, **search_options(request.get("options")))
+        except RuntimeError:
+            if search_log.cancel_event.is_set():
+                return 499, {"error": "the caller went away"}
+            raise
         current = net._function(name, slug)
         best = current["best_score"]
         reply = {"function": name, "starting_score": score, "best_score": best,
@@ -193,8 +199,8 @@ def search_options(given) -> dict:
 class _Log:
     """What deep_permuter.run needs of a job log, writing to this process's own log."""
 
-    def __init__(self, minutes: int):
-        self.cancel_event = threading.Event()
+    def __init__(self, minutes: int, cancel: threading.Event | None = None):
+        self.cancel_event = cancel or threading.Event()
         self.maximum_seconds = minutes * 60
 
     def __call__(self, line):
@@ -206,6 +212,22 @@ class _Log:
     def check_cancel(self):
         if self.cancel_event.is_set():
             raise RuntimeError("Cancelled")
+
+
+def watch_caller(connection, cancel: threading.Event, done: threading.Event, every: float = 1.0) -> None:
+    """Set `cancel` once the caller closes its connection: a stopped run closes them, and the search should stop
+    with it instead of running (and billing) to its time limit."""
+    import select
+    import socket
+    while not done.wait(every):
+        try:
+            readable, _, _ = select.select([connection], [], [], 0)
+            if readable and connection.recv(1, socket.MSG_PEEK) == b"":
+                cancel.set()
+                return
+        except (OSError, ValueError):
+            cancel.set()
+            return
 
 
 def handler(worker: Worker):
@@ -261,6 +283,14 @@ def handler(worker: Worker):
                 return self._reply(400, {"error": str(error)})
             self._reply(200, {"stored": sha})
 
+        def _search(self, request: dict):
+            cancel, done = threading.Event(), threading.Event()
+            threading.Thread(target=watch_caller, args=(self.connection, cancel, done), daemon=True).start()
+            try:
+                return worker.search(request, cancel)
+            finally:
+                done.set()
+
         def do_POST(self):
             if not self._guard():
                 return
@@ -274,7 +304,7 @@ def handler(worker: Worker):
                         raise ValueError("X-Search-Length must be the length of the search's line, newline included")
                     request = json.loads(line)
                     worker.store_pack(str(request.get("pack") or ""), self.rfile, length - len(line))
-                    status, body = worker.search(request)
+                    status, body = self._search(request)
                 except (ValueError, TypeError) as error:
                     status, body = 400, {"error": str(error)}
                 except Exception as error:
@@ -290,7 +320,7 @@ def handler(worker: Worker):
             except ValueError as error:
                 return self._reply(400, {"error": str(error)})
             try:
-                status, body = worker.search(request)
+                status, body = self._search(request)
             except Exception as error:  # this search only; the worker keeps serving
                 log.exception("search failed")
                 status, body = 500, {"error": f"{type(error).__name__}: {error}"}

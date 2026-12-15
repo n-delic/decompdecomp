@@ -54,11 +54,13 @@ async function followOffload(slug, job) {
   log.hidden = false;
   const finish = beginWork(log, "Sending functions to the cloud", fields, "Cloud run ended");
   $("offloadState").textContent = "Running";
-  stop.hidden = false; stop.disabled = false;
+  stop.hidden = false; stop.disabled = false; stop.textContent = "Stop";
+  let stopped = false;
   stop.onclick = async () => {
-    stop.disabled = true;
-    try { await api("/api/job/cancel", {method: "POST", body: {id: job}}); }
-    catch (e) { showJobError(log, e.message); stop.disabled = false; }
+    stop.disabled = true; stop.textContent = "Stopping…";
+    if (S.slug === slug) $("offloadState").textContent = "Stopping…";
+    try { await api("/api/job/cancel", {method: "POST", body: {id: job}}); stopped = true; }
+    catch (e) { showJobError(log, e.message); stop.disabled = false; stop.textContent = "Stop"; }
   };
   try {
     await followJob(job, log, (lines, state) => {
@@ -68,7 +70,8 @@ async function followOffload(slug, job) {
   finally {
     finish(); stop.hidden = true;
     if (offloadFollowing === job) offloadFollowing = null;
-    if (S.slug === slug) $("offloadState").textContent = "Ready";
+    if (S.slug === slug) $("offloadState").textContent = stopped
+      ? "Stopped" : "Ready";
   }
 }
 

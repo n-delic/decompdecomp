@@ -84,14 +84,25 @@ class Client:
     def __init__(self, url: str, token: str, http=None):
         import httpx
         self.url = url.rstrip("/")
+        self.stopped = threading.Event()
         self.http = http or httpx.Client(headers={"Authorization": f"Bearer {token}"},
                                          timeout=httpx.Timeout(MAX_MINUTES * 60 + 120, connect=CONNECT_SECONDS))
 
+    def stop(self) -> None:
+        """Stop: close the connections, so searches waiting on the worker end now and the worker, seeing its caller
+        gone, stops searching (a stopped run went on paying for its searches until each one's time ran out)."""
+        self.stopped.set()
+        self.http.close()
+
     def _call(self, method: str, address: str, what: str, **kwargs):
         import httpx
+        if self.stopped.is_set():
+            raise NetworkError("Stopped.")
         try:
             return getattr(self.http, method)(f"{self.url}{address}", **kwargs)
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, RuntimeError) as error:
+            if self.stopped.is_set():
+                raise NetworkError("Stopped.") from error
             raise NetworkError(f"Could not reach the offload worker to {what}: {error}") from error
 
     def _check(self, response, what: str):
@@ -124,7 +135,8 @@ class Client:
             response = self._call("post", address, "search", **kwargs)
             if response.status_code not in (429, 503):
                 return self._check(response, "search")
-            time.sleep(wait_seconds)
+            if self.stopped.wait(wait_seconds):
+                raise NetworkError("Stopped.")
         return self._check(response, "search")
 
     def search(self, sha: str, path: Path, request: dict) -> dict:
@@ -219,13 +231,17 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
                 if outcome["chunks"] > 1 else f"{row['name']}: every repair takes more than an hour; going on")
 
     errors: dict[str, int] = {}
-    with ThreadPoolExecutor(max_workers=min(current["parallel"], len(chosen))) as pool:
+    pool = ThreadPoolExecutor(max_workers=min(current["parallel"], len(chosen)))
+    try:
         pending = {pool.submit(one, row): row for row in chosen}
         while pending:
             finished, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
             if log.cancel_event.is_set():
-                for future in pending:
-                    future.cancel()
+                running = sum(1 for future in pending if future.running())
+                client.stop()  # without waiting out the searches already running, which could take an hour
+                pool.shutdown(wait=False, cancel_futures=True)
+                log(f"Stopped: {done['sent']} searches finished, {running} running ones ended, none more will be sent. "
+                    "The cloud worker stops searching as their connections close, and costs nothing once idle.")
                 log.check_cancel()
             for future in finished:
                 row = pending.pop(future)
@@ -255,7 +271,10 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
                         for waiting in pending:
                             waiting.cancel()
                         stop = next(iter(errors))
+                        client.stop()
                         raise NetworkError(f"Stopped after {done['sent']} searches all failed the same way: {stop}")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     done["reason"] = f"{done['sent']} sent, {done['improved']} improved, {done['matched']} matched" + (
         f", {done['failed']} failed" if done["failed"] else "") + (
         f", {done['skipped']} not sent before the run's time limit" if done["skipped"] else "") + "".join(

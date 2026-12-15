@@ -376,3 +376,46 @@ def test_without_every_repair_a_search_is_one_request(tmp_path, monkeypatch):
 
     cloud_offload.run(net, "game", 100, 10, 30, _Log(), client=Client())
     assert [r["minutes"] for r in sent] == [10]
+
+
+def test_stop_closes_running_searches_without_waiting(tmp_path):
+    """A stopped run used to wait for each running search to end on the worker (up to an hour, billed)."""
+    import threading
+    import time as clock
+
+    from decompnet.app import cloud_offload
+    started, released = threading.Event(), threading.Event()
+
+    class Http:
+        def close(self):
+            released.set()
+
+    client = cloud_offload.Client("http://worker", "t", http=Http())
+
+    def hang(*_args, **_kwargs):
+        started.set()
+        released.wait(30)
+        raise RuntimeError("closed")
+    client.http.post = hang
+    began = clock.monotonic()
+    threading.Timer(0.2, client.stop).start()
+    try:
+        client.search("sha", tmp_path / "p", {})
+    except cloud_offload.NetworkError as error:
+        assert "Stopped" in str(error)
+    assert clock.monotonic() - began < 5 and started.is_set()
+
+
+def test_worker_notices_its_caller_leaving():
+    import socket
+    import threading
+
+    from decompnet.offload_worker import watch_caller
+    ours, theirs = socket.socketpair()
+    cancel, done = threading.Event(), threading.Event()
+    thread = threading.Thread(target=watch_caller, args=(ours, cancel, done, 0.05))
+    thread.start()
+    theirs.close()
+    assert cancel.wait(5)
+    done.set(); thread.join(5)
+    ours.close()
