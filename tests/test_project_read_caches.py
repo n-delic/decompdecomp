@@ -218,3 +218,59 @@ def test_settings_reads_answer_metadata_contention_as_retryable(app, monkeypatch
     assert response.status_code == 503
     assert response.headers['retry-after'] == '1'
     assert 'still being prepared' in response.json()['error']
+
+
+def test_patient_reads_wait_out_another_threads_build_and_stop_when_asked(monkeypatch):
+    """Background work asks again while another thread builds the entry it needs, instead of failing on the first
+    bounded wait; the last ReadPending still reaches the caller, and a Stop ends the wait."""
+    from decompnet import read_cache
+    from decompnet.read_cache import ReadPending, patiently
+    monkeypatch.setattr(read_cache, 'PATIENT_PAUSE', 0)
+    calls = []
+    def read():
+        calls.append(1)
+        if len(calls) < 3:raise ReadPending('Synthetic metadata is in flight')
+        return 'rows'
+    assert patiently(read) == 'rows' and len(calls) == 3
+    def always():raise ReadPending('Synthetic metadata is in flight')
+    with pytest.raises(ReadPending):
+        patiently(always, attempts=2)
+    def stop():raise RuntimeError('cancelled')
+    with pytest.raises(RuntimeError, match='cancelled'):
+        patiently(always, check_cancel=stop)
+
+
+def test_automatic_compiler_checks_wait_for_metadata_instead_of_logging_a_crash(app, monkeypatch, caplog):  # noqa: F811
+    """A crash report: the automatic compiler checks read rows another thread was still building, and the
+    ReadPending was logged as an error. They retry, then leave the checks to the panel's next look."""
+    from threading import Event
+
+    from decompnet import read_cache
+    from decompnet.read_cache import ReadPending
+    monkeypatch.setattr(read_cache, 'PATIENT_PAUSE', 0)
+    monkeypatch.setattr(read_cache, 'PATIENT_ATTEMPTS', 2)
+    client, net, _ = app
+    done = Event()
+    checks = []
+    def answer(slug, check_now=False, *, display_only=False):
+        if display_only:
+            return {'display': True}
+        checks.append(check_now)
+        if len(checks) == 2:done.set()
+        raise ReadPending('Synthetic metadata is in flight')
+    monkeypatch.setattr(net, 'compiler_answer', answer)
+    # (the module's app may have checked this project already: new inputs make the panel's look check again)
+    project = net.store.one("SELECT id FROM projects WHERE slug='game'")
+    kind = f"inputs:{project['id']}" if project else 'inputs'
+    with net.project_store('game').tx() as db:
+        db.execute('INSERT INTO read_revisions(kind,revision) VALUES(?,1) '
+                   'ON CONFLICT(kind) DO UPDATE SET revision=revision+1', (kind,))
+    with caplog.at_level(logging.INFO, logger='decompdecomp'):
+        assert client.get('/api/compilermap?slug=game').json() == {'display': True}
+        assert done.wait(5)
+        for _ in range(100):
+            if 'retrying later' in caplog.text:break
+            __import__('time').sleep(0.05)
+    assert checks == [False, False]
+    assert 'retrying later' in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

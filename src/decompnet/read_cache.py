@@ -1,4 +1,5 @@
 """Bounded, single-flight caches for derived read-only results; callers supply input revisions."""
+import logging
 import sys
 import threading
 import time
@@ -50,6 +51,33 @@ def _estimate_bytes(value, *, _depth: int = 0) -> int:
 
 class ReadPending(TimeoutError):
     """Another reader owns this metadata build; retry without treating it as a broken tool."""
+
+
+PATIENT_ATTEMPTS = 6  # each waits READ_WAIT_SECONDS in get(): about a minute in all
+PATIENT_PAUSE = 1.0
+
+
+def patiently(read, *, attempts: int | None = None, check_cancel=None, what: str = 'shared metadata'):
+    """`read()`, asked again while another thread is still building a cache entry it needs (ReadPending).
+
+    For background work and user-started jobs only, never a request thread (those answer 503, server.fail): the
+    bounded wait in get() keeps a page from hanging, but a job that hit it once failed outright (a deep pass ended in
+    its twin check, a finished deep search was filed as an error, the automatic compiler checks were logged as a
+    crash) although nothing was wrong but timing. `check_cancel` lets a Stop end the wait. The last ReadPending is
+    raised, for the caller to keep its work pending and retry later."""
+    attempts = max(1, PATIENT_ATTEMPTS if attempts is None else attempts)
+    for attempt in range(attempts):
+        try:
+            return read()
+        except ReadPending:
+            if attempt + 1 >= attempts:
+                raise
+            logging.getLogger('decompdecomp').info('Waiting for %s that another task is still preparing', what)
+            if check_cancel is not None:
+                check_cancel()
+            time.sleep(PATIENT_PAUSE)
+            if check_cancel is not None:
+                check_cancel()
 
 
 class ReadCache:

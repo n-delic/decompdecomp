@@ -13,6 +13,7 @@ from time import monotonic
 
 from .. import candidate_scope, claim_stalls, scoring
 from ..network import IN_BUILD, NetworkError
+from ..read_cache import ReadPending, patiently
 from . import deep_permuter, deep_source_recovery, deep_throughput, targeted_retry, trial_bookkeeping, workers
 from .deep_activity import Activity
 from .purpose_work import Executor
@@ -730,10 +731,20 @@ class Sweeps:
                 unscored = {row['id'] for row in self._store(slug).all(
                     "SELECT id FROM functions WHERE project_id=? AND status='open' "
                     "AND (best_source IS NULL OR best_score IS NULL) AND " + IN_BUILD, proj['id'])}
+                pairs = []
                 if unscored:
+                    try:
+                        pairs = patiently(lambda: self.net.twins.pairs(proj), check_cancel=log.check_cancel,
+                                          what="the project's fingerprints")
+                    except ReadPending:
+                        # Another task is still fingerprinting the game: the twin trials are a head start, not the
+                        # pass, which ended on this (a crash report). The next pass tries the twins again.
+                        log('Matched twins wait for the project\'s fingerprints, which another task is preparing; '
+                            'this pass goes on without them.')
+                if pairs:
                     eligible = unscored - blocked(self.net, proj)
                     agent, _ = self.net.local_agent('autopilot')
-                    for donor, target in self.net.twins.pairs(proj):
+                    for donor, target in pairs:
                         log.check_cancel()
                         if target in eligible:
                             with compiler.cancellable(log.check_cancel):
@@ -1091,8 +1102,11 @@ class Sweeps:
                 result = deep_permuter.run(self.net, slug, fn['name'], minutes, variants, function_log, **options)
             if repair_preview:
                 result['repair_preview'] = True
-            with looking(self.net):
-                state = self.completed(slug, fn, minutes, variants, result, build_scope)
+            def complete():
+                with looking(self.net):
+                    return self.completed(slug, fn, minutes, variants, result, build_scope)
+            # (a finished search whose bookkeeping waited on another thread's metadata build was filed as an error)
+            state = patiently(complete, check_cancel=log.check_cancel, what=f'shared metadata to record {fn["name"]}')
             activity.update(fn['name'], {'phase': 'matched' if result['matched'] else 'finished', **result}, finished=True)
             with lock:
                 stats['visited'] += int(not repair_preview or result['matched'])
@@ -1108,6 +1122,14 @@ class Sweeps:
             state = 'pending' if claim_wait else 'error'
             self.record(fn, scope, state, minutes, variants, error=str(error))
             activity.update(fn['name'], {'phase': 'waiting' if claim_wait else 'error', 'error': str(error)}, line=str(error), finished=True)
+            log(f'{fn["name"]}: {error}')
+        except ReadPending as error:
+            # Another thread is still building shared metadata this turn needs (read_cache's single-flight wait):
+            # only timing, not this function's fault. It stays pending, so a later turn searches it again.
+            logging.getLogger('decompdecomp').info('Deep search of %s waits for shared metadata; it stays queued', fn['name'])
+            state = 'pending'
+            self.record(fn, scope, state, minutes, variants, error=str(error))
+            activity.update(fn['name'], {'phase': 'waiting', 'error': str(error)}, line=str(error), finished=True)
             log(f'{fn["name"]}: {error}')
         except Exception as error:
             # Cancellation still stops the pass; an individual search bug must not.

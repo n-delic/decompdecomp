@@ -1,5 +1,6 @@
 """A durable deep pass visits all eligible candidates without claiming unfinished work is complete."""
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -788,7 +789,11 @@ def test_saturated_queue_does_not_reload_waiting_rows_on_worker_timeouts(sweep, 
     started, release = Event(), Event()
     with net.store.tx() as db:
         db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name='f1'")
-    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', lambda net, proj, fn, log, **_: fn)
+    def prepare(net, proj, fn, log, **_):
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET best_source='int f1(void) {return 3;}',best_score=40 WHERE id=?", (fn['id'],))
+        return net.store.one('SELECT * FROM functions WHERE id=?', fn['id'])
+    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', prepare)
     log = Log()
 
     def search(*args, **_):
@@ -1611,3 +1616,54 @@ def test_without_the_first_look_each_function_goes_straight_to_its_full_search(s
     log.repair_preview = True
     obj.run('game', 1, 10, log)
     assert calls == [('f0', False), ('f1', False)]
+
+
+def test_a_finished_search_waits_out_metadata_contention_instead_of_becoming_an_error(sweep, monkeypatch, caplog):
+    """A crash report: recording a finished search read the project row while another thread built it, and the
+    function was filed as an error. The bookkeeping is asked again; if it still waits, the turn stays pending and a
+    later turn searches it again."""
+    from decompnet import read_cache
+    from decompnet.read_cache import ReadPending
+    monkeypatch.setattr(read_cache, 'PATIENT_PAUSE', 0)
+    obj, net, calls, _ = sweep
+    real, busy = obj.completed, {'f0': 1, 'f1': read_cache.PATIENT_ATTEMPTS + 1}
+    def completed(slug, fn, *args):
+        if busy[fn['name']]:
+            busy[fn['name']] -= 1
+            raise ReadPending('Synthetic metadata is in flight')
+        return real(slug, fn, *args)
+    monkeypatch.setattr(obj, 'completed', completed)
+    with caplog.at_level(logging.INFO, logger='decompdecomp'):
+        obj.run('game', 1, 10, Log())
+    assert calls.count('f0') == 1 and calls.count('f1') == 2
+    assert obj.history('game', net._function('f0', 'game'))['state'] == 'completed'
+    assert obj.history('game', net._function('f1', 'game'))['state'] == 'completed'
+    assert 'f1 waits for shared metadata; it stays queued' in caplog.text
+    assert obj.status('game')['errors'] == 0
+    assert 'Deep search failed' not in caplog.text
+
+
+def test_a_pass_goes_on_without_twins_while_fingerprints_are_being_built(sweep, monkeypatch):
+    """A crash report: the pass's twin check read fingerprints another thread was still building, and the whole
+    user-started pass failed. The twins wait for a later pass; the search goes on."""
+    from decompnet import read_cache
+    from decompnet.read_cache import ReadPending
+    monkeypatch.setattr(read_cache, 'PATIENT_PAUSE', 0)
+    obj, net, calls, _ = sweep
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name='f1'")
+    asked = []
+    def pairs(proj, *args, **kwargs):
+        asked.append(1)
+        raise ReadPending('Synthetic metadata is in flight')
+    monkeypatch.setattr(net.twins, 'pairs', pairs)
+    def prepare(net, proj, fn, log, **_):
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET best_source='int f1(void) {return 3;}',best_score=40 WHERE id=?", (fn['id'],))
+        return net.store.one('SELECT * FROM functions WHERE id=?', fn['id'])
+    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', prepare)
+    log = Log()
+    obj.run('game', 1, 10, log)
+    assert len(asked) == read_cache.PATIENT_ATTEMPTS
+    assert 'f0' in calls
+    assert any('goes on without them' in str(line) for line in log.lines)

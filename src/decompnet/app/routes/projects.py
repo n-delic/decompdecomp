@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from ... import consoles, hostenv, toolchains
 from ...forks.project import SCOPES
 from ...network import NetworkError
-from ...read_cache import ReadPending
+from ...read_cache import ReadPending, patiently
 from .. import compiler_cleanup, saves, window, window_reads
 from ..engine import parse_ranges
 from ..live_sections import changed, message
@@ -1238,7 +1238,12 @@ def register(app: App) -> None:
                 compiler_maintenance[slug] = state
                 def maintain():
                     try:
-                        net.compiler_answer(slug)
+                        patiently(lambda: net.compiler_answer(slug), what='the compiler checks\' project metadata')
+                    except ReadPending:
+                        # Another thread is still building the rows these checks read (read_cache's single-flight
+                        # wait): only timing, so not an error. The next look at the panel starts the checks again.
+                        jobs.logger.info('Automatic compiler checks for %s wait for shared metadata; retrying later', slug)
+                        state['at'] = 0
                     except Exception:
                         jobs.logger.exception('Automatic compiler checks failed for %s', slug)
                     finally:
