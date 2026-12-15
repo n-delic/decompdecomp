@@ -532,13 +532,19 @@ class Network:
             raise NetworkError(f"no function {name!r}" + (f" in {project!r}" if project else ""))
         return row
 
-    def _context(self, project_id: int, unit: str | None = ""):
+    def _context(self, project_id: int, unit: str | None = "", columns: str = "*"):
         """Latest header for a translation unit, falling back to the project-wide one. Real codebases have
-        one header set per source file; small projects just have the project-wide header ('' unit)."""
+        one header set per source file; small projects just have the project-wide header ('' unit).
+
+        Two look-ups in the index on (project_id, unit, version), the unit's own and then the project-wide one, each
+        reading one row: one query for both had to read every version of both to sort them. `columns` is what's read
+        of that row: a caller that only needs to know which header it is can leave its text unread."""
         unit = unit or ""
-        return self.store.one(
-            "SELECT * FROM context_versions WHERE project_id=? AND unit IN (?, '') "
-            "ORDER BY unit=? DESC, version DESC LIMIT 1", project_id, unit, unit)
+        sql = f"SELECT {columns} FROM context_versions WHERE project_id=? AND unit=? ORDER BY version DESC LIMIT 1"
+        row = self.store.one(sql, project_id, unit)
+        if row is None and unit:
+            row = self.store.one(sql, project_id, "")
+        return row
 
     def _unit_contexts(self, project_id: int) -> set[str]:
         return {r["unit"] for r in self.store.all(
