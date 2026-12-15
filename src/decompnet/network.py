@@ -701,8 +701,14 @@ class Network:
             from .permuter_claims import clear, nonexclusive
             if not storage.ATTACH_ONLY:  # the app's own leases: a reader process leaves them to it
                 identities = [r['id'] for r in self.store.all('SELECT id,name,owner FROM agents') if nonexclusive(SimpleNamespace(**dict(r)))]
-                for selected,_ in self.project_stores():
-                    with selected.tx() as db:clear(db,agent_ids=identities)
+                if self._project_files is not None:
+                    # Each project's leases are cleared when its database first opens: opening all of them here
+                    # kept every project's store, readers and caches in memory from startup on.
+                    def clear_leases(selected, identities=frozenset(identities)):
+                        with selected.tx() as db:clear(db,agent_ids=identities)
+                    self._project_files.on_open.append(clear_leases)
+                else:
+                    with self.store.tx() as db:clear(db,agent_ids=identities)
         except BaseException:
             if self._project_files is not None:
                 for store in self._project_files.opened.values():store.conn.close()

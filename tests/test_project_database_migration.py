@@ -182,8 +182,14 @@ def test_missing_project_file_never_opens_empty_database_or_falls_back(tmp_path)
     selected = net.project_store(1).path
     close(net)
     Path(selected).rename(str(selected)+'.missing')
-    with pytest.raises(ValueError,match='database is missing'):Network(path)
-    assert not Path(selected).exists()
+    # Startup opens no project's database (a home with 302 projects kept them all in memory), so the missing one
+    # is reported when it is opened, and the rest of the app still starts.
+    net = Network(path)
+    try:
+        with pytest.raises(ValueError,match='database is missing'):net.project_store(1)
+        assert not Path(selected).exists()
+    finally:
+        net._pool.shutdown();net.store.conn.close()
 
 
 def test_old_operational_writers_are_fenced_and_original_backup_is_readable(tmp_path):
@@ -614,8 +620,12 @@ def test_corrupt_project_startup_names_slug_and_preserves_evidence(tmp_path):
     close(net)
     contents = b'broken SQLite header' * 400
     selected.write_bytes(contents)
-    with pytest.raises(CorruptDatabaseError, match="Project 'first'") as failure:Network(path)
-    assert str(selected) in str(failure.value)
+    net = Network(path)  # startup no longer opens it: the project fails when it is opened
+    try:
+        with pytest.raises(CorruptDatabaseError, match="Project 'first'") as failure:net.project_store('first')
+        assert str(selected) in str(failure.value)
+    finally:
+        net._pool.shutdown();net.store.conn.close()
     assert selected.read_bytes() == contents
 
 

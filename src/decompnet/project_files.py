@@ -1,6 +1,7 @@
 """Strict catalog-to-project file registry and recoverable project publication."""
 import json
 import threading
+import time
 from collections import OrderedDict
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -10,6 +11,10 @@ from .store import CorruptDatabaseError, Store
 
 PENDING = 'project-registration:'
 MAX_HOT_STORES = 8  # most-recently-used project stores that retain warm reader pools & ReadCaches
+# How often a cached lookup trims the cold stores. Trimming only when a new store opened meant that once a
+# cross-project scan had opened every project, nothing was trimmed again: a home with 302 projects kept ~600 idle
+# readers and their caches for good.
+TRIM_EVERY_SECONDS = 30.0
 
 
 class Files:
@@ -19,6 +24,10 @@ class Files:
         self.opened = OrderedDict()
         self.removed = set()
         self.slugs = {}  # slug -> id of an opened project: a slug never changes, and this was 88 reads a compile
+        # Called once with each store as it first opens (network.py clears a dead permuter's leases there),
+        # so startup needn't open every project's database to do it.
+        self.on_open = []
+        self._trimmed_at = time.monotonic()
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
         self.recover()
@@ -51,6 +60,15 @@ class Files:
             finally:self.catalog._migration_admin = previous
 
     def get(self,project):
+        store = self._get(project)
+        now = time.monotonic()
+        if now - self._trimmed_at >= TRIM_EVERY_SECONDS:
+            self._trimmed_at = now
+            if len(self.opened) > MAX_HOT_STORES:
+                self.trim_idle(MAX_HOT_STORES)
+        return store
+
+    def _get(self,project):
         # An open project needs no catalog read: this is asked on nearly every request and tool call.
         # A removed project (_unpublish) is asked of the catalog again, which no longer has it.
         if type(project) is not int:
@@ -101,6 +119,12 @@ class Files:
             self.slugs[row['slug']] = row['id']
             needs_trim = len(self.opened) > MAX_HOT_STORES
         if existing is not store:store.conn.close()
+        else:
+            for hook in list(self.on_open):
+                try:hook(store)
+                except Exception:  # housekeeping: opening the project must not fail on it
+                    import logging
+                    logging.getLogger(__name__).exception('Project store open hook failed')
         if needs_trim:
             self.trim_idle()
         return existing
