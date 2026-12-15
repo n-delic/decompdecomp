@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 
+from ...consoles import ROM, Console
 from ...network import NetworkError
 from ...rom.symbols import AUTO_NAME, Symbol
 
@@ -153,8 +154,9 @@ class RoomMixin:
                        "VALUES(?,?,?,?,?,?,?)", (proj["id"], version, header, None, f"from the room (host v{host_version})",
                                                   time.time(), ""))
 
-    def apply_remote_layout(self, slug: str, functions: list[dict], symbols: list[dict]) -> None:
-        """Mirror the room's splits and names. The host already regression-tested them on the same ROM."""
+    def apply_remote_layout(self, slug: str, functions: list[dict], symbols: list[dict], log=None) -> None:
+        """Mirror the room's splits and names (or a save's: saves.restore). The host already regression-tested them on
+        the same ROM. `log` gets a line for each saved function this can't put back."""
         proj = self._project(slug)
         pid = proj["id"]
         console = self.console(proj)
@@ -195,20 +197,31 @@ class RoomMixin:
                 rename(row, spare)
 
         try:
-            self._mirror_layout(proj, console, functions, symbols, local, by_vram, rename, free_name)
+            self._mirror_layout(proj, console, functions, symbols, local, by_vram, rename, free_name,
+                                log or (lambda line: None))
         finally:
             self._rename_in_code(pid, moves)
 
-    def _mirror_layout(self, proj, console, functions, symbols, local, by_vram, rename, free_name) -> None:
+    def _mirror_layout(self, proj, console, functions, symbols, local, by_vram, rename, free_name, log) -> None:
         pid = proj["id"]
+        # A console that reads a function from the game's bytes (function_at) also puts back the saved functions this
+        # import didn't find, and the saved ends past where this import ends a function.
+        from_bytes = console.mode == ROM and type(console).function_at is not Console.function_at
+        added = extended = 0
         for f in sorted(functions, key=lambda f: f["vram"]):
             at = by_vram.get(f["vram"], [])
+            if from_bytes and len(at) == 1 and f["size"] > at[0]["size"]:
+                extended += self._extend_to_saved(proj, console, f, at[0], local, by_vram, log)
+                at = by_vram[f["vram"]]
             if any(row["name"] == f["name"] for row in at):
                 continue
             if at:
                 # The address belongs to another overlay's function (or a renamed one): never guess which to split.
                 continue
             owners = [r for r in local.values() if r["vram"] < f["vram"] < r["vram"] + r["size"]]
+            if not owners and from_bytes:
+                added += self._add_saved(proj, console, f, local, by_vram, free_name, log)
+                continue
             if len(owners) != 1 or owners[0]["status"] == "matched":
                 continue
             owner = owners[0]
@@ -236,6 +249,10 @@ class RoomMixin:
             local[owner["id"]] = {**owner, "size": head.size}
             local[tail_id] = {**owner, "id": tail_id, "name": f["name"], "vram": f["vram"], "size": tail.size}
             by_vram.setdefault(f["vram"], []).append(local[tail_id])
+        if added:
+            log(f"put back {added} saved function(s) this import didn't find")
+        if extended:
+            log(f"ran {extended} function(s) on to their saved end")
         self._xrefs.pop(pid, None)
         for sym in symbols:
             at = by_vram.get(sym["address"], [])
@@ -259,6 +276,59 @@ class RoomMixin:
                 db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,?)",
                            (pid, sym["name"], sym["address"], sym["size"], sym["kind"]))
             rename(row, sym["name"])
+
+    def _add_saved(self, proj, console, f: dict, local: dict, by_vram: dict, free_name, log) -> bool:
+        """A saved function where this import found none (one an agent added, say): read from the game's bytes over
+        its saved extent, which no function here may hold any of. Returns whether it was put back."""
+        start, end = f["vram"], f["vram"] + f["size"]
+        if f["size"] <= 0:
+            return False  # (#297: a function with no bytes has nothing to judge)
+        held = [r for r in local.values() if r["size"] and r["vram"] < end and start < r["vram"] + r["size"]]
+        if held:
+            log(f"left out the saved function {f['name']} at 0x{start:08X}: {held[0]['name']} holds some of its bytes")
+            return False
+        new = console.function_at(self._rom(proj)[0], start, end, f["name"], exact=True)
+        if new is None:
+            log(f"left out the saved function {f['name']} at 0x{start:08X}: the game's bytes there aren't code")
+            return False
+        free_name(f["name"], None)
+        before = [r for r in local.values() if r["vram"] < start]
+        unit = max(before, key=lambda r: r["vram"])["unit"] if before else new.segment
+        fid = self._insert_function(proj, unit, new, f["name"], self.symbols(proj["id"]))
+        local[fid] = row = self.store.one("SELECT * FROM functions WHERE id=?", fid)
+        by_vram.setdefault(start, []).append(row)
+        return True
+
+    def _extend_to_saved(self, proj, console, f: dict, row, local: dict, by_vram: dict, log) -> bool:
+        """A saved function that runs on past the end this import gives it (over its literal pool, say): the function
+        here takes the saved end from the game's bytes, unless another function holds those bytes or this one is
+        matched (its match was judged on its bytes as they are). Returns whether it was extended."""
+        pid, start, here, end = proj["id"], row["vram"], row["vram"] + row["size"], f["vram"] + f["size"]
+        held = [r for r in local.values() if r["id"] != row["id"] and r["size"] and r["vram"] < end
+                and here < r["vram"] + r["size"]]
+        why = (f"{held[0]['name']} holds the bytes up to it" if held else
+               "it's matched" if row["status"] == "matched" or row["matched_source"] else None)
+        new = None if why else console.function_at(self._rom(proj)[0], start, end, row["name"], exact=True)
+        if why is None and (new is None or console.target_arch(new) != console.target_arch(row)):
+            why = "the game's bytes there aren't code in its mode"
+        if why:
+            log(f"left {row['name']} at 0x{start:08X} ending at 0x{here:08X}, not at its saved end 0x{end:08X}: {why}")
+            return False
+        syms = self.symbols(pid)
+        if (sym := syms.by_name.get(row["name"])) is not None:
+            sym.size = new.size
+        target = self._make_target(proj, new, syms)
+        with self.store.tx() as db:
+            # A new extent: the old best attempt no longer describes it (as a split's head, editing.py _cut).
+            db.execute("UPDATE functions SET size=?, n_insns=?, target=?, relocs=?, asm=?, seed=NULL, best_score=NULL, "
+                       "best_source=NULL WHERE id=?",
+                       (new.size, console.function_insns(new), target.code, json.dumps(target.to_json()),
+                        console.function_asm(new), row["id"]))
+            db.execute("UPDATE symbols SET size=? WHERE project_id=? AND name=?", (new.size, pid, row["name"]))
+        self._ops.pop(pid, None)
+        local[row["id"]] = longer = self.store.one("SELECT * FROM functions WHERE id=?", row["id"])
+        by_vram[start] = [longer if r["id"] == row["id"] else r for r in by_vram[start]]
+        return True
 
     def _rename_in_code(self, pid: int, moves: dict[str, str]) -> None:
         """Rewrite every matched and best source, and every header, from the names functions had to the names they

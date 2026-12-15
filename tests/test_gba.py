@@ -19,6 +19,7 @@ import pytest
 from elftools.elf.elffile import ELFFile
 
 from decompnet import consoles, toolchains
+from decompnet.app import saves
 from decompnet.app.engine import RomNetwork
 from decompnet.consoles.gba import GBA, candidates, header
 from decompnet.consoles.gba import split as gba_split
@@ -497,6 +498,39 @@ def test_splits_and_adds_fix_the_merged_and_missed_demo_functions(gba_project):
     net.resolve_boundary(slug, rid, False)
     assert net.store.one("SELECT 1 FROM functions WHERE project_id=? AND name='clamp_s32'", proj["id"])
     assert net.store.one("SELECT 1 FROM functions WHERE project_id=? AND name='zError'", proj["id"])
+
+
+def test_a_function_added_where_the_import_found_none_comes_back_matched_from_a_save(tmp_path):
+    """#401: the import misses lerp; an agent adds it (split_function) and matches it. Opening that save on another
+    computer, whose import misses it too, puts it back from the game's bytes and judges its C a match again."""
+    if MILESTONE_MISSING:
+        pytest.skip("needs " + ", ".join(MILESTONE_MISSING))
+    _build_demo()
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "home")
+    slug = net.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-save")
+    said = net.edit_context(agent, slug, "", _game_context(), "the demo's types")
+    assert said.startswith("✅"), said
+    _name_demo(net, slug)
+    pid = net.project_row(slug)["id"]
+    addr = _demo_functions()["lerp"]
+    assert net.store.one("SELECT 1 FROM functions WHERE project_id=? AND vram=?", pid, addr) is None
+    anchor = net.store.one("SELECT name FROM functions WHERE project_id=? AND status='open' ORDER BY vram", pid)["name"]
+    said = net.split_function(agent, slug, anchor, f"0x{addr:08X}", "lerp")
+    assert said.startswith("✅ new function"), said
+    name, source = _game_function(net, slug, "lerp")
+    result = net.attempt(agent, name, source, slug)
+    assert result["matched"], result["text"]
+    added = net.store.one("SELECT size, target FROM functions WHERE project_id=? AND name='lerp'", pid)
+    saves.save(net, slug, tmp_path / "save")
+
+    fresh = RomNetwork(tmp_path / "fresh.db", tmp_path / "fresh")
+    said = []
+    saves.restore(fresh, str(tmp_path / "save"), ROM, log=said.append)
+    row = fresh.store.one("SELECT size, target, status FROM functions WHERE name='lerp'")
+    assert row is not None, said
+    assert (row["size"], row["target"], row["status"]) == (added["size"], added["target"], "matched"), said
+    assert not any("left out the saved function" in line for line in said), said
 
 
 def test_all_demo_functions_with_their_own_c(gba_project):

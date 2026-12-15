@@ -738,7 +738,7 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
         log("the saved layout already matches this project")
     else:
         _join_saved_layout(net, proj, layout, log)
-        net.apply_remote_layout(slug, layout, symbols)
+        net.apply_remote_layout(slug, layout, symbols, log)
     with net.store.tx() as db:
         for item in manifest.get("set_aside") or []:
             # A synced layout can already have set it aside before this runs; its reason still has to come back.
