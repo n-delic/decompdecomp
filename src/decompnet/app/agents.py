@@ -531,7 +531,9 @@ class Session:
                 "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens,
                 "current_usage_coverage": self.usage.get("coverage", "unknown"),
                 "limit_alternative": self.limit_alternative(kind),
-                "feed": [f for f in self.feed if f["seq"] > since]}
+                # a copy first (one C call, which no other thread interrupts): the helper's own thread appends to the feed
+                # while a page asks for it, and iterating the deque itself raised "deque mutated during iteration"
+                "feed": [f for f in self.feed.copy() if f["seq"] > since]}
 
 
 def spin_advice(recent: list[dict]) -> dict[tuple[str, str], str]:

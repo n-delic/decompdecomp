@@ -2536,3 +2536,28 @@ def test_claude_closing_words_after_real_work_are_not_a_provider_limit(tmp_path,
     monkeypatch.setattr(manager, '_command', launch)
     manager._run_cli(helper, token, tmp_path)
     assert helper.limited is expected
+
+
+def test_a_snapshot_reads_the_feed_while_the_helper_adds_to_it():
+    """An error report: the live page's snapshot iterated the feed while the helper's thread appended to it."""
+    import sys
+    import threading
+    s = agents.Session("omp-1", "omp", "Oh My Pi #1", "game", "omp-1", {})
+    for n in range(agents.FEED_LINES):
+        s.push("text", f"line {n}")
+    stop = threading.Event()
+
+    def talk():
+        while not stop.is_set():
+            s.push("text", "more")
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    helper = threading.Thread(target=talk, daemon=True)
+    helper.start()
+    try:
+        for _ in range(2000):
+            s.snapshot()
+    finally:
+        stop.set()
+        helper.join()
+        sys.setswitchinterval(interval)
