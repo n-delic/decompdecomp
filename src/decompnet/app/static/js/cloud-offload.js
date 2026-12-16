@@ -17,7 +17,42 @@ async function renderOffload() {
   $("offloadState").textContent = settings.url && settings.has_token ? "Ready" : "Not set up";
   $("offloadSave").onclick = () => saveOffload(slug);
   $("offloadStart").onclick = () => startOffload(slug);
+  $("offloadSetup").textContent = settings.url && settings.has_token ? "Update the Google Cloud worker" : "Set up on Google Cloud";
+  $("offloadSetup").onclick = () => setupOffload(slug);
+  if (data.setup_job && offloadSetupFollowing !== data.setup_job) followOffloadSetup(slug, data.setup_job);
   if (data.job && offloadFollowing !== data.job) followOffload(slug, data.job);
+}
+
+let offloadSetupFollowing = null;
+async function setupOffload(slug) {
+  const button = $("offloadSetup");
+  button.disabled = true;
+  try {
+    const {job} = await api("/api/permuter/offload", {method: "POST", body: {slug, action: "setup"}});
+    await followOffloadSetup(slug, job);
+  } catch (e) { $("offloadSetupLog").hidden = false; showJobError($("offloadSetupLog"), e.message); button.disabled = false; }
+}
+
+async function followOffloadSetup(slug, job) {
+  const button = $("offloadSetup"), log = $("offloadSetupLog");
+  offloadSetupFollowing = job;
+  log.hidden = false;
+  const finish = beginWork(log, "Setting up the cloud worker", [button, $("offloadStart")], "Cloud worker ready");
+  const stop = $("offloadSetupStop");
+  stop.hidden = false; stop.disabled = false; stop.textContent = "Stop setup";
+  stop.onclick = async () => {
+    stop.disabled = true; stop.textContent = "Stopping…";
+    try { await api("/api/job/cancel", {method: "POST", body: {id: job}}); }
+    catch (e) { showJobError(log, e.message); stop.disabled = false; stop.textContent = "Stop setup"; }
+  };
+  try {
+    await followJob(job, log, (lines, state) => { if (state.progress) updateWorkProgress(log, state.progress); });
+  } catch (e) { showJobError(log, e.message); }
+  finally {
+    finish(); stop.hidden = true;
+    if (offloadSetupFollowing === job) offloadSetupFollowing = null;
+    if (S.slug === slug) renderOffload();
+  }
 }
 
 async function saveOffload(slug) {

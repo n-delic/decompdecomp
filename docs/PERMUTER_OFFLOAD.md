@@ -45,6 +45,11 @@ such an image to a public registry. Without one, a function that needs it fails 
 
 ## Providers
 
+**One click (Google Cloud).** The card's **Set up on Google Cloud** does the Cloud Run steps below for you with your
+own Google Cloud CLI: it signs you in, makes a project on your first open billing account, builds the image (with
+IDO only if you accepted it in this app), deploys it and saves its address and token. Click it again to update the
+worker. `app/cloud_setup.py`.
+
 Any host that runs a container and gives it an HTTPS address works. Use one with **per-second billing that scales to
 zero**, so you pay only while searches run.
 

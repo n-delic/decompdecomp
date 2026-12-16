@@ -1714,8 +1714,17 @@ def register(app: App) -> None:
                 last = jobs.jobs.get(active.get(slug))
             return {'settings': offload.public_settings(net),
                     'supported': net.cfg(net.project_row(slug, sync=False)).get('kind') != 'fork',
-                    'job': last['id'] if last and last['state'] == 'running' else None}
+                    'job': last['id'] if last and last['state'] == 'running' else None,
+                    'setup_job': setup if (setup := getattr(net, '_offload_setup', None)) and jobs.jobs.get(setup, {}).get('state') == 'running' else None}
         action = data.get('action', 'start')
+        if action == 'setup':  # one click: the worker on the user's own Google Cloud (cloud_setup.py)
+            from .. import cloud_setup
+            previous = getattr(net, '_offload_setup', None)
+            if previous and jobs.jobs.get(previous, {}).get('state') == 'running':
+                return {'job': previous}
+            net._offload_setup = jobs.start('offload-setup', lambda log: cloud_setup.run(net, log),
+                                            cancel_message='Setup stopped. Run it again to go on; it reuses what it made.')
+            return {'job': net._offload_setup}
         if action == 'settings':
             return {'settings': offload.save_settings(net, data.get('url', ''), data.get('token'), data.get('parallel'))}
         if action == 'test':

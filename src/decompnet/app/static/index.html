@@ -1052,7 +1052,11 @@
       <summary class="panel-head"><h2>Deep permuter in the cloud</h2><span class="disclosure-context" id="offloadState" role="status">Not set up</span></summary>
       <div class="pad">
         <p class="small muted">Send part of the Deep permuter's work to rented CPU, so this computer stays free. Every C that comes back is judged again here before it counts.</p>
-        <details class="deep-sweep-help"><summary>Worker address and token</summary>
+        <p class="small muted" id="offloadSetupNote">Set up makes a worker on your own Google Cloud account: it signs you in, makes a project, builds the worker and saves its address here. It costs nothing while no search runs; you need the Google Cloud CLI and a billing account. Click again later to update the worker.</p>
+        <button id="offloadSetup" type="button" class="primary small-btn">Set up on Google Cloud</button>
+        <button id="offloadSetupStop" type="button" class="ghost small-btn" hidden>Stop setup</button>
+        <pre id="offloadSetupLog" class="joblog" hidden></pre>
+        <details class="deep-sweep-help"><summary>Use your own worker (address and token)</summary>
           <p class="small muted">Run the offload worker on any container host (Cloud Run, Cloudflare Containers, Fly.io, a VPS): see docs/PERMUTER_OFFLOAD.md. Then enter its address and the token you gave it.</p>
           <label class="field"><span>Worker address</span><input id="offloadUrl" type="url" placeholder="https://…" autocomplete="off"></label>
           <label class="field"><span>Token</span><input id="offloadToken" type="password" autocomplete="off" placeholder="unchanged"></label>
