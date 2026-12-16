@@ -31,7 +31,7 @@ class Net:
 def stub(monkeypatch, answers):
     calls = []
 
-    def run(log, args, what, quiet=False, check=True):
+    def run(log, args, what, quiet=False, check=True, narrate=None):
         calls.append(args)
         for prefix, answer in answers.items():
             if " ".join(args).startswith(prefix):
@@ -83,6 +83,7 @@ def test_spot_setup_makes_the_vm_and_prepare_starts_it(monkeypatch, tmp_path):
     calls = stub(monkeypatch, {"auth list": "me@example.com", "billing accounts list": "billingAccounts/AAA",
                                "compute instances describe": "TERMINATED"})
     monkeypatch.setattr(cloud_setup, "_proprietary", lambda: "")
+    monkeypatch.setattr(cloud_setup, "_source", lambda log: (tmp_path, None, None))
     monkeypatch.setattr(cloud_setup, "_spot", lambda net, log, project, image, source, token: "http://127.0.0.1:18080")
     saved = {}
     monkeypatch.setattr(cloud_offload, "save_settings", lambda net, url, token, parallel: saved.update(url=url, parallel=parallel))
@@ -108,6 +109,50 @@ def test_prepare_does_nothing_for_cloud_run(monkeypatch, tmp_path):
     calls = stub(monkeypatch, {})
     cloud_setup.prepare(Net(tmp_path), Log())
     assert calls == []
+
+
+def test_setup_skips_the_build_when_the_image_holds_this_commit(monkeypatch, tmp_path):
+    from decompnet.app import cloud_offload
+    monkeypatch.setattr(cloud_setup, "_proprietary", lambda: "")
+    monkeypatch.setattr(cloud_setup, "_source", lambda log: (tmp_path, None, "abc123"))
+    monkeypatch.setattr(cloud_offload, "save_settings", lambda *a: None)
+    monkeypatch.setattr(cloud_offload.Client, "health", lambda self: {})
+    answers = {"auth list": "me", "billing accounts list": "billingAccounts/A", "run services describe": "https://w"}
+    net = Net(tmp_path)
+    first = stub(monkeypatch, answers)
+    cloud_setup.run(net, Log())
+    assert any(c[:2] == ["builds", "submit"] for c in first)
+    second = stub(monkeypatch, {**answers, "projects describe": cloud_setup._state(net)["project"]})
+    cloud_setup.run(net, Log())
+    assert not any(c[:2] == ["builds", "submit"] for c in second)
+    assert any(c[:2] == ["run", "deploy"] for c in second)
+    # unknown commit (uncommitted changes): always builds
+    monkeypatch.setattr(cloud_setup, "_source", lambda log: (tmp_path, None, None))
+    third = stub(monkeypatch, {**answers, "projects describe": cloud_setup._state(net)["project"]})
+    cloud_setup.run(net, Log())
+    assert any(c[:2] == ["builds", "submit"] for c in third)
+
+
+def test_build_narrator_says_what_the_build_is_doing():
+    lines, now = [], [0.0]
+    narrate = cloud_setup.BuildNarrator(lines.append, every=60, clock=lambda: now[0])
+    for raw in ["Created [https://cloudbuild.googleapis.com/v1/projects/p/builds/1].",
+                "#12 [repair 2/4] RUN cd /repair && cargo chef cook --release",
+                "#12 1.2 Compiling serde v1",
+                "#20 [stage-6 5/9] RUN --mount=type=bind,source=src install_free.py",
+                "#20 CACHED"]:
+        narrate(raw)
+    now[0] = 130
+    narrate("#12 130.5 Compiling regex v1")
+    narrate("#12 DONE 131.0s")
+    narrate("#40 pushing layers 3.2s")
+    text = "\n".join(lines)
+    assert "Compiling the repair library (Rust)…" in text
+    assert "Installing the compilers" in text
+    assert "Still working:" in text
+    assert "Done: Compiling the repair library (Rust) (2 min 11 s)" in text
+    assert "Uploading the image" in text
+    assert "Compiling serde" not in text  # the raw compiler output stays out
 
 
 def test_failed_lookup_answers_nothing(monkeypatch):

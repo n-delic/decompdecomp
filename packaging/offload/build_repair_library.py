@@ -26,6 +26,10 @@ if hashlib.sha256(archive.read_bytes()).hexdigest() != pin["sha256"]:
 with tarfile.open(archive) as tar:
     tar.extractall(work / "source")  # Debian's Python 3.11 has no filter=; the archive matched its pinned SHA-256
 (source,) = [path for path in (work / "source").iterdir() if path.is_dir()]
+if sys.argv[3:4] == ["--fetch-only"]:  # the image builds it in a later stage, after its dependencies are cooked
+    shutil.copytree(source, sys.argv[4])
+    print(f"repair library {pin['version']} ({pin['ref'][:12]}) fetched")
+    sys.exit(0)
 subprocess.run(["cargo", "build", "--release", "--lib", "--locked", "--manifest-path", str(source / "Cargo.toml"),
                 "--target-dir", str(work / "target")], check=True)
 folder = out / pin["ref"]

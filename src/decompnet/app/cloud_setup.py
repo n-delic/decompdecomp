@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -39,7 +40,7 @@ MACHINE = "c2d-highcpu-16"
 SPOT_PARALLEL = 4  # searches at once on its 16 cores
 SPOT_IDLE_MINUTES = 15
 TUNNEL_PORT = 18080
-SOURCE_ARCHIVE = "https://github.com/RetroReversing/decompdecomp/archive/refs/heads/main.tar.gz"
+SOURCE_REPOSITORY = "RetroReversing/decompdecomp"
 SERVICES = ("compute.googleapis.com", "run.googleapis.com", "artifactregistry.googleapis.com", "cloudbuild.googleapis.com")
 GCLOUD_PLACES = ("/opt/homebrew/bin/gcloud", "/usr/local/bin/gcloud", "~/google-cloud-sdk/bin/gcloud",
                  "/usr/lib/google-cloud-sdk/bin/gcloud", "/snap/bin/gcloud")
@@ -65,21 +66,102 @@ def _state(net) -> dict:
         return {}
 
 
-def _run(log, args: list[str], what: str, quiet: bool = False, check: bool = True) -> str:
-    """One gcloud command; its output goes to the log line by line, and Stop ends it."""
+STAGES = {"chef": "Building the Rust build tools", "gateway-source": "Reading the Rust gateway's dependencies",
+          "gateway": "Compiling the Rust gateway", "repair-source": "Downloading the repair library's source",
+          "repair": "Compiling the repair library (Rust)", "compilers-manifest": "Listing the compilers to install",
+          "python": "Installing the Python packages"}
+STEP = re.compile(r"^#(\d+) \[([\w.-]+) +(\d+)/(\d+)\] (.*)$")
+
+
+class BuildNarrator:
+    """Turns Cloud Build's raw BuildKit output into lines a person can follow: which part starts, which was reused
+    from the last build, how long each took, the upload; and a "still working" line when a step runs for long, so a
+    20-minute build never looks frozen."""
+
+    def __init__(self, log, every: float = 60.0, clock=time.monotonic):
+        self.log, self.every, self.clock = log, every, clock
+        self.steps: dict[str, str] = {}
+        self.started = self.last = clock()
+        self.current = "Uploading this app's source to Cloud Build"
+        self.said: set[str] = set()
+
+    def _say(self, line: str) -> None:
+        minutes = int((self.clock() - self.started) // 60)
+        self.log(f"[{minutes:>2} min] {line}")
+        self.last = self.clock()
+
+    def _part(self, stage: str, text: str) -> str:
+        if stage.startswith("stage-"):  # the final image's own steps
+            if "install_free.py" in text:
+                return "Installing the compilers (about 80 downloads)"
+            if "uv sync" in text:
+                return "Installing this app into the image"
+            return "Assembling the image"
+        return STAGES.get(stage, stage)
+
+    def __call__(self, raw: str) -> None:
+        line = raw.strip()
+        if match := STEP.match(line):
+            number, stage, _, _, text = match.groups()
+            if number not in self.steps:
+                self.steps[number] = self._part(stage, text)
+                if text.startswith("RUN") and (part := self.steps[number]) not in self.said:
+                    self.said.add(part)
+                    self.current = part
+                    self._say(f"{part}…")
+        elif (match := re.match(r"^#(\d+) CACHED$", line)) and match.group(1) in self.steps:
+            part = self.steps[match.group(1)]
+            if part not in self.said:
+                self.said.add(part)
+                self._say(f"Reused from the last build: {part}")
+        elif (match := re.match(r"^#(\d+) DONE (\d+)\.\d+s$", line)) and match.group(1) in self.steps \
+                and int(match.group(2)) >= 20:
+            self._say(f"Done: {self.steps[match.group(1)]} ({int(match.group(2)) // 60} min {int(match.group(2)) % 60} s)")
+        elif "pushing layers" in line and "upload" not in self.said:
+            self.said.add("upload")
+            self.current = "Uploading the image to your project's registry"
+            self._say(f"{self.current} (the compilers make it several GB; unchanged parts are skipped)…")
+        elif "exporting cache" in line and "cache" not in self.said:
+            self.said.add("cache")
+            self.current = "Saving the build cache, so the next build reuses what didn't change"
+            self._say(f"{self.current}…")
+        elif line.startswith("Created [https://cloudbuild"):
+            self._say("Cloud Build started the build")
+        if self.clock() - self.last >= self.every:
+            self._say(f"Still working: {self.current}")
+
+
+def _run(log, args: list[str], what: str, quiet: bool = False, check: bool = True, narrate=None) -> str:
+    """One gcloud command; its output goes to the log line by line (or through `narrate`), and Stop ends it."""
     log.check_cancel()
     process = subprocess.Popen([gcloud(), *args, "--quiet"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, env={**os.environ, "CLOUDSDK_CORE_DISABLE_PROMPTS": "1"})
     lines = []
+    quiet_done = threading.Event()
+    if narrate:  # a step can print nothing for minutes (an upload): the narrator still says it is working
+        lock = threading.Lock()
+        plain = narrate
+
+        def narrate(line, plain=plain, lock=lock):
+            with lock:
+                plain(line)
+
+        def beat():
+            while not quiet_done.wait(15):
+                narrate("")
+        threading.Thread(target=beat, daemon=True).start()
     try:
         for line in process.stdout:
             lines.append(line.rstrip())
-            if not quiet and line.strip():
+            if narrate:
+                narrate(line)
+            elif not quiet and line.strip():
                 log(line.rstrip())
             if log.cancel_event.is_set():
                 process.terminate()
         process.wait()
     finally:
+        quiet_done.set()
         if process.poll() is None:
             process.kill()
     log.check_cancel()
@@ -120,16 +202,37 @@ def _project(net, log) -> str:
     return project
 
 
-def _source(log) -> tuple[Path, Path | None]:
-    """The folder to build from, and a temporary folder to remove after."""
+def _checkout_commit(root: Path) -> str | None:
+    """The checkout's commit when it has no uncommitted change to a tracked file, else None (always build)."""
+    try:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
+        dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return head.stdout.strip() if head.returncode == 0 and dirty.returncode == 0 and not dirty.stdout.strip() else None
+
+
+def _main_commit() -> str:
+    import httpx
+    response = httpx.get(f"https://api.github.com/repos/{SOURCE_REPOSITORY}/commits/main",
+                         headers={"Accept": "application/vnd.github.sha"}, timeout=60, follow_redirects=True)
+    response.raise_for_status()
+    return response.text.strip()
+
+
+def _source(log) -> tuple[Path, Path | None, str | None]:
+    """The folder to build from, a temporary folder to remove after, and the commit it is (None: not known)."""
     root = Path(__file__).resolve().parents[3]
     if (root / "packaging" / "offload" / "Dockerfile").is_file() and (root / "gateway").is_dir():
-        return root, None
+        return root, None, _checkout_commit(root)
     import httpx
     log("Downloading the worker's source from GitHub")
+    commit = _main_commit()
     temp = Path(tempfile.mkdtemp(prefix="decomp-offload-src-"))
     archive = temp / "source.tar.gz"
-    with httpx.stream("GET", SOURCE_ARCHIVE, follow_redirects=True, timeout=300) as response:
+    with httpx.stream("GET", f"https://github.com/{SOURCE_REPOSITORY}/archive/{commit}.tar.gz",
+                      follow_redirects=True, timeout=300) as response:
         response.raise_for_status()
         with open(archive, "wb") as out:
             for chunk in response.iter_bytes():
@@ -137,7 +240,7 @@ def _source(log) -> tuple[Path, Path | None]:
     with tarfile.open(archive) as tar:
         tar.extractall(temp, filter="data")
     folder = next(p for p in temp.iterdir() if p.is_dir())
-    return folder, temp
+    return folder, temp, commit
 
 
 def _proprietary() -> str:
@@ -175,6 +278,7 @@ def _spot(net, log, project: str, image: str, source: Path, token: str) -> str:
         # its next boot runs the new image with the new token
         _run(log, ["compute", "instances", "stop", VM, *where], "stop the VM", quiet=True, check=False)
     else:
+        log(f"Creating the spot VM {VM} ({MACHINE}, {ZONE})")
         _run(log, ["compute", "instances", "create", VM, *where, f"--machine-type={MACHINE}",
                    "--provisioning-model=SPOT", "--instance-termination-action=STOP", "--image-family=cos-stable",
                    "--image-project=cos-cloud", "--scopes=cloud-platform", "--boot-disk-size=50GB",
@@ -238,6 +342,7 @@ def run(net, log, target: str = "run") -> dict:
     project = _project(net, log)
     _write_state(net, project=project)
     log.progress({"phase": "Turning on the services", "done": 2, "total": 6})
+    log("Turning on Cloud Run, Cloud Build, Compute Engine and Artifact Registry in the project (a minute the first time)")
     _run(log, ["services", "enable", *SERVICES, f"--project={project}"], "turn on Cloud Run and Cloud Build")
     if not _run(log, ["artifacts", "repositories", "describe", REPOSITORY, f"--location={REGION}", f"--project={project}",
                       "--format=value(name)"], "find the image repository", quiet=True, check=False).strip():
@@ -245,15 +350,21 @@ def run(net, log, target: str = "run") -> dict:
                    f"--location={REGION}", f"--project={project}"], "make the image repository")
     image = f"{REGION}-docker.pkg.dev/{project}/{REPOSITORY}/{SERVICE}"
     log.progress({"phase": "Building the worker (about 20 minutes the first time, less after)", "done": 3, "total": 6})
-    source, temp = _source(log)
+    source, temp, commit = _source(log)
     try:
         ido = _proprietary()
-        if ido:
-            log("Including the IDO compilers you accepted here; the image stays private to your project")
-        _run(log, ["builds", "submit", str(source), f"--project={project}",
-                   "--config", str(source / "packaging" / "offload" / "cloudbuild.yaml"),
-                   f"--substitutions=_IMAGE={image},_ACCEPT_PROPRIETARY={ido}"], "build the worker", quiet=True)
-        log("Built the worker's image")
+        built = {"commit": commit, "ido": ido, "image": image}
+        if commit and _state(net).get("built") == built:
+            log(f"The image already holds this code ({commit[:12]}): no build needed")
+        else:
+            if ido:
+                log("Including the IDO compilers you accepted here; the image stays private to your project")
+            log("Building the worker in Cloud Build: about 20 minutes the first time, a few after; each step is listed below")
+            _run(log, ["builds", "submit", str(source), f"--project={project}",
+                       "--config", str(source / "packaging" / "offload" / "cloudbuild.yaml"),
+                       f"--substitutions=_IMAGE={image},_ACCEPT_PROPRIETARY={ido}"], "build the worker", narrate=BuildNarrator(log))
+            _write_state(net, built=built)
+            log("Built the worker's image")
         log.progress({"phase": "Deploying", "done": 4, "total": 6})
         token = secrets.token_urlsafe(32)
         if target == "spot":
@@ -267,6 +378,7 @@ def run(net, log, target: str = "run") -> dict:
     finally:
         if temp:
             shutil.rmtree(temp, ignore_errors=True)
+    log("Deploying the worker to Cloud Run (a minute or two)")
     _run(log, ["run", "deploy", SERVICE, f"--image={image}", f"--region={REGION}", f"--project={project}",
                "--cpu=4", "--memory=8Gi", "--timeout=3600", "--concurrency=1", "--max-instances=8", "--min-instances=0",
                f"--set-env-vars=DECOMP_OFFLOAD_TOKEN={token}", "--allow-unauthenticated"], "deploy the worker", quiet=True)
