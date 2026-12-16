@@ -400,3 +400,15 @@ def test_function_map_peer_marks_open_other_projects_only_when_their_code_change
         assert sum(files.openers.values()) == opened
     finally:
         close(net)
+
+
+def test_a_project_writer_keeps_the_smaller_page_cache(tmp_path):
+    from decompnet import store as storage
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        conn = net.project_store('first').conn
+        assert conn.execute('PRAGMA cache_size').fetchone()[0] == -storage.PROJECT_WRITER_CACHE_KIB
+        assert net.store.conn.execute('PRAGMA cache_size').fetchone()[0] == -storage.WRITER_CACHE_KIB
+    finally:
+        close(net)

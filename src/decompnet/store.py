@@ -486,6 +486,9 @@ IN_MEMORY = ":memory:"  # a database only its own connection sees: reads go thro
 MMAP_SIZE_BYTES = 64 * 1024 * 1024
 CONNECTION_PRAGMAS = ("PRAGMA synchronous=NORMAL", "PRAGMA temp_store=MEMORY", f"PRAGMA mmap_size={MMAP_SIZE_BYTES}")
 WRITER_CACHE_KIB = 32 * 1024
+# A project's writer: a home keeps several open, each filling its cache up to this, and reads go through the memory
+# map anyway. 32 MiB each was ~700 MB of a running app's 3.9 GB with 22 projects open.
+PROJECT_WRITER_CACHE_KIB = 8 * 1024
 # Readers share the OS page cache through mmap_size=256MB, so a 2 MiB private page cache per idle reader
 # avoids multiplying tens of megabytes across dozens of open project databases in multi-project sessions.
 READER_CACHE_KIB = 2 * 1024
@@ -631,7 +634,7 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL").close()  # see transcript_storage: an open one blocks SAVEPOINT
         self.conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
         self.conn.execute("PRAGMA foreign_keys=ON")
-        tune(self.conn, WRITER_CACHE_KIB)
+        tune(self.conn, WRITER_CACHE_KIB if self.project_namespace is None else PROJECT_WRITER_CACHE_KIB)
         self.conn.executescript(SCHEMA)
         added = set()
         for table, column, ddl in MIGRATIONS:

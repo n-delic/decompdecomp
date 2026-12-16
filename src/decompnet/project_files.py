@@ -58,6 +58,8 @@ class Files:
             store.trim_idle()
         del victims, store
         self.close_cold(keep)
+        from .memory_release import release
+        release()  # what the trimmed readers and caches freed goes back to the system, not the allocator
         return excess
 
     def close_cold(self, keep: int = MAX_HOT_STORES, now: float | None = None) -> int:

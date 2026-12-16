@@ -52,7 +52,7 @@ STATE = ".decomp-wtf"
 GAME, PROGRAM = "game", "program"
 SCOPES = (GAME, PROGRAM)
 _CONFIG_CACHE: collections.OrderedDict[str, tuple] = collections.OrderedDict()  # objdiff.json path -> (stat key, parsed, units by name)
-_MAX_CONFIG_CACHE = 32
+_MAX_CONFIG_CACHE = 8  # parsed objdiff.json of imported projects: 32 kept ~67 MB of a running app (a big one is megabytes)
 _CONFIG_LOCK = threading.Lock()
 _DOCKER_SETUP_LOCK = threading.Lock()
 # Use the amd64 manifest so Docker also selects x86 packages when its daemon runs on ARM.
