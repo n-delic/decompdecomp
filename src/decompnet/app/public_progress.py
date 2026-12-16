@@ -1025,16 +1025,24 @@ def remove(home: Path, slug: str, log=print, *, post=_post) -> dict:
 def publish_all(net, home: Path, log, *, publish_one=None) -> dict:
     """Publish every project in the app, one after another, and keep each one published. A project that fails is
     reported and skipped; Stop keeps what was sent."""
-    publish_one = publish_one or (lambda slug: publish(net, home, slug, log))
+    current = {"progress": {}}
+    publish_one = publish_one or (lambda slug: publish(net, home, slug, _InProject(log, current)))
     if not settings(home)["session"]:
         raise NetworkError("Sign in with GitHub first.")
     projects = net.store.all("SELECT slug, name FROM projects ORDER BY name COLLATE NOCASE")
     done, failed = 0, []
+    report = getattr(log, "progress", None)
     for i, p in enumerate(projects, 1):
         check = getattr(log, "check_cancel", None)
         if check:
             check()
         log(f"[{i}/{len(projects)}] {p['name']}")
+        # The bar is the whole run, one equal share per project, filled by that project's own count; the status names
+        # the project and how many there are, so a project's "117 / 117" doesn't read as the end of Publish all.
+        project = {"step_name": "Project", "step": i, "steps": len(projects), "game": p["name"]}
+        current["progress"] = project
+        if report:
+            report({"phase": "Publishing", **project})
         configure(home, p["slug"], published=True)
         try:
             publish_one(p["slug"])
@@ -1048,6 +1056,24 @@ def publish_all(net, home: Path, log, *, publish_one=None) -> dict:
             log(f"  {p['name']} wasn't published: {error}")
     log(f"{done} of {len(projects)} projects published." + (f" Not published: {', '.join(failed)}." if failed else ""))
     return {"published": done, "failed": failed}
+
+
+class _InProject:
+    """Publish all's log as one project's publish sees it: its progress reports carry which project of how many."""
+
+    def __init__(self, log, current: dict):
+        self._log, self._current = log, current
+
+    def __call__(self, *args, **kwargs):
+        return self._log(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._log, name)
+
+    def progress(self, state: dict) -> None:
+        report = getattr(self._log, "progress", None)
+        if report:
+            report({**state, **self._current["progress"]})
 
 
 def start_automatic(net, home: Path, jobs, stop: threading.Event) -> None:

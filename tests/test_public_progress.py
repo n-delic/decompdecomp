@@ -199,6 +199,33 @@ def test_publish_all_publishes_every_project_and_reports_failures(tmp_path):
     assert tried == ["p1"] and result == {"published": 0, "failed": []}
 
 
+def test_publish_all_reports_which_project_of_how_many(tmp_path, monkeypatch):
+    """Publish all showed only the current project's "117 / 117", never how many projects were done or which one."""
+    from decompnet.app.engine import RomNetwork
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    with net.store.tx() as db:
+        for i, name in enumerate(("B game", "A game")):
+            db.execute("INSERT INTO projects (id,slug,name,description,arch,big_endian,root,config) "
+                       "VALUES (?,?,?,'','mips',1,'','{}')", (i + 1, f"p{i}", name))
+    _signed_in(tmp_path)
+    reports = []
+
+    def log(line):
+        pass
+    log.progress = reports.append
+
+    def publish(net_, home, slug, inner):  # a project's own publish reports its own count through the log it's given
+        public_progress._progress(inner, 1, 2)
+    monkeypatch.setattr(public_progress, "publish", publish)
+    public_progress.publish_all(net, tmp_path, log)
+    project = {"step_name": "Project", "steps": 2}
+    assert reports == [{"phase": "Publishing", "step": 1, "game": "A game", **project},
+                       {"phase": "Publishing matches", "done": 1, "total": 2, "step": 1, "game": "A game", **project},
+                       {"phase": "Publishing", "step": 2, "game": "B game", **project},
+                       {"phase": "Publishing matches", "done": 1, "total": 2, "step": 2, "game": "B game", **project}]
+
+
 def test_a_busy_page_is_waited_out_not_given_up(monkeypatch):
     """Publish all hit the page's rate limit halfway through games, which then showed 0%."""
     import io

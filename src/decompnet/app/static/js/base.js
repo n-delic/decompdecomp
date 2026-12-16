@@ -353,7 +353,7 @@ function updateWorkProgress(log, progress) {
   const percent = stepped ? Math.floor(100 * (Math.min(step, steps) - 1 + (counted ? finished / total : 0)) / steps)
     : counted ? Math.floor(100 * finished / total) : 0;
   log._workStatus.textContent = stepped
-    ? `Step ${Math.min(step, steps)} of ${steps}: ${phase}` + (counted ? ` · ${finished.toLocaleString()} / ${total.toLocaleString()}` : "")
+    ? `${progress.step_name || "Step"} ${Math.min(step, steps)} of ${steps}: ${progress.game ? `${progress.game} · ` : ""}${phase}` + (counted ? ` · ${finished.toLocaleString()} / ${total.toLocaleString()}` : "")
       + ` (${percent}% overall)`
     : phase + (counted ? ` · ${finished.toLocaleString()} / ${total.toLocaleString()} processed (${percent}%)` : "")
     + (progress.game ? ` · ${progress.game}` : "")

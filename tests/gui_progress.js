@@ -366,4 +366,8 @@ main().catch((error) => { console.error(error); process.exitCode = 1; });
   ctx.updateWorkProgress(log,{phase:'Linking',step:5,steps:8});
   assert.equal(log._workStatus.textContent,'Step 5 of 8: Linking (50% overall)');
   assert.equal(bar.style['--work-progress'],'50%');
+  // Publish all: which project of how many, and its name, beside that project's own count
+  ctx.updateWorkProgress(log,{phase:'Publishing matches',step_name:'Project',step:3,steps:4,game:'A game',done:1,total:2});
+  assert.equal(log._workStatus.textContent,'Project 3 of 4: A game · Publishing matches · 1 / 2 (62% overall)');
+  assert.equal(bar.style['--work-progress'],'62%');
 }
