@@ -60,6 +60,18 @@ Failed experiments that would otherwise be repeated:
 - One variable for both the table base and the late address (`msg = (char *)&table` before the line loop): 3,147.
   The base becomes a user variable and loop.c reduces it differently.
 
+- Measured again on 2026-12-16 (fast judge, none below 145): the other SN 2.7.2 builds on the split version / the
+  145 version: `sn-n64-272-0004` 14522 / 13787, `-0006` 20939 / 20479, `-970404` 16531 / 15600, `-0001-as0004`
+  560 / 145, so `0001` is the right build; `-fno-schedule-insns` 10728 / 11061, so sched1 is on.
+- `prove_chain.py --families all` from the 145 version (400 judged) found nothing; from the split version (1200
+  judged) its one step was `pointer_local_reuse` back to 145, then nothing.
+- The fill loop written through `BUF` itself instead of `text`: 560 (cse's related values put `text + 0x81f` back
+  into the preheader). The inner space loop as a `do { } while`: 145, identical code.
+- Fences on the split version: around the call or around the store, 490; around `text = BUF` and the store, 860;
+  around the three zero initialisations, 1075; around only `delay = 0`, 580 (sched1 right, sched2 keeps the
+  prologue saves above the `lui`). The target's saves stop right at the `D_8009B80C` store, but that is sched2's
+  ordinary dependence, not a barrier: the 145 version, which has no fence, already reproduces the whole block.
+
 What is controlled evidence and what is one function:
 
 The priority numbers come from this function's greg dumps and the rules were read in global.c, local-alloc.c and
