@@ -1787,6 +1787,9 @@ def register(app: App) -> None:
             if name:
                 fn = net._function(name, slug)
                 return {'function':fn['name'], 'report':draft_reports.read(net,fn['id'],project_id=proj['id'])}
+            if request.query_params.get('job'):
+                # The panel asks only which run to follow when a project opens: reading every report is slow on a big game.
+                return {'job':draft_jobs.get(slug)}
             rows = net.project_store(slug).all("SELECT value FROM settings WHERE key IN (SELECT ? || id FROM functions WHERE project_id=?)",
                                  draft_reports.PREFIX,proj['id'])
             reports = [json.loads(row['value']) for row in rows]

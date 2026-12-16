@@ -272,6 +272,8 @@ def test_machine_draft_api_scopes_reports_and_starts_a_reviewable_job(network, t
     if include_all is not None:body['include_all']=include_all
     response=client.post('/api/drafts',json=body)
     assert response.status_code==200 and response.json()['job']
+    # The panel asks which run to follow when a project opens; another project has its own (none here).
+    assert client.get('/api/drafts',params={'slug':proj['slug'],'job':'1'}).json()=={'job':response.json()['job']}
     import time
     for _ in range(100):
         if queued:break

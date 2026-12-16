@@ -810,51 +810,30 @@ function drawReleases(slug, data, force = false) {
 
 function renderAutopilot(ov) {
   const draftButton = $('regenerateMachineDrafts'), draftScope = $('machineDraftIncludeAll');
-  if (draftScope && renderAutopilot.draftProject !== S.slug) {
-    draftScope.checked = false;
+  if (renderAutopilot.draftProject !== S.slug) {
+    if (draftScope) draftScope.checked = false;
     renderAutopilot.draftProject = S.slug;
+    if (draftButton) { resetDraftPanel(); attachDraftJob(S.slug); }
   }
-  if (draftButton) draftButton.onclick = async () => {
-    const log = $('machineDraftLog'), stop = $('machineDraftStop');
-    let jobId = null, summary = null;
-    log._showJobProgress = true;
-    if (stop) {
-      stop.hidden = false; stop.disabled = true;
-      stop.onclick = async () => {
-        if (!jobId) return;
-        stop.disabled = true;
-        try { await api('/api/job/cancel', {method:'POST',body:{id:jobId}}); }
-        catch (error) { stop.disabled = false; showJobError(log, error.message); }
-      };
-    }
-    log.hidden = false;
-    const finish = beginWork(log, 'Regenerating machine drafts', [draftButton, $('machineDraftIncludeAll'), $('machineDraftThreads')], 'Draft refresh finished');
-    showJobError(log, '');
-    try {
-      const start = () => api('/api/drafts', {method:'POST', body:{slug:S.slug, include_all:$('machineDraftIncludeAll').checked, threads:Number($('machineDraftThreads').value)}});
-      let job;
-      try { ({ job } = await start()); }
+  if (draftButton) draftButton.onclick = () => {
+    if (draftPanel.owner) return;
+    const slug = S.slug;
+    const body = {slug, include_all:$('machineDraftIncludeAll').checked, threads:Number($('machineDraftThreads').value)};
+    return followDraftJob(slug, async (log, mine) => {
+      const start = () => api('/api/drafts', {method:'POST', body});
+      try { return (await start()).job; }
       catch (error) {
         // The draft decompiler (m2c) is open source and pinned: install it here instead of sending the user to Setup.
         if (!/install the draft decompiler/i.test(error.message || '')) throw error;
-        if (log._workStatus) log._workStatus.textContent = 'Installing the draft decompiler (m2c)…';
+        if (mine() && log._workStatus) log._workStatus.textContent = 'Installing the draft decompiler (m2c)…';
         const install = await api('/api/toolchain', {method:'POST', body:{id:'m2c', accept_license:false}});
-        await followJob(install.job, log);
+        // The install and the draft run go on if the user opens another project meanwhile; only the panel follows it.
+        await followJob(install.job, null, lines => { if (mine()) { log.textContent = lines.join('\n'); log.hidden = !lines.length; } });
         await loadState();
-        if (log._workStatus) log._workStatus.textContent = 'Regenerating machine drafts';
-        ({ job } = await start());
+        if (mine() && log._workStatus) log._workStatus.textContent = 'Regenerating machine drafts';
+        return (await start()).job;
       }
-      jobId = job;
-      if (stop) stop.disabled = false;
-      const result = await followJob(job, log, lines => { log.hidden = lines.length === 0; });
-      if (result) summary = `${result.completed} / ${result.total} functions reviewed · ${result.compiled} compiling · ${result.matched} matched · ${result.skipped} skipped · ${result.failed} failed`;
-    } catch(error) { showJobError(log, error.message); }
-    finally {
-      if (stop) stop.hidden = true;
-      finish();
-      if (summary && log._workStatus) log._workStatus.textContent = summary;
-      if (!log.textContent.trim()) log.hidden = true;
-    }
+    });
   };
 
   renderSavedMatchRecovery(ov);
@@ -1307,6 +1286,74 @@ function renderCrossGameProgress(p) {
 /* How often the Libraries panel asks again while the app is still preparing the project's shared metadata (a 503
    from read_cache's single-flight wait), before it says so in the panel instead of failing Settings. */
 const SDK_SELECTION_RETRIES = 5;
+/* Machine drafts run one job per project on the server (`draft_jobs[slug]`), so several projects can regenerate at
+   once. The panel is shared, so it follows only the shown project's job: switching projects resets it and reattaches
+   to that project's running job, if any; a follower for another project stops touching the panel. A job started in
+   one project used to keep writing its progress into the panel after the user opened another. */
+const draftPanel = {owner: null};
+function draftControls() {
+  return [$('regenerateMachineDrafts'), $('machineDraftIncludeAll'), $('machineDraftThreads')].filter(Boolean);
+}
+function resetDraftPanel() {
+  const log = $('machineDraftLog'), stop = $('machineDraftStop');
+  draftPanel.owner = null;
+  if (!log) return;
+  log._workBar?.remove?.();
+  log._workBar = null;
+  if (log._workStatus) { log._workStatus.textContent = ''; delete log._workStatus.dataset?.state; }
+  if (log._errorBox) log._errorBox.hidden = true;
+  log.textContent = '';
+  log.hidden = true;
+  if (stop) stop.hidden = true;
+  draftControls().forEach(control => { control.disabled = false; });
+}
+async function followDraftJob(slug, starting) {
+  const log = $('machineDraftLog'), stop = $('machineDraftStop');
+  const owner = {slug, job: null};
+  draftPanel.owner = owner;
+  const mine = () => draftPanel.owner === owner && S.slug === slug;
+  let summary = null;
+  log._showJobProgress = true;
+  if (stop) {
+    stop.hidden = false; stop.disabled = true;
+    stop.onclick = async () => {
+      if (!owner.job || !mine()) return;
+      stop.disabled = true;
+      try { await api('/api/job/cancel', {method:'POST',body:{id:owner.job}}); }
+      catch (error) { if (mine()) { stop.disabled = false; showJobError(log, error.message); } }
+    };
+  }
+  log.hidden = false;
+  const finish = beginWork(log, 'Regenerating machine drafts', draftControls(), 'Draft refresh finished');
+  showJobError(log, '');
+  try {
+    owner.job = typeof starting === 'function' ? await starting(log, mine) : starting;
+    if (!mine()) return;
+    if (stop) stop.disabled = false;
+    const result = await followJob(owner.job, log, lines => { if (mine()) log.hidden = lines.length === 0; }, mine);
+    if (result) summary = `${result.completed} / ${result.total} functions reviewed · ${result.compiled} compiling · ${result.matched} matched · ${result.skipped} skipped · ${result.failed} failed`;
+  } catch(error) { if (mine()) showJobError(log, error.message); }
+  finally {
+    // Another project's panel is showing now: it was reset on the switch, and this run leaves it alone.
+    if (mine()) {
+      draftPanel.owner = null;
+      if (stop) stop.hidden = true;
+      finish();
+      if (summary && log._workStatus) log._workStatus.textContent = summary;
+      if (!log.textContent.trim()) log.hidden = true;
+    }
+  }
+}
+async function attachDraftJob(slug) {
+  let state;
+  try { state = await api(`/api/drafts?slug=${encodeURIComponent(slug)}&job=1`); } catch { return; }
+  if (!state?.job || S.slug !== slug || draftPanel.owner) return;
+  let job;
+  try { job = await api(`/api/job?id=${encodeURIComponent(state.job)}&log=0`); } catch { return; }
+  if (job?.state !== 'running' || S.slug !== slug || draftPanel.owner) return;
+  followDraftJob(slug, state.job);
+}
+
 async function renderSdkSelection() {
   const slug = S.slug, gen = S.gen;
   let data;
