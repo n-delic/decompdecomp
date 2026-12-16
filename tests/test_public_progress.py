@@ -431,3 +431,18 @@ def test_adopting_judges_every_function_here(tmp_path, monkeypatch):
     monkeypatch.setattr(public_progress, "download", lambda url, s, get=None: found)
     result = public_progress.adopt(net, tmp_path, "g", lambda line: None)
     assert judged == ["f1", "mine", "f3", "a1"] and result == {"matched": 2, "tried": 4, "improved": 1}
+
+
+def test_the_rom_map_is_the_saved_scans_regions_with_groups_as_one(monkeypatch):
+    from decompnet.app import view_cache
+    report = {"available": True, "size": 64, "regions": [
+        {"id": 1, "start": 0, "end": 16, "kind": "code", "functions": ["main"]},
+        {"id": 2, "start": 16, "end": 32, "kind": "image", "annotation": {"name": "logo"}},
+        {"id": 3, "start": 32, "end": 48, "kind": "image"}],
+        "asset_groups": [{"label": "Textures", "region_ids": [2, 3], "start": 16, "end": 48}]}
+    monkeypatch.setattr(view_cache, "load", lambda net, proj, name: report if name == "rom-explorer" else None)
+    net = types.SimpleNamespace(_project=lambda slug: {"id": 1})
+    assert public_progress.rom_rows(net, "g", True)["rows"] == [[0, 16, "code", "main", 0], [16, 48, "image", "Textures", 1]]
+    assert all(r[3] == "" for r in public_progress.rom_rows(net, "g", False)["rows"])
+    monkeypatch.setattr(view_cache, "load", lambda *a: None)
+    assert public_progress.rom_rows(net, "g", True) == {"rows": []}

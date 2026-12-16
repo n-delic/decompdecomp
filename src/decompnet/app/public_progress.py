@@ -299,7 +299,48 @@ def details(net, slug: str, published: set[str], names: bool, others: list[str] 
             if row[0] not in "mp" and row[1] in theirs:
                 row[0], row[6] = theirs[row[1]][0], theirs[row[1]][6]
     return {kind: json.dumps(data, separators=(",", ":")) for kind, data in
-            (("functions", rows), ("globals", global_rows(net, slug, names)))}
+            (("functions", rows), ("globals", global_rows(net, slug, names)), ("rom", rom_rows(net, slug, names)))}
+
+
+def rom_rows(net, slug: str, names: bool) -> dict:
+    """The ROM Map, as the app's overview draws it from the ROM Explorer's saved scan: each region (an asset group
+    as one, like the app) with its start, end, type and label, in ROM order. Never the ROM's bytes; with names off,
+    no labels. Nothing for a project with no saved scan."""
+    from . import view_cache
+
+    try:
+        report = view_cache.load(net, net._project(slug), "rom-explorer") or {}
+    except Exception:  # (the map never stands between the user and publishing)
+        return {"rows": []}
+    if not report.get("available"):
+        return {"rows": []}
+    regions = [r for r in report.get("regions") or [] if isinstance(r, dict)]
+    by_id, grouped, rows = {r.get("id"): r for r in regions}, set(), []
+
+    def label(r) -> str:
+        if not names:
+            return ""
+        annotation, symbols = r.get("annotation") or {}, r.get("symbols") or []
+        asset = r.get("detected_asset") or {}
+        found = annotation.get("name") or (r.get("functions") or [None])[0] or \
+            (symbols[0].get("name") if symbols and isinstance(symbols[0], dict) else None) or asset.get("resource_path")
+        return str(found or "")[:120]
+
+    for group in report.get("asset_groups") or []:
+        ids = [i for i in group.get("region_ids") or [] if i in by_id]
+        if not ids:
+            continue
+        grouped.update(ids)
+        kinds = {(by_id[i].get("annotation") or {}).get("kind") or by_id[i].get("kind") for i in ids}
+        rows.append([group.get("start", by_id[ids[0]].get("start")), group.get("end", by_id[ids[-1]].get("end")),
+                     kinds.pop() if len(kinds) == 1 else "data", str(group.get("label") or "")[:120] if names else "", 1])
+    for r in regions:
+        if r.get("id") not in grouped:
+            rows.append([r.get("start"), r.get("end"), (r.get("annotation") or {}).get("kind") or r.get("kind") or "other",
+                         label(r), 0])
+    rows = [r for r in rows if isinstance(r[0], int) and isinstance(r[1], int)]
+    rows.sort(key=lambda r: r[0])
+    return {"rows": rows[:MAP_ROWS], "size": report.get("size")}
 
 
 def _matched_at(net, slug: str) -> dict[str, object]:
