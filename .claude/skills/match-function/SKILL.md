@@ -69,6 +69,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   summed in the `return` are the excess: `register u8` without the masks, the calls written in the sum with a `u8`
   return, and any `s32` pointer parameter or global typed as what it points to (`ido_register_byte_frame_retyped`;
   docs/learnings/function/ido-flood-fill-byte-register-frame.md).
+- **IDO `-O1`, a byte read into a `register` temp that lands in `$a2` where the target keeps it in `$t8`:** the
+  original was one statement, `cur = *(u8 *)(data + pos++);`; write the loop's `while ((a < b) != 0)` as
+  `while (a < b)` with it (each alone worse, together 35 -> 0; decomp-repair `byte_temp_postinc_store` #3478,
+  docs/learnings/function/ido-bit-reader-byte-postinc-store.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
