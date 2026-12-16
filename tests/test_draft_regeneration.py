@@ -39,6 +39,28 @@ def test_refresh_scope_uses_saved_compilation_evidence(network, monkeypatch, bas
     assert current['best_source'] == ('saved C' if baseline == 'scored' else None)
 
 
+def test_refresh_waits_for_the_boundary_review_another_task_is_building(network, monkeypatch):  # noqa: F811
+    """An error report: the user's draft refresh failed on ReadPending while the boundary review was being built elsewhere."""
+    from decompnet import read_cache
+    from decompnet.app import boundary_repairs
+    net, proj, fn = network
+    monkeypatch.setattr(net, 'can_draft', lambda proj: True)
+    monkeypatch.setattr(draft_regeneration, 'generate', lambda *args: 'fresh draft')
+    monkeypatch.setattr(draft_regeneration, 'trial', lambda *args: ('near', {}))
+    monkeypatch.setattr(read_cache, 'PATIENT_PAUSE', 0)
+    pending = [read_cache.ReadPending('Shared metadata is still being prepared. Try again shortly.')]
+
+    def blocked(*args):
+        if pending:
+            raise pending.pop()
+        return set()
+    monkeypatch.setattr(boundary_repairs, 'blocked', blocked)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET seed='uncompiled starting C' WHERE id=?", (fn['id'],))
+    assert draft_regeneration.run(net, proj['slug'], lambda *args: None)['total'] == 1
+    assert not pending
+
+
 def _room_trial(network_fixture, monkeypatch, *, fork=False, outcome='match', confirm=True, claim_error=False, judge_error=False):
     net, proj, fn = network_fixture
     monkeypatch.setattr(net, 'can_draft', lambda proj: True)

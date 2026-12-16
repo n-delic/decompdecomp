@@ -30,6 +30,16 @@ def test_claim_and_note_activity_does_not_count_as_compilation(tmp_path,monkeypa
     assert not session_followups.premature(manager,session,agent,0)
 
 
+def test_no_nudge_while_the_work_count_waits_for_shared_metadata(tmp_path,monkeypatch):
+    """An error report: ReadPending from the count of remaining work ended the helper's thread as an uncaught error."""
+    from decompnet.read_cache import ReadPending
+    net,manager,session,agent=setup(tmp_path,monkeypatch)
+    def count(*args,**kwargs):
+        raise ReadPending('Shared metadata is still being prepared. Try again shortly.')
+    monkeypatch.setattr(net,'selection_remaining',count)
+    assert session_followups.premature(manager,session,agent,0) is False
+
+
 def test_zero_compile_continuation_is_bounded_and_recorded(tmp_path,monkeypatch):
     net,manager,session,agent=setup(tmp_path,monkeypatch)
     runs=[]

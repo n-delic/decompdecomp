@@ -214,8 +214,10 @@ def run(net, slug, seconds, attempts, log, names=None, *, automatic=False):
             visits={r['function_id']:r for r in store.all('SELECT * FROM reconcile_visits')}
             rows=store.all(*_open_with_history(proj['id'], records, names, automatic=automatic))
             if automatic:
+                from ..read_cache import patiently
                 from .boundary_repairs import blocked
-                excluded = blocked(net, proj)
+                # waits out another task's build of the boundary review (an error report: the deep pass's recheck failed on it)
+                excluded = patiently(lambda: blocked(net, proj), check_cancel=checkpoint, what='the boundary review of the project')
                 rows = [row for row in rows if row['id'] not in excluded]
             rows.sort(key=lambda f:visits[f['id']]['visited'] if f['id'] in visits else 0)
         if automatic:

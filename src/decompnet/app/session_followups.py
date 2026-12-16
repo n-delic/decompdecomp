@@ -79,7 +79,13 @@ def premature(manager, session, agent, compiles):
         return False
     if compiles and not (compiles < 2 and re.search(r'low effort|effort setting|stopped (?:here|there)|rather than claiming',reply)):
         return False
-    return bool(manager.net.selection_remaining(session.slug,agent))
+    from ..read_cache import ReadPending
+    try:
+        return bool(manager.net.selection_remaining(session.slug,agent))
+    except ReadPending:
+        # another task is still building the shared metadata the count reads: no nudge this time (an error report showed
+        # it end the helper's thread as an uncaught error)
+        return False
 
 
 CONTINUATION = ('The previous session ended early while eligible work remained. Claims, releases and notes do not '

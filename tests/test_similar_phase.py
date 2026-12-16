@@ -133,6 +133,25 @@ def test_notification_waits_for_owning_pass_and_can_be_woken(pair, monkeypatch):
     assert calls == ['destination'] and not cascade.pending and not cascade.running
 
 
+def test_cascade_keeps_a_project_whose_shared_metadata_is_still_being_built(pair, monkeypatch, caplog):
+    """Error reports: ReadPending from twins.prints was logged as a failed cascade and every pending project dropped."""
+    from decompnet.read_cache import ReadPending
+    cascade = pair.cascades
+    cascade.enabled = True
+    cascade.pending = {'destination'}
+    woken = []
+    monkeypatch.setattr(cascade, 'wake', lambda job=None: woken.append(job))
+
+    def busy(*args):
+        raise ReadPending('Shared metadata is still being prepared. Try again shortly.')
+    monkeypatch.setattr(pair.twins, 'across_games', busy)
+    with caplog.at_level('ERROR'):
+        cascade.drain(Job())
+    assert not [record for record in caplog.records if record.levelname == 'ERROR']
+    assert cascade.pending == {'destination'} and not cascade.running
+    assert not woken  # (no spin: the next notification or pass wakes it)
+
+
 def test_cascade_runs_similarity_after_general_budget_is_used(pair, monkeypatch):
 
     cascade = pair.cascades

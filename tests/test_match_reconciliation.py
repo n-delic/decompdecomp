@@ -607,9 +607,19 @@ def test_automatic_recovery_keeps_the_current_header(monkeypatch):
         yield
 
     monkeypatch.setattr(recovery, 'candidates', candidates)
-    monkeypatch.setattr('decompnet.app.boundary_repairs.blocked', lambda *args: set())
+    # the boundary review is still being built by another task at first: the pass waits for it (an error report: it failed)
+    from decompnet import read_cache
+    pending = [read_cache.ReadPending('Shared metadata is still being prepared. Try again shortly.')]
+
+    def blocked(*args):
+        if pending:
+            raise pending.pop()
+        return set()
+    monkeypatch.setattr('decompnet.app.boundary_repairs.blocked', blocked)
+    monkeypatch.setattr(read_cache, 'PATIENT_PAUSE', 0)
     net.progress = SimpleNamespace(judging=judging)
     assert recovery.run(net, 'game', None, None, log, automatic=True)['matched'] == 1
+    assert not pending
     fn = net.store.one('SELECT status,unit FROM functions')
     assert (fn['status'], fn['unit']) == ('matched', before)
     assert not net.store.one('SELECT 1 FROM claims')

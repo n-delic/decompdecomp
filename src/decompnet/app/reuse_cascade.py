@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 
+from ..read_cache import ReadPending
 from . import free_candidates, named_donors, purpose_work, similar_phase
 from .twins import Job
 
@@ -102,13 +103,14 @@ class Cascade:
         job = job or Job()
         failed = False
         deferred = set()
+        waiting = set()  # projects whose shared metadata another task is still building: kept for the next wake
         free_candidates.budget(job, self.seconds, self.attempts)
         with self.lock:
             self.active = job
         try:
             while not self.exhausted(job):
                 with self.lock:
-                    available = self.pending - deferred
+                    available = self.pending - deferred - waiting
                     if not self.enabled or not available:
                         break
                     slug = sorted(available)[0]
@@ -142,6 +144,14 @@ class Cascade:
                         db.execute('INSERT INTO reuse_runs(project_id,attempts,matched,bytes,seconds,created_at) VALUES(?,?,?,?,?,?)',
                                    (proj['id'], total_tries - tries, total_count - count,
                                     total_size - size, time.monotonic() - started, time.time()))
+                except ReadPending:
+                    # Another task is still building the shared metadata this pass reads (twins.prints, a match library's
+                    # targets): nothing is wrong but timing. Error reports showed it logged as a failed cascade, dropping
+                    # every project still pending; the project now stays pending for the next notification or pass.
+                    log.info('automatic cross-project reuse waits for %s: its shared metadata is still being prepared', slug)
+                    with self.lock:
+                        self.pending.add(slug)
+                    waiting.add(slug)
                 finally:
                     with self.net.twins._lock:
                         # Keep a completed snapshot for the GUI, without making later projects look active here.
@@ -159,10 +169,10 @@ class Cascade:
         finally:
             job.state = 'stopped' if job.stop.is_set() else 'done'
             with self.lock:
-                again = bool(not failed and self.enabled and self.pending - deferred and not self.exhausted(job))
+                again = bool(not failed and self.enabled and self.pending - deferred - waiting and not self.exhausted(job))
                 if not again:
                     # Deferred notifications are woken when the project's owning pass finishes.
-                    self.pending.intersection_update(deferred if not failed and self.enabled and not job.stop.is_set() else set())
+                    self.pending.intersection_update(deferred | waiting if not failed and self.enabled and not job.stop.is_set() else set())
                 self.active = None
                 self.running = False
             if again:

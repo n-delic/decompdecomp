@@ -128,8 +128,11 @@ def run(net, slug, log, *, include_all=False, threads=0):
     count = thread_count(threads)
     proj = validate(net, slug)
     agent, _ = net.local_agent('autopilot')
+    from ..read_cache import patiently
     from .boundary_repairs import blocked
-    held = blocked(net,proj)
+    # a user's job waits out another task's build of the boundary review (an error report: the job failed on ReadPending)
+    held = patiently(lambda: blocked(net,proj), check_cancel=getattr(log, 'check_cancel', None),
+                     what='the boundary review of the project')
     rows = net.project_store(proj['id']).all("SELECT * FROM functions WHERE project_id=? AND status='open' ORDER BY n_insns,id",proj['id'])
     if not include_all:
         rows = [fn for fn in rows if not has_compiling_c(net,fn)]
