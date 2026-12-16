@@ -64,6 +64,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   missing argument; a `bnel` where you wrote `bnez` hints an argument already in `$a0`. (`signatures.py`.)
 - **A `void` function whose target ends `move $v0,reg`** returns the object: give it the return type.
 - **An unfilled delay slot before the epilogue means `$v0` is live:** declare `s32` and return nothing.
+- **IDO `-O1`, every instruction right but the frame larger than the target's:** each declared local takes a frame home
+  of its width, so m2c's word `register` temporaries for byte values (`t = a + 3; t &= 0xFF;`) and for call results
+  summed in the `return` are the excess: `register u8` without the masks, the calls written in the sum with a `u8`
+  return, and any `s32` pointer parameter or global typed as what it points to (`ido_register_byte_frame_retyped`;
+  docs/learnings/function/ido-flood-fill-byte-register-frame.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
