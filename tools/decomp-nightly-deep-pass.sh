@@ -3,7 +3,8 @@
 # time of day, compiler scratch in RAM. Run it from launchd (tools/launchd/com.decompdecomp.nightly-deep-pass.plist)
 # or cron. When the home's app is already running it uses that app (whose scratch is wherever it was started with)
 # and leaves it running; otherwise it starts one with tools/decomp-ramdisk.sh serve and quits it at the end, which
-# ejects the RAM disk.
+# ejects the RAM disk. Its own commands run with --no-sync: the home's app may be running from this checkout's
+# environment, and uv must not rebuild it underneath (the launcher's own start syncs it while nothing runs).
 set -euo pipefail
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -32,7 +33,7 @@ fi
 started=
 cleanup() {
     if [[ -n "$started" ]]; then
-        uv run decomp stop || true
+        uv run --no-sync decomp stop || true
         wait "$started" || true  # the RAM disk launcher ejects its disk once the app has quit
     fi
 }
@@ -40,11 +41,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if uv run decomp deep-pass status >/dev/null 2>&1; then
+if uv run --no-sync decomp deep-pass status >/dev/null 2>&1; then
     echo "The app is already running for $home: using it, and leaving it running."
 else
     tools/decomp-ramdisk.sh serve &
     started=$!
 fi
 
-uv run decomp deep-pass start --random --wait 600 --until "$until" "$@"
+uv run --no-sync decomp deep-pass start --random --wait 600 --until "$until" "$@"
