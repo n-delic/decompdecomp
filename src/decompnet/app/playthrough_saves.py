@@ -34,7 +34,9 @@ def _file(playthrough_id: str) -> str:
 def _project(net, slug: str):
     if net.fork_slug(slug):
         return None
-    proj = net._project(slug)
+    # As stored: the scripts and the progress folder are settings, not saved progress. Syncing here made every
+    # automatic-commit poll (commit_pending -> publish) verify the saved folder, even with no match to commit.
+    proj = net.project_row(slug, sync=False) if hasattr(net, "project_row") else net._project(slug)
     return proj if net.is_rom(proj) else None
 
 
