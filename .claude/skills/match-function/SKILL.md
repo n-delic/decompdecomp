@@ -69,6 +69,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   summed in the `return` are the excess: `register u8` without the masks, the calls written in the sum with a `u8`
   return, and any `s32` pointer parameter or global typed as what it points to (`ido_register_byte_frame_retyped`;
   docs/learnings/function/ido-flood-fill-byte-register-frame.md).
+- **IDO `-O1`, a `u8`-subscripted global byte pointer or a row/column byte sum whose `addu` has the base second:** a
+  same-type cast on the base (`((u8 *)D)[arg1]`) loads it first; the sum `(D + r * 0x4B0) + c * 3` is a record index
+  `(u8 *)&((Rec *)D)[r].e[c]`; m2c's `register s32` counters stepped as `(v + 1) & 0xFF` are `register u8` with `v++`
+  (an unused `register s32` too). Only together (40 -> 25 -> 0): decomp-repair `ido_register_byte_counter`,
+  `ido_record_element_index` (docs/learnings/function/ido-list-builder-byte-counters-record-index.md).
 - **IDO `-O1`, a byte read into a `register` temp that lands in `$a2` where the target keeps it in `$t8`:** the
   original was one statement, `cur = *(u8 *)(data + pos++);`; write the loop's `while ((a < b) != 0)` as
   `while (a < b)` with it (each alone worse, together 35 -> 0; decomp-repair `byte_temp_postinc_store` #3478,
