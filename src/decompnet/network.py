@@ -774,6 +774,27 @@ class Network:
             return None if row is None else dict(row)
         return self._project_files.peek(project_id, sql, *args)
 
+    def borrowed_project(self, project_id: int):
+        """Read another project in the background and close it again afterwards if it was closed before
+        (project_files.Files.borrowed)."""
+        if self._project_files is None:
+            from contextlib import nullcontext
+            return nullcontext()
+        return self._project_files.borrowed(project_id)
+
+    def borrowing_projects(self):
+        """Close the projects background work opens once it ends (project_files.Files.borrowing)."""
+        if self._project_files is None:
+            from contextlib import nullcontext
+            return nullcontext()
+        return self._project_files.borrowing()
+
+    def peek_project_rows(self, project_id: int, sql: str, *args) -> list[dict]:
+        """Every row a read-only query finds in a project's own database, without keeping it open."""
+        if self._project_files is None:
+            return [dict(row) for row in self.project_store(project_id).all(sql, *args)]
+        return self._project_files.peek(project_id, sql, *args, many=True)
+
     def project_stores(self):
         """Discover operational owners explicitly; shared-layout callers still query once."""
         groups = {}

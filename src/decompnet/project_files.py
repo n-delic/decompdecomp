@@ -16,6 +16,10 @@ MAX_HOT_STORES = 8  # most-recently-used project stores that retain warm reader 
 # readers and their caches for good.
 TRIM_EVERY_SECONDS = 30.0
 MAX_PEEKED = 4096  # rows peek() remembers: a few per project
+# A cold project's database is closed once nobody has asked for it this long, nothing is working in it, and no
+# code still holds its Store. A donor search after each match read every compatible game and left all 302 of a
+# home's projects open until the app quit: only the projects the user opens should stay open.
+CLOSE_AFTER_SECONDS = 300.0
 
 
 class Files:
@@ -32,6 +36,11 @@ class Files:
         # Which code opened projects' stores (/api/debug/memory): idle projects must stay closed, and when they
         # don't, this names the scan that opened them.
         self.openers = {}
+        self.used = {}  # project id -> when its store was last asked for
+        self._refs = {}  # project id -> references a Store holds to itself when nobody else holds it (close_cold)
+        self.closed = 0  # cold stores closed so far (/api/debug/memory)
+        self.borrows = {}  # how borrowed() ended: closed, or why the store stayed open
+        self._scopes = []  # borrowing(): the projects each scope's work opened
         self._peeked = OrderedDict()  # (project, sql, args) -> (file stamps, row)
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
@@ -47,9 +56,89 @@ class Files:
             victims = list(self.opened.values())[:excess]
         for store in victims:
             store.trim_idle()
-        return len(victims)
+        del victims, store
+        self.close_cold(keep)
+        return excess
 
-    def peek(self, pid: int, sql: str, *args) -> dict | None:
+    def close_cold(self, keep: int = MAX_HOT_STORES, now: float | None = None) -> int:
+        """Close the least-recently-used stores beyond `keep` that nobody asked for in CLOSE_AFTER_SECONDS, whose
+        project is not active (viewed, an agent or a job working in it) and that no other code holds: a cache or a
+        caller with the Store keeps it open, so nothing is ever left with a closed connection. Asking for the
+        project again opens it again."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            candidates = list(self.opened)[:max(0, len(self.opened) - max(1, int(keep)))]
+        closed, used = 0, getattr(self, 'used', {})
+        kept = {'used': 0, 'active': 0, 'held': 0}  # why cold stores stayed open (/api/debug/memory)
+        for pid in candidates:
+            if now - used.get(pid, now) < CLOSE_AFTER_SECONDS:
+                kept['used'] += 1
+                continue
+            why = self._close(pid)
+            if why is None:closed += 1
+            elif why in kept:kept[why] += 1
+        self.kept = kept
+        return closed
+
+    def _close(self, pid: int, extra: int = 0) -> str | None:
+        """Close one project's store unless it is active or other code holds it (`extra`: references the caller
+        holds itself); None when closed, else why not."""
+        import sys
+        with self.lock:
+            store = self.opened.get(pid)
+            if store is None:return 'closed'
+            slug = getattr(store, 'project_slug', None)
+        policy = getattr(self.net, 'project_activity', None)
+        try:
+            if slug and policy is not None and policy.active(slug):return 'active'
+        except Exception:  # advisory: when in doubt, keep it open
+            return 'active'
+        with self.lock:
+            # One reference here, one from `opened` and the argument; any more is someone else's.
+            if self.opened.get(pid) is not store or sys.getrefcount(store) > self._refs.get(pid, 0) + 3 + extra:
+                return 'held'
+            del self.opened[pid]
+            self.used.pop(pid, None)
+            self._refs.pop(pid, None)
+            self.slugs = {k: v for k, v in self.slugs.items() if v != pid}
+            self.closed += 1
+        try:
+            store.close_readers()
+            store.conn.close()
+        except Exception:
+            pass
+        return None
+
+    @contextmanager
+    def borrowing(self):
+        """Close what opens while background work runs (in any of its threads) once it ends, unless it is active or
+        held: the reuse cascade after each match reads every compatible game, each step its own way."""
+        opened = set()
+        with self.lock:self._scopes.append(opened)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._scopes.remove(opened)
+                gone = [pid for pid in opened if pid in self.opened]
+            for pid in gone:
+                why = self._close(pid) or 'closed'
+                with self.lock:self.borrows[why] = self.borrows.get(why, 0) + 1
+
+    @contextmanager
+    def borrowed(self, pid: int):
+        """Background work that reads another project (a donor search) closes it again afterwards if it was
+        closed before: it ran after every match and kept all of a home's projects open."""
+        with self.lock:
+            was_open = pid in self.opened
+        try:
+            yield
+        finally:
+            if not was_open:
+                why = self._close(pid) or 'closed'
+                with self.lock:self.borrows[why] = self.borrows.get(why, 0) + 1
+
+    def peek(self, pid: int, sql: str, *args, many: bool = False) -> dict | list[dict] | None:
         """One row from a project's database without opening its Store: an open project answers from its own,
         any other through a short-lived read-only connection, remembered until its files change.
 
@@ -58,11 +147,13 @@ class Files:
         with self.lock:
             store = None if pid in self.removed else self.opened.get(pid)
         if store is not None:
+            if many:return [dict(row) for row in store.all(sql, *args)]
             row = store.cached_one(sql, *args)
             return None if row is None else dict(row)
         journal = state(self.catalog)
         relative = journal['projects'].get(str(pid)) if journal and journal['phase'] == 'ready' else None
         if relative is None:
+            if many:return [dict(row) for row in self.get(pid).all(sql, *args)]
             row = self.get(pid).cached_one(sql, *args)  # not published yet: get() says what is wrong
             return None if row is None else dict(row)
         path = self.path(pid, relative)
@@ -75,7 +166,7 @@ class Files:
                 stamp.append(None)
         if stamp[0] is None:
             raise ValueError('The project database is missing: ' + str(path) + '. Restore it from a consistent backup.')
-        key = (pid, sql, args)
+        key = (pid, sql, args, many)
         with self.lock:
             cached = self._peeked.get(key)
             if cached is not None and cached[0] == stamp:
@@ -85,10 +176,12 @@ class Files:
         from .store import _ThreadReader
         reader = _ThreadReader(path, Codec(), self.catalog.conn.repair_archive)
         try:
-            row = reader.conn.execute(sql, args).fetchone()
+            cursor = reader.conn.execute(sql, args)
+            value = [dict(row) for row in cursor.fetchall()] if many else cursor.fetchone()
         finally:
             reader.conn.close()
-        value = None if row is None else dict(row)
+        if many:return value  # not remembered: these can carry code blobs
+        value = None if value is None else dict(value)
         with self.lock:
             self._peeked[key] = (stamp, value)
             while len(self._peeked) > MAX_PEEKED:
@@ -128,12 +221,14 @@ class Files:
                 cached = None if known is None or known in self.removed else self.opened.get(known)
                 if cached is not None:
                     self.opened.move_to_end(known)
+                    self.used[known] = time.monotonic()
             if cached is not None:return cached
         if type(project) is int:
             with self.lock:
                 cached = None if project in self.removed else self.opened.get(project)
                 if cached is not None:
                     self.opened.move_to_end(project)
+                    self.used[project] = time.monotonic()
             if cached is not None:return cached
         row = self.catalog.one('SELECT id,slug FROM projects WHERE '+('id=?' if type(project) is int else 'slug=?'),project)
         if row is None:
@@ -144,6 +239,7 @@ class Files:
             if cached is not None:
                 self.slugs[row['slug']] = row['id']
                 self.opened.move_to_end(row['id'])
+                self.used[row['id']] = time.monotonic()
         if cached is not None:return cached
         journal = state(self.catalog)
         relative = journal['projects'].get(str(row['id'])) if journal and journal['phase']=='ready' else None
@@ -158,6 +254,8 @@ class Files:
         except CorruptDatabaseError as error:
             raise CorruptDatabaseError(path,project=row['slug']) from error
         store.project_slug = row['slug']
+        import sys
+        own = sys.getrefcount(store) - 2  # the Store's references to itself (its read cache's callback)
         if not store.one('SELECT 1 FROM projects WHERE id=? AND slug=?',row['id'],row['slug']):
             store.conn.close()
             raise ValueError('The project database belongs to a different project. Restore a consistent backup.')
@@ -168,6 +266,10 @@ class Files:
             existing = self.opened.setdefault(row['id'],store)
             self.opened.move_to_end(row['id'])
             self.slugs[row['slug']] = row['id']
+            self.used[row['id']] = time.monotonic()
+            if existing is store:
+                self._refs[row['id']] = own
+                for opened in self._scopes:opened.add(row['id'])
             needs_trim = len(self.opened) > MAX_HOT_STORES
         if existing is not store:store.conn.close()
         else:

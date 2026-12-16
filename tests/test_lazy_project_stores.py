@@ -272,3 +272,131 @@ def test_donor_listing_leaves_donor_projects_closed(tmp_path):
         assert not net._project_files.opened
     finally:
         close(net)
+
+
+def test_cold_projects_close_unless_used_active_or_held(tmp_path, monkeypatch):
+    """A donor search left every project it read open until the app quit; a cold one closes again, but never
+    while someone still holds its Store or works in it, and asking for it again reopens it."""
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        files = net._project_files
+        net.project_store('first').one('SELECT 1')
+        held = net.project_store('second')
+        later = 1e9
+        assert files.close_cold(keep=1, now=later) == 1  # 'second' is the hot one; 'first' is beyond keep
+        assert set(files.opened) == {2}
+        assert files.closed == 1
+        assert net.project_store('first').one('SELECT 1 n')['n'] == 1  # reopens
+        assert files.close_cold(keep=1, now=later) == 0  # 'second' is cold now, but `held` still holds it
+        assert set(files.opened) == {1, 2}
+        assert held.one('SELECT 1 n')['n'] == 1
+        del held
+
+        class Viewing:
+            def active(self, slug):return slug == 'second'
+        net.project_activity = Viewing()
+        files.opened.move_to_end(1)
+        assert files.close_cold(keep=1, now=later) == 0  # viewed
+        net.project_activity = None
+        assert files.close_cold(keep=1, now=0) == 0  # used just now
+        assert files.close_cold(keep=1, now=later) == 1
+        assert set(files.opened) == {1}
+    finally:
+        close(net)
+
+
+def test_function_map_revision_reads_other_projects_without_opening_them(tmp_path):
+    """Every refresh of the viewed project's function map opened all of a home's projects for one number each."""
+    from decompnet.app.view_snapshots import peer_revision
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        before = peer_revision(net)
+        assert not net._project_files.opened
+        other = Network(path, project_databases=True)  # a write from elsewhere (a worker) is still seen
+        with other.project_store('second').tx() as db:
+            db.execute("INSERT INTO read_revisions VALUES('targets',41) "
+                       "ON CONFLICT(kind) DO UPDATE SET revision=revision+40")
+        close(other)
+        assert peer_revision(net) != before
+        assert not net._project_files.opened
+    finally:
+        close(net)
+
+
+def test_peeked_rows_come_from_closed_projects_without_opening_them(tmp_path):
+    """The cross-game hints in every agent's brief read each compatible game's index this way."""
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        rows = net.peek_project_rows(1, 'SELECT id,slug FROM projects ORDER BY id')
+        assert not net._project_files.opened
+        opened = net.project_store('first').all('SELECT id,slug FROM projects ORDER BY id')
+        assert rows == [dict(r) for r in opened]
+        assert net.peek_project_rows(1, 'SELECT id,slug FROM projects ORDER BY id') == rows  # from the open store
+    finally:
+        close(net)
+
+
+def test_a_borrowed_project_closes_again_unless_it_was_open_or_is_held(tmp_path):
+    """The donor search after each match borrows every compatible game and gives it back closed."""
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        files = net._project_files
+        with net.borrowed_project(1):
+            net.project_store('first').one('SELECT 1')
+        assert 1 not in files.opened
+        net.project_store('second')
+        with net.borrowed_project(2):
+            net.project_store('second').one('SELECT 1')
+        assert 2 in files.opened  # it was open before
+        with net.borrowed_project(1):
+            kept = net.project_store('first')
+        assert 1 in files.opened and files.borrows.get('held') == 1
+        assert kept.one('SELECT 1 n')['n'] == 1
+    finally:
+        close(net)
+
+
+def test_projects_opened_while_borrowing_close_when_it_ends_even_from_other_threads(tmp_path):
+    import threading
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        files = net._project_files
+        net.project_store('second')
+        with net.borrowing_projects():
+            worker = threading.Thread(target=lambda: net.project_store('first').one('SELECT 1'))
+            worker.start()
+            worker.join()
+            net.project_store('second').one('SELECT 1')
+            assert set(files.opened) == {1, 2}
+        assert set(files.opened) == {2}  # 'second' was open before
+    finally:
+        close(net)
+
+
+def test_function_map_peer_marks_open_other_projects_only_when_their_code_changes(tmp_path):
+    """Each refresh of the viewed project's function map opened every game to hash its functions."""
+    from decompnet.app.view_snapshots import cross_project_ids
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        files = net._project_files
+        proj = net.project_store('first').one("SELECT * FROM projects WHERE slug='first'")
+        first = cross_project_ids(net, proj)
+        assert set(files.opened) == {1}  # the other game was opened to hash it, then closed again
+        opened = sum(files.openers.values())
+        assert cross_project_ids(net, proj) == first
+        restarted = Network(path, project_databases=True)  # saved in the project: a restart needn't rehash
+        try:
+            assert restarted.project_store('first') and cross_project_ids(restarted, proj) == first
+            assert set(restarted._project_files.opened) == {1}
+            assert sum(restarted._project_files.openers.values()) == 1
+        finally:
+            close(restarted)
+        assert sum(files.openers.values()) == opened
+    finally:
+        close(net)

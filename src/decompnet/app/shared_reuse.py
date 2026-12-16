@@ -77,30 +77,35 @@ def discover(twins, proj, *, job=None, force=False, donors=None, matched_only=Fa
             wanted[target.key].append(fid)
     found = defaultdict(list)
     others = list(compatible(net, proj)) if donors is None else donors
+    from contextlib import nullcontext
+    borrowed = getattr(net, 'borrowed_project', lambda pid: nullcontext())
     for index, other in enumerate(others):
         if job is not None and (job.stop.is_set() or (hasattr(job, 'reuse_deadline') and time.monotonic() >= job.reuse_deadline)):
             break
         report(job, 'Finding shared machine code', game=other['name'], done=index, total=len(others))
-        donor_rows = net.project_store(other['id']).all('SELECT id,name,status FROM functions WHERE project_id=?'
-                                  + (" AND status='matched'" if matched_only else ''), other['id'])
-        if not donor_rows:
-            continue
-        try:
-            prints = (twins._fork_prints(other, matched_only=True, job=job)
-                      if matched_only and net.cfg(other).get("kind")=="fork" else twins.prints(other))
-        except (NetworkError, OSError, ValueError):
-            continue
-        for donor in donor_rows:
-            p = prints.get(donor['id'])
-            if not p or p.asm or p.key not in wanted:
+        # Borrowed: a donor that was closed is closed again (project_files.Files.borrowed); this ran after every
+        # match and opened all of a home's projects.
+        with borrowed(other['id']):
+            donor_rows = net.project_store(other['id']).all('SELECT id,name,status FROM functions WHERE project_id=?'
+                                      + (" AND status='matched'" if matched_only else ''), other['id'])
+            if not donor_rows:
                 continue
-            for fid in wanted[p.key]:
-                if len(found[fid]) >= 16:
+            try:
+                prints = (twins._fork_prints(other, matched_only=True, job=job)
+                          if matched_only and net.cfg(other).get("kind")=="fork" else twins.prints(other))
+            except (NetworkError, OSError, ValueError):
+                continue
+            for donor in donor_rows:
+                p = prints.get(donor['id'])
+                if not p or p.asm or p.key not in wanted:
                     continue
-                found[fid].append({'name': donor['name'], 'game': other['name'], 'score': 1.0,
-                                   'kind': 'verified C in another game' if donor['status'] == 'matched' else 'shared target code; unverified C',
-                                   'function_id': donor['id'], 'source_slug': other['slug'],
-                                   'verified': donor['status'] == 'matched'})
+                for fid in wanted[p.key]:
+                    if len(found[fid]) >= 16:
+                        continue
+                    found[fid].append({'name': donor['name'], 'game': other['name'], 'score': 1.0,
+                                       'kind': 'verified C in another game' if donor['status'] == 'matched' else 'shared target code; unverified C',
+                                       'function_id': donor['id'], 'source_slug': other['slug'],
+                                       'verified': donor['status'] == 'matched'})
     report(job, 'Checking local SDK signatures')
     arch, big = machine(net, proj)
     from .sdk_library import allowed

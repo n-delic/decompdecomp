@@ -119,28 +119,31 @@ def cache(net):
 
 def peer_revision(net):
     projects = net.store.all('SELECT id FROM projects ORDER BY id')
-    if all(net.project_store(row['id']) is net.store for row in projects):
-        return net.store.read_version('targets')
-    return tuple((row['id'], net.project_store(row['id']).read_version('targets')) for row in projects)
+    if getattr(net, '_project_files', None) is None:
+        if all(net.project_store(row['id']) is net.store for row in projects):
+            return net.store.read_version('targets')
+        return tuple((row['id'], net.project_store(row['id']).read_version('targets')) for row in projects)
+    # Peeked, not opened: every refresh of the viewed project's function map opened all 302 of a home's
+    # projects to read this one number, and kept them from ever going cold (project_files.close_cold).
+    def targets(pid):
+        row = net.peek_project(pid, "SELECT revision FROM read_revisions WHERE kind='targets'")
+        return row['revision'] if row else 0
+    return tuple((row['id'], targets(row['id'])) for row in projects)
 
 
 def cross_project_ids(net, proj):
     revision = peer_revision(net)
-    if net.project_store(proj['id']) is not net.store:
-        owners, own = {}, {}
-        for project in net.store.all('SELECT id FROM projects ORDER BY id'):
-            store = net.project_store(project['id'])
-            def fingerprints(store=store, project=project):
-                row = store.one('SELECT arch,big_endian FROM projects WHERE id=?', project['id'])
-                if row is None:raise RuntimeError('Missing project metadata while finding related functions.')
-                if (row['arch'], row['big_endian']) != (proj['arch'], proj['big_endian']):return {}
-                return {r['id']:hashlib.sha256(r['target']).hexdigest() for r in store.all(
-                    'SELECT id,target FROM functions WHERE project_id=? AND gone_mark IS NULL AND length(target)>0', project['id'])}
-            found = store.read_cache.get(('map-peer-fingerprints', project['id'], proj['arch'], proj['big_endian']),
-                                         store.read_version('targets'), fingerprints)
-            if project['id'] == proj['id']:own = found
-            for value in set(found.values()):owners[value] = owners.get(value, 0) + 1
-        return frozenset(fid for fid, value in own.items() if owners[value] > 1)
+    home = net.project_store(proj['id'])
+    if home is not net.store:
+        # Kept per revision (peeked: peer_revision), in memory and in the project: each refresh of the function map
+        # opened every game to hash its functions, and kept all of a home's projects open.
+        from contextlib import nullcontext
+        borrowing = getattr(net, 'borrowing_projects', nullcontext)
+        key = ('map-peers-of', proj['id'], proj['arch'], proj['big_endian'])
+        def saved():
+            with borrowing():
+                return frozenset(persistent(home, key, revision, lambda: sorted(split_peers(net, proj))))
+        return home.read_cache.get(key, revision, saved)
     def build():
         rows = net.store.all('SELECT f.id,f.project_id,f.target FROM functions f JOIN projects p ON p.id=f.project_id '
                              'WHERE p.arch=? AND p.big_endian=? AND f.gone_mark IS NULL AND length(f.target)>0',
@@ -153,6 +156,24 @@ def cross_project_ids(net, proj):
         return frozenset(persistent(net.store, ('map-peers', proj['arch'], proj['big_endian']), revision,
                                     lambda: list(build())))
     return net.store.read_cache.get(('map-peers', proj['arch'], proj['big_endian']), revision, persisted)
+
+
+def split_peers(net, proj):
+    """Functions of `proj` whose code another project of the same processor also has."""
+    owners, own = {}, {}
+    for project in net.store.all('SELECT id FROM projects ORDER BY id'):
+        store = net.project_store(project['id'])
+        def fingerprints(store=store, project=project):
+            row = store.one('SELECT arch,big_endian FROM projects WHERE id=?', project['id'])
+            if row is None:raise RuntimeError('Missing project metadata while finding related functions.')
+            if (row['arch'], row['big_endian']) != (proj['arch'], proj['big_endian']):return {}
+            return {r['id']:hashlib.sha256(r['target']).hexdigest() for r in store.all(
+                'SELECT id,target FROM functions WHERE project_id=? AND gone_mark IS NULL AND length(target)>0', project['id'])}
+        found = store.read_cache.get(('map-peer-fingerprints', project['id'], proj['arch'], proj['big_endian']),
+                                     store.read_version('targets'), fingerprints)
+        if project['id'] == proj['id']:own = found
+        for value in set(found.values()):owners[value] = owners.get(value, 0) + 1
+    return frozenset(fid for fid, value in own.items() if owners[value] > 1)
 
 
 def map_payload(net, slug, since=None, delta=False, *, quick=False):

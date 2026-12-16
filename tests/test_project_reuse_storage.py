@@ -112,3 +112,22 @@ def test_the_donor_shortlist_decompresses_no_text(scoped):
     assert len(donors) == 1 and donors[0]['has_matched'] and donors[0]['target'] is not None
     assert 'matched_source' not in donors[0] and 'asm' not in donors[0]
     assert decoded == []
+
+
+def test_a_current_donor_index_is_not_rebuilt_after_a_restart(scoped):
+    """Each donor search after a match rebuilt every donor's index after a start, which opened every project."""
+    net, stores = scoped
+    twins = setup(net, stores)
+    source = net._project('first')
+    assert twins.index_project(source) == 1
+    restarted = Twins(net)
+    def rebuilt(proj):
+        raise AssertionError('rebuilt a current index')
+    restarted.prints = rebuilt
+    assert restarted.index_project(source) == 1
+    with stores[1].tx() as db:
+        db.execute("UPDATE functions SET matched_at=456")  # a new match: the saved stamp is stale
+    restarted.prints = lambda proj: {proj['id']*10:Print('same', [], 64)}
+    assert restarted.index_project(source) == 1
+    restarted.clear_index(1)
+    assert not stores[1].one("SELECT 1 FROM settings WHERE key=?", Twins.INDEX_STAMP)

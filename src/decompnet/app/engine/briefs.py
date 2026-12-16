@@ -39,9 +39,11 @@ class BriefMixin:
     def _layout_key(self, proj) -> tuple:
         """Which functions a game has and their sizes, summed up: a split or a cut changes it, a match doesn't. What a
         brief reads from the whole game (look-alikes, twins) is built again only when it changes."""
-        row = self.project_store(proj['id']).one("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS hi, COALESCE(SUM(size), 0) AS bytes "
-                             "FROM functions WHERE project_id=?", proj["id"])
-        return tuple(row)
+        sql = ("SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS hi, COALESCE(SUM(size), 0) AS bytes "
+               "FROM functions WHERE project_id=?")
+        if getattr(self, '_project_files', None) is not None:  # a peek: donor searches ask this of every game
+            return tuple(self.peek_project(proj['id'], sql, proj['id']).values())
+        return tuple(self.project_store(proj['id']).one(sql, proj["id"]))
 
     def warm_briefs(self, proj) -> None:
         """Build what claim briefs read from the whole game: cross-references, C++ classes, look-alikes, twins, the

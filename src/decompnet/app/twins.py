@@ -1218,29 +1218,39 @@ class Twins:
         from .partial_reuse import run as reuse_partial
         partial_state = {'tried':0}
         agent, _ = self.net.local_agent("autopilot")
+        from contextlib import nullcontext
+        borrowed = getattr(self.net, 'borrowed_project', lambda pid: nullcontext())
         for other in others:
             if job is not None and (job.stop.is_set() or (bounded and exhausted(job))):
                 return matched
             report(job, 'Searching donor project', game=other['name'])
+            # Borrowed: a donor that was closed is closed again once searched. This search runs after every
+            # match and kept all of a home's projects open (project_files.Files.borrowed).
             try:
-                if self.net.is_rom(other):
-                    # A peek: a donor with no verified C stays closed (this opened every ROM project of a home).
-                    if self.net.peek_project(other['id'], "SELECT 1 AS any FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL LIMIT 1",other['id']):
-                        self.index_project(other)
-                        matched += self._rom_to_rom(agent, proj, other, wanted, mine, job)
-                else:
-                    matched += self._fork_to_rom(agent, proj, other, wanted, mine, job)
-                # Verified donors in every game get priority over unfinished C.
-                # Discovery and partial reuse run only after the exact pass.
+                with borrowed(other['id']):
+                    matched += self._search_donor(agent, proj, other, wanted, mine, job)
             except (NetworkError, OSError, ValueError):
                 log.exception("twins: donor %s for %s", other['slug'], slug)
         for other in others:
             if job is not None and (job.stop.is_set() or (bounded and exhausted(job))):return matched
             report(job,'Checking unfinished donor candidates',game=other['name'])
-            matched+=reuse_partial(self,proj,wanted,mine,job,projects=[other],budget_state=partial_state)
+            with borrowed(other['id']):
+                matched+=reuse_partial(self,proj,wanted,mine,job,projects=[other],budget_state=partial_state)
         if job is None or not job.stop.is_set():
             shared_reuse.discover(self, proj, job=job, donors=others, matched_only=True)
         return matched
+
+    def _search_donor(self, agent, proj, other, wanted, mine, job) -> int:
+        # Verified donors in every game get priority over unfinished C.
+        # Discovery and partial reuse run only after the exact pass.
+        if not self.net.is_rom(other):
+            return self._fork_to_rom(agent, proj, other, wanted, mine, job)
+        # A peek: a donor with no verified C stays closed (this opened every ROM project of a home).
+        if not self.net.peek_project(other['id'], "SELECT 1 AS any FROM functions WHERE project_id=? AND status='matched' "
+                                     "AND matched_source IS NOT NULL LIMIT 1", other['id']):
+            return 0
+        self.index_project(other)
+        return self._rom_to_rom(agent, proj, other, wanted, mine, job)
 
     def _rom_to_rom(self, agent, proj, other, wanted, mine, job):
         from .free_candidates import exhausted
@@ -1251,7 +1261,7 @@ class Twins:
         keys = list(wanted)
         for at in range(0, len(keys), SQL_CHUNK):
             part = keys[at:at + SQL_CHUNK]
-            sources += self.net.project_store(other['id']).all(
+            sources += getattr(self.net, 'peek_project_rows', lambda pid, sql, *a: self.net.project_store(pid).all(sql, *a))(other['id'],
                 "SELECT i.*, f.name, f.vram, f.matched_source FROM cross_game_index i "
                 "JOIN functions f ON f.id=i.function_id AND f.status='matched' "
                 "WHERE i.project_id = ? AND i.fingerprint IN (" + ",".join("?" for _ in part) + ")",
@@ -1372,17 +1382,29 @@ class Twins:
             written += len(chunk)
         return written
 
+    INDEX_STAMP = 'cross-game-index-stamp'
+
     def _index_project(self, proj, *, batch_size: int = INDEX_WRITE_BATCH) -> int:
         cfg = self.net.cfg(proj)
         # These predicates need presence, not source text. The detail view would
         # decompress every matched body just to count/reindex metadata.
-        store = self.net.project_store(proj['id'])
-        counts = store.one("SELECT COUNT(*) AS n,MAX(matched_at) AS latest FROM main.functions "
-                           "WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL", proj["id"])
+        # Peeked, and the stamp kept in the project: every donor search after a match refreshed each donor's
+        # index, which opened all of a home's projects after each start and kept them open
+        # (project_files.close_cold). A donor whose index is current now stays closed.
+        peek = getattr(self.net, 'peek_project', None)
+        pid = proj['id']
+        read = (lambda sql, *a: peek(pid, sql, *a)) if peek else (lambda sql, *a: self.net.project_store(pid).one(sql, *a))
+        counts = read("SELECT COUNT(*) AS n,MAX(matched_at) AS latest FROM main.functions "
+                      "WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL", pid)
         stamp = (self.net._layout_key(proj), self._compiler_key(cfg["compiler"]),
                  self._compiler_key({"ranges": cfg.get("compiler_ranges") or [],'functions':cfg.get('function_compilers') or {}}), counts["n"], counts["latest"])
-        if self._index_stamps.get(proj["id"]) == stamp:
+        if self._index_stamps.get(pid) == stamp:
             return counts["n"]
+        saved = read("SELECT value FROM settings WHERE key=?", self.INDEX_STAMP)
+        if saved and saved['value'] == repr(stamp):
+            self._index_stamps[pid] = stamp
+            return counts["n"]
+        store = self.net.project_store(pid)
         prints = self.prints(proj)
         rows = store.all("SELECT id,name,vram,rom_offset,matched_at FROM main.functions WHERE project_id=? AND status='matched' "
                          "AND matched_source IS NOT NULL", proj["id"])
@@ -1400,6 +1422,8 @@ class Twins:
         upserts = [entry for fid, entry in desired.items() if existing.get(fid) != entry]
         self._apply_index_changes(proj["id"], deletes, upserts, batch_size=batch_size)
         self._index_stamps[proj["id"]] = stamp
+        with store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (self.INDEX_STAMP, repr(stamp)))
         return len(desired)
 
     def index_function(self, proj, fid: int) -> None:
@@ -1418,7 +1442,7 @@ class Twins:
                     raise
                 # The exact match already committed. This derived index is rebuilt by
                 # index_project before its next use; contention must not report a lost match.
-                self._index_stamps.pop(proj['id'],None)
+                self._index_stamps.pop(proj['id'],None)  # the match changed the counts: the saved stamp is stale too
                 log.info('twins: index refresh deferred for %s while the database is busy',proj['slug'])
                 return 0
 
@@ -1426,6 +1450,7 @@ class Twins:
         """An import replaced the function layout; discard signatures before they can be suggested."""
         with self._index_lock, self.net.project_store(project_id).tx() as db:
             db.execute("DELETE FROM cross_game_index WHERE project_id=?", (project_id,))
+            db.execute("DELETE FROM settings WHERE key=?", (self.INDEX_STAMP,))
             self._index_stamps.pop(project_id, None)
 
     def _index_function(self, proj, fid: int) -> None:
@@ -1547,8 +1572,11 @@ class Twins:
         from .shared_reuse import compatible
         projects = list(compatible(self.net, proj))
         exact = []
+        # Peeked: an agent's brief asks this of every compatible game, and opening each kept all of a home's
+        # projects open (project_files.close_cold).
+        peek = getattr(self.net, 'peek_project_rows', None) or (lambda pid, sql, *a: self.net.project_store(pid).all(sql, *a))
         for other in projects:
-            found = self.net.project_store(other['id']).all(
+            found = peek(other['id'],
                 "SELECT i.function_id,f.name FROM cross_game_index i JOIN functions f ON f.id=i.function_id "
                 "AND f.status='matched' WHERE i.project_id=? AND i.fingerprint=? AND i.compiler=? LIMIT ?",
                 other['id'], target.key, compiler, limit)
@@ -1573,7 +1601,7 @@ class Twins:
             shortlist = []
             by_project = {p['id']:p for p in projects}
             for other in projects:
-                found = self.net.project_store(other['id']).all(
+                found = peek(other['id'],
                     "SELECT i.function_id,i.size FROM cross_game_index i INDEXED BY idx_cross_game_compiler_size "
                     "JOIN main.functions f INDEXED BY idx_functions_matched_id ON f.id=i.function_id AND f.status='matched' "
                     "WHERE i.project_id=? AND i.fingerprint!=? AND i.compiler=? AND i.size BETWEEN ? AND ? "
@@ -1585,7 +1613,7 @@ class Twins:
             for row in shortlist[:400]:selected[row['project_id']].append(row['function_id'])
             rows = []
             for pid, ids in selected.items():
-                found = self.net.project_store(pid).all(
+                found = peek(pid,
                     'SELECT id AS function_id,name,target,vram FROM functions WHERE project_id=? '
                     'AND id IN (SELECT value FROM json_each(?))', pid, json.dumps(ids))
                 rows.extend(dict(row) | {'game':by_project[pid]['name'], 'source_slug':by_project[pid]['slug']} for row in found)
@@ -1596,10 +1624,12 @@ class Twins:
             return [{'name':by_id[fid]['name'], 'game':by_id[fid]['game'], 'score':round(score,3),
                      'kind':'similar code; unverified', 'function_id':by_id[fid]['function_id'], 'source_slug':by_id[fid]['source_slug']}
                     for fid, score in similarity.rank(ops, decoded, top=limit, floor=.8)]
-        version = (self.net.store.read_version('project_list'), tuple(
-            (p['id'], *(self.net.project_store(p['id']).read_version(kind)
-                         for kind in ('reuse_index','fingerprints','matched_evidence','project_list')))
-            for p in projects))
+        kinds = ('reuse_index','fingerprints','matched_evidence','project_list')
+        def revisions(pid):
+            found = {r['kind']: r['revision'] for r in peek(pid, 'SELECT kind,revision FROM read_revisions WHERE kind IN '
+                                                                 "('reuse_index','fingerprints','matched_evidence','project_list')")}
+            return tuple(found.get(kind, 0) for kind in kinds)
+        version = (self.net.store.read_version('project_list'), tuple((p['id'], *revisions(p['id'])) for p in projects))
         # Keep only the strongest names/IDs/scores, never the 400 target blobs or decoded instruction lists.
         hints += self.net.project_store(proj['id']).read_cache.get(('suggestion-shortlist', proj['id'], target.key, compiler, target.size, limit),
                                               version, candidates)

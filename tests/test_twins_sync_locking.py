@@ -167,8 +167,13 @@ def test_batched_twin_indexing_chunks_writes_and_skips_unchanged(tmp_path, monke
     net.twins.index_function(proj, fids[0])
     assert tx_calls == 0
 
-    # index_project after clearing in-memory stamp also skips writing when DB index is current.
+    # index_project after clearing in-memory stamp rewrites no index row when DB index is current: it only saves
+    # its stamp, once, so the next start needn't even open the project (project_files.close_cold).
     net.twins._index_stamps.pop(pid, None)
+    assert net.twins.index_project(proj) == 5
+    assert tx_calls == 1
+    net.twins._index_stamps.pop(pid, None)
+    tx_calls = 0
     assert net.twins.index_project(proj) == 5
     assert tx_calls == 0
 

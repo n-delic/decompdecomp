@@ -130,14 +130,19 @@ class Cascade:
                     continue
                 started = time.monotonic()
                 tries, count, size = similar_phase.totals(job)
+                from contextlib import nullcontext
+                borrowing = getattr(self.net, 'borrowing_projects', nullcontext)
                 try:
-                    if not free_candidates.exhausted(job):
-                        job.matched += self.net.twins.across_games(slug, job)
-                    if not free_candidates.exhausted(job):
-                        job.matched += named_donors.run(self.net.twins, slug, job)
-                    if not free_candidates.exhausted(job):
-                        job.matched += free_candidates.run(self.net.twins, slug, job)
-                    job.matched += similar_phase.run(self.net.twins, slug, job)
+                    # The donors each step opens close again afterwards: this ran after every match and kept all
+                    # of a home's projects open (project_files.Files.borrowing).
+                    with borrowing():
+                        if not free_candidates.exhausted(job):
+                            job.matched += self.net.twins.across_games(slug, job)
+                        if not free_candidates.exhausted(job):
+                            job.matched += named_donors.run(self.net.twins, slug, job)
+                        if not free_candidates.exhausted(job):
+                            job.matched += free_candidates.run(self.net.twins, slug, job)
+                        job.matched += similar_phase.run(self.net.twins, slug, job)
                     proj = self.net.project_row(slug)
                     total_tries, total_count, total_size = similar_phase.totals(job)
                     with self.net.project_store(proj['id']).tx() as db:
