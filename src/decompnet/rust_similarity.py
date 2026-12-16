@@ -18,7 +18,7 @@ from collections import deque
 from pathlib import Path
 
 _DISABLED = ("0", "off", "false", "no")
-_PROBE_CACHE: dict[tuple[str, int], bool] = {}
+_PROBE_CACHE: dict[tuple[str, int], str] = {}
 _PROBE_LOCK = threading.Lock()
 
 
@@ -35,30 +35,31 @@ def _gateway_exe() -> Path | None:
     return mcp_gateway.program()
 
 
-def _supports_similarity(exe: Path) -> bool:
+def _help(exe: Path) -> str:
+    """The worker's `--help` (the commands it knows), once per build of the gateway; "" when it has none."""
     try:
         key = (str(exe), exe.stat().st_mtime_ns)
     except OSError:
-        return False
+        return ""
     with _PROBE_LOCK:
         cached = _PROBE_CACHE.get(key)
     if cached is not None:
         return cached
-    ok = False
+    text = ""
     try:
-        proc = subprocess.run(
-            [str(exe), "similarity", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        ok = proc.returncode == 0 and "add_mips_batch" in proc.stdout and "disassemble_batch" in proc.stdout
+        proc = subprocess.run([str(exe), "similarity", "--help"], capture_output=True, text=True, timeout=5,
+                              check=False)
+        text = proc.stdout if proc.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
-        ok = False
+        text = ""
     with _PROBE_LOCK:
-        _PROBE_CACHE[key] = ok
-    return ok
+        _PROBE_CACHE[key] = text
+    return text
+
+
+def _supports_similarity(exe: Path) -> bool:
+    text = _help(exe)
+    return "add_mips_batch" in text and "disassemble_batch" in text
 
 
 def available() -> bool:
@@ -368,3 +369,26 @@ def aligned_relocs(ops_a, ops_b, source, other) -> tuple[list[int], list[int]] |
     if reply is None:
         return None
     return reply["left"], reply["right"]
+
+
+def donor_source(header_a: str, header_b: str, names: dict[str, str], a_name: str, source: str) -> str | None:
+    """`twins._declared(header_a, header_b, names, a_name) + twins.apply(source, names)` in the worker, which
+    keeps each header by digest so a trial sends only its C. None when the worker can't answer."""
+    import hashlib
+
+    exe = _gateway_exe()
+    if exe is None or "donor_source" not in _help(exe):
+        return None
+    digests = {}
+    for text in (header_a, header_b):
+        digests[text] = hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+    payload = {"cmd": "donor_source", "header_a": digests[header_a], "header_b": digests[header_b],
+               "names": list(names.items()), "a_name": a_name, "source": source}
+    for _ in range(2):
+        reply, _ = _WORKER.request(payload)
+        if reply is not None:
+            return reply["source"]
+        for text, digest in digests.items():  # a new worker, or one that let the header go: send it again
+            if _WORKER.request({"cmd": "put_header", "digest": digest, "text": text})[0] is None:
+                return None
+    return None

@@ -171,7 +171,7 @@ def hints(twins, proj, function, limit=5):
 def transfer(twins, proj, job, *, snapshot=None, donors=None, refresh=True):
     """ROM or imported donors into imported C, through its unchanged objdiff judge."""
     from .free_candidates import exhausted
-    from .twins import WHY_CHARS, _declared, _file_compiler, apply
+    from .twins import WHY_CHARS, _file_compiler, donor_c
     net = twins.net
     store = net.project_store(proj['id'])
     bounded = job is not None and hasattr(job, 'reuse_limit')
@@ -235,7 +235,7 @@ def transfer(twins, proj, job, *, snapshot=None, donors=None, refresh=True):
                 else:
                     # matched_source includes its local declarations; foreign includes are never copied.
                     header = net._context(other['id'], a['unit'])['header']
-                    source = (_declared(header, '', names, a['name']) + apply(a['matched_source'], names)
+                    source = (donor_c(header, '', names, a['name'], a['matched_source'])
                               if a['matched_source'] else None)
                 if not source or twins._missed(fid, source, project_id=proj['id']):
                     continue

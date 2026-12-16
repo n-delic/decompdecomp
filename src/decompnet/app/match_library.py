@@ -779,7 +779,7 @@ class _ReuseContext:
         from ..rom.symbols import Symbol, SymbolTable
         from .cross_fanout import count, set_active
         from .cross_game_progress import report
-        from .twins import Print, _declared, apply, renames, rom_renames
+        from .twins import Print, donor_c, renames, rom_renames
         net,twins,proj,job=self.net,self.twins,self.proj,self.job
         candidates=self.candidates(pb.key,pb.size)
         if donor_slug := (getattr(job, 'donor_slug', '') or None):
@@ -805,7 +805,7 @@ class _ReuseContext:
             if names is None:continue
             if header is None:
                 header=(net._context(proj['id'],b['unit']) or {'header':''})['header']
-            source=_declared(item['header'],header,names,pa.name)+apply(item['source'],names)
+            source=donor_c(item['header'],header,names,pa.name,item['source'])
             profile=donor_settings(item,own)
             # A miss is remembered with the donor's profile when that is tried too: a miss cached by the own-profile
             # try alone (or by a donor with another profile) is no reason to skip the donor's profile.

@@ -25,6 +25,7 @@ mod entry_fixes;
 mod elf_extract;
 mod scoring;
 mod similarity;
+mod donor_source;
 mod twins_prints;
 mod name_candidates;
 mod automatic_boundaries;

@@ -808,6 +808,19 @@ enum Command {
         source: Vec<(i64, i64, i64)>,
         other: Vec<(i64, i64, i64)>,
     },
+    /// Keep a header for `donor_source` (donor_source.rs), by the caller's digest of it.
+    PutHeader {
+        digest: String,
+        text: String,
+    },
+    /// `twins._declared(header_a, header_b, names, a_name) + twins.apply(source, names)`.
+    DonorSource {
+        header_a: String,
+        header_b: String,
+        names: Vec<(String, String)>,
+        a_name: String,
+        source: String,
+    },
     Shutdown,
 }
 
@@ -864,7 +877,7 @@ pub fn serve(args: &[String]) -> i32 {
         println!(
             "decomp-mcp-gateway similarity: persistent NDJSON worker for shingle indexing, similarity ranking, and disassembly.\n\
              Commands: create_index, drop_index, add_batch, add_mips_batch, estimate_batch, estimate_mips_batch, \
-             query, query_mips, best, best_mips, rank, mips_shape_batch, disassemble_batch, aligned_relocs, shutdown"
+             query, query_mips, best, best_mips, rank, mips_shape_batch, disassemble_batch, aligned_relocs, put_header, donor_source, shutdown"
         );
         return 0;
     }
@@ -873,6 +886,7 @@ pub fn serve(args: &[String]) -> i32 {
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut indexes: HashMap<u64, ShingleIndex> = HashMap::new();
+    let mut headers = crate::donor_source::Headers::default();
     let mut next_index_id: u64 = 1;
 
     for line in stdin.lock().lines() {
@@ -893,6 +907,17 @@ pub fn serve(args: &[String]) -> i32 {
             Ok(Command::AlignedRelocs { a, b, alphabet, source, other }) => {
                 let (left, right) = aligned_relocs(&a, &b, alphabet, &source, &other);
                 json!({"ok": true, "left": left, "right": right})
+            }
+            Ok(Command::PutHeader { digest, text }) => {
+                headers.put(digest, text);
+                json!({"ok": true})
+            }
+            Ok(Command::DonorSource { header_a, header_b, names, a_name, source }) => {
+                match (headers.get(&header_a), headers.get(&header_b)) {
+                    (Some(a), Some(b)) => json!({"ok": true, "source":
+                        crate::donor_source::declared(a, b, &names, &a_name) + &crate::donor_source::apply(&source, &names)}),
+                    _ => json!({"ok": false, "error": "missing header"}),
+                }
             }
             Ok(Command::CreateIndex) => {
                 let id = next_index_id;

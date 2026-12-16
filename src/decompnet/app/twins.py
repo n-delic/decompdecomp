@@ -448,6 +448,15 @@ def apply(source: str, names: dict[str, str]) -> str:
     return pattern.sub(lambda m: names[m.group(1)], source)
 
 
+def donor_c(header_a: str, header_b: str, names: dict[str, str], a_name: str, source: str) -> str:
+    """A donor's C made into a look-alike's: its declarations that b's header lacks, then its C renamed. The Rust
+    similarity worker builds it (`donor_source`, keeping each header indexed); Python does when it can't."""
+    from .. import rust_similarity
+
+    built = rust_similarity.donor_source(header_a, header_b, names, a_name, source)
+    return built if built is not None else _declared(header_a, header_b, names, a_name) + apply(source, names)
+
+
 def _file_compiler(console, fp, fn) -> str | None:
     """The compiler a project builds a function's source file with, where each file has its own (None: its build's)."""
     try:
@@ -1017,7 +1026,7 @@ class Twins:
         if names is None:
             return None
         header = self.net._context(proj["id"], b["unit"])["header"]
-        return _declared(header, header, names, a["name"]) + apply(source, names)
+        return donor_c(header, header, names, a["name"], source)
 
     @staticmethod
     def _fork_names(pa: Print, pb: Print, a, b) -> dict[str, str] | None:
@@ -1319,7 +1328,7 @@ class Twins:
         if names is None or not a["matched_source"]:
             return 0
         header_b = self.net._context(proj["id"], b["unit"])["header"]
-        source = _declared(header, header_b, names, a["name"]) + apply(a["matched_source"], names)
+        source = donor_c(header, header_b, names, a["name"], a["matched_source"])
         if self._missed(b_id, source, project_id=proj['id']):
             return 0
         count(job, cross_tried=1, **({'reuse_attempts': 1} if bounded else {}))
