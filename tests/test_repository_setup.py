@@ -89,6 +89,62 @@ def test_parent_repository_is_detected_without_nested_init(project):
     assert not (folder/'.git').exists()
 
 
+def own_build_checkout(net, folder, ignore='/private/\n'):
+    """A committed build repository the project syncs into, its progress kept in an ignored folder inside it."""
+    root = folder.parent/'own-build'
+    root.mkdir()
+    init_repo(root)
+    git(root, 'config', 'user.name', 'Test')
+    git(root, 'config', 'user.email', 'test@example.invalid')
+    (root/'build.json').write_text('{}')
+    (root/'build.py').write_text('# build tools')
+    (root/'.gitignore').write_text(ignore)
+    (root/'src').mkdir()
+    (root/'src/handwritten.c').write_text('int preserved;')
+    git(root, 'add', '.')
+    git(root, 'commit', '-qm', 'build checkout')
+    private = root/'private/progress'
+    private.parent.mkdir()
+    shutil.copytree(folder, private)
+    net._update_cfg('game', lambda cfg: cfg.update(progress_folder=str(private), save_folder=str(private),
+                                                  repository_sync_folder=str(root)),
+                    synchronize=False)
+    return root, private
+
+
+def test_own_build_repository_gains_the_progress_kept_in_an_ignored_folder(project, monkeypatch):
+    net, folder, _ = project
+    root, private = own_build_checkout(net, folder)
+    head = git(root, 'rev-parse', 'HEAD')
+    def export(*args, **kwargs):
+        raise AssertionError('the existing build is kept, not exported again')
+    monkeypatch.setattr(net.console(net.project_row('game')), 'export_project', export)
+    state = repository_setup.run(net, 'game', 'init', '', lambda line: None)
+    assert state['rebuildable'] and state['root'] == str(root)
+    assert saves.default_folder(net, 'game') == root/'progress'
+    assert (root/'progress'/saves.MANIFEST).is_file() and (private/saves.MANIFEST).is_file()
+    assert git(root, 'rev-parse', 'HEAD') == head
+    assert (root/'src/handwritten.c').read_text() == 'int preserved;'
+    state = repository_setup.run(net, 'game', 'checkpoint', '', lambda line: None)
+    assert 'progress/'+saves.MANIFEST in git(root, 'ls-files').splitlines()
+
+
+@pytest.mark.parametrize('problem', ['ignored', 'occupied', 'unlinked'])
+def test_own_build_repository_is_left_alone_when_progress_cannot_be_added(project, problem):
+    net, folder, _ = project
+    root, private = own_build_checkout(net, folder, '/private/\n/progress/\n' if problem == 'ignored' else '/private/\n')
+    if problem == 'occupied':
+        (root/'progress').mkdir()
+        (root/'progress/mine.txt').write_text('mine')
+    if problem == 'unlinked':
+        net._update_cfg('game', lambda cfg: cfg.pop('repository_sync_folder'), synchronize=False)
+    message = {'ignored': 'ignores progress/', 'occupied': 'already exists', 'unlinked': 'already belongs'}[problem]
+    with pytest.raises(NetworkError, match=message):
+        repository_setup.run(net, 'game', 'init', '', lambda line: None)
+    assert saves.default_folder(net, 'game') == private
+    assert not (root/'progress'/saves.MANIFEST).exists()
+
+
 def test_remembered_save_can_become_live_progress(project, tmp_path):
     net, folder, _ = project
     target = tmp_path/'backup'
@@ -474,7 +530,7 @@ def test_export_does_not_regenerate_the_linked_source_repository(project):
     assert (source/'src/manual.c').read_text() == 'curated source'
     assert (source/'.git').exists()
     (Path(result['path'])/'.git').mkdir()
-    with pytest.raises(NetworkError, match='Update build files'):
+    with pytest.raises(NetworkError, match='Verify and update build files'):
         net.export_rom('game', lambda _:None)
 
 

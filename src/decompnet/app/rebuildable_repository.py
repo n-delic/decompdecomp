@@ -308,13 +308,49 @@ def reexport(net, slug, root, log):
         return None if commit == head else commit
 
 
+def own_build(cfg, root):
+    """Whether `root` is the build repository this project already syncs its matches into."""
+    linked = cfg.get('repository_sync_folder')
+    return bool(linked and Path(linked).expanduser().resolve() == root.resolve() and saves.build_checkout(root) == root)
+
+
+def adopt(net, slug, root, log):
+    """Give the project's own build repository the progress/ folder it lacks, and save there from now on.
+
+    A repository exported before progress was versioned with it (an N64 game whose progress stayed in an ignored
+    folder inside its repository) already has the whole build, kept current by the build sync: exporting again would
+    replace committed source. The old progress folder is left as it is."""
+    target = root/saves.SAVE_FOLDER
+    if target.is_symlink() or (target.exists() and (not target.is_dir() or any(target.iterdir()))):
+        raise NetworkError(f'{target} already exists without this project\'s saved progress. Move it away, then retry. No files were changed.')
+    probe = f'{saves.SAVE_FOLDER}/{saves.MANIFEST}'
+    from .repository_git import git
+    if git(root, 'check-ignore', '--', probe, missing=True):
+        raise NetworkError(f'The .gitignore in {root} ignores {saves.SAVE_FOLDER}/. Allow that folder, then retry. No files were changed.')
+    log(f'{root.name} already has the rebuildable build. Adding this project\'s saved progress as {saves.SAVE_FOLDER}/…')
+    with net.progress.batch(slug, logger=log):
+        if net.progress.errors.get(slug):raise NetworkError(net.progress.errors[slug])
+        with _staging_directory(root.parent, log) as temporary:
+            stage = temporary/saves.SAVE_FOLDER
+            saved, _ = saves._render(net, slug, stage, chosen=True)
+            if not saves._publish(stage, saved, chosen=True):
+                raise NetworkError('Progress changed while preparing its source repository. Retry.')
+            getattr(log, 'check_cancel', lambda: None)()
+            if target.exists():target.rmdir()
+            stage.rename(target)
+        net._update_cfg(slug, lambda cfg: cfg.update(**moved_config(root)), synchronize=False)
+    return target
+
+
 def prepare(net, slug, path, root, log):
     """Build privately, then publish without replacing Git history or unrelated local files."""
     if full(root):return root/'progress'
-    if root and path.resolve() != root.resolve():
-        raise NetworkError('This folder already belongs to another repository. Choose its root or a separate destination.')
     proj = net.project_row(slug)
     cfg = net.cfg(proj)
+    if root and path.resolve() != root.resolve():
+        if own_build(cfg, root):return adopt(net, slug, root, log)
+        raise NetworkError(f'The progress folder {path} is inside {root}, which already belongs to another repository. '
+                           'Choose its root or a separate destination.')
     local_progress = (Path(proj['root'])/saves.SAVE_FOLDER).resolve()
     destination = root or (path if path.resolve() != local_progress and (cfg.get('save_folder') or cfg.get('progress_folder')) else Path(proj['root'])/'source')
     destination = destination.expanduser().resolve()
