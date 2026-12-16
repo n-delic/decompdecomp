@@ -18,6 +18,7 @@
 //! holds a lock across an await, bounds every wait, and exits when the app closes its standard input.
 
 mod contrib;
+mod contrib_easy;
 mod hosted;
 mod native;
 mod rom_judge;

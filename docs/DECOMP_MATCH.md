@@ -7,29 +7,36 @@ client). It is a subcommand of the gateway binary (`gateway/src/contrib.rs`), so
 ## Setup
 
 ```bash
-decomp-mcp-gateway match setup --rom ~/roms/game.z64
+decomp-mcp-gateway match setup GAME_ID     # GAME_ID: the ROM's SHA-1, as the site's "Help match" box shows it
+decomp-mcp-gateway match start             # starts Claude Code (or Codex) here, told to match functions
 ```
 
-- The ROM is put in .z64 byte order (a .v64 or .n64 file is fine) and hashed with SHA-1: that names the game on
-  the site, as the app names it.
-- The site must list the game with open functions (`GET /g/<sha1>/data/work`); otherwise setup says so.
-- Sign-in uses GitHub's device flow, like the app's Publish: setup prints a code to enter at
-  https://github.com/login/device. No GitHub scope is asked for and GitHub's token isn't kept; the site's own
-  session is saved in `~/.decomp-match/config.json` (mode 0600). `--token T` uses a session you already have;
-  `--no-sign-in` skips it (you can then look and score, not claim or submit). `match signout` ends the session.
-- The compilers the game's work file names are installed from `src/decompnet/toolchains.toml` (built into the
+- **The ROM.** Without `--rom PATH`, setup looks for it: in `~/Downloads`, `~/Documents`, `~/Desktop`, `~/ROMs`,
+  `~/roms`, `~/Games` and the emulators' folders (`~/Library/Application Support/{OpenEmu,Ares,mupen64plus,simple64}`,
+  `~/.local/share/{mupen64plus,ares,RMG,simple64}`, `~/.config/{mupen64plus,RMG}`), four folders deep, files of 4 to
+  128 MiB ending .z64, .n64, .v64, .rom or .bin, and the same inside .zip files (read in memory; a ROM found in a zip
+  is kept as `~/.decomp-match/roms/<id>.z64`). Each is put in .z64 byte order and hashed with SHA-1: that names the
+  game on the site, as the app names it. Without a game id, the first ROM the site has work for is used.
+- **Sign-in** uses GitHub's device flow, like the app's Publish: setup opens https://github.com/login/device in the
+  browser and puts the code on the clipboard (pbcopy, wl-copy or xclip), and prints both. No GitHub scope is asked
+  for and GitHub's token isn't kept; the site's own session is saved in `~/.decomp-match/config.json` (mode 0600).
+  `--token T` uses a session you already have; `--no-sign-in` skips it (you can look and score, not claim or
+  submit). `match signout` ends the session.
+- **Compilers** download in the background (`match fetch-compilers`, logged to `~/.decomp-match/fetch.log`, one
+  installer at a time through `fetch.lock`); a compile that needs one that isn't there yet waits for it or installs
+  it, and says the first compile took longer. They come from `src/decompnet/toolchains.toml` (built into the
   binary), each part checked against its pinned SHA-256 before it is unpacked, under
   `$DECOMP_MATCH_HOME/toolchains/<id>` (default `~/.decomp-match`). Proprietary compilers (IDO) are installed only
-  with `--accept-license`. On Apple Silicon, a compiler whose arm64 parts are built from source (KMC GCC) uses its
-  Intel Mac release through Rosetta.
-- `--site URL` points at another copy of the site (default https://decompile.wtf).
-
-Setup ends by printing the line that adds the server to your agent:
-
-```bash
-claude mcp add decomp-match -- /path/to/decomp-mcp-gateway match serve
-codex mcp add decomp-match -- /path/to/decomp-mcp-gateway match serve
-```
+  after `--accept-license`, which the config remembers. On Apple Silicon, a compiler whose arm64 parts are built
+  from source (KMC GCC) uses its Intel Mac release through Rosetta.
+- **The agents.** Setup copies itself to `~/.local/bin/decomp-mcp-gateway` (a path that stays) and registers
+  `decomp-mcp-gateway match serve` with every agent installed: Claude Code (`claude mcp add --scope user`, replacing
+  an older entry), Codex (`[mcp_servers.decomp-match]` in `~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`) and
+  opencode (`~/.config/opencode/opencode.json`), each only when its folder exists and only once. `--no-register`
+  skips this and prints the line to add it yourself.
+- `match start [--agent claude|codex]` (or `setup --start`) starts the agent in the current folder with the prompt
+  to claim, match and submit functions. `--site URL` points at another copy of the site (default
+  https://decompile.wtf).
 
 ## Tools (`match serve`, MCP over stdio)
 

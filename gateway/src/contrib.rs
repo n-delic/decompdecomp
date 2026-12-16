@@ -52,6 +52,9 @@ struct Config {
     token: String,
     #[serde(default)]
     login: String,
+    /// The user accepted installing proprietary compilers (`--accept-license`): the background fetch may.
+    #[serde(default)]
+    accept_license: bool,
 }
 
 fn config_path() -> Result<PathBuf, String> {
@@ -485,9 +488,8 @@ fn command(reg: &toml::Table, id: &str, flags: &[String], src: &Path, obj: &Path
 /// Compile one function's C as the app does (compiler.py `_compile_as`): the unit's header is include/context.h.
 async fn compile(reg: &toml::Table, id: &str, flags: &[String], header: &str, source: &str) -> Result<Vec<u8>, String> {
     supported(reg, id)?;
-    let marker = toolchain_dir(id)?.join(".decomp-match-installed");
-    if !marker.exists() {
-        return Err(format!("{id} isn't installed: run `decomp-mcp-gateway match setup` again."));
+    if !installed(id) {
+        return Err(format!("{id} isn't installed: run `decomp-mcp-gateway match fetch-compilers`."));
     }
     let work = std::env::temp_dir().join(format!("decomp-match-{}-{}", std::process::id(), hex(&getrandom_bytes())));
     std::fs::create_dir_all(work.join("include")).map_err(|e| e.to_string())?;
@@ -725,7 +727,9 @@ async fn sign_in(site: &Site) -> Result<(String, String), String> {
     let (Some(code), Some(device)) = (started["user_code"].as_str(), started["device_code"].as_str()) else {
         return Err("GitHub didn't start the sign-in. Try again later.".into());
     };
-    eprintln!("Sign in: open https://github.com/login/device and enter {code}");
+    let copied = crate::contrib_easy::copy(code);
+    eprintln!("Sign in: enter {code} at https://github.com/login/device{}", if copied { " (the code is on your clipboard)" } else { "" });
+    crate::contrib_easy::open_url("https://github.com/login/device");
     let mut interval = started["interval"].as_u64().unwrap_or(5).max(1);
     let deadline = std::time::Instant::now() + Duration::from_secs(started["expires_in"].as_u64().unwrap_or(900));
     while std::time::Instant::now() < deadline {
@@ -844,12 +848,13 @@ impl Server {
         let row = self.work.row(name)?.clone();
         let (compiler, flags) = self.compiler(&row)?;
         let header = self.header(&row).await;
+        let note = ensure(&self.site.client, &self.reg, &compiler, self.config.accept_license).await?;
         let object = compile(&self.reg, &compiler, &flags, &header, source).await?;
         let verdict = judge(&self.work, &self.rom, &row, &object).await?;
         if verdict.score == 0 {
-            return Ok((0, format!("Score 0: {} matches byte for byte. Send it with submit_result.", row.name)));
+            return Ok((0, format!("{note}Score 0: {} matches byte for byte. Send it with submit_result.", row.name)));
         }
-        let mut text = format!("Score {} (0 is a match). Rows: marker, target, yours.\n", verdict.score);
+        let mut text = format!("{note}Score {} (0 is a match). Rows: marker, target, yours.\n", verdict.score);
         for problem in &verdict.problems {
             text.push_str(&format!("link: {problem}\n"));
         }
@@ -1028,18 +1033,166 @@ fn flag(args: &[String], name: &str) -> Option<String> {
         .or_else(|| args.iter().find_map(|a| a.strip_prefix(&format!("{name}=")).map(str::to_string)))
 }
 
+fn installed(id: &str) -> bool {
+    toolchain_dir(id).map(|d| d.join(".decomp-match-installed").exists()).unwrap_or(false)
+}
+
+/// The install lock `fetch-compilers` and a first compile share: one installer at a time. A lock older than an
+/// hour is from an installer that died.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn path() -> Result<PathBuf, String> {
+        Ok(home()?.join("fetch.lock"))
+    }
+
+    fn held() -> bool {
+        Self::path().ok().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(3600))
+    }
+
+    fn take() -> Result<Option<Lock>, String> {
+        let path = Self::path()?;
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        if !Self::held() {
+            let _ = std::fs::remove_file(&path);
+        }
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                let _ = write!(file, "{}", std::process::id());
+                Ok(Some(Lock(path)))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Make sure one compiler is installed before a compile: wait for the background fetch, or install it here. The
+/// note says so, since the first compile then takes a while.
+async fn ensure(client: &reqwest::Client, reg: &toml::Table, id: &str, accept: bool) -> Result<String, String> {
+    supported(reg, id)?;
+    if installed(id) {
+        return Ok(String::new());
+    }
+    eprintln!("decomp-match: installing compiler {id}; the first compile takes a minute.");
+    loop {
+        if installed(id) {
+            return Ok(format!("(Installed compiler {id} first: that compile took longer.)\n"));
+        }
+        if let Some(_lock) = Lock::take()? {
+            install(client, reg, id, accept).await?;
+            return Ok(format!("(Installed compiler {id} first: that compile took longer.)\n"));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// `match fetch-compilers`: install every compiler the game names, logged to fetch.log, under the lock.
+async fn fetch_compilers() -> Result<(), String> {
+    let config = load_config()?;
+    let site = Site::new(&config.site, "")?;
+    let work = parse_work(&fetch_work(&site, &config.game).await?)?;
+    let reg = registry()?;
+    let mut waited = 0;
+    let _lock = loop {
+        if let Some(lock) = Lock::take()? {
+            break lock;
+        }
+        waited += 1;
+        if waited > 900 {
+            return Err("another install has held the lock for half an hour".into());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+    let mut ids: Vec<&str> = work.compilers.iter().map(|c| c.0.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    for id in ids {
+        match install(&site.client, &reg, id, config.accept_license).await {
+            Ok(path) => eprintln!("{id}: ready in {}", path.display()),
+            Err(why) => eprintln!("{id}: {why}"),
+        }
+    }
+    Ok(())
+}
+
+/// Start `match fetch-compilers` in the background, logging to fetch.log, so setup doesn't wait for downloads.
+fn spawn_fetch() -> Result<PathBuf, String> {
+    let log = home()?.join("fetch.log");
+    let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = std::process::Command::new(me);
+    command.args(["match", "fetch-compilers"]).stdin(std::process::Stdio::null()).stdout(out).stderr(err);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0); // not stopped by the terminal's Ctrl-C
+    }
+    command.spawn().map_err(|e| e.to_string())?;
+    Ok(log)
+}
+
+fn user_home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| "no home folder".into())
+}
+
+/// The ROM to use: `--rom`, the configured one, or a search of the usual folders for the game's SHA-1 (or, with no
+/// game named, for any ROM the site knows). A ROM found in a zip is kept as ~/.decomp-match/roms/<id>.z64.
+async fn locate_rom(args: &[String], game: Option<&str>, previous: Option<&Config>, site: &Site) -> Result<String, String> {
+    if let Some(rom) = flag(args, "--rom") {
+        return Ok(rom);
+    }
+    if let Some(prev) = previous.filter(|p| game.is_none_or(|g| g.eq_ignore_ascii_case(&p.game)) && Path::new(&p.rom).is_file()) {
+        return Ok(prev.rom.clone());
+    }
+    let roots = crate::contrib_easy::search_roots(&user_home()?);
+    eprintln!("Looking for your ROM in Downloads, Documents, Desktop, ROMs, Games and emulator folders...");
+    let handle = tokio::runtime::Handle::current();
+    let wanted = game.map(str::to_string);
+    let client = Site::new(&site.url, "")?;
+    let found = tokio::task::spawn_blocking(move || {
+        crate::contrib_easy::find_rom(&roots, wanted.as_deref(), |sha1| {
+            handle.block_on(client.get(&format!("/g/{sha1}/data/work"))).ok().flatten().is_some()
+        })
+    }).await.map_err(|e| e.to_string())?;
+    let Some(found) = found else {
+        return Err(match game {
+            Some(g) => format!("Couldn't find a ROM of game {g} in the usual folders. Give it: decomp-mcp-gateway match setup {g} --rom PATH"),
+            None => format!("Couldn't find a ROM that {} has work for. Give it: decomp-mcp-gateway match setup --rom PATH", site.url),
+        });
+    };
+    eprintln!("Found {}", found.path.display());
+    let Some(rom) = found.zipped else { return Ok(found.path.display().to_string()) };
+    let path = home()?.join("roms").join(format!("{}.z64", found.sha1));
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, rom).map_err(|e| e.to_string())?;
+    eprintln!("Unzipped it to {}", path.display());
+    Ok(path.display().to_string())
+}
+
 async fn setup(args: &[String]) -> Result<(), String> {
     let previous = load_config().ok();
-    let rom_path = flag(args, "--rom").or_else(|| previous.as_ref().map(|c| c.rom.clone()))
-        .ok_or("Give your ROM: decomp-mcp-gateway match setup --rom PATH")?;
-    let rom_path = std::fs::canonicalize(&rom_path).map_err(|e| format!("Can't find {rom_path}: {e}"))?.display().to_string();
+    let game_arg = args.first().filter(|a| a.len() == 40 && a.bytes().all(|b| b.is_ascii_hexdigit())).map(|a| a.to_ascii_lowercase());
     let site_url = flag(args, "--site").or_else(|| previous.as_ref().map(|c| c.site.clone())).unwrap_or_else(|| DEFAULT_SITE.into());
+    let anonymous = Site::new(&site_url, "")?;
+    let rom_path = locate_rom(args, game_arg.as_deref(), previous.as_ref(), &anonymous).await?;
+    let rom_path = std::fs::canonicalize(&rom_path).map_err(|e| format!("Can't find {rom_path}: {e}"))?.display().to_string();
     let game = sha1_hex(&read_rom(&rom_path)?);
     eprintln!("ROM {rom_path}: SHA-1 {game}");
-    let anonymous = Site::new(&site_url, "")?;
+    if let Some(wanted) = game_arg.as_deref().filter(|g| *g != game) {
+        return Err(format!("That ROM is game {game}, not {wanted}."));
+    }
     let work = parse_work(&fetch_work(&anonymous, &game).await?)?;
     eprintln!("{} open functions on {site_url}.", work.rows.len());
-    let mut config = Config { rom: rom_path, game, site: anonymous.url.clone(), ..Config::default() };
+    let accept = args.iter().any(|a| a == "--accept-license") || previous.as_ref().is_some_and(|p| p.accept_license);
+    let mut config = Config { rom: rom_path, game, site: anonymous.url.clone(), accept_license: accept, ..Config::default() };
     if let Some(token) = flag(args, "--token") {
         config.token = token;
     } else if let Some(prev) = previous.filter(|p| p.site == config.site && !p.token.is_empty()) {
@@ -1051,20 +1204,53 @@ async fn setup(args: &[String]) -> Result<(), String> {
         eprintln!("Signed in as {login}.");
         (config.token, config.login) = (token, login);
     }
-    save_config(&config)?;
     let reg = registry()?;
-    let accept = args.iter().any(|a| a == "--accept-license");
-    let mut ids: Vec<&str> = work.compilers.iter().map(|c| c.0.as_str()).collect();
-    ids.dedup();
-    for id in ids {
-        match install(&anonymous.client, &reg, id, accept).await {
-            Ok(path) => eprintln!("{id}: ready in {}", path.display()),
-            Err(why) => eprintln!("{id}: {why}"),
+    let proprietary: Vec<&String> = work.compilers.iter().map(|(id, _)| id)
+        .filter(|id| supported(&reg, id).is_ok()
+            && reg[id.as_str()].get("license").and_then(toml::Value::as_str) == Some("proprietary")).collect();
+    if !config.accept_license && !proprietary.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        // (asked here, at the terminal: the one-line install from the game's page passes no flag, and accepting is
+        // the user's own decision, as in the app's Setup)
+        eprint!("This game is built with {}, proprietary software. Installing it is your own licensing decision. \
+            Install it? [y/N] ", proprietary.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        config.accept_license = matches!(answer.trim(), "y" | "Y" | "yes" | "Yes");
+    }
+    let accept = config.accept_license;
+    save_config(&config)?;
+    for (id, _) in &work.compilers {
+        if let Err(why) = supported(&reg, id) {
+            eprintln!("{why}");
+        } else if !accept && reg[id.as_str()].get("license").and_then(toml::Value::as_str) == Some("proprietary") {
+            eprintln!("{id} is proprietary software: installing it is your own licensing decision. Run setup again \
+                with --accept-license if you accept that.");
         }
     }
-    let me = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "decomp-mcp-gateway".into());
-    println!("Add it to Claude Code:\n  claude mcp add decomp-match -- \"{me}\" match serve");
-    println!("Add it to Codex:\n  codex mcp add decomp-match -- \"{me}\" match serve");
+    match spawn_fetch() {
+        Ok(log) => eprintln!("Installing the game's compilers in the background (log: {}).", log.display()),
+        Err(why) => eprintln!("Couldn't start the compiler download ({why}): the first compile will install it."),
+    }
+    let home_dir = user_home()?;
+    let binary = crate::contrib_easy::stable_binary(&home_dir);
+    if args.iter().any(|a| a == "--no-register") {
+        println!("Add it to your agent:\n  claude mcp add --scope user decomp-match -- \"{}\" match serve", binary.display());
+    } else {
+        let agents = crate::contrib_easy::register(&home_dir, &binary);
+        if agents.is_empty() {
+            println!("No agent found to set up. Add it to yours:\n  claude mcp add --scope user decomp-match -- \"{}\" match serve", binary.display());
+        } else {
+            println!("Set up the decomp-match tools in: {}.", agents.join(", "));
+        }
+    }
+    if args.iter().any(|a| a == "--start") {
+        let code = crate::contrib_easy::start(flag(args, "--agent").as_deref())?;
+        if code != 0 {
+            return Err(format!("the agent exited with {code}"));
+        }
+        return Ok(());
+    }
+    println!("Next: decomp-mcp-gateway match start");
     Ok(())
 }
 
@@ -1086,7 +1272,16 @@ pub async fn main(args: Vec<String>) -> i32 {
         Some("setup") => setup(&args[1..]).await,
         Some("serve") => return serve().await,
         Some("signout") => signout().await,
-        _ => Err("usage: decomp-mcp-gateway match setup --rom PATH [--site URL] [--token T] [--accept-license] | serve | signout".into()),
+        Some("fetch-compilers") => fetch_compilers().await,
+        Some("start") => return match crate::contrib_easy::start(flag(&args, "--agent").as_deref()) {
+            Ok(code) => code,
+            Err(why) => {
+                eprintln!("{why}");
+                1
+            }
+        },
+        _ => Err("usage: decomp-mcp-gateway match setup [GAME_ID] [--rom PATH] [--site URL] [--token T] [--accept-license] \
+            [--no-register] [--start [--agent claude|codex]] | start [--agent claude|codex] | serve | fetch-compilers | signout".into()),
     };
     match result {
         Ok(()) => 0,

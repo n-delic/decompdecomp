@@ -27,6 +27,7 @@ http-body-util = "0.1"
 toml = "0.8"
 sha1 = "0.10"
 base64 = "0.22"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3
