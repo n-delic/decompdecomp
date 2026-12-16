@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  A nightly deep pass on a random project, 02:00 to 09:00, the app headless with compiler scratch in RAM
+  (tools/decomp-nightly-deep-pass.sh). To use it:
+    1. Replace CHECKOUT with this checkout's absolute path, HOME_DIR with your home folder, and DATA_HOME with the
+       data home to work in (DECOMP_HOME). Point it at a home your daytime app doesn't keep open overnight, or the
+       job uses that app as it is (no RAM disk) and leaves it running.
+    2. cp tools/launchd/com.decompdecomp.nightly-deep-pass.plist ~/Library/LaunchAgents/
+    3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.decompdecomp.nightly-deep-pass.plist
+  Run it now to try it: launchctl kickstart gui/$(id -u)/com.decompdecomp.nightly-deep-pass
+  Remove it: launchctl bootout gui/$(id -u)/com.decompdecomp.nightly-deep-pass
+  launchd runs a job missed while the Mac slept once it wakes; the script keeps it awake (caffeinate) until 09:00.
+  To have the Mac wake for it: sudo pmset repeat wakeorpoweron MTWRFSU 01:59:00
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.decompdecomp.nightly-deep-pass</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>CHECKOUT/tools/decomp-nightly-deep-pass.sh</string>
+        <string>--until</string>
+        <string>09:00</string>
+        <string>--skip-working</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DECOMP_HOME</key>
+        <string>DATA_HOME</string>
+        <key>PATH</key>
+        <string>HOME_DIR/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>2</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>DATA_HOME/.decomp/nightly-deep-pass.log</string>
+    <key>StandardErrorPath</key>
+    <string>DATA_HOME/.decomp/nightly-deep-pass.log</string>
+</dict>
+</plist>

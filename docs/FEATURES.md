@@ -902,6 +902,17 @@ when the app exits. Available space on Linux depends on the system's tmpfs limit
 Project databases and saved work stay in their usual locations. Quit an existing
 instance before using the launcher so the next app process inherits the scratch path.
 
+**A scheduled deep pass.** `decomp deep-pass start PROJECT` (or `--random`: a project with open functions and no
+deep search running; `--skip-working` also skips projects helpers work on) starts the project's deep pass as the
+Deep Permuter panel's Run deep pass does, on the running app. `--until 09:00` waits and stops it when the clock
+reads that time; `decomp deep-pass stop` and `decomp deep-pass status` stop it and say how it goes.
+`tools/decomp-nightly-deep-pass.sh` puts them together for a scheduler: it starts the app headless with
+`./tools/decomp-ramdisk.sh serve` (or uses the home's app when it already runs, and leaves it running), runs the
+pass on a random project until the given time, keeps a Mac awake meanwhile, and quits the app it started.
+`tools/launchd/com.decompdecomp.nightly-deep-pass.plist` runs it at 02:00 on macOS; its comment says how to
+install it. On Linux, a cron line such as `0 2 * * * DECOMP_HOME=... /path/to/checkout/tools/decomp-nightly-deep-pass.sh`
+does the same.
+
 To avoid rebuilding a packaged app for each code update, open Settings → Run from Git / update when
 idle. Choose a clean `main` checkout from the configured update repository (Git and uv required).
 Choose separate `~/Decomp-RetroReversing-dev` data, or explicitly keep this app's current projects/settings. This

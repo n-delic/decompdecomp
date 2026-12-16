@@ -1053,6 +1053,124 @@ def shortcut(args) -> int:
     return 0
 
 
+DEEP_PASS_POLL_SECONDS = 60.0
+
+
+def _open_functions(project: dict) -> int:
+    """How many of a project's functions are still open, from its sidebar summary (/api/projects)."""
+    count = lambda key: project.get(key) if isinstance(project.get(key), int) else 0  # noqa: E731
+    return max(0, count("functions") - count("matched") - count("set_aside") - count("not_c"))
+
+
+def _deep_pass_candidates(projects: list[dict], skip_working: bool) -> list[dict]:
+    """The projects a scheduled deep pass may pick: readable, some function still open, no deep search running on
+    it already, and (--skip-working) no helper agents at work on it."""
+    return [p for p in projects if p.get("slug") and not p.get("broken") and not p.get("progress_error")
+            and _open_functions(p) > 0 and not p.get("deep_permuter") and not (skip_working and p.get("working"))]
+
+
+def _until(clock: str, now: float | None = None) -> float:
+    """The next time the wall clock reads HH:MM (today, or tomorrow once it has passed), as a timestamp."""
+    import datetime
+    try:
+        hour, minute = (int(part) for part in clock.split(":"))
+        target = datetime.time(hour, minute)
+    except ValueError:
+        raise SystemExit(f"--until takes a time of day as HH:MM, not {clock!r}") from None
+    start = datetime.datetime.fromtimestamp(time.time() if now is None else now)
+    end = start.replace(hour=target.hour, minute=target.minute, second=0, microsecond=0)
+    if end <= start:
+        end += datetime.timedelta(days=1)
+    return end.timestamp()
+
+
+def deep_pass_cmd(args) -> int:
+    """The project's deep pass (the Deep Permuter panel's Run deep pass) from the command line: start it, stop it, or
+    say how it goes. A scheduled job (tools/decomp-nightly-deep-pass.sh, launchd or cron) starts it on a --random
+    project and, with --until, waits and stops it at that time. The pass is the running app's work, under its
+    compile pool and jobs, so the app must be running (`decomp serve` for no window; tools/decomp-ramdisk.sh serve
+    for compiler scratch in RAM)."""
+    import random
+    import urllib.parse
+    running = _running_app()
+    startup = time.monotonic() + (getattr(args, "wait", 0) or 0)
+    while running is None and time.monotonic() < startup:  # --wait: an app still starting may not have written server.json yet
+        time.sleep(1)
+        running = _running_app(0)
+    if running is None:
+        print(f"{edition.NAME} isn't running for {home_dir()}: start it (`decomp serve`) first", file=sys.stderr)
+        return 1
+
+    def status(slug):
+        return _ask(running, "/api/permuter/pass?" + urllib.parse.urlencode({"slug": slug, "view": "control"}))
+
+    def line(slug, state):
+        progress = state.get("progress") or {}
+        detail = ", ".join(f"{k} {v}" for k, v in progress.items() if isinstance(v, (int, float, str)) and v != "")
+        return f"{slug}: {state.get('state', 'idle')}" + (f" ({detail})" if detail else "") + (
+            f"; error: {state['error']}" if state.get("error") else "")
+
+    try:
+        if args.action == "status":
+            slugs = [args.project] if args.project else [p["slug"] for p in _ask(running, "/api/projects", timeout=120)
+                                                         if p.get("deep_permuter")]
+            for slug in slugs:
+                print(line(slug, status(slug)))
+            if not slugs:
+                print("no deep search is running")
+            return 0
+        if args.action == "stop":
+            slugs = [args.project] if args.project else [p["slug"] for p in _ask(running, "/api/projects")
+                                                         if p.get("deep_permuter")]
+            for slug in slugs:
+                _ask(running, "/api/permuter/pass", {"slug": slug, "action": "stop"})
+                print(f"stopped the deep pass on {slug}")
+            if not slugs:
+                print("no deep pass is running")
+            return 0
+        # start
+        if args.random == bool(args.project):
+            raise SystemExit("Name one project, or pass --random to let decomp pick one.")
+        slug = args.project
+        if args.random:
+            candidates = _deep_pass_candidates(_ask(running, "/api/projects", timeout=120), args.skip_working)
+            if not candidates:
+                raise SystemExit("No project has open functions and no deep search running: nothing to start.")
+            chosen = random.choice(candidates)
+            slug = chosen["slug"]
+            print(f"picked {slug} ({chosen.get('title') or slug}, {_open_functions(chosen)} open) "
+                  f"of {len(candidates)} projects")
+        deadline = _until(args.until) if args.until else None
+        body = {"slug": slug, "action": "start", "repeat": args.repeat}
+        if args.threads is not None:
+            body["threads"] = args.threads
+        if args.maximum_throughput:
+            body["maximum_throughput"] = True
+        _ask(running, "/api/permuter/pass", body, timeout=120)
+        print(f"started the deep pass on {slug}")
+        if deadline is None:
+            return 0
+        print(f"stopping it at {time.strftime('%Y-%m-%d %H:%M', time.localtime(deadline))}")
+        while (left := deadline - time.time()) > 0:
+            time.sleep(min(DEEP_PASS_POLL_SECONDS, left))
+            try:
+                state = status(slug)
+            except SystemExit as e:  # a busy app can answer late: keep waiting while it still listens
+                if not _listening(running["port"]):
+                    raise SystemExit(f"{edition.NAME} stopped while the deep pass ran") from None
+                print(e, file=sys.stderr)
+                continue
+            if state.get("state") not in ("running", None):
+                print(line(slug, state))
+                return 0 if state.get("state") in ("done", "cancelled", "idle") else 1
+        _ask(running, "/api/permuter/pass", {"slug": slug, "action": "stop"})
+        print(f"stopped the deep pass on {slug} at {args.until}; verified improvements are saved")
+        return 0
+    except SystemExit as stop_:
+        print(stop_, file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="decomp", description="decompdecomp: AI agents decompile the games you own, byte for byte")
     ap.add_argument("--port", type=int, default=edition.FIRST_PORT, help=argparse.SUPPRESS)
@@ -1120,6 +1238,24 @@ def main(argv: list[str] | None = None) -> int:
     bd.add_argument("--entry", default="", help="next function hex entry address (for split_gap, or alias for --start)")
     bd.add_argument("--note", default="", help="evidence note recorded in repair history")
     bd.add_argument("--dry-run", action="store_true", help="preview only; do not apply")
+    dp = sub.add_parser("deep-pass", help="start, stop or check a project's deep pass (the running app does it)")
+    dp_sub = dp.add_subparsers(dest="action", required=True)
+    dp_start = dp_sub.add_parser("start", help="start the deep pass, as Run deep pass does")
+    dp_start.add_argument("project", nargs="?", default="", help="the project's slug (or --random)")
+    dp_start.add_argument("--random", action="store_true", help="pick a project with open functions at random")
+    dp_start.add_argument("--skip-working", action="store_true", help="with --random: skip projects helper agents work on")
+    dp_start.add_argument("--until", default="", metavar="HH:MM",
+                          help="wait, and stop the pass when the clock reads this (the next time it does)")
+    dp_start.add_argument("--wait", type=float, default=0, metavar="SECONDS",
+                          help="wait this long for an app that is still starting to answer (default 30 s)")
+    dp_start.add_argument("--repeat", action="store_true", help="search functions an earlier pass already finished again")
+    dp_start.add_argument("--threads", type=int, help="functions searched at once (default: automatic)")
+    dp_start.add_argument("--maximum-throughput", action="store_true", help="use every core for the pass")
+    dp_stop = dp_sub.add_parser("stop", help="stop the deep pass (default: on every project running one)")
+    dp_stop.add_argument("project", nargs="?", default="", help="the project's slug")
+    dp_status = dp_sub.add_parser("status", help="say whether a project's deep pass runs, and how far it is "
+                                                 "(default: every project with a deep search running); 1 when the app isn't running")
+    dp_status.add_argument("project", nargs="?", default="", help="the project's slug")
     up = sub.add_parser("update", help="install the newest decompdecomp (the running app restarts into it)")
     up.add_argument("--check", action="store_true", help="only say whether there is one")
     he = sub.add_parser("hosted-export", help="write a project as a small hosted file, for decomp-mcp-gateway hosted serve")
@@ -1159,7 +1295,7 @@ def main(argv: list[str] | None = None) -> int:
     return {"setup": setup, "stop": stop, "diagnostics": diagnostics_cmd, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
             "agents": agents_cmd, "commit": repository_cmd, "push": repository_cmd,
             "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd, "room": room_cmd,
-            "set-aside": set_aside_cmd, "boundary": boundary_cmd,
+            "set-aside": set_aside_cmd, "boundary": boundary_cmd, "deep-pass": deep_pass_cmd,
             "install-info": install_info, "hosted-export": hosted_export,
             "judge-worker": judge_worker, "hosted-link": hosted_link,
             "hosted-publish": hosted_publish}.get(args.cmd, run)(args)
