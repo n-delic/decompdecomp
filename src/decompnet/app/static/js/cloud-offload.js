@@ -17,27 +17,30 @@ async function renderOffload() {
   $("offloadState").textContent = settings.url && settings.has_token ? "Ready" : "Not set up";
   $("offloadSave").onclick = () => saveOffload(slug);
   $("offloadStart").onclick = () => startOffload(slug);
-  $("offloadSetup").textContent = settings.url && settings.has_token ? "Update the Google Cloud worker" : "Set up on Google Cloud";
-  $("offloadSetup").onclick = () => setupOffload(slug);
+  $("offloadSetup").textContent = data.target === "run" ? "Update the Cloud Run worker" : "Set up on Cloud Run";
+  $("offloadSetupSpot").textContent = data.target === "spot" ? "Update the spot VM" : "Set up a cheap spot VM";
+  $("offloadSetup").onclick = () => setupOffload(slug, "run");
+  $("offloadSetupSpot").onclick = () => setupOffload(slug, "spot");
+  if (data.target) $("offloadState").textContent = data.target === "spot" ? "Ready · spot VM" : "Ready · Cloud Run";
   if (data.setup_job && offloadSetupFollowing !== data.setup_job) followOffloadSetup(slug, data.setup_job);
   if (data.job && offloadFollowing !== data.job) followOffload(slug, data.job);
 }
 
 let offloadSetupFollowing = null;
-async function setupOffload(slug) {
-  const button = $("offloadSetup");
-  button.disabled = true;
+async function setupOffload(slug, target) {
+  const buttons = [$("offloadSetup"), $("offloadSetupSpot")];
+  buttons.forEach(b => { b.disabled = true; });
   try {
-    const {job} = await api("/api/permuter/offload", {method: "POST", body: {slug, action: "setup"}});
+    const {job} = await api("/api/permuter/offload", {method: "POST", body: {slug, action: "setup", target}});
     await followOffloadSetup(slug, job);
-  } catch (e) { $("offloadSetupLog").hidden = false; showJobError($("offloadSetupLog"), e.message); button.disabled = false; }
+  } catch (e) { $("offloadSetupLog").hidden = false; showJobError($("offloadSetupLog"), e.message); buttons.forEach(b => { b.disabled = false; }); }
 }
 
 async function followOffloadSetup(slug, job) {
-  const button = $("offloadSetup"), log = $("offloadSetupLog");
+  const log = $("offloadSetupLog");
   offloadSetupFollowing = job;
   log.hidden = false;
-  const finish = beginWork(log, "Setting up the cloud worker", [button, $("offloadStart")], "Cloud worker ready");
+  const finish = beginWork(log, "Setting up the cloud worker", [$("offloadSetup"), $("offloadSetupSpot"), $("offloadStart")], "Cloud worker ready");
   const stop = $("offloadSetupStop");
   stop.hidden = false; stop.disabled = false; stop.textContent = "Stop setup";
   stop.onclick = async () => {
@@ -50,6 +53,7 @@ async function followOffloadSetup(slug, job) {
   } catch (e) { showJobError(log, e.message); }
   finally {
     finish(); stop.hidden = true;
+    [$("offloadSetup"), $("offloadSetupSpot"), $("offloadStart")].forEach(b => { b.disabled = false; });
     if (offloadSetupFollowing === job) offloadSetupFollowing = null;
     if (S.slug === slug) renderOffload();
   }

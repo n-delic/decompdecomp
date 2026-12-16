@@ -76,3 +76,35 @@ def test_missing_gcloud_says_how_to_install(monkeypatch):
     monkeypatch.setattr(cloud_setup, "GCLOUD_PLACES", ())
     with pytest.raises(NetworkError, match="Install the Google Cloud CLI"):
         cloud_setup.gcloud()
+
+
+def test_spot_setup_makes_the_vm_and_prepare_starts_it(monkeypatch, tmp_path):
+    from decompnet.app import cloud_offload
+    calls = stub(monkeypatch, {"auth list": "me@example.com", "billing accounts list": "billingAccounts/AAA",
+                               "compute instances describe": "TERMINATED"})
+    monkeypatch.setattr(cloud_setup, "_proprietary", lambda: "")
+    monkeypatch.setattr(cloud_setup, "_spot", lambda net, log, project, image, source, token: "http://127.0.0.1:18080")
+    saved = {}
+    monkeypatch.setattr(cloud_offload, "save_settings", lambda net, url, token, parallel: saved.update(url=url, parallel=parallel))
+    monkeypatch.setattr(cloud_offload, "settings", lambda net: {"url": saved["url"], "token": "t", "parallel": 4})
+    monkeypatch.setattr(cloud_offload.Client, "health", lambda self: {"version": "x"})
+
+    class Tunnel:
+        def poll(self):
+            return None
+    opened = []
+    monkeypatch.setattr(cloud_setup.subprocess, "Popen", lambda *a, **k: opened.append(a) or Tunnel())
+    monkeypatch.setattr(cloud_setup, "gcloud", lambda: "gcloud")
+    net = Net(tmp_path)
+    cloud_setup.run(net, Log(), "spot")
+    assert saved == {"url": "http://127.0.0.1:18080", "parallel": cloud_setup.SPOT_PARALLEL}
+    assert cloud_setup.target(net) == "spot"
+    assert not any(c[:2] == ["run", "deploy"] for c in calls)
+    assert any(c[:3] == ["compute", "instances", "start"] for c in calls)  # a stopped VM is started before use
+    assert opened and "-L" in opened[0][0]
+
+
+def test_prepare_does_nothing_for_cloud_run(monkeypatch, tmp_path):
+    calls = stub(monkeypatch, {})
+    cloud_setup.prepare(Net(tmp_path), Log())
+    assert calls == []

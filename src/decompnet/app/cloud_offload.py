@@ -175,6 +175,9 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
     worker is idle (and a scale-to-zero host shuts its instances down) by then."""
     validate(net, slug, percent, minutes, variants, hours)
     deadline = time.monotonic() + hours * 3600 if hours else None
+    if client is None:
+        from . import cloud_setup
+        cloud_setup.prepare(net, log)  # a spot VM: start it and open its tunnel
     current = settings(net)
     client = client or Client(current["url"], current["token"])
     proj = net.project_row(slug, sync=False)
