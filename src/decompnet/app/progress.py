@@ -2114,8 +2114,17 @@ class Progress:
             for slug in slugs:save(slug)
             return failures
         from concurrent.futures import ThreadPoolExecutor
+        futures = []
         with ThreadPoolExecutor(max_workers=min(FLUSH_WORKERS, len(slugs)), thread_name_prefix='progress-flush') as pool:
-            for future in [pool.submit(copy_context().run, save, slug) for slug in slugs]:
+            for slug in slugs:
+                try:
+                    futures.append(pool.submit(copy_context().run, save, slug))
+                except RuntimeError:
+                    # The interpreter is already exiting (a quit that reached this after the main thread ended), and no
+                    # pool takes new work: save here, one after another. An error report showed the whole final save
+                    # lost to "cannot schedule new futures after interpreter shutdown".
+                    save(slug)
+            for future in futures:
                 future.result()
         return dict(sorted(failures.items()))
 

@@ -129,6 +129,21 @@ def test_a_full_disk_is_not_a_crash_report_and_its_job_says_what_to_free(tmp_pat
     assert error_reports.report(record) is not None  # can be a leak in the app
 
 
+def test_the_app_quitting_is_not_a_crash_report():
+    """Reports at every quit: background work refused by the exiting interpreter, and uvicorn cancelling requests past the
+    5 s graceful deadline the app sets. A RuntimeError with other words still reports."""
+    def logged(error, name="decompdecomp", msg="machine drafts for %s stopped", args=("x",)):
+        try:
+            raise error
+        except Exception:
+            return logging.LogRecord(name, logging.ERROR, __file__, 1, msg, args, sys.exc_info())
+    assert error_reports.report(logged(RuntimeError("cannot schedule new futures after interpreter shutdown"))) is None
+    assert error_reports.report(logged(TimeoutError(), "uvicorn.error",
+                                       "Cancel %s running task(s), timeout graceful shutdown exceeded", (2,))) is None
+    assert error_reports.report(logged(RuntimeError("deque mutated during iteration"))) is not None
+    assert error_reports.report(logged(TimeoutError(), "uvicorn.error", "Exception in ASGI application", ())) is not None
+
+
 def test_an_import_error_keeps_the_code_names_it_failed_on():
     """`cannot import name <text> from <text>` said nothing; the names are code's and where it was read from tells a
     stale install from a missing name."""

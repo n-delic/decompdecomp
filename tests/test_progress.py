@@ -2600,6 +2600,26 @@ def test_final_flush_reports_only_pending_projects_before_synchronizing(tmp_path
     assert failures=={'first':'blocked folder'}
 
 
+def test_final_flush_saves_in_place_when_the_interpreter_is_exiting(tmp_path,monkeypatch):
+    """An error report: at a quit, the pool refused the saves (\"cannot schedule new futures after interpreter shutdown\")
+    and nothing was saved. Each project is now saved in place instead."""
+    import concurrent.futures
+
+    from decompnet.app.engine import RomNetwork
+    net=RomNetwork(tmp_path/'flush.db',tmp_path)
+    with net.store.tx() as db:
+        db.executemany('INSERT INTO projects(slug,root,config) VALUES(?,?,?)',
+                       [('first',str(tmp_path),'{}'),('second',str(tmp_path),'{}')])
+        db.execute("INSERT INTO progress_dirty(project_id,token,functions) SELECT id,'changed',1 FROM projects")
+    def refuse(*args,**kwargs):
+        raise RuntimeError('cannot schedule new futures after interpreter shutdown')
+    monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor,'submit',refuse)
+    saved=[]
+    monkeypatch.setattr(net.progress,'sync',lambda slug,**kwargs:saved.append(slug))
+    assert net.progress.flush()=={}
+    assert sorted(saved)==['first','second']
+
+
 def test_final_flush_skips_projects_with_acknowledged_progress(tmp_path,monkeypatch):
     from decompnet.app.engine import RomNetwork
     net=RomNetwork(tmp_path/'flush.db',tmp_path)

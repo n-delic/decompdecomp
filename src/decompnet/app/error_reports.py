@@ -75,6 +75,8 @@ def report(record: logging.LogRecord, commit: str = "") -> dict | None:
     # fault in the app; the job shows the user what to free (storage_errors). Too many open files still reports: a leak.
     if getattr(value, "errno", None) in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
         return None
+    if _ending(record, value):
+        return None
     frames = _frames(tb)
     # With values to fill in, `msg` is the code's own words; without, it may be a finished sentence.
     template = str(record.msg)[:300] if record.args else scrub(record.msg)
@@ -92,6 +94,15 @@ def report(record: logging.LogRecord, commit: str = "") -> dict | None:
         frames += [f"caused by {getattr(value, 'remote_type', None) or type(value).__name__}: {_said(value)}",
                    *_frames(value.__traceback__), *getattr(value, "remote_frames", ())]
     return _report(record.name, record.levelname, name, said, template, frames, commit)
+
+
+def _ending(record: logging.LogRecord, value) -> bool:
+    """The app quitting, not a fault: background work refused by an interpreter that is exiting, and uvicorn cancelling the
+    requests still open after the graceful-shutdown deadline the app sets on purpose (cli.server_config: 5 s). Reports showed
+    both at every quit; a save that the exit stopped is reported where it fails (progress.flush saves in place)."""
+    if isinstance(value, RuntimeError) and str(value) == "cannot schedule new futures after interpreter shutdown":
+        return True
+    return record.name == "uvicorn.error" and str(record.msg).startswith("Cancel %s running task(s), timeout graceful shutdown")
 
 
 def _frames(tb) -> list[str]:
