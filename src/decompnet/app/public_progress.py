@@ -320,7 +320,7 @@ def work_rows(net, slug: str, names: bool) -> dict:
     store = net.project_store(proj["id"])
     compilers: list[dict] = []
     rows, symbols = [], {}
-    for r in store.all(f"SELECT name, unit, vram, rom_offset, size, relocs, status, meta FROM functions WHERE project_id=? "
+    for r in store.all(f"SELECT name, unit, vram, rom_offset, size, relocs, status, meta, best_score FROM functions WHERE project_id=? "
                        f"AND {IN_BUILD} ORDER BY vram, unit, id LIMIT ?", proj["id"], MAP_ROWS):
         if r["vram"] is not None:
             symbols.setdefault(r["name"], [r["vram"], r["size"] or 0])
@@ -335,7 +335,10 @@ def work_rows(net, slug: str, names: bool) -> dict:
         except ValueError:
             relocs = []
         key = hashlib.sha256(f"{r['unit'] or ''}\0{r['name']}".encode()).hexdigest()[:24]
-        rows.append([key, r["name"], r["unit"] or "", r["vram"], r["rom_offset"], r["size"], compilers.index(compiler), relocs])
+        # (the best score so far: the page hands a newcomer one that's nearly there first)
+        best = r["best_score"] if isinstance(r["best_score"], int | float) else None
+        rows.append([key, r["name"], r["unit"] or "", r["vram"], r["rom_offset"], r["size"], compilers.index(compiler), relocs,
+                     best])
     for g in global_rows(net, slug, names)["rows"]:
         if isinstance(g[0], int) and g[1]:
             symbols.setdefault(g[1], [g[0], g[4] if isinstance(g[4], int) else 0])

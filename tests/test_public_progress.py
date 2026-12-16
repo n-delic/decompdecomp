@@ -478,9 +478,9 @@ def test_review_judges_each_submission_here_and_sends_the_verdict(monkeypatch, t
 
 def test_the_work_list_has_open_functions_and_symbols_never_bytes(monkeypatch):
     rows = [{"name": "done", "unit": "a", "vram": 0x80001000, "rom_offset": 0x1000, "size": 8, "relocs": None,
-             "status": "matched", "meta": None, "target": b"x"},
+             "status": "matched", "meta": None, "target": b"x", "best_score": 0},
             {"name": "open", "unit": "a", "vram": 0x80001008, "rom_offset": 0x1008, "size": 16,
-             "relocs": "[[4, 4, 2147487744]]", "status": "open", "meta": None, "target": b"x"}]
+             "relocs": "[[4, 4, 2147487744]]", "status": "open", "meta": None, "target": b"x", "best_score": 12}]
     store = types.SimpleNamespace(all=lambda sql, *a: rows)
     cfg = {"platform": "N64", "compiler": {"toolchain": "ido-7.1", "flags": ["-O2"]}}
     net = types.SimpleNamespace(_project=lambda slug: {"id": 1, "arch": "mips", "big_endian": 1}, is_rom=lambda p: True,
@@ -488,7 +488,7 @@ def test_the_work_list_has_open_functions_and_symbols_never_bytes(monkeypatch):
     monkeypatch.setattr(public_progress, "global_rows", lambda net, slug, names: {"rows": [[0x80200000, "gData", "gData", "s32", 4]]})
     work = public_progress.work_rows(net, "g", True)
     assert [r[1] for r in work["rows"]] == ["open"]
-    assert work["rows"][0][3:] == [0x80001008, 0x1008, 16, 0, [[4, 4, 0x80001000]]]
+    assert work["rows"][0][3:] == [0x80001008, 0x1008, 16, 0, [[4, 4, 0x80001000]], 12]
     assert work["compilers"] == [{"toolchain": "ido-7.1", "flags": ["-O2"]}]
     assert work["symbols"] == {"done": [0x80001000, 8], "open": [0x80001008, 16], "gData": [0x80200000, 4]}
     assert "x" not in json.dumps(work["rows"])
