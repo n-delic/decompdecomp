@@ -112,8 +112,9 @@ class RoomMixin:
             return self._open_link(slug, info, client, start)
 
     def restore_links(self) -> None:
-        for row in self.store.all("SELECT slug FROM projects"):
-            p = self.project_store(row['slug']).one('SELECT slug,config FROM projects WHERE slug=?', row['slug'])
+        for row in self.store.all("SELECT id,slug FROM projects"):
+            # A peek: only a project in a room needs its database opened, by link_project.
+            p = self.peek_project(row['id'], 'SELECT slug,config FROM projects WHERE slug=?', row['slug'])
             if p is None:
                 raise NetworkError(f"Project {row['slug']!r} is missing from its database. Restore it from backup.")
             info = json.loads(p["config"]).get("link")

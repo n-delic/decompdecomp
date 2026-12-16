@@ -48,3 +48,38 @@ def test_lookups_trim_cold_stores_even_when_nothing_new_opens(tmp_path, monkeypa
         assert trimmed == ['first']
     finally:
         close(net)
+
+
+def test_peek_reads_a_closed_project_without_opening_it_and_sees_new_writes(tmp_path):
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        sql = 'SELECT name FROM projects WHERE id=?'
+        assert net.peek_project(2, sql, 2) == {'name': 'second'}
+        assert not net._project_files.opened
+        writer = Network(path, project_databases=True)  # another connection changes it on disk
+        try:
+            with writer.project_store('second').tx() as db:
+                db.execute("UPDATE projects SET name='renamed' WHERE id=2")
+        finally:
+            close(writer)
+        assert net.peek_project(2, sql, 2) == {'name': 'renamed'}
+        assert not net._project_files.opened
+    finally:
+        close(net)
+
+
+def test_sidebar_summaries_and_room_restore_open_no_project(tmp_path):
+    from decompnet.app.engine.rooms import RoomMixin
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        net.links = {}
+        RoomMixin.restore_links(net)  # no project is in a room
+        from decompnet.app.engine.gui import GuiMixin
+        with GuiMixin.summary_batch(net) as rows:
+            assert sorted(r['slug'] for r in rows) == ['first', 'second']
+        assert not net._project_files.opened
+    finally:
+        close(net)

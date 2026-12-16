@@ -767,6 +767,13 @@ class Network:
                                  (slug,name,description,arch,int(big_endian),str(root),json.dumps(config))).lastrowid
             yield db,pid
 
+    def peek_project(self, project_id: int, sql: str, *args) -> dict | None:
+        """One row from a project's own database without keeping it open (project_files.Files.peek)."""
+        if self._project_files is None:
+            row = self.project_store(project_id).cached_one(sql, *args)  # one database: nothing to keep closed
+            return None if row is None else dict(row)
+        return self._project_files.peek(project_id, sql, *args)
+
     def project_stores(self):
         """Discover operational owners explicitly; shared-layout callers still query once."""
         groups = {}

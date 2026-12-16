@@ -414,11 +414,8 @@ class GuiMixin:
         catalog = self.store.all(query + ' ORDER BY p.id DESC')
         rows = []
         for row in catalog:
-            store = self.project_store(row['id'])
-            if store is self.store:
-                rows.append(row)
-            else:
-                rows.append(store.cached_one(query + ' WHERE p.id=?', row['id']))
+            # A peek, not project_store(): drawing the sidebar must not open every project's database.
+            rows.append(self.peek_project(row['id'], query + ' WHERE p.id=?', row['id']))
         if any(row is None for row in rows):
             raise RuntimeError('A project database is missing its summary; reopen the project.')
         local.rows = {row['slug']:dict(row) for row in rows}

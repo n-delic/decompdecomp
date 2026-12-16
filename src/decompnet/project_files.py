@@ -15,6 +15,7 @@ MAX_HOT_STORES = 8  # most-recently-used project stores that retain warm reader 
 # cross-project scan had opened every project, nothing was trimmed again: a home with 302 projects kept ~600 idle
 # readers and their caches for good.
 TRIM_EVERY_SECONDS = 30.0
+MAX_PEEKED = 4096  # rows peek() remembers: a few per project
 
 
 class Files:
@@ -28,6 +29,7 @@ class Files:
         # so startup needn't open every project's database to do it.
         self.on_open = []
         self._trimmed_at = time.monotonic()
+        self._peeked = OrderedDict()  # (project, sql, args) -> (file stamps, row)
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
         self.recover()
@@ -43,6 +45,52 @@ class Files:
         for store in victims:
             store.trim_idle()
         return len(victims)
+
+    def peek(self, pid: int, sql: str, *args) -> dict | None:
+        """One row from a project's database without opening its Store: an open project answers from its own,
+        any other through a short-lived read-only connection, remembered until its files change.
+
+        The sidebar's summaries and the rooms check at startup read one row of every project: with a Store each,
+        a home with 302 projects kept all 302 open, with their readers and caches, from the first minute on."""
+        with self.lock:
+            store = None if pid in self.removed else self.opened.get(pid)
+        if store is not None:
+            row = store.cached_one(sql, *args)
+            return None if row is None else dict(row)
+        journal = state(self.catalog)
+        relative = journal['projects'].get(str(pid)) if journal and journal['phase'] == 'ready' else None
+        if relative is None:
+            row = self.get(pid).cached_one(sql, *args)  # not published yet: get() says what is wrong
+            return None if row is None else dict(row)
+        path = self.path(pid, relative)
+        stamp = []
+        for name in (path, Path(str(path) + '-wal')):
+            try:
+                info = name.stat()
+                stamp.append((info.st_mtime_ns, info.st_size))
+            except FileNotFoundError:
+                stamp.append(None)
+        if stamp[0] is None:
+            raise ValueError('The project database is missing: ' + str(path) + '. Restore it from a consistent backup.')
+        key = (pid, sql, args)
+        with self.lock:
+            cached = self._peeked.get(key)
+            if cached is not None and cached[0] == stamp:
+                self._peeked.move_to_end(key)
+                return cached[1]
+        from .header_storage import Codec
+        from .store import _ThreadReader
+        reader = _ThreadReader(path, Codec(), self.catalog.conn.repair_archive)
+        try:
+            row = reader.conn.execute(sql, args).fetchone()
+        finally:
+            reader.conn.close()
+        value = None if row is None else dict(row)
+        with self.lock:
+            self._peeked[key] = (stamp, value)
+            while len(self._peeked) > MAX_PEEKED:
+                self._peeked.popitem(last=False)
+        return value
 
     def path(self,pid,relative):
         expected = f'project-databases/{pid}.sqlite3'
