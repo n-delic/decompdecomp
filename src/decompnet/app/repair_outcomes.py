@@ -131,7 +131,7 @@ def resume(feedback):
                 from .purpose_work import checkpoint
                 checkpoint()
                 candidates = []
-                for service in root.services():
+                for service in root.services(open_only=True):
                     prepare(service)
                     queued = service.store.one('SELECT * FROM repair_analysis_queue ORDER BY created_at,example_id LIMIT 1')
                     if queued:candidates.append((queued,service))
@@ -166,7 +166,7 @@ def resume(feedback):
             with lock:pending.clear()
             _SLOT.release()
         # Close the empty-queue/enqueue race without allocating a future per capture.
-        if enabled(root) and any(service.store.one('SELECT 1 FROM repair_analysis_queue LIMIT 1') for service in root.services()):
+        if enabled(root) and any(service.store.one('SELECT 1 FROM repair_analysis_queue LIMIT 1') for service in root.services(open_only=True)):
             resume(root)
     try:
         purpose_work.start('Repair outcome analysis', '', run)

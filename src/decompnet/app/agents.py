@@ -696,11 +696,27 @@ class Manager:
             for row in db.execute("SELECT DISTINCT project, helper_id FROM helper_user_messages WHERE delivered_at IS NULL"):
                 self._pending_user_helpers.add((str(row[0]), str(row[1])))
         from .session_storage import prepare as session_store
-        for store, projects in net.project_stores():
-            if store is net.store:continue
+        started = time.time()
+        def interrupted(store, projects):
+            try:  # a read first: most projects have no session left open, and need no writer
+                if not store.one("SELECT 1 FROM helper_sessions WHERE ended_at IS NULL AND started_at<=? LIMIT 1", started):
+                    return
+            except sqlite3.OperationalError:
+                pass  # no sessions table yet: prepare it below
             for pid in projects:session_store(net, pid)
             with store.tx() as db:
-                db.execute("UPDATE helper_sessions SET ended_at=?,outcome='interrupted' WHERE ended_at IS NULL", (time.time(),))
+                db.execute("UPDATE helper_sessions SET ended_at=?,outcome='interrupted' WHERE ended_at IS NULL "
+                           "AND started_at<=?", (time.time(), started))
+        files = getattr(net, '_project_files', None)
+        if files is not None:
+            # Each project's sessions from before this start end when the project opens: opening all of a home's
+            # projects here kept 302 of them open before the user had clicked one.
+            files.on_open.append(lambda store: interrupted(store, [store.project_namespace]))
+            with files.lock:already = list(files.opened.items())
+            for pid, store in already:interrupted(store, [pid])
+        else:
+            for store, projects in net.project_stores():
+                if store is not net.store:interrupted(store, projects)
         self._restore()
         self.refresh_detected()
 

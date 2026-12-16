@@ -65,7 +65,7 @@ def sync(net, *, drain=False):
         # taken before the reads, so a commit during them is seen next time. No stamp (Windows): always read.
         caught = net.__dict__.setdefault('_activity_caught_up', {})
         stamps = {}
-        for store,pids in net.project_stores():
+        for store,pids in _sources(net, cursors):
             stamp = _stamp(store)
             mark = (stamp, tuple(pids), tuple(cursors.get(PREFIX+str(pid)) for pid in pids)) if stamp is not None else None
             if mark is not None and caught.get(id(store)) == mark:
@@ -117,8 +117,28 @@ def _stamp(store):
     return None if stamp is None else (stamp, getattr(store, '_commit_seq', 0))
 
 
+def _sources(net, cursors):
+    """The stores the feed reads: every open project, and a closed one only when a peek finds events past its cursor.
+    The window polls this, and listing project_stores() opened all 302 projects of a home."""
+    files = getattr(net, '_project_files', None)
+    if files is None:
+        return net.project_stores()
+    with files.lock:
+        opened = set(files.opened)
+    found = []
+    for row in net.store.all('SELECT id FROM projects ORDER BY id'):
+        pid = row['id']
+        if pid not in opened:
+            top = net.peek_project(pid, 'SELECT COALESCE(MAX(id),0) n FROM events WHERE project_id=?', pid)
+            if not top or top['n'] <= int(cursors.get(PREFIX+str(pid), '0')):
+                continue
+        found.append((net.project_store(pid), [pid]))
+    return found
+
+
 def selected(net):
-    return any(store is not net.store for store,_ in net.project_stores())
+    # Projects have their own databases: asking each project_store() to find that out opened every project.
+    return getattr(net, '_project_files', None) is not None or any(store is not net.store for store,_ in net.project_stores())
 
 
 def _rows(net, after, last, limit, recent=False):

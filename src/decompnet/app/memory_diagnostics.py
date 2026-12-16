@@ -161,6 +161,7 @@ def memory_diagnostics(net, *, jobs=None, manager=None) -> dict:
         },
         'stores': {
             'opened_projects': len(opened_stores),
+            'project_openers': dict(sorted(getattr(files, 'openers', {}).items(), key=lambda kv: -kv[1])[:20]),
             'catalog_idle_readers': cat_readers,
             'project_idle_readers': proj_readers,
             'catalog_read_cache_entries': cat_rc_entries,

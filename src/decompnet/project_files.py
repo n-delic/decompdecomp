@@ -29,6 +29,9 @@ class Files:
         # so startup needn't open every project's database to do it.
         self.on_open = []
         self._trimmed_at = time.monotonic()
+        # Which code opened projects' stores (/api/debug/memory): idle projects must stay closed, and when they
+        # don't, this names the scan that opened them.
+        self.openers = {}
         self._peeked = OrderedDict()  # (project, sql, args) -> (file stamps, row)
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
@@ -168,6 +171,9 @@ class Files:
             needs_trim = len(self.opened) > MAX_HOT_STORES
         if existing is not store:store.conn.close()
         else:
+            where = _opener()
+            with self.lock:
+                self.openers[where] = self.openers.get(where, 0) + 1
             for hook in list(self.on_open):
                 try:hook(store)
                 except Exception:  # housekeeping: opening the project must not fail on it
@@ -317,3 +323,13 @@ class Files:
         self._mark_removed(store)
         self._unpublish(project['id'],relative)
         return count
+
+
+def _opener():
+    """The app's own frames that asked for a project store, innermost last, without this module's and Network's
+    lookup frames."""
+    import traceback
+    frames = [f for f in traceback.extract_stack(limit=24)[:-3]
+              if 'decompnet' in f.filename and not f.filename.endswith(('project_files.py', 'network.py'))]
+    return ' > '.join(f"{f.filename.rsplit('decompnet/', 1)[-1]}:{f.lineno}" for f in frames[-4:]) or 'network.py'
+

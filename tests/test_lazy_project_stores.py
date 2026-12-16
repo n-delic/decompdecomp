@@ -83,3 +83,192 @@ def test_sidebar_summaries_and_room_restore_open_no_project(tmp_path):
         assert not net._project_files.opened
     finally:
         close(net)
+
+
+def test_startup_folder_check_opens_only_a_moved_project(tmp_path):
+    """find_moved_projects runs at every start: it opened all 302 projects of a home just to read their folders."""
+    from decompnet.app.engine.core import Core
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        net.workspace = tmp_path / 'workspace'
+        for slug in ('first', 'second'):
+            (net.workspace / slug).mkdir(parents=True)
+        with net.project_store('first').tx() as db:
+            db.execute("UPDATE projects SET root=? WHERE id=1", (str(net.workspace / 'first'),))
+        with net.project_store('second').tx() as db:
+            db.execute("UPDATE projects SET root=? WHERE id=2", (str(tmp_path / 'gone' / 'second'),))
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        assert Core.find_moved_projects(net) == ['second']
+        assert set(net._project_files.opened) == {2}
+        assert net.project_store('second').one('SELECT root FROM projects')['root'] == str(net.workspace / 'second')
+    finally:
+        close(net)
+
+
+def test_background_repair_analysis_looks_only_in_open_projects(tmp_path):
+    """The analysis queue's worker opened every project, minutes after a start, to look for queued work."""
+    from decompnet.repair_feedback import RepairFeedback
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        feedback = RepairFeedback(net)
+        assert feedback.services(open_only=True) == []
+        assert not net._project_files.opened
+        net.project_store('second')
+        assert [s.project for s in feedback.services(open_only=True)] == [2]
+        assert set(net._project_files.opened) == {2}
+    finally:
+        close(net)
+
+
+def test_agent_sessions_from_before_the_start_end_when_their_project_opens(tmp_path):
+    """Agent startup opened every project to mark its unfinished sessions interrupted."""
+    from decompnet.app.agents import Manager
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        from decompnet.app.session_storage import prepare
+        with prepare(net, 2).tx() as db:
+            db.execute("INSERT INTO helper_sessions(helper_id,project,kind,model,agent,started_at) "
+                       "VALUES(1,'second','claude','m','a',1)")
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        net.__dict__.pop('_session_storage_ready', None)
+        Manager(net, tmp_path / "home", "http://127.0.0.1:1/mcp")
+        assert not net._project_files.opened
+        row = net.project_store('second').one('SELECT ended_at,outcome FROM helper_sessions')
+        assert row['outcome'] == 'interrupted' and row['ended_at']
+    finally:
+        close(net)
+
+
+def test_startup_claim_release_opens_only_projects_with_leftover_claims(tmp_path):
+    """release_local_claims opened every project at start to look for claims its helpers left."""
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        with net.store.tx() as db:
+            db.execute("INSERT INTO agents(id,name,token_hash,origin) VALUES(3,'helper-x','helper-token','local')")
+        store = net.project_store('first')
+        held = store.one('SELECT name FROM functions ORDER BY id LIMIT 1')['name']
+        with store.tx() as db:
+            db.execute("INSERT INTO claims(function_id,agent_id,claimed_at,expires_at) "
+                       "SELECT id,3,0,1e12 FROM functions WHERE name=?", (held,))
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        assert net.release_local_claims() == [held]
+        assert set(net._project_files.opened) == {1}
+        assert not net.project_store('first').one('SELECT 1 FROM claims')
+    finally:
+        close(net)
+
+
+def test_background_checks_leave_idle_projects_closed(tmp_path):
+    """The activity feed's check, the source queue's resume and the automatic transcript cleanup each opened every
+    project of a home within minutes of a start."""
+    import json
+
+    from decompnet.app import activity_index, database_cleanup
+    from decompnet.app.source_queue import PREFIX, Queue
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        with net.project_store('second').tx() as db:
+            db.execute('INSERT INTO settings VALUES(?,?)', (PREFIX + '2', json.dumps({'state': 'done'})))
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        assert activity_index.selected(net)
+        database_cleanup.eligible(net, {'removed': True, 'automatic': True, 'days': 30}, projects=set())
+        assert not net._project_files.opened
+        Queue(net, None).resume()
+        assert set(net._project_files.opened) == {2}  # only the project with a queue
+    finally:
+        close(net)
+
+
+def test_feed_rooms_and_deep_sweep_resume_open_only_projects_with_work(tmp_path):
+    """The activity feed's poll, the hosted rooms' restore and the deep sweep's resume each opened every project."""
+    import json
+
+    from decompnet.app import activity_index, hosted_rooms
+    from decompnet.app.deep_sweep import Sweeps
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        with net.project_store('second').tx() as db:
+            db.execute('INSERT INTO settings VALUES(?,?)', ('deep-sweep:second', json.dumps({'enabled': True})))
+            db.execute("INSERT INTO events(project_id,kind,created_at) VALUES(2,'match',1)")
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        assert hosted_rooms.restore(net, lambda *a, **k: None, log=lambda *a: None) == {}
+        assert not net._project_files.opened
+        assert [pids for _, pids in activity_index._sources(net, {})] == [[2]]
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        sweep = Sweeps.__new__(Sweeps)
+        sweep.net = net
+        sweep.resume()
+        assert set(net._project_files.opened) == {2}
+        row = net.project_store('second').one("SELECT value FROM settings WHERE key='deep-sweep:second'")
+        assert json.loads(row['value'])['enabled'] is False
+    finally:
+        close(net)
+
+
+def test_permuter_restart_opens_only_projects_with_its_claims(tmp_path):
+    """Each permuter restart released its claims by opening every project."""
+    from decompnet.app import permuter_worker
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        with net.store.tx() as db:
+            db.execute("UPDATE agents SET origin='local' WHERE id=2")
+        net.project_store('first')  # opening it clears the fixture's permuter lease (startup's hook)
+        assert not net.project_store('first').one('SELECT 1 FROM claims')
+        with net.project_store('second').tx() as db:
+            db.execute('INSERT INTO claims(function_id,agent_id,claimed_at,expires_at) '
+                       'SELECT id,2,0,1e12 FROM functions LIMIT 1')
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        worker = permuter_worker.PermuterWorker.__new__(permuter_worker.PermuterWorker)
+        worker.net, worker._local_slugs, worker._running = net, set(), set()
+        worker._release_claims()
+        assert set(net._project_files.opened) == {2}
+        assert not net.project_store('second').one('SELECT 1 FROM claims')
+    finally:
+        close(net)
+
+
+def test_donor_listing_leaves_donor_projects_closed(tmp_path):
+    """A match's reuse cascade listed donors through project_store(), opening every project of a home."""
+    from decompnet.app import shared_reuse
+    from decompnet.app.engine.core import Core
+
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        net.links, net.cfg = {}, Core.cfg
+        proj = net.project_store('first').one('SELECT * FROM projects WHERE id=1')
+        for store in net._project_files.opened.values():
+            store.conn.close()
+        net._project_files.opened.clear()
+        donors = list(shared_reuse.compatible(net, proj))
+        assert [d['slug'] for d in donors] == ['second'] and 'donor_matched' not in donors[0]
+        assert not net._project_files.opened
+    finally:
+        close(net)

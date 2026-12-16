@@ -2332,7 +2332,18 @@ class Network:
         identities = json.dumps(ids)
         recent = time.time() - SELF_RELEASE_WINDOW
         freed = []
-        for store, projects in self.project_stores():
+        if self._project_files is None:
+            stores = self.project_stores()
+        else:
+            # A peek first: opening every project to look for leftovers kept all 302 of a home open from the start.
+            # Only a project its helpers left claims or an unfinished release in is opened.
+            leftover = ("SELECT EXISTS(SELECT 1 FROM claims WHERE agent_id IN (SELECT value FROM json_each(?))) OR "
+                        "EXISTS(SELECT 1 FROM events INDEXED BY idx_events_time WHERE created_at>? AND kind='release' "
+                        "AND agent_id IN (SELECT value FROM json_each(?))) AS any")
+            stores = [(self.project_store(row['id']), [row['id']])
+                      for row in self.store.all('SELECT id FROM projects ORDER BY id')
+                      if (self.peek_project(row['id'], leftover, identities, recent, identities) or {}).get('any')]
+        for store, projects in stores:
             # Recover only agents with a lease or a release that can still affect
             # their next claim. Most local identities are historical.
             with store.tx() as db:

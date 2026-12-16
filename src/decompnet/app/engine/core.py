@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import weakref
@@ -125,6 +126,15 @@ class Core(Network):
         from .. import repair_outcomes
         repair_outcomes.prepare(self.repair_feedback)
         repair_outcomes.resume(self.repair_feedback)
+        if self._project_files is not None:
+            # Analyses queued in a project that was idle at start run once it opens (services(open_only=True)).
+            def queued(store):
+                try:
+                    if store.one('SELECT 1 FROM repair_analysis_queue LIMIT 1'):
+                        repair_outcomes.resume(self.repair_feedback)
+                except sqlite3.OperationalError:  # never prepared: nothing queued in it
+                    pass
+            self._project_files.on_open.append(queued)
 
     def _project(self, slug: str | None):
         row = super()._project(slug)
@@ -146,10 +156,14 @@ class Core(Network):
         absolute paths: /home/decomp/Decomp/... inside the old Windows install's WSL)."""
         moved = []
         for catalog in self.store.all("SELECT id, slug, root FROM projects"):
-            store = self.project_store(catalog['id'])
-            row = catalog if store is self.store else store.one('SELECT id,slug,root FROM projects WHERE id=?', catalog['id'])
+            # A peek: this runs at every start, and opening each project to read its folder kept all of a home's
+            # projects open (302 of them) before the user had clicked one. Only a moved project is opened.
+            row = self.peek_project(catalog['id'], 'SELECT id,slug,root FROM projects WHERE id=?', catalog['id'])
+            if row is None:
+                continue
             here = self.workspace / row["slug"]
             if row["root"] and not Path(row["root"]).exists() and here.is_dir():
+                store = self.project_store(catalog['id'])
                 with store.tx() as db:
                     cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (row["id"],)).fetchone()["config"])
                     old_root = Path(row["root"])

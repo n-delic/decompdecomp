@@ -1224,7 +1224,8 @@ class Twins:
             report(job, 'Searching donor project', game=other['name'])
             try:
                 if self.net.is_rom(other):
-                    if self.net.project_store(other['id']).one("SELECT 1 FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL LIMIT 1",other['id']):
+                    # A peek: a donor with no verified C stays closed (this opened every ROM project of a home).
+                    if self.net.peek_project(other['id'], "SELECT 1 AS any FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL LIMIT 1",other['id']):
                         self.index_project(other)
                         matched += self._rom_to_rom(agent, proj, other, wanted, mine, job)
                 else:

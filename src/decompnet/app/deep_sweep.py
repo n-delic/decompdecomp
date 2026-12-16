@@ -630,7 +630,16 @@ class Sweeps:
 
     def resume(self):
         """Leave interrupted passes stopped; the user starts them again when ready."""
-        for store, _ in self.net.project_stores():
+        files = getattr(self.net, '_project_files', None)
+        if files is None:
+            stores = [store for store, _ in self.net.project_stores()]
+        else:
+            # Peeks: only a project whose pass was running is opened (this opened all 302 projects of a home).
+            running = ("SELECT 1 AS running FROM settings WHERE key LIKE 'deep-sweep:%' AND json_valid(value) "
+                       "AND json_extract(value,'$.enabled') LIMIT 1")
+            stores = [self.net.project_store(row['id']) for row in self.net.store.all('SELECT id FROM projects ORDER BY id')
+                      if self.net.peek_project(row['id'], running)]
+        for store in stores:
             with store.tx() as db:
                 rows = db.execute("SELECT key,value FROM settings WHERE key LIKE 'deep-sweep:%'").fetchall()
                 for row in rows:

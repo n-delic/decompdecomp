@@ -1,21 +1,20 @@
 """Restore explicitly open rooms, retaining invite and member identity, never closed rooms."""
 import json
-from contextlib import nullcontext
 
 from ..network import NetworkError
 
 
 def restore(net, open_room, log=print):
-    rows=net.store.all('SELECT slug FROM projects')
+    rows=net.store.all('SELECT id,slug FROM projects')
     errors={}
     for row in rows:
         slug=row['slug']
         try:
             # Configuration discovery must not synchronize closed/idle projects.
             # Opening a saved room below still performs its normal validation.
-            progress = getattr(net, 'progress', None)
-            with progress.view() if progress is not None else nullcontext():
-                cfg=json.loads(net.project_row(slug)['config']).get('collab') or {}
+            # A peek, too: a project with no room stays closed (this opened all 302 projects of a home at start).
+            row=net.peek_project(row['id'],'SELECT config FROM projects WHERE id=?',row['id'])
+            cfg=(json.loads(row['config']).get('collab') or {}) if row else {}
             if not cfg.get('open'):
                 continue
             mode=cfg.get('mode','tunnel')

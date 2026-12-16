@@ -87,12 +87,14 @@ def test_one_project_lookup_failure_does_not_abort_other_room_restores(tmp_path,
     with net.store.tx() as db:
         db.execute('INSERT INTO projects(slug,root,config) VALUES(?,?,?)', ('a-broken', str(tmp_path), '{}'))
     original = net.project_row
+    broken = net.store.one("SELECT id FROM projects WHERE slug='a-broken'")['id']
+    peek = net.peek_project
 
-    def lookup(slug):
-        if slug == 'a-broken':raise NetworkError('Synthetic project lookup failure')
-        return original(slug)
+    def lookup(project_id, sql, *args):  # restore reads each project's settings with a peek
+        if project_id == broken:raise NetworkError('Synthetic project lookup failure')
+        return peek(project_id, sql, *args)
 
-    monkeypatch.setattr(net, 'project_row', lookup)
+    monkeypatch.setattr(net, 'peek_project', lookup)
     reopened, logs = [], []
     result = hosted_rooms.restore(net, lambda slug, *args, **kwargs: reopened.append(slug), logs.append)
     assert result == {'a-broken': 'Synthetic project lookup failure'}

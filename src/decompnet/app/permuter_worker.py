@@ -381,7 +381,16 @@ class PermuterWorker:
             row = self.net.store.one("SELECT id FROM projects WHERE slug=?", slug)
             if row:
                 local_pids.add(row["id"])
-        for store, pids in self.net.project_stores():
+        files = getattr(self.net, "_project_files", None)
+        if files is None:
+            stores = self.net.project_stores()
+        else:
+            # Peeks: only a project the permuter holds claims in is opened (each restart opened all 302 of a home).
+            stores = [(self.net.project_store(row["id"]), [row["id"]])
+                      for row in self.net.store.all("SELECT id FROM projects ORDER BY id")
+                      if row["id"] not in local_pids and self.net.peek_project(
+                          row["id"], "SELECT 1 AS held FROM claims WHERE agent_id=? LIMIT 1", agent["id"])]
+        for store, pids in stores:
             if pids and all(pid in local_pids for pid in pids):
                 continue
             with store.tx() as db:

@@ -91,6 +91,9 @@ class Queue:
         """Startup only: no old worker survives the app process. Release only this queue's own claim."""
         for item in self.net.store.all('SELECT id,slug FROM projects ORDER BY id'):
             project_id = item['id']
+            # A peek: a project with no queue to resume stays closed (this opened all 302 projects of a home).
+            if not self.net.peek_project(project_id, 'SELECT 1 AS queued FROM settings WHERE key=?', PREFIX+str(project_id)):
+                continue
             state = self._load(project_id)
             if state.get('state') not in ('running','paused'):continue
             agent = self.net.store.one('SELECT id FROM agents WHERE id=? AND name=?',

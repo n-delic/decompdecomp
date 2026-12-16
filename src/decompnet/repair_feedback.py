@@ -224,8 +224,19 @@ class RepairFeedback:
         service = RepairFeedback(self.net,store=store,project=pid,root=root)
         with root._lock:return root._services.setdefault(store,service)
 
-    def services(self):
+    def services(self, open_only=False):
+        """Every project's service; with open_only, only the projects already open. Background work (the analysis
+        queue) asks that way: it opened all 302 projects of a home, minutes after a start, to look for queued work,
+        which waits in an idle project's database until the project opens (repair_outcomes.resume)."""
         if self.project is not None:return [self]
+        files = getattr(self.net, '_project_files', None)
+        if open_only and files is not None:
+            with files.lock:ids = [pid for pid in files.opened if pid not in files.removed]
+            found = []
+            for pid in ids:
+                try:found.append(self.for_project(pid))
+                except (NetworkError, ValueError):continue  # removed meanwhile
+            return found
         return [self.for_project(ids[0]) if ids else self for store, ids in self.net.project_stores()]
 
     def owner(self, case_id):

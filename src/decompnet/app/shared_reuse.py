@@ -32,15 +32,24 @@ def compatible(net, proj, *, active_only=False, donor_slug=None):
         if active_only:
             from .project_activity import active
             if not active(net, catalog['slug']):continue
-        store = net.project_store(catalog['id'])
-        other = store.one('SELECT * FROM projects WHERE id=?', catalog['id'])
+        # A peek: listing the donors read each project's row and totals through project_store(), which kept every
+        # project of a home open after a match's cascade. A donor is opened when its functions are read.
+        peek = getattr(net, 'peek_project', None)
+        if peek is not None:
+            other = peek(catalog['id'], 'SELECT p.*,t.matched AS donor_matched FROM projects p '
+                         'LEFT JOIN project_totals t ON t.project_id=p.id WHERE p.id=?', catalog['id'])
+        else:
+            store = net.project_store(catalog['id'])
+            other = store.one('SELECT * FROM projects WHERE id=?', catalog['id'])
+            if other is not None:
+                totals = store.one('SELECT matched FROM project_totals WHERE project_id=?', catalog['id'])
+                other = dict(other) | {'donor_matched': totals['matched'] if totals else 0}
         if other is None:raise NetworkError('A donor project is missing from its database. Restore it before searching.')
         if other['slug'] in net.links:
             continue
         try:
             if machine(net, other) == wanted:
-                totals = store.one('SELECT matched FROM project_totals WHERE project_id=?', other['id'])
-                candidates.append((int(totals['matched']) if totals else 0, other))
+                candidates.append((int(other.pop('donor_matched') or 0), other))
         except (NetworkError, ValueError, KeyError):
             continue
     # A completed import can supply most of this game. Do not bury it behind

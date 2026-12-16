@@ -103,8 +103,10 @@ def register(app: App) -> None:
     # Read without synchronizing each project's save folder: one save another stop left half written (a function's
     # file without its layout entry) stopped the whole app at startup, and idle projects mustn't sync just to start
     with net.progress.view():
+        # Peeks: a project nobody opens a room for stays closed (this opened all 302 projects of a home at start).
         rooms_open = any((json.loads(p['config']).get('collab') or {}).get('open')
-                         for p in (net.project_row(row['slug']) for row in net.store.all('SELECT slug FROM projects')))
+                         for p in (net.peek_project(row['id'], 'SELECT config FROM projects WHERE id=?', row['id'])
+                                   for row in net.store.all('SELECT id FROM projects')) if p)
     if rooms_open:
         from ..hosted_rooms import restore
         def reopen(log):

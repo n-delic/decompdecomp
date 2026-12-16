@@ -50,7 +50,12 @@ def eligible(net,value,*,projects=None,unchanged=None):
     current = {(r['id'],r['project'],r['name']) for r in net.store.all('SELECT id,project,name FROM helpers')}
     rows = []
     from .transcripts import service
-    for store, pids in net.project_stores():
+    files = getattr(net, '_project_files', None)
+    # Only the projects asked for are opened: the automatic cleanup asks for the active ones, and listing every
+    # project's store first opened all 302 of a home.
+    stores = ([(net.project_store(pid), [pid]) for pid in sorted(projects)] if projects is not None and files is not None
+              else net.project_stores())
+    for store, pids in stores:
         # (the shared database holds every project's sessions in a library without project databases)
         if projects is not None and store is not net.store and not projects.intersection(pids):continue
         if not store.one("SELECT 1 FROM sqlite_master WHERE name='helper_sessions'"):continue
