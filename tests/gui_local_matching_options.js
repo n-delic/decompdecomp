@@ -95,3 +95,14 @@ get("deepSweepOptionsDone").onclick();
 assert.equal(starts, 1, "confirming options starts the search");
 assert.equal(get("dialog").hidden, true);
 console.log("Search options preserve values, validation and focus across every drawer dismissal.");
+
+// The cloud card searches the same way: with every repair on, its per-function minutes and candidates are not
+// used (each function runs in hour-long chunks until its repairs run out), so they are hidden and the help says why.
+get("deepSweepAllRepairs").checked = true;
+ctx.renderDeepOptionsSummary();
+assert.equal(get("offloadBudgetFields").hidden, true);
+assert.match(get("offloadOptions").textContent, /no time or candidate limit/);
+get("deepSweepAllRepairs").checked = false;
+ctx.renderDeepOptionsSummary();
+assert.equal(get("offloadBudgetFields").hidden, false);
+assert.doesNotMatch(get("offloadOptions").textContent, /no time or candidate limit/);

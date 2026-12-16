@@ -3173,6 +3173,12 @@ function renderDeepOptionsSummary() {
   $("deepSweepMinutes").disabled = $("deepSweepVariants").disabled = allRepairs;
   $("deepSweepMinutes").required = $("deepSweepVariants").required = !allRepairs;
   if ($("deepSweepBudgetFields")) $("deepSweepBudgetFields").hidden = allRepairs;
+  // The cloud run searches the same way: with every repair on, it has no per-function minutes or candidates
+  // (each function runs in hour-long chunks until its repairs run out, it matches or the run's time is up).
+  if ($("offloadBudgetFields")) $("offloadBudgetFields").hidden = allRepairs;
+  if ($("offloadOptions")) $("offloadOptions").textContent = "Uses the Deep permuter's search options above (Try every known repair, compiler profiles, threads per function, Maximum throughput)." + (allRepairs
+    ? " Every repair is on, so a function has no time or candidate limit of its own: it runs in hour-long chunks, each going on where the last stopped, until its repairs run out, it matches or the run's time limit comes."
+    : "");
   if ($("deepSweepFirstLook")) $("deepSweepFirstLook").disabled = !allRepairs;
   $("deepSweepOptionsSummary").textContent = `${allRepairs ? "every known repair" : `${minutes} min`} per function${$("deepSweepMaximum").checked ? " · maximum CPU" : ""}${$("deepSweepRankCandidates").checked ? " · CPU ranking" : ""}${$("deepSweepLoop").checked ? " · looping" : ""}`;
 }
