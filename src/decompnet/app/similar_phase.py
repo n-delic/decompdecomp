@@ -134,6 +134,9 @@ def parallel(twins, slug, job):
         "SELECT id FROM main.functions WHERE project_id=? AND status='open' AND size BETWEEN ? AND ? ORDER BY size DESC, id",
         proj['id'], similar_matches.MIN_BYTES, similar_matches.MAX_BYTES)]
     width = donor_width(job, len(targets), workers.WORKERS, compiler.concurrency_limit())
+    if width >= 2:  # (each is a child process of its own)
+        from . import lane_memory
+        width = lane_memory.fit(width)
     since = getattr(job, 'cross_attempt_start', None)
     if width < 2:
         before = job.cross_matched

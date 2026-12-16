@@ -794,7 +794,6 @@ class Sweeps:
             inflight.add(fid)
             futures[pool.submit(work, *args)] = fid
 
-        pool = Executor(max_workers=count, purpose='Deep search functions', project=slug, thread_name_prefix='deep-pass', initializer=None if maximum else workers.started_priority)
         # Several functions at once each run in a child process of their own (deep_lanes.py): one interpreter
         # judging every candidate capped a pass near a hundred a second. A room's project stays in the app (its
         # host confirms matches through this engine's room connection).
@@ -808,6 +807,10 @@ class Sweeps:
         why_not = deep_lanes.uncoordinated_reason(
             self.net, slug, rank_candidates=bool(lane_cfg.get('rank_candidates', False)),
             all_repairs=bool(lane_cfg.get('all_repairs', False))) if use_lanes else ''
+        if why_not:  # (a child per lane; one shared coordinator doesn't multiply with the lanes)
+            from . import lane_memory
+            count = lane_memory.fit(count, log)
+        pool = Executor(max_workers=count, purpose='Deep search functions', project=slug, thread_name_prefix='deep-pass', initializer=None if maximum else workers.started_priority)
         log.deep_lanes = (deep_lanes.Lanes(self.net, count, lane_slots, maximum=maximum,
                                          shared_slots=getattr(compile_pool, 'shared_slots', None), slug=slug,
                                          coordinated=not why_not)
