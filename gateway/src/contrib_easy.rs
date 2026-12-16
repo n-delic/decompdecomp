@@ -257,7 +257,12 @@ pub(crate) fn start(agent: Option<&str>) -> Result<i32, String> {
         None => agents.iter().find_map(|a| on_path(a))
             .ok_or("Neither Claude Code (claude) nor Codex (codex) is installed: install one, then run match start.")?,
     };
-    let status = std::process::Command::new(chosen).arg(PROMPT).status().map_err(|e| e.to_string())?;
+    // In a folder of its own, where the agent keeps its drafts: not wherever the user happens to be (their home folder
+    // made Claude Code ask whether to trust all of it).
+    let work = super::contrib::home()?.join("work");
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    eprintln!("Starting {} in {}", chosen.display(), work.display());
+    let status = std::process::Command::new(chosen).arg(PROMPT).current_dir(&work).status().map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
 }
 

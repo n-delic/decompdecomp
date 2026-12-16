@@ -35,7 +35,7 @@ declare what you need in your source.";
 
 // ---------------------------------------------------------------- places and settings
 
-fn home() -> Result<PathBuf, String> {
+pub(crate) fn home() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("DECOMP_MATCH_HOME").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
