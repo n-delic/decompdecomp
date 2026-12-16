@@ -180,6 +180,12 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
         cloud_setup.prepare(net, log)  # a spot VM: start it and open its tunnel
     current = settings(net)
     client = client or Client(current["url"], current["token"])
+    from . import cloud_cost, cloud_setup
+    # Which worker this is, to price its time: None for a worker of the user's own. A setup from before the address
+    # was recorded (no url) is taken as the setup's worker, which it almost always is.
+    target = cloud_setup.target(net) if cloud_setup.url(net) in (None, current["url"]) else None
+    started = time.monotonic()
+    busy = [0.0]  # seconds of searching, summed over parallel searches: what Cloud Run bills
     proj = net.project_row(slug, sync=False)
     rows = [dict(r) for r in net.project_store(proj["id"]).all(
         "SELECT name,status,best_source,best_score,n_insns,asm FROM functions WHERE project_id=? AND gone_mark IS NULL", proj["id"])]
@@ -215,9 +221,17 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
                 budget = min(budget, left)
             if log.cancel_event.is_set():
                 return outcome if outcome["chunks"] else {"function": row["name"], "skipped": True}
-            reply = client.search(sha, path, {"function": row["name"], "source": source, "score": score,
-                                              "minutes": budget, "variants": variants, "options": dict(options or {}),
-                                              "asm": row.get("asm"), "history": history})
+            began = time.monotonic()
+            try:
+                reply = client.search(sha, path, {"function": row["name"], "source": source, "score": score,
+                                                  "minutes": budget, "variants": variants, "options": dict(options or {}),
+                                                  "asm": row.get("asm"), "history": history})
+            finally:
+                spent = time.monotonic() - began
+                with lock:
+                    busy[0] += spent
+                if target != "spot":  # the spot VM bills for being on, recorded once at the run's end
+                    cloud_cost.record(net, target, spent)
             outcome["chunks"] += 1
             outcome["tested"] += int(reply.get("tested") or 0)
             outcome["worker_score"] = reply.get("best_score")
@@ -278,6 +292,14 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
                         raise NetworkError(f"Stopped after {done['sent']} searches all failed the same way: {stop}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+        on = time.monotonic() - started + cloud_setup.SPOT_IDLE_MINUTES * 60  # it powers off after its idle minutes
+        if target == "spot":
+            cloud_cost.record(net, target, on)
+        billed = on if target == "spot" else busy[0]
+        cost = cloud_cost.price(target, billed)
+        done["worker_hours"] = round(billed / 3600, 2)
+        done["estimated_cost"] = None if cost is None else round(cost, 2)
+        log(f"Worker time this run: {billed / 3600:.1f} hours" + ("" if cost is None else f", about ${cost:.2f} at list prices (an estimate)"))
     done["reason"] = f"{done['sent']} sent, {done['improved']} improved, {done['matched']} matched" + (
         f", {done['failed']} failed" if done["failed"] else "") + (
         f", {done['skipped']} not sent before the run's time limit" if done["skipped"] else "") + "".join(

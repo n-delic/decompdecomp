@@ -1712,8 +1712,8 @@ def register(app: App) -> None:
         if request.method == 'GET':
             with jobs._lock:
                 last = jobs.jobs.get(active.get(slug))
-            from .. import cloud_setup
-            return {'settings': offload.public_settings(net), 'target': cloud_setup.target(net),
+            from .. import cloud_cost, cloud_setup
+            return {'settings': offload.public_settings(net), 'target': cloud_setup.target(net), 'cost': cloud_cost.summary(net),
                     'supported': net.cfg(net.project_row(slug, sync=False)).get('kind') != 'fork',
                     'job': last['id'] if last and last['state'] == 'running' else None,
                     'setup_job': setup if (setup := getattr(net, '_offload_setup', None)) and jobs.jobs.get(setup, {}).get('state') == 'running' else None}

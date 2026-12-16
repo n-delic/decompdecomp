@@ -439,3 +439,47 @@ def test_worker_stops_when_idle_and_not_while_searching():
             stopped.set()
     stop_when_idle(Server(), idle, 1, every=0.01)
     assert stopped.is_set()
+
+
+def test_a_cloud_run_records_its_worker_time_and_prices_it(tmp_path, monkeypatch):
+    """Google has no live spending API, so the card estimates from the time searches ran (cloud_cost.py)."""
+    from decompnet.app import cloud_cost, cloud_setup
+    net = game(tmp_path)
+    with net.project_store(1).tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);', best_score=5 WHERE name='f2'")
+        db.execute("UPDATE functions SET best_source=NULL, best_score=NULL WHERE name!='f2'")
+    cloud_offload.save_settings(net, "https://worker.example", TOKEN, 1)
+    cloud_setup._write_state(net, target="run", url="https://worker.example")
+    clock = [0.0]
+    monkeypatch.setattr(cloud_offload.time, "monotonic", lambda: clock[0])
+
+    class Client:
+        def ensure_pack(self, sha, path):
+            return False
+
+        def search(self, sha, path, request):
+            clock[0] += 1800  # the search takes half an hour
+            return {"best_score": 5, "tested": 3}
+
+    result = cloud_offload.run(net, "game", 100, 10, 30, _Log(), client=Client())
+    assert result["worker_hours"] == 0.5  # the search's 1,800 seconds, not the whole run's
+    assert result["estimated_cost"] == round(1800 * (4 * 0.000024 + 8 * 0.0000025), 2)
+    month = cloud_cost.summary(net)
+    assert month["hours"] == 0.5 and month["cost"] == result["estimated_cost"] and month["free"] == month["cost"]
+
+
+def test_cloud_cost_prices_each_worker_its_own_way(tmp_path):
+    from decompnet.app import cloud_cost
+
+    class Net:
+        workspace = tmp_path
+    now = 1_800_000_000
+    cloud_cost.record(Net, "run", 3600, now)
+    cloud_cost.record(Net, "spot", 7200, now)
+    cloud_cost.record(Net, None, 3600, now)
+    month = cloud_cost.summary(Net, now)
+    assert month["hours"] == 4.0 and month["unpriced_hours"] == 1.0  # a worker of the user's own has no known price
+    assert month["cost"] == round(3600 * 0.000116 + 2 * cloud_cost.SPOT_HOUR + cloud_cost.SPOT_DISK_MONTH, 2)
+    assert cloud_cost.summary(Net, now + 40 * 86400)["hours"] == 0  # a new month starts at nothing
+    # Past the free allowance's 12.5 hours, only those hours are covered.
+    assert abs(cloud_cost.free_allowance(20 * 3600) - 45_000 * 0.000116) < 1e-9

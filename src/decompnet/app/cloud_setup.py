@@ -148,6 +148,11 @@ def target(net) -> str | None:
     return _state(net).get("target")
 
 
+def url(net) -> str | None:
+    """The address the last one-click setup gave its worker, to tell it from one the user entered themselves."""
+    return _state(net).get("url")
+
+
 def _write_state(net, **values) -> None:
     path = _state_path(net)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -250,7 +255,7 @@ def run(net, log, target: str = "run") -> dict:
         if target == "spot":
             url = _spot(net, log, project, image, source, token)
             cloud_offload.save_settings(net, url, token, SPOT_PARALLEL)
-            _write_state(net, target="spot")
+            _write_state(net, target="spot", url=url.rstrip("/"))
             log.progress({"phase": "Starting the spot VM", "done": 5, "total": 6})
             prepare(net, log)
             log.progress({"phase": "Ready", "done": 6, "total": 6})
@@ -264,7 +269,7 @@ def run(net, log, target: str = "run") -> dict:
     url = _run(log, ["run", "services", "describe", SERVICE, f"--region={REGION}", f"--project={project}",
                      "--format=value(status.url)"], "read the worker's address", quiet=True).strip()
     cloud_offload.save_settings(net, url, token, 8)
-    _write_state(net, target="run")
+    _write_state(net, target="run", url=url.rstrip("/"))
     log.progress({"phase": "Checking the worker", "done": 5, "total": 6})
     health = cloud_offload.Client(url, token).health()
     log.progress({"phase": "Ready", "done": 6, "total": 6})

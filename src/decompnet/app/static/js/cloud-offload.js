@@ -22,6 +22,7 @@ async function renderOffload() {
   $("offloadSetup").onclick = () => setupOffload(slug, "run");
   $("offloadSetupSpot").onclick = () => setupOffload(slug, "spot");
   if (data.target) $("offloadState").textContent = data.target === "spot" ? "Ready · spot VM" : "Ready · Cloud Run";
+  renderOffloadCost(data.cost);
   if (data.setup_job && offloadSetupFollowing !== data.setup_job) followOffloadSetup(slug, data.setup_job);
   if (data.job && offloadFollowing !== data.job) followOffload(slug, data.job);
 }
@@ -86,6 +87,20 @@ async function startOffload(slug) {
   } catch (e) { showJobError(log, e.message); start.disabled = false; }
 }
 
+// This month's worker time and its estimated price (app/cloud_cost.py), with a link to the real bill.
+function renderOffloadCost(cost) {
+  const line = $("offloadCost");
+  if (!line) return;
+  line.hidden = !cost || !cost.hours;
+  if (line.hidden) return;
+  const money = value => `$${Number(value).toFixed(2)}`;
+  let text = `This month: ${cost.hours.toFixed(1)} worker hours`;
+  if (cost.cost) text += `, about ${money(cost.cost)} at Google's list prices`;
+  if (cost.free) text += ` (the free allowance may cover up to ${money(cost.free)} of it)`;
+  if (cost.unpriced_hours) text += `; ${cost.unpriced_hours.toFixed(1)} hours on your own worker, not priced`;
+  line.innerHTML = `${esc(text)}. An estimate from the time searches ran; <a href="https://console.cloud.google.com/billing" target="_blank" rel="noopener">your Google Cloud billing</a> has the real figure, a few hours later.`;
+}
+
 async function followOffload(slug, job) {
   const start = $("offloadStart"), stop = $("offloadStop"), log = $("offloadLog"), fields =
     [start, $("offloadPercent"), $("offloadMinutes"), $("offloadVariants"), $("offloadHours")];
@@ -109,6 +124,7 @@ async function followOffload(slug, job) {
   finally {
     finish(); stop.hidden = true;
     if (offloadFollowing === job) offloadFollowing = null;
+    if (S.slug === slug) api(`/api/permuter/offload?slug=${encodeURIComponent(slug)}`).then(data => renderOffloadCost(data.cost), () => {});
     if (S.slug === slug) $("offloadState").textContent = stopped
       ? "Stopped" : "Ready";
   }
