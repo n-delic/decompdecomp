@@ -53,6 +53,25 @@ jobs:
             gh release create "$TAG" dist/*.deb dist/*.rpm dist/*.AppImage dist/decomp-mcp-gateway-* --notes "Changes: https://github.com/${{ github.repository }}/commits/${{ env.TAG }}" --latest
           fi
 
+  # The gateway on its own for Apple Silicon Macs: what a contributor downloads to run `match` (docs/DECOMP_MATCH.md).
+  macos-gateway:
+    needs: linux  # (it creates the release)
+    runs-on: macos-14
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: the MCP gateway on its own
+        run: uv run --no-project --python 3.12 packaging/build_gateway.py --asset dist --no-package
+      - name: attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/decomp-mcp-gateway-* --clobber
+
   windows:
     needs: linux
     runs-on: blacksmith-4vcpu-windows-2025

@@ -1574,6 +1574,14 @@ Cloud runs (`app/cloud_offload.py`) send a verification pack, which only ROM pro
 and its compiler, so the worker can run objdiff as the app does. Proprietary compilers also need a way onto the
 worker that keeps them on the owner's own account.
 
+### decomp-match beyond N64 IDO and KMC games
+
+Contributors help match a game on decompile.wtf with `decomp-mcp-gateway match` and their own ROM
+(docs/DECOMP_MATCH.md). It covers N64 ROM projects built with IDO or KMC GCC. Still to do: SN64 (its Python driver and
+psyq-obj-parser), the KMC intrinsics prelude, the other ROM consoles (PS1, PS2) and project-mode games, and a
+Windows build of the standalone gateway. On a KMC game 4 of 11 known matches scored above 0 locally; find why (the
+owner's judge decides, so it only misleads the contributor).
+
 ## Recently done
 
 - **Pull requests card.** A project whose checkout has a GitHub origin lists its open pull requests in Settings

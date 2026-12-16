@@ -17,6 +17,7 @@
 //! The app runs its MCP server stateless behind this gateway, so the gateway keeps no MCP sessions either. It never
 //! holds a lock across an await, bounds every wait, and exits when the app closes its standard input.
 
+mod contrib;
 mod hosted;
 mod native;
 mod rom_judge;
@@ -1233,6 +1234,11 @@ async fn gateway_main(mut args: Vec<String>) {
         // Standalone: shared projects served without the desktop app (hosted.rs).
         args.remove(0);
         std::process::exit(hosted::main(args).await);
+    }
+    if args.first().map(String::as_str) == Some("match") {
+        // Help match a game on decompile.wtf from your own ROM, with no decompdecomp install (contrib.rs).
+        args.remove(0);
+        std::process::exit(contrib::main(args).await);
     }
     if args.first().map(String::as_str) == Some("verifier") {
         // A compiler server judging a hosted server's submissions (verifier.rs).

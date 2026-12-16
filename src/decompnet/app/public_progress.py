@@ -299,7 +299,100 @@ def details(net, slug: str, published: set[str], names: bool, others: list[str] 
             if row[0] not in "mp" and row[1] in theirs:
                 row[0], row[6] = theirs[row[1]][0], theirs[row[1]][6]
     return {kind: json.dumps(data, separators=(",", ":")) for kind, data in
-            (("functions", rows), ("globals", global_rows(net, slug, names)), ("rom", rom_rows(net, slug, names)))}
+            (("functions", rows), ("globals", global_rows(net, slug, names)), ("rom", rom_rows(net, slug, names)),
+             ("work", work_rows(net, slug, names)))}
+
+
+WORK_VERSION = 1
+
+
+def work_rows(net, slug: str, names: bool) -> dict:
+    """What a contributor's decomp-match (the gateway's `match`) needs to help with this game from their own ROM:
+    each open function's key, name, file, address, ROM offset, size, compiler and relocations, and every symbol's
+    [address, size] to link their candidate. Never its bytes or assembly: those come from their ROM. Only ROM projects with
+    names published take contributions; the rest send an empty list."""
+    from ..project import compiler_for
+
+    proj = net._project(slug)
+    if not names or not getattr(net, "is_rom", lambda p: False)(proj):
+        return {"version": WORK_VERSION, "rows": []}
+    cfg = net.cfg(proj)
+    store = net.project_store(proj["id"])
+    compilers: list[dict] = []
+    rows, symbols = [], {}
+    for r in store.all(f"SELECT name, unit, vram, rom_offset, size, relocs, status, meta FROM functions WHERE project_id=? "
+                       f"AND {IN_BUILD} ORDER BY vram, unit, id LIMIT ?", proj["id"], MAP_ROWS):
+        if r["vram"] is not None:
+            symbols.setdefault(r["name"], [r["vram"], r["size"] or 0])
+        if r["status"] in ("matched", "asm") or r["rom_offset"] is None or not r["size"]:
+            continue
+        profile = compiler_for(cfg, r["vram"], r)
+        compiler = {"toolchain": profile.get("toolchain"), "flags": list(profile.get("flags") or [])}
+        if compiler not in compilers:
+            compilers.append(compiler)
+        try:
+            relocs = json.loads(r["relocs"] or "[]")
+        except ValueError:
+            relocs = []
+        key = hashlib.sha256(f"{r['unit'] or ''}\0{r['name']}".encode()).hexdigest()[:24]
+        rows.append([key, r["name"], r["unit"] or "", r["vram"], r["rom_offset"], r["size"], compilers.index(compiler), relocs])
+    for g in global_rows(net, slug, names)["rows"]:
+        if isinstance(g[0], int) and g[1]:
+            symbols.setdefault(g[1], [g[0], g[4] if isinstance(g[4], int) else 0])
+    return {"version": WORK_VERSION, "platform": cfg.get("platform") or "", "arch": proj["arch"] or "",
+            "big_endian": bool(proj["big_endian"]), "compilers": compilers, "symbols": symbols, "rows": rows}
+
+
+def review(net, home: Path, log, *, get=None, post=None) -> dict:
+    """Judge what contributors sent through decomp-match: each pending C is compiled here with this game's own
+    compiler and linker, like any helper's attempt, so only exact bytes count. A match is recorded here as theirs
+    and goes up with the next publish; every verdict goes back to the page, which tells them."""
+    data = settings(home)
+    if not data["session"]:
+        raise NetworkError("Sign in to the progress page first.")
+    get = get or (lambda url: _ask(urllib.request.Request(url, headers={
+        "User-Agent": "decompdecomp", "Authorization": f"Bearer {data['session']}"}), "the progress page"))
+    post = post or _post
+    by_game: dict[str, str] = {}
+    for slug, project in data["projects"].items():
+        if project.get("id"):
+            by_game.setdefault(project["id"], slug)
+    games = (get(f"{data['url']}/api/review/games") or {}).get("games") or []
+    check = getattr(log, "check_cancel", None)
+    judged = matched = 0
+    for row in games:
+        slug = by_game.get(row.get("game"))
+        if not slug:
+            log(f"{row.get('n')} submissions wait for a game this computer doesn't publish ({str(row.get('game'))[:12]}…).")
+            continue
+        pending = (get(f"{data['url']}/api/review/pending?game={row['game']}&limit=200") or {}).get("pending") or []
+        log(f"{slug}: {len(pending)} submissions to judge.")
+        here = 0
+        for item in pending:
+            if check:
+                check()
+            agent = net.attribution_agent(f"decompile.wtf:{item.get('login') or 'contributor'}")
+            score, detail = None, ""
+            try:
+                result = net.attempt(agent, item["name"], item["source"], slug)
+                score = 0 if result.get("matched") else result.get("score")
+                detail = "byte-identical" if score == 0 else str(result.get("text") or "")[-1500:]
+            except (NetworkError, toolchains.ToolchainError) as error:
+                detail = str(error)[:1500]
+            finally:
+                store = net.project_store(net._project(slug)["id"])
+                with store.tx() as db:
+                    db.execute("DELETE FROM claims WHERE agent_id=?", (agent.id,))
+            post(data["url"] + "/api/review/verdict", data["session"],
+                 {"id": item["id"], "score": score, "detail": detail})
+            judged += 1
+            matched += score == 0
+            here += score == 0
+            log(f"{item['name']} from {item.get('login')}: {'matches' if score == 0 else f'score {score}'}")
+        if here:
+            publish(net, home, slug, log)
+    log(f"Judged {judged} submissions: {matched} match.")
+    return {"judged": judged, "matched": matched}
 
 
 def rom_rows(net, slug: str, names: bool) -> dict:
@@ -958,9 +1051,23 @@ def start_automatic(net, home: Path, jobs, stop: threading.Event) -> None:
     """Published projects that are in use stay up to date. An idle project is not opened for this."""
     from .project_activity import active
 
+    reviewing = [True]  # (until the page says this account isn't its owner)
+
     def run():
         while not stop.wait(EVERY_SECONDS):
             data = settings(home)
+            if reviewing[0] and data["session"] and not jobs.active({"public-progress"}, None):
+                def judge_contributions(log):
+                    try:
+                        review(net, home, log)
+                    except NetworkError as error:
+                        if "owner" in str(error):
+                            reviewing[0] = False
+                        raise
+                try:
+                    jobs.start("public-progress", judge_contributions, foreground=False)
+                except ValueError:
+                    return
             for slug, project in data["projects"].items():
                 if project.get("published") and data["session"] and active(net, slug) \
                         and not jobs.active({"public-progress"}, slug):

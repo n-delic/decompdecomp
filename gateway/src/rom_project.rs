@@ -251,7 +251,7 @@ pub(crate) fn automatic_address(name: &str) -> Option<i64> {
     i64::from_str_radix(address, 16).ok()
 }
 
-fn compiler_library_name(name: &str) -> bool {
+pub(crate) fn compiler_library_name(name: &str) -> bool {
     if automatic_address(name).is_some() {
         return false;
     }

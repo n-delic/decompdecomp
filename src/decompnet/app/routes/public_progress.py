@@ -43,6 +43,9 @@ def register(app: App) -> None:
                 elif action == "adopt" and not app.jobs.active({"public-progress"}, slug):
                     app.jobs.start("public-progress", lambda log: public_progress.adopt(app.net, app.home, slug, log),
                                    project=slug, cancel_message="Stopped. What matched so far stays.")
+                elif action == "review" and not app.jobs.active({"public-progress"}, slug):
+                    app.jobs.start("public-progress", lambda log: public_progress.review(app.net, app.home, log),
+                                   project=slug, cancel_message="Stopped. Verdicts sent so far stay.")
                 elif action in ("publish", "remove") and not app.jobs.active({"public-progress"}, slug):
                     work = public_progress.publish if action == "publish" else public_progress.remove
                     app.jobs.start("public-progress", lambda log: work(app.net, app.home, slug, log)
