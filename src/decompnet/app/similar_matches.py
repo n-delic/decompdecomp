@@ -175,10 +175,18 @@ def _codegen(profile: str) -> str:
 
 
 def _aligned_prints(a, b, pa, pb, ops_a, ops_b):
-    """Pair same-kind relocations in contiguous runs of aligned MIPS instructions."""
-    other = {(offset, kind): address for offset, kind, address in relocations(b)}
+    """Pair same-kind relocations in contiguous runs of aligned MIPS instructions. The Rust similarity worker
+    does the pairing (`aligned_relocs`); `_aligned_python` is the same, for when it can't."""
+    from .. import rust_similarity
+    source, targets = relocations(a), relocations(b)
+    pairs = rust_similarity.aligned_relocs(ops_a, ops_b, source, targets)
+    left, right = pairs if pairs is not None else _aligned_python(ops_a, ops_b, source, targets)
+    return replace(pa, addrs=left), replace(pb, addrs=right)
+
+
+def _aligned_python(ops_a, ops_b, source, targets):
+    other = {(offset, kind): address for offset, kind, address in targets}
     left, right = [], []
-    source = relocations(a)
     for block in SequenceMatcher(None, ops_a, ops_b, autojunk=False).get_matching_blocks():
         # One coincidental load/call between changed instructions is weak evidence.
         if block.size < 3:
@@ -190,7 +198,7 @@ def _aligned_prints(a, b, pa, pb, ops_a, ops_b):
                 if target in other:
                     left.append(address)
                     right.append(other[target])
-    return replace(pa, addrs=left), replace(pb, addrs=right)
+    return left, right
 
 
 def _rank_donors(pool, ops, ops_cache, b, layout, big, floor):

@@ -354,3 +354,17 @@ def disassemble_batch(items: list[dict]) -> list[list[dict]] | None:
 
 def shutdown() -> None:
     _WORKER.shutdown()
+
+
+def aligned_relocs(ops_a, ops_b, source, other) -> tuple[list[int], list[int]] | None:
+    """`similar_matches._aligned_prints`'s pairing in the worker: the addresses of `source`'s relocations (a's
+    (offset, kind, address)) and of `other`'s at the same place in aligned runs of three or more instructions.
+    None when the worker can't answer (absent, or a gateway older than `aligned_relocs`)."""
+    codes: dict = {}
+    a = [codes.setdefault(op, len(codes)) for op in ops_a]  # difflib only compares, so any interning will do
+    b = [codes.setdefault(op, len(codes)) for op in ops_b]
+    reply, _ = _WORKER.request({"cmd": "aligned_relocs", "a": a, "b": b, "alphabet": len(codes),
+                                "source": [list(r[:3]) for r in source], "other": [list(r[:3]) for r in other]})
+    if reply is None:
+        return None
+    return reply["left"], reply["right"]

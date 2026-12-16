@@ -799,6 +799,15 @@ enum Command {
     DisassembleBatch {
         items: Vec<DisasmItem>,
     },
+    /// `similar_matches._aligned_prints`: pair same-kind relocations inside aligned runs of at least three
+    /// instructions. `a`/`b` are the two functions' mnemonics, interned to `0..alphabet` by the caller.
+    AlignedRelocs {
+        a: Vec<u32>,
+        b: Vec<u32>,
+        alphabet: usize,
+        source: Vec<(i64, i64, i64)>,
+        other: Vec<(i64, i64, i64)>,
+    },
     Shutdown,
 }
 
@@ -814,12 +823,48 @@ fn to_eligible(v: Option<Vec<u32>>) -> Option<HashSet<u32>> {
     v.map(|ids| ids.into_iter().collect())
 }
 
+/// Exact twin of `similar_matches._aligned_prints` (difflib's matching blocks, autojunk off).
+pub fn aligned_relocs(
+    a: &[u32],
+    b: &[u32],
+    alphabet: usize,
+    source: &[(i64, i64, i64)],
+    other: &[(i64, i64, i64)],
+) -> (Vec<i64>, Vec<i64>) {
+    let mut by_place: HashMap<(i64, i64), i64> = HashMap::with_capacity(other.len());
+    for &(offset, kind, address) in other {
+        by_place.insert((offset, kind), address); // later entries win, as in a dict
+    }
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    if a.is_empty() || b.is_empty() || a.iter().chain(b).any(|&v| v as usize >= alphabet) {
+        return (left, right);
+    }
+    for block in crate::matching_blocks::matching_blocks(a, b, alphabet) {
+        // One coincidental load/call between changed instructions is weak evidence.
+        if block.size < 3 {
+            continue;
+        }
+        let (start, end) = (block.a as i64, (block.a + block.size) as i64);
+        for &(offset, kind, address) in source {
+            let (index, remainder) = (offset.div_euclid(4), offset.rem_euclid(4));
+            if start <= index && index < end {
+                let place = ((index + block.b as i64 - start) * 4 + remainder, kind);
+                if let Some(&target) = by_place.get(&place) {
+                    left.push(address);
+                    right.push(target);
+                }
+            }
+        }
+    }
+    (left, right)
+}
+
 pub fn serve(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "decomp-mcp-gateway similarity: persistent NDJSON worker for shingle indexing, similarity ranking, and disassembly.\n\
              Commands: create_index, drop_index, add_batch, add_mips_batch, estimate_batch, estimate_mips_batch, \
-             query, query_mips, best, best_mips, rank, mips_shape_batch, disassemble_batch, shutdown"
+             query, query_mips, best, best_mips, rank, mips_shape_batch, disassemble_batch, aligned_relocs, shutdown"
         );
         return 0;
     }
@@ -844,6 +889,10 @@ pub fn serve(args: &[String]) -> i32 {
                 let _ = writeln!(out, "{{\"ok\":true}}");
                 let _ = out.flush();
                 break;
+            }
+            Ok(Command::AlignedRelocs { a, b, alphabet, source, other }) => {
+                let (left, right) = aligned_relocs(&a, &b, alphabet, &source, &other);
+                json!({"ok": true, "left": left, "right": right})
             }
             Ok(Command::CreateIndex) => {
                 let id = next_index_id;
