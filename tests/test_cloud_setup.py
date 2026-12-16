@@ -108,3 +108,15 @@ def test_prepare_does_nothing_for_cloud_run(monkeypatch, tmp_path):
     calls = stub(monkeypatch, {})
     cloud_setup.prepare(Net(tmp_path), Log())
     assert calls == []
+
+
+def test_failed_lookup_answers_nothing(monkeypatch):
+    """A describe of a missing VM prints its error on stderr; that text must not read as the VM's name, or the spot
+    setup updates a VM that isn't there instead of creating it."""
+    import sys
+    script = "import sys; print(\"ERROR: The resource 'decomp-offload' was not found\", file=sys.stderr); sys.exit(1)"
+    monkeypatch.setattr(cloud_setup, "gcloud", lambda: sys.executable)
+    log = Log()
+    assert cloud_setup._run(log, ["-c", script], "find the VM", quiet=True, check=False) == ""
+    with pytest.raises(NetworkError, match="was not found"):
+        cloud_setup._run(log, ["-c", script], "find the VM", quiet=True)

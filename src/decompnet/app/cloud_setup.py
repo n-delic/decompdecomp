@@ -83,9 +83,13 @@ def _run(log, args: list[str], what: str, quiet: bool = False, check: bool = Tru
         if process.poll() is None:
             process.kill()
     log.check_cancel()
-    if check and process.returncode:
-        tail = "\n".join(lines[-5:])
-        raise NetworkError(f"Could not {what}: {tail or 'gcloud failed'}")
+    if process.returncode:
+        if check:
+            tail = "\n".join(lines[-5:])
+            raise NetworkError(f"Could not {what}: {tail or 'gcloud failed'}")
+        # stderr is merged into the output, so a failed lookup ("describe" of a VM that isn't there) would otherwise
+        # answer with its error text, and the caller would take the missing VM for one that exists
+        return ""
     return "\n".join(lines)
 
 
