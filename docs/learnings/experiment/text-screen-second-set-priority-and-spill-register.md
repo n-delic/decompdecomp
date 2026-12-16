@@ -72,6 +72,26 @@ Failed experiments that would otherwise be repeated:
   prologue saves above the `lui`). The target's saves stop right at the `D_8009B80C` store, but that is sched2's
   ordinary dependence, not a barrier: the 145 version, which has no fence, already reproduces the whole block.
 
+Second round, 2026-12-16 (same profile, `fast_judge` from the 145 best unless noted):
+- A copy that should vanish after allocation, used as the early pointer's second set (`save = text;` around the
+  fill loop, the copy loop or the whole first part; from the split version): 360 to 560. The copies stay as
+  `move $v0,$s4` ... `move $s4,$v0` and they add references, so the early pointer still ranks above the records
+  base (0.057 against 0.033).
+- The records base as a pointer local `rec = &D_801DCD24` (set at the top, after the stores, or before the main
+  loop, with or without the split): 1957 to 2124. The frame shrinks from 0x48 to 0x38 and a saved register
+  disappears, so this is not the target's shape.
+- The space value as a named local (`s32` or `char c = ' '`, set at the top, before the main loop or in the body,
+  also shared with the fill loop): 6736 to 6761. A user variable is not loop.c's hoisted constant. The inner loop
+  as a pointer walk scored 995.
+- Why the space constant takes `$s6`: the dumps show that every `mfhi` pseudo prefers HI_REG. Global allocation
+  gives them HI, and reload spills HI and evicts them. The one kept across a call (the `0x1c` slot) goes to the
+  stack because the only unused saved register, `$s7`, has become reload's spill register. The space constant is
+  allocated last (0.019), and find_reg's second pass takes the lowest free register, `$s6`. For the target, `$s6`
+  must already be in the space pseudo's conflicts at its turn, or the pseudo must carry a copy preference for
+  `$s7`. Nothing in the target occupies `$s6` other than the spill uses, and the only stack slot is `0x1c`, so no
+  evicted pseudo explains it. The split version (560) keeps the same `$s6`/`$s7` swap, so this pair does not
+  depend on the `$s4`/`$s5` pair.
+
 What is controlled evidence and what is one function:
 
 The priority numbers come from this function's greg dumps and the rules were read in global.c, local-alloc.c and
