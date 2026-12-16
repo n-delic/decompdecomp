@@ -108,6 +108,24 @@ def test_the_net_judge_records_through_the_permuters_own_score(monkeypatch):
     assert worker('anything')['fatal'].endswith('not open any more')
 
 
+def test_a_search_limit_while_judging_ends_the_search_instead_of_failing_the_candidate(monkeypatch, caplog):
+    """An exact source/compiler pair that waits for the user's approval raises SearchLimit from `_score`: the answer is `fatal`
+    (the Rust search ends with it) carrying its words, and no crash is logged."""
+    from decompnet.app.deep_permuter import SearchLimit
+    from decompnet.app.permute import Permuter
+    from tests.test_deep_permuter import setup
+    net = setup(monkeypatch)
+
+    def judge(self, agent, proj, fn, source, best, fork):
+        raise SearchLimit('Exact match found with gcc -O2; it waits for your approval')
+    monkeypatch.setattr(Permuter, '_score', judge)
+    worker = deep_judge_worker.NetJudge(net, 'game', 'f')
+    with caplog.at_level('ERROR'):
+        answer = worker('candidate')
+    assert answer == {'fatal': deep_judge_worker.SEARCH_LIMIT + 'Exact match found with gcc -O2; it waits for your approval'}
+    assert not [record for record in caplog.records if record.levelname == 'ERROR']
+
+
 def test_a_judge_that_shares_the_history_with_the_rust_process_forgets_its_copy_and_writes_at_once(monkeypatch):
     """The Rust process writes the output history too: this process's held copy would erase it when written back whole."""
     from decompnet.app import search_evidence, trial_bookkeeping

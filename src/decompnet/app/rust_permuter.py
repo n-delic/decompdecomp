@@ -1810,6 +1810,12 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
 
 def _result(net, slug, name, before, state, function_log, started):
     done = state['done']
+    from .deep_judge_worker import SEARCH_LIMIT
+    limit = None
+    if done.get('reason') == 'error' and str(done.get('message') or '').startswith(SEARCH_LIMIT):
+        # the judge reached the end of the search (an exact compiler pair waiting for approval): a result, not a failure
+        limit = done['message'][len(SEARCH_LIMIT):]
+        done = {**done, 'reason': 'stopped'}
     if done.get('reason') == 'error' or done.get('reason') not in REASONS:
         raise Unavailable(f"the Rust search failed: {done.get('message') or done.get('reason') or 'no reason given'}", tested=state['tried'])
     try:
@@ -1829,7 +1835,7 @@ def _result(net, slug, name, before, state, function_log, started):
             current = _stored(net, slug, name)
         except NetworkError:
             pass
-    reason = REASONS[done['reason']]
+    reason = limit or REASONS[done['reason']]
     function_log(f"{reason}: {state['tried']:,} candidates tested by the Rust search. Verified improvements are saved immediately.")
     return {'function': name, 'reason': reason if not matched else 'Matched', 'tested': state['tried'], 'skipped': state.get('reused', 0), 'rejected': 0,
             'refinement_rounds': 0, 'matched': matched or current['status'] == 'matched', 'engine': 'rust',

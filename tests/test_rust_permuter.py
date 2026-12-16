@@ -85,7 +85,7 @@ try:
         emit(type="match", source="int f0(void) {{ return 0; }}", family="reorder")
         emit(type="done", reason="match", tried=9, best=0)
     elif mode == "error":
-        emit(type="done", reason="error", tried=2, best=50, message="no compiler")
+        emit(type="done", reason="error", tried=2, best=50, message=os.environ.get("FAKE_MESSAGE", "no compiler"))
     else:
         emit(type="done", reason="budget", tried=12, best=30)
 finally:
@@ -324,6 +324,19 @@ def test_an_error_from_the_child_falls_back(net, child, monkeypatch):
     monkeypatch.setenv('FAKE_MODE', 'error')
     with pytest.raises(rust_permuter.Unavailable, match='no compiler'):
         run(net)
+
+
+def test_a_judge_that_reached_the_end_of_the_search_ends_it_with_its_words(net, child, monkeypatch):
+    """An exact compiler pair waiting for approval (deep_profiles.probe raises SearchLimit in the judge) ends the Rust search with
+    that sentence as its result, as the Python search's does: an error report showed it logged as a crashed candidate instead."""
+    from decompnet.app.deep_judge_worker import SEARCH_LIMIT
+    said = 'Exact match found with gcc -O2; it waits for your approval as a compiler suggestion on the project page'
+    monkeypatch.setenv('FAKE_MODE', 'error')
+    monkeypatch.setenv('FAKE_MESSAGE', SEARCH_LIMIT + said)
+    log = Log()
+    result = run(net, log)
+    assert result['reason'] == said and result['matched'] is False and result['tested'] == 2
+    assert any(line.startswith(said) for line in log.lines)
 
 
 def test_lines_that_are_not_the_protocol_are_ignored(net, child, monkeypatch):

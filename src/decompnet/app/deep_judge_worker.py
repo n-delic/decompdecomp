@@ -99,6 +99,10 @@ def attach_room(net, slug, client=None):
     net._open_link(slug, info, client=client, start=False)
 
 
+# How a `fatal` answer says the search reached its end (deep_permuter.SearchLimit) rather than failed: rust_permuter._result.
+SEARCH_LIMIT = 'search limit: '
+
+
 class NetJudge:
     """One function's judge on the app's engine. The engine, the Search and the agent are the ones the Deep Permuter's worker makes."""
 
@@ -159,6 +163,7 @@ class NetJudge:
     def __call__(self, source: str, family: str | None = None) -> dict:
         from ..network import NetworkError
         from ..repair_feedback import trial
+        from .deep_permuter import SearchLimit
         fn = self.net._function(self.name, self.slug)
         if fn['status'] != 'open':
             return {'fatal': f'{self.name} is {fn["status"]}, not open any more'}
@@ -180,6 +185,12 @@ class NetJudge:
                 score = self.search._score(self.agent, self.proj, fn, source, best, self.fork)
         except NetworkError as error:
             return {'error': str(error)}
+        except SearchLimit as error:
+            # The search is over, not this candidate: most often an exact source/compiler pair that waits for the user's
+            # approval (deep_profiles.probe). Handled as a candidate's failure, it was logged as a crash and the Rust search
+            # went on through its whole budget over a match waiting on the project page; `fatal` ends it, and
+            # rust_permuter._result gives its words as the search's result, as the Python search's own does.
+            return {'fatal': SEARCH_LIMIT + str(error)}
         finally:
             if self.shared_history:
                 trial_bookkeeping.flush(store)
