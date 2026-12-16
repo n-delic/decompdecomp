@@ -26,6 +26,7 @@ mod elf_extract;
 mod scoring;
 mod similarity;
 mod twins_prints;
+mod name_candidates;
 mod automatic_boundaries;
 mod candidate_runner;
 mod compile_slots;
@@ -1172,6 +1173,9 @@ fn main() {
     }
     if args.as_slice() == ["twins-prints"] {
         std::process::exit(twins_prints::serve());
+    }
+    if args.as_slice() == ["name-candidates"] {
+        std::process::exit(name_candidates::serve());
     }
     if args.as_slice() == ["scoring-diff"] {
         std::process::exit(scoring::serve());

@@ -1688,7 +1688,7 @@ class Twins:
         console = consoles.of(cfg)
         mine = self.prints(proj)
         wanted = {p.key for p in mine.values() if p.size >= ACROSS_MIN_BYTES and not p.asm}
-        donors = defaultdict(dict)
+        donors = []  # in catalog order: the first donor of a name gives its provenance
         for catalog in self.net.store.all("SELECT id,slug FROM projects WHERE id != ?", proj['id']):
             other = self.net.project_store(catalog['id']).one('SELECT * FROM projects WHERE id=?', catalog['id'])
             if other is None:raise NetworkError('A donor project is missing from its database. Restore it before searching.')
@@ -1713,29 +1713,27 @@ class Twins:
                     p = prints.get(row["id"])
                     name = (json.loads(row["meta"] or "{}").get("real") or p.name or row["name"].split("@")[0]) if p else ""
                     if p and p.key in wanted and not p.asm and IDENT.fullmatch(name) and not generated(name) and not name.startswith('func_'):
-                        donors[p.key].setdefault(name, {"source_project": other["slug"],
-                                                       "source_function_id": row["id"], "source_name": name})
+                        donors.append({"key": p.key, "name": name, "provenance": {
+                            "source_project": other["slug"], "source_function_id": row["id"], "source_name": name}})
             except (NetworkError, OSError, ValueError):
                 continue  # moved or incompletely prepared donor
         # Naming needs no C or disassembly; resolving packed payloads here can stall reuse.
         rows = self.net.project_store(proj['id']).all("SELECT id,name,meta FROM functions WHERE project_id=?", proj["id"])
-        taken = {r["name"] for r in rows}
-        candidates = []
+        # Which functions take which name: decomp-mcp-gateway name-candidates (app/name_candidates.py).
+        from .name_candidates import select
+        store = self.net.project_store(proj['id'])
+        claimed = [r["function_id"] for r in store.all(
+            "SELECT c.function_id FROM claims c JOIN functions f ON f.id=c.function_id WHERE f.project_id=?", proj["id"])]
+        targets = []
         for row in rows:
-            p = mine.get(row["id"])
-            choices = donors.get(p.key, {}) if p else {}
             naming = name_state(row)
-            if naming["named"] or naming["renamed"] or len(choices) != 1:
-                continue
-            name, provenance = next(iter(choices.items()))
-            if name in taken or self.net.project_store(proj['id']).one("SELECT 1 FROM claims WHERE function_id=?", row["id"]):
-                continue
-            candidates.append((row, name, provenance))
-        # A shared fingerprint can occur several times in the target. Do not pick an arbitrary owner.
-        counts = defaultdict(int)
-        for _, name, _ in candidates:
-            counts[name] += 1
-        candidates = [(r, n, p) for r, n, p in candidates if counts[n] == 1][:32]
+            p = mine.get(row["id"])
+            targets.append({"id": row["id"], "key": p.key if p else None,
+                            "skip": p is None or naming["named"] or naming["renamed"]})
+        by_id = {r["id"]: r for r in rows}
+        candidates = [(by_id[c["id"]], c["name"], c["provenance"]) for c in select(
+            {"donors": donors, "targets": targets, "taken": sorted({r["name"] for r in rows}),
+             "claimed": claimed, "limit": 32})]
         if not candidates or (job is not None and job.stop.is_set()):
             return 0
         agent, _ = self.net.local_agent("autopilot")

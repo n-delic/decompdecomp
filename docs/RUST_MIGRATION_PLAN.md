@@ -20,6 +20,7 @@ Today, the main server is a single Python 3.12 process. Because all threads in t
 Move pure, stateless byte/instruction analysis out of the main Python process:
 - **Boundary & entry fixes (`entry_fixes` / `_pointed_at`) (Done):** Single-pass ROM word scanning and MIPS boundary/epilogue rules in Rust (`decomp-mcp-gateway entry-fixes`), eliminating multi-minute GIL stalls during ROM import and `Check again`.
 - **Disassembly, scoring & fingerprinting (`scoring.py`, `twins.py`) (Done):** Offloaded twin fingerprinting (`decomp-mcp-gateway twins-prints`) and instruction-level diffing/scoring (`decomp-mcp-gateway scoring-diff`) to Rust with Python fallbacks and parity tests.
+- **The full pass's naming choice (`twins.reuse_names`, `sdk_names`) (Done):** which functions take an inferred name (one name offered, free, unclaimed, given to no other function) is `decomp-mcp-gateway name-candidates` (`app/name_candidates.py`, Python fallback and parity tests). Next in the full pass: the candidate grouping in `across_games` and `similar_phase`. The renames, the judge and the order of steps stay in Python.
 - **Post-`splat` ROM boundary & reference analysis (`rom/automatic_boundaries.py`) (Done):** Offloaded full-ROM pointer scanning and instruction transfer/reference extraction (`decomp-mcp-gateway automatic-boundaries`) to Rust with Python fallback and parity tests.
 
 ### Phase 3: High-Frequency State, Claims & Judge (Done)

@@ -3,7 +3,6 @@ import json
 import logging
 import re
 import time
-from collections import Counter
 
 from ..network import NetworkError
 from .function_names import BUILTIN_NAMES, generated, record, state
@@ -71,12 +70,13 @@ def _rename_functions(net, slug, job=None):
     if not hints:
         return 0
     prints = naming_prints(net, proj)
-    multiplicity = Counter(p.key for p in prints.values())
     rows = net.project_store(proj['id']).all('SELECT id,name,meta,size,status FROM functions WHERE project_id=?', proj['id'])
     taken = {r['name'] for r in rows}
     if not fork:
         taken |= set(net.symbols(proj['id']).by_name)
-    candidates = []
+    claimed = [r['function_id'] for r in net.project_store(proj['id']).all(
+        'SELECT c.function_id FROM claims c JOIN functions f ON f.id=c.function_id WHERE f.project_id=?', proj['id'])]
+    targets = []
     for row in rows:
         from .purpose_work import checkpoint
         checkpoint()
@@ -87,19 +87,18 @@ def _rename_functions(net, slug, job=None):
         hint = hints.get(row['id'])
         naming = state(row)
         p = prints.get(row['id'])
-        if not hint or not p or naming['named'] or naming['renamed'] or multiplicity[p.key] != 1:
-            continue
-        names = hint['names']
-        if len(names) != 1:
-            continue
-        name = names[0]
-        if not re.fullmatch(r'[A-Za-z_]\w*', name) or generated(name) or (fork and name in BUILTIN_NAMES) or name in taken:
-            continue
-        if net.project_store(proj['id']).one('SELECT 1 FROM claims WHERE function_id=?', row['id']):
-            continue
-        candidates.append((row, name, hint, p.key))
-    counts = Counter(name for _, name, _, _ in candidates)
-    candidates = [(r, n, h, k) for r, n, h, k in candidates if counts[n] == 1][:4 if fork else 128]
+        names = hint['names'] if hint else []
+        # Python's name rules stay here; a lone name that fails them leaves the function unnamed.
+        bad = len(names) == 1 and (not re.fullmatch(r'[A-Za-z_]\w*', names[0]) or generated(names[0])
+                                   or (fork and names[0] in BUILTIN_NAMES))
+        targets.append({'id': row['id'], 'key': p.key if p else None, 'names': names,
+                        'skip': not hint or not p or naming['named'] or naming['renamed'] or bad})
+    # Which functions take which name: decomp-mcp-gateway name-candidates (app/name_candidates.py).
+    from .name_candidates import select
+    by_id = {r['id']: r for r in rows}
+    chosen = select({'targets': targets, 'taken': sorted(taken), 'claimed': claimed,
+                     'unique_keys': [p.key for p in prints.values()], 'limit': 4 if fork else 128})
+    candidates = [(by_id[c['id']], c['name'], hints[c['id']], prints[c['id']].key) for c in chosen]
     if not candidates:
         return 0
     # Display identities never rewrite C, prototypes or symbols. Keep them even
