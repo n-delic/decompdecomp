@@ -43,7 +43,52 @@ def test_a_program_says_where_it_loads_and_its_disc_names_it():
     assert (info["title"], info["region"]) == ("SLES-12345", "Europe")
     assert exe.read_exe(_exe())[1]["region"] == "Europe"  # no name: the header's own words
     with pytest.raises(RomError, match="header"):
-        exe.read_exe(_exe(load=0x00100000))  # not in its RAM: a PS2 address
+        exe.read_exe(_exe(load=0x00300000))  # past its 2 MiB, even as a physical address
+    with pytest.raises(RomError, match="header"):
+        exe.read_exe(_exe(load=0x1F000000))  # the expansion port, not its RAM
+
+
+def _words(*ws) -> bytes:
+    return b"".join(w.to_bytes(4, "little") for w in ws)
+
+
+@pytest.mark.parametrize("form", [0x00000000, 0xA0000000], ids=["physical", "uncached"])
+def test_a_header_with_physical_or_uncached_addresses_loads_in_the_cached_segment(form):
+    """#6917: a game's header gave t_addr 0x00010000 and pc0 0x000863fc, physical addresses for the same RAM. Its
+    load, entry and $gp are read as the code uses them (KSEG0), and its bytes stay as on the disc."""
+    raw = bytearray(_exe(bytes(0x80000)))
+    struct.pack_into("<3I", raw, exe.HEADER_FIELDS, form | 0x000763FC, form | 0x000E4090, form | 0x00010000)
+    program, info = exe.read_exe(bytes(raw), "SLUS_000.01")
+    assert (info["load"], info["entrypoint"], info["gp"]) == (0x80010000, 0x800763FC, 0x800E4090)
+    assert program == bytes(raw)  # the header as it was: a rebuild makes the same bytes
+    assert exe.header(program)[:3] == (0x800763FC, 0x800E4090, 0x80010000)
+    struct.pack_into("<I", raw, exe.HEADER_FIELDS + 4, 0)  # no $gp stays none
+    assert exe.read_exe(bytes(raw))[1]["gp"] == 0
+
+
+def test_a_physical_header_splits_at_its_cached_addresses(tmp_path):
+    """#6917: splat took the main segment's address from the header's raw words (0x10000); the console gives splat's
+    config the cached segment's, and the code is placed and $gp found from the entry as the code uses it."""
+    from decompnet.consoles.ps1 import _place_text
+
+    function = _words(0x27BDFFE0, 0xAFBF0018, 0x0C000000, 0x00000000, 0x8FBF0018, 0x03E00008, 0x27BD0020)
+    body = _words(0x3C1C800E, 0x279C4090) + function * 40  # lui gp, 0x800E; addiu gp, gp, 0x4090
+    raw = bytearray(_exe(body, load=0x00010000))
+    program = bytes(raw)
+    (tmp_path / "game.exe").write_bytes(program)
+    PS1.splat_create_config(["create_config", "game.exe"], tmp_path, lambda *_: None)
+    import yaml
+
+    config = next(tmp_path.glob("*.yaml"))
+    main = next(s for s in yaml.safe_load(config.read_text())["segments"] if isinstance(s, dict) and s.get("name") == "main")
+    assert main["vram"] == LOAD
+    assert (tmp_path / "game.exe").read_bytes() == program  # the program as it was
+    _place_text(config, program, log=lambda *_: None)  # the entry (offset 0x800) is in the code: nothing moves
+    assert next(s for s in yaml.safe_load(config.read_text())["segments"]
+                if isinstance(s, dict) and s.get("name") == "main")["vram"] == LOAD
+    from decompnet.rom.split import Segment
+
+    assert PS1.find_gp(program, program, [Segment("main", exe.HEADER, len(program), LOAD)]) == 0x800E4090
 
 
 def test_a_ps1_disc_is_the_ps1s_and_a_ps2_disc_the_ps2s(tmp_path):

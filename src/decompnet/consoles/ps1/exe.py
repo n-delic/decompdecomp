@@ -23,6 +23,8 @@ HEADER = 0x800  # the header; the program's bytes follow it
 HEADER_FIELDS = 0x10  # pc0, gp0, t_addr, t_size: where it starts, its $gp, where it loads and how much
 MARKER = slice(0x4C, HEADER)  # "Sony Computer Entertainment Inc. for North America area"
 RAM = (0x80000000, 0x80200000)  # its 2 MiB, as the CPU's cached segment sees it
+RAM_SIZE = RAM[1] - RAM[0]
+KSEG1 = 0xA0000000  # the same RAM, uncached
 NO_CNF_PROGRAM = "PSX.EXE"  # what the BIOS boots when a disc has no SYSTEM.CNF
 MARKER_REGIONS = {"North America": "North America", "Japan": "Japan", "Europe": "Europe"}
 
@@ -31,11 +33,30 @@ def is_exe(head: bytes) -> bool:
     return head[:len(MAGIC)] == MAGIC
 
 
+def kseg0(address: int) -> int:
+    """#6917: an address in RAM as the cached segment (KSEG0, 0x80000000) sees it. Some games' headers give where
+    they load and start as physical addresses (0x00010000) or through the uncached segment (0xA0010000): the CPU
+    runs them at the same RAM, and the code itself uses KSEG0 addresses. Anything else is returned as it is."""
+    if address < RAM_SIZE:
+        return address | RAM[0]
+    if KSEG1 <= address < KSEG1 + RAM_SIZE:
+        return address - KSEG1 + RAM[0]
+    return address
+
+
+def header(data: bytes) -> tuple[int, int, int, int]:
+    """(pc, gp, load, size) from a PS-X EXE's header, its addresses as the cached segment sees them (kseg0). Every
+    reader of the header asks this, never the raw words: the program's bytes, header included, stay as on the disc,
+    so a rebuild reproduces them."""
+    pc, gp, load, size = struct.unpack_from("<4I", data, HEADER_FIELDS)
+    return kseg0(pc), kseg0(gp) if gp else 0, kseg0(load), size
+
+
 def read_exe(data: bytes, boot_name: str = "") -> tuple[bytes, dict]:
     """The loaded program and its identity, with an offline display title when its serial is known."""
     if not is_exe(data):
         raise RomError("this isn't a PlayStation program (a PS-X EXE, e.g. SLUS_000.01)")
-    pc, gp, load, size = struct.unpack_from("<4I", data, HEADER_FIELDS)
+    pc, gp, load, size = header(data)
     if not (RAM[0] <= load < RAM[1] and RAM[0] <= pc < RAM[1]) or size == 0 or HEADER + size > len(data):
         raise RomError("the program's header doesn't make sense (where it loads, or how big it is)")
     marker = data[MARKER].split(b"\0", 1)[0].decode("ascii", "replace")

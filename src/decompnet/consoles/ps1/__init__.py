@@ -14,6 +14,7 @@ Its demo game is projects/demo-ps1 (the Demo Quest game built with GCC 2.7.2 and
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from ...arch import mips
@@ -137,10 +138,27 @@ class PlayStation(Console):
         _place_text(config, (workdir / image).read_bytes(), log)
         return add_to_config(config, workdir, image, picked.overlays, log) if picked.overlays else image
 
-    def find_gp(self, image: bytes, program: bytes, segments: list) -> int:
-        from .exe import HEADER_FIELDS
+    def splat_create_config(self, args, workdir, log):
+        """splat takes the main segment's address from the header's raw words: a header that gives a physical or
+        uncached address (#6917) made a segment at 0x10000. Its address as the code uses it (exe.kseg0)."""
+        from ...rom.split import _splat
+        from . import exe
 
-        return mips.gp_from_entry(image, int.from_bytes(program[HEADER_FIELDS:HEADER_FIELDS + 4], "little"), segments)
+        out = _splat(args, workdir, log)
+        program = (workdir / args[-1]).read_bytes()
+        if exe.is_exe(program):
+            raw = int.from_bytes(program[exe.HEADER_FIELDS + 8:exe.HEADER_FIELDS + 12], "little")
+            if (load := exe.header(program)[2]) != raw:
+                for config in workdir.glob("*.yaml"):
+                    text = config.read_text(encoding="utf-8")
+                    config.write_text(re.sub(rf"(?im)^([ \t]*vram:[ \t]*)0x0*{raw:X}[ \t]*$", rf"\g<1>0x{load:X}", text),
+                                      encoding="utf-8")
+        return out
+
+    def find_gp(self, image: bytes, program: bytes, segments: list) -> int:
+        from . import exe
+
+        return mips.gp_from_entry(image, exe.header(program)[0], segments)
 
     def after_import(self, net, slug: str, *, chosen: bool, log=print) -> None:
         """A PS-X EXE doesn't say which PSY-Q built it: unless the user picked one, the GCCs are tried on its code."""
@@ -166,8 +184,6 @@ def _place_text(config: Path, program: bytes, log=print) -> None:
     """splat's guess at where the code is takes the first run of 33 varied instructions it can read: a picture in a
     program read that way (a loader's: 320 KB of 16-bit pixels, then its 32 KB of code), and its one "function" was
     there. When the code it guesses doesn't hold the entry point, .text is where the code's own marks say."""
-    import struct
-
     import yaml
 
     from . import exe
@@ -177,7 +193,7 @@ def _place_text(config: Path, program: bytes, log=print) -> None:
     main = next((s for s in segments if isinstance(s, dict) and s.get("name") == "main"), None)
     if main is None or not main.get("subsegments"):
         return
-    pc, _, load, _ = struct.unpack_from("<4I", program, exe.HEADER_FIELDS)
+    pc, _, load, _ = exe.header(program)
     entry = pc - load + exe.HEADER
     subs = main["subsegments"]
     end = next((s[0] if isinstance(s, list) else s.get("start") for s in segments[segments.index(main) + 1:]),
