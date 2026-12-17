@@ -33,6 +33,15 @@ QUEUE_POLL_SECONDS = 0.5  # how often a queued one looks for a slot (and whether
 
 
 class AutopilotMixin:
+    # Settings' "Autopilot" switch (server.py keeps it): off, nothing matches functions by itself, and that includes
+    # the machine drafts' judging (drafts.py), which goes through the same _autopilot_one (#6919).
+    autopilot_enabled = True
+
+    def automatic_matching(self, slug: str) -> bool:
+        """Whether background work may judge drafts and record matches in this project on its own: the Settings
+        switch is on and the user didn't Stop this project's autopilot (Start lifts that)."""
+        return bool(self.autopilot_enabled) and slug not in getattr(self, '_autopilot_stopped', ())
+
     @without_capture()
     def start_autopilot(self, slug: str, workers: int | None = None, *, foreground=False) -> dict:
         """Try every open function's machine draft (m2c, compilable form) through the judge, smallest first, in the
@@ -42,6 +51,9 @@ class AutopilotMixin:
         with self.twins._lock:
             if slug in self.twins.manual_jobs:
                 return self.autopilots.get(slug, {})
+        stopped = getattr(self, '_autopilot_stopped', None)
+        if stopped is not None:
+            stopped.discard(slug)
         state = self.autopilots.get(slug)
         if state and state["state"] == "running":
             if foreground:
@@ -101,6 +113,9 @@ class AutopilotMixin:
         return state
 
     def stop_autopilot(self, slug: str) -> None:
+        if not hasattr(self, '_autopilot_stopped'):
+            self._autopilot_stopped = set()
+        self._autopilot_stopped.add(slug)  # the machine drafts stop judging too (automatic_matching)
         self.cascades.pause(slug)
         self.twins.stop(slug)
         with self.twins._lock:

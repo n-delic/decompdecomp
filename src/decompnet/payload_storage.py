@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import sys
 import threading
 import zlib
 from collections import OrderedDict
@@ -32,22 +33,30 @@ def unpack(digest, payload):
     global _cache_bytes
     if payload is None:raise ValueError('Missing database payload; restore a database backup.')
     key=(digest,len(payload),zlib.crc32(payload))
-    with _cache_lock:
-        if key in _cache:
-            _cache.move_to_end(key)
-            return _cache[key][0]
-        verified=key in _verified
+    verified=False
+    # A SQL function never waits for another thread (#6919): it runs while SQLite holds its connection, so the
+    # cache is skipped, not waited for, when another thread is using it.
+    if _cache_lock.acquire(blocking=False):
+        try:
+            if key in _cache:
+                _cache.move_to_end(key)
+                return _cache[key][0]
+            verified=key in _verified
+        finally:_cache_lock.release()
     raw=zlib.decompress(payload)
     if not verified and hashlib.sha256(raw).hexdigest()!=digest:raise ValueError('Database payload checksum failed.')
     text=raw.decode('utf-8')
-    with _cache_lock:
-        _verified[key]=None
-        _verified.move_to_end(key)
-        while len(_verified)>VERIFIED_PAYLOADS:_verified.popitem(last=False)
-        if len(raw)<=CACHED_TEXT_BYTES and key not in _cache:
-            _cache[key]=(text,len(raw))
-            _cache_bytes+=len(raw)
-            while _cache_bytes>CACHE_BYTES:_cache_bytes-=_cache.popitem(last=False)[1][1]
+    entry=(text,len(raw))
+    if _cache_lock.acquire(blocking=False):
+        try:
+            _verified[key]=None
+            _verified.move_to_end(key)
+            while len(_verified)>VERIFIED_PAYLOADS:_verified.popitem(last=False)
+            if len(raw)<=CACHED_TEXT_BYTES and key not in _cache:
+                _cache[key]=entry
+                _cache_bytes+=len(raw)
+                while _cache_bytes>CACHE_BYTES:_cache_bytes-=_cache.popitem(last=False)[1][1]
+        finally:_cache_lock.release()
     return text
 
 
@@ -61,14 +70,17 @@ RECENT_DIGEST_BYTES=4*1024*1024
 
 def digest(text):
     if text is None:return None
-    with _recent_lock:
-        known=_recent.get(text)
-    if known is not None:return known
+    # Never waits for another thread, as unpack (#6919).
+    if _recent_lock.acquire(blocking=False):
+        try:known=_recent.get(text)
+        finally:_recent_lock.release()
+        if known is not None:return known
     value=hashlib.sha256(text.encode('utf-8')).hexdigest()
-    if len(text)<=RECENT_DIGEST_BYTES:
-        with _recent_lock:
+    if len(text)<=RECENT_DIGEST_BYTES and _recent_lock.acquire(blocking=False):
+        try:
             _recent[text]=value
             while len(_recent)>RECENT_DIGESTS:_recent.popitem(last=False)
+        finally:_recent_lock.release()
     return value
 
 
@@ -133,16 +145,65 @@ def serialized(method):
         # Another thread's SQL callback needs that GIL: serialize before entering
         # SQLite, using a Python lock whose wait releases it.
         with connection.call_lock:
+            connection.call_depth += 1
             try:
+                if connection.parked and connection.call_depth == 1:
+                    connection.close_parked()
                 return method(self, *args, **kwargs)
             except sqlite3.Error as error:
                 from .sqlite_diagnostics import report
                 report(error, getattr(connection, 'diagnostic_path', ':memory:'), method.__name__)
                 raise
+            finally:
+                connection.call_depth -= 1
+                if connection.parked and not connection.call_depth:
+                    connection.close_parked()
     return call
 
 
+def raw(conn, sql, parameters=()):
+    """Run SQL past the connection's routing (PRAGMAs, schema reads), still inside its call_lock."""
+    lock = getattr(conn, 'call_lock', None)
+    if lock is None:
+        return sqlite3.Connection.execute(conn, sql, parameters)
+    with lock:
+        return sqlite3.Connection.execute(conn, sql, parameters)
+
+
 class Cursor(sqlite3.Cursor):
+    """A cursor of a shared connection, every SQLite call made inside the connection's call_lock.
+
+    #6919: the whole app froze when a cursor was dropped outside that lock. Dropping one resets its statement
+    (sqlite3_reset), which waits for the connection's SQLite mutex: on whatever thread dropped the last reference or
+    ran the garbage collector, holding whatever that thread held (the payload caches' locks when the collector ran
+    inside them). Meanwhile another thread's statement on the connection was in a SQL function (payload_digest in the
+    trigger that packs an automatic commit's snapshot) waiting for one of those, while SQLite held the mutex for it.
+    A dropped cursor is therefore closed here, inside the call_lock; when another thread holds it the cursor is kept
+    (`parked`) and closed by that thread before it lets the connection go, so a finalizer never waits."""
+
+    def __del__(self):
+        if sys.is_finalizing():
+            return
+        try:
+            connection = self.connection
+            lock = connection.call_lock
+        except Exception:
+            return
+        if lock.acquire(blocking=False):
+            try:
+                sqlite3.Cursor.close(self)
+            except Exception:
+                pass
+            finally:
+                lock.release()
+            return
+        connection.parked.append(self)  # (kept alive: closed by the lock's holder, or the next caller)
+        if lock.acquire(blocking=False):  # the holder may have let go before it was parked
+            try:
+                connection.close_parked()
+            finally:
+                lock.release()
+
     execute = serialized(sqlite3.Cursor.execute)
     executemany = serialized(sqlite3.Cursor.executemany)
     executescript = serialized(sqlite3.Cursor.executescript)
@@ -156,6 +217,8 @@ class Cursor(sqlite3.Cursor):
 class Connection(sqlite3.Connection):
     def __init__(self, *args, **kwargs):
         self.call_lock = threading.RLock()
+        self.call_depth = 0  # calls inside call_lock on its owning thread
+        self.parked = []  # dropped cursors that wait for call_lock to be closed (Cursor.__del__)
         self.diagnostic_path = args[0] if args else kwargs.get('database', ':memory:')
         try:
             super().__init__(*args, **kwargs)
@@ -164,9 +227,29 @@ class Connection(sqlite3.Connection):
             report(error, self.diagnostic_path, 'connect')
             raise
 
+    def close_parked(self):
+        """Close the dropped cursors that waited for call_lock; the caller holds it."""
+        while self.parked:
+            cursor = self.parked.pop()
+            try:
+                sqlite3.Cursor.close(cursor)
+            except Exception:
+                pass
+            del cursor
+
     @serialized
     def cursor(self, factory=Cursor):
         return super().cursor(factory)
+
+    # The rest of sqlite3.Connection's calls into SQLite, serialized like the others: each waits for the
+    # connection's mutex while holding the GIL, which a SQL function on another thread may be waiting for.
+    create_function = serialized(sqlite3.Connection.create_function)
+    create_aggregate = serialized(sqlite3.Connection.create_aggregate)
+    create_collation = serialized(sqlite3.Connection.create_collation)
+    set_progress_handler = serialized(sqlite3.Connection.set_progress_handler)
+    set_authorizer = serialized(sqlite3.Connection.set_authorizer)
+    set_trace_callback = serialized(sqlite3.Connection.set_trace_callback)
+    backup = serialized(sqlite3.Connection.backup)
 
     @serialized
     def executemany(self, sql, parameters, /):

@@ -364,3 +364,56 @@ def test_a_draft_that_never_compiled_is_tried_again_by_a_newer_repair_library_an
     with store.tx() as db:  # one with a stale seed and no compiling C goes before every smaller one
         db.execute("UPDATE functions SET seed=NULL WHERE project_id=? AND status='open'", (proj["id"],))
     assert net.stale_drafts(proj)[0] == last
+
+
+def test_machine_drafts_judge_only_while_autopilot_may_match(monkeypatch):
+    """#6919: Settings' Autopilot off, or Stop on the project's autopilot, left the drafter judging changed drafts
+    (and recording their matches) through the same _autopilot_one. The drafts are still made: briefs read them."""
+    from decompnet.app import boundary_repairs, profile_drafts, project_activity
+    from decompnet.app.engine.autopilot import AutopilotMixin
+
+    monkeypatch.setattr(boundary_repairs, "blocked", lambda net, proj: set())
+    monkeypatch.setattr(project_activity, "active", lambda net, slug: True)
+    monkeypatch.setattr(profile_drafts, "supported", lambda net, proj: True)
+    monkeypatch.setattr(profile_drafts, "open_functions", lambda net, proj: pytest.fail("judged under other profiles"))
+    seeded, judged = [], []
+
+    class Store:
+        def one(self, sql, *args):
+            return {"id": 7, "status": "open", "best_source": ""} if "FROM functions" in sql else {"1": 1}
+
+    class Net(AutopilotMixin):
+        links = {}
+
+        def project_store(self, project):
+            return Store()
+
+        def project_row(self, slug):
+            return {"id": 1, "slug": slug}
+
+        def fork_slug(self, slug):
+            return None
+
+        def _seed_for(self, fn, proj):
+            seeded.append(fn["id"])
+
+        def _autopilot_one(self, agent, proj, fid):
+            judged.append(fid)
+            return "far"
+
+    net = Net()
+    drafter = drafts.Drafter(net)
+    st = drafts.State()
+    proj = {"id": 1, "slug": "game"}
+    net.autopilot_enabled = False
+    drafter._one(None, proj, 7, st)
+    assert seeded == [7] and judged == []  # drafted, not judged
+    assert drafter._other_profiles("game", st, "mark", "last") == "last"
+    net.autopilot_enabled = True
+    net._autopilot_stopped = {"game"}  # what stop_autopilot records
+    drafter._one(None, proj, 7, st)
+    assert seeded == [7, 7] and judged == []
+    assert drafter._other_profiles("game", st, "mark", "last") == "last"
+    net._autopilot_stopped.clear()  # what start_autopilot lifts
+    drafter._one(None, proj, 7, st)
+    assert judged == [7] and st.retried == 1

@@ -31,8 +31,9 @@ class Codec:
         return text
 
     def read(self, project, version, digest, payload):
-        with self.lock:
-            self.pins.add((project, version))  # An in-flight compile may still need this version.
+        # An in-flight compile may still need this version. A SQL function never waits for another thread
+        # (#6919): set.add is atomic, and header cleanup reads the pins under `lock`.
+        self.pins.add((project, version))
         if digest is None:
             return None
         if payload is None:

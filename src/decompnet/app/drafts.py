@@ -10,7 +10,9 @@ A drafter per project looks for drafts to make (`stale_drafts`) when the project
 whenever the header, the compiler, a name or the game's layout changed (`draft_mark`), every POLL_SECONDS. It makes
 them on the background workers every project shares with the permuter (workers.py), at a lower CPU priority that m2c
 inherits: agents' compiles and the app come first. A function whose draft changed and that autopilot tried before is tried again by autopilot (the new
-draft through the judge), which skips a draft it already judged with the same header.
+draft through the judge), which skips a draft it already judged with the same header. That judging, and the pass under
+other profiles below, is automatic matching: it waits while Settings' Autopilot is off or the project's autopilot was
+stopped (`automatic_matching`), and the drafts themselves, which agents' briefs read, are still made.
 
 Once a ROM project's drafts are made, the drafter judges each open function's drafts and saved C under the other
 profiles its matched functions use (profile_drafts.py), on a low-priority worker group of its own with its own Stop:
@@ -155,6 +157,9 @@ class Drafter:
             return last
         if st.profiles_stop.is_set() or not profile_drafts.supported(self.net, proj):
             return last
+        automatic = getattr(self.net, "automatic_matching", None)
+        if automatic is not None and not automatic(slug):
+            return last  # judging and applying exact pairs is automatic matching (#6919); the pass runs when it's back on
         now = (mark, profile_drafts.look(self.net, proj))
         retry = self._profiles_retry.get(slug)
         if now == last and not retry:
@@ -218,6 +223,11 @@ class Drafter:
                 self.net._seed_for(fn, proj)
                 recovered = not fn['best_source']
             st.made += 1
+            # judging the new draft is autopilot's work: not while Settings' Autopilot is off or the user stopped it
+            # here (#6919: the drafter kept recording matches after both)
+            automatic = getattr(self.net, "automatic_matching", None)
+            if automatic is not None and not automatic(proj["slug"]):
+                return
             if proj["slug"] not in self.net.links and (recovered or self.net.project_store(proj['id']).one(
                     "SELECT 1 FROM attempts WHERE function_id=? AND agent_id=?", fid, agent.id)):
                 # autopilot tried this function's draft before: the new one goes through the judge too (in a room,

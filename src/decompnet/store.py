@@ -543,8 +543,13 @@ class _ThreadReader:
         if sys.is_finalizing():return
         # Only its owning thread reads this connection. Allow finalization from
         # another thread too, if the Store itself is collected after workers exit.
+        # A finalizer never waits (#6919): if another thread holds the connection,
+        # it closes itself when it is collected.
+        lock=getattr(self.conn,'call_lock',None)
+        if lock is None or not lock.acquire(blocking=False):return
         try:self.conn.close()
         except Exception:pass
+        finally:lock.release()
 
 
 class Store:
@@ -1182,7 +1187,8 @@ class Store:
         if not getattr(getattr(self, '_local', None), 'in_tx', False):
             if self.lock.acquire(blocking=False):
                 try:
-                    sqlite3.Connection.execute(self.conn, 'PRAGMA shrink_memory').close()
+                    from .payload_storage import raw
+                    raw(self.conn, 'PRAGMA shrink_memory').close()
                 except sqlite3.Error:
                     pass
                 finally:
@@ -1280,7 +1286,8 @@ class Store:
             return self.one(sql, *args)
         try:
             reader = self._local.reader
-            cursor = sqlite3.Connection.execute(conn, 'PRAGMA data_version')
+            from .payload_storage import raw
+            cursor = raw(conn, 'PRAGMA data_version')
             try:
                 version = cursor.fetchone()[0]
             finally:
