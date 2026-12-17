@@ -68,6 +68,20 @@ def test_the_api_helper_gets_a_sentence_while_shared_metadata_is_built(tmp_path,
     assert text == "error: Shared metadata is still being prepared. Try again shortly."
 
 
+def test_a_missing_compiler_is_an_answer_not_a_crash(tmp_path, monkeypatch):
+    """Error reports: compile_and_diff and try_compiler with a compiler that isn't installed came back to the helper as
+    "unexpected exception" (and a crash report) instead of the ToolchainError's sentence on what to install."""
+    from decompnet.toolchains import ToolchainError
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "ws")
+    agent, _ = net.local_agent("api-helper")
+
+    def missing(*_args, **_kwargs):
+        raise ToolchainError("toolchain 'ido-7.1' is not installed: install it in decompdecomp, under Compilers & tools")
+    monkeypatch.setattr(tools, "_invoke", missing)
+    text = tools.call(net, agent, "rom", "compile_and_diff", {"function": "f", "source": "void f(void){}"})
+    assert text.startswith("error: toolchain 'ido-7.1' is not installed")
+
+
 def test_a_rom_engine_that_can_join_offers_it_to_rom_consoles(monkeypatch):
     """#192 adds ROM joins in the engine, not on Console: once its join_functions handler exists (and FORK_ONLY no
     longer hides the tool), every ROM console gets it. Project mode still asks the console: PC joins, GameCube not."""

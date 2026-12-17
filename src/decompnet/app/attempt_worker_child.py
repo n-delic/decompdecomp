@@ -99,6 +99,17 @@ def perform(reader, judge, build, action, args):
     raise ValueError(f"Unknown attempt worker operation {action}")
 
 
+def with_frames(error):
+    """The error, carrying its frames: pickling drops the traceback, and a crash report then said only that
+    attempt_workers.run re-raised a FileNotFoundError, not where the worker met it (error_reports reads remote_frames)."""
+    try:
+        from decompnet.app.deep_lanes import failure_frames
+        error.remote_frames = failure_frames(error)
+    except Exception:  # noqa: BLE001 - an exception type that takes no attributes still goes back as it is
+        pass
+    return error
+
+
 def serve():
     source, replies = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr
@@ -142,7 +153,7 @@ def serve():
                 with compile_timing.collect(counts), compiler.cancellable(check):
                     result = perform(reader, judge, build, *request)
             except Exception as error:
-                _write(replies, ("error", (error, counts.values)))
+                _write(replies, ("error", (with_frames(error), counts.values)))
             else:
                 _write(replies, ("ok", (result, counts.values)))
 

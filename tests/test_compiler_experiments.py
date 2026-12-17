@@ -119,3 +119,24 @@ def test_rom_compiler_api_structured_result_uses_judge_verdict(exact, monkeypatc
     result=CompilerMixin.try_compiler(net,None,'game','f','current',source=fn['best_source'],structured=True)
     assert result['exact'] is exact and result['score']==(0 if exact else 1)
     assert kept==[result['score']]  # handed to the next worker under this profile
+
+
+def test_a_profile_whose_compiler_is_missing_is_reported_and_the_rest_run(tmp_path,monkeypatch):
+    """Error reports: compiler_experiments stopped with an unexpected exception at the first profile whose compiler
+    isn't installed. try_compiler answers that profile with the reason, and the next profile is still tried."""
+    from decompnet import toolchains
+    net,_=_game(tmp_path,[('f',10,'open')]);a,_=net.local_agent('a')
+    with net.store.tx() as db:
+        db.execute('UPDATE functions SET best_source=?',('int f(){return 1;}',))
+        db.execute('UPDATE projects SET config=?',(json.dumps({'compiler':{'toolchain':'present','flags':[]}}),))
+    net.claim_row(a,'game','f');_,rev=agent_tokens.candidate(net,a,'game','f')
+    monkeypatch.setattr(net,'_toolchain_named',lambda cfg,c:c)
+    def judge(proj,fn,toolchain,flags,source,**_):
+        if toolchain=='absent':
+            raise toolchains.ToolchainError("toolchain 'absent' is not installed: install it in decompdecomp, under Compilers & tools")
+        return False,None,'error: syntax'
+    monkeypatch.setattr(net,'_judge_with',judge)
+    result=compiler_experiments.run(net,a,'game','f',rev,[{'compiler':'absent','flags':'-O2'},{'compiler':'present','flags':'-O2'}])
+    lines=result.splitlines()
+    assert "not tried: toolchain 'absent' is not installed" in lines[0]
+    assert lines[1].startswith('2:') and 'compiler=present' in lines[1]

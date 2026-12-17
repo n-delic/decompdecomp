@@ -1319,9 +1319,10 @@ def call(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str
     if name not in HANDLERS:
         return f"error: unknown tool {name!r}"
     from ..read_cache import ReadPending
+    from ..toolchains import ToolchainError
     try:
         return _invoke(net, agent, slug, name, args)
-    except (NetworkError, ReadPending) as e:
+    except (NetworkError, ReadPending, ToolchainError) as e:
         # ReadPending: another task is still building shared metadata the tool reads. The MCP transport already
         # answers it as a retryable tool error; here it ended the API helper's whole session (an error report).
         return f"error: {e}"
@@ -1438,7 +1439,9 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                         payload['image'] = image_rel
                 observe(agent,slug,prefix+'tool_response',payload)
             from ..read_cache import ReadPending
-            if isinstance(error,(NetworkError,ReadPending)):
+            from ..toolchains import ToolchainError
+            # ToolchainError says what to install or fix (a compiler not installed): an answer, not a crash report.
+            if isinstance(error,(NetworkError,ReadPending,ToolchainError)):
                 raise ToolError(str(error)) from None
             if error:
                 raise error

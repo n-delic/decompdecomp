@@ -1076,10 +1076,14 @@ class CompilerMixin:
         source = source if source.strip() else self._source_of(fn)
         if not source:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
-        ok, d, problem = self._judge_with(proj, fn, tc, flag_list, source)
+        what = f"{consoles.compiler_name(tc)} {' '.join(flag_list)}"
+        try:
+            ok, d, problem = self._judge_with(proj, fn, tc, flag_list, source)
+        except toolchains.ToolchainError as error:
+            # A compiler that isn't installed here is one profile's answer: compiler_experiments goes on to the next.
+            return outcome(f"{what}: not tried: {error}")
         if d is not None:
             profile_attempts.keep(self, proj, fn, tc, flag_list, 0 if ok else max(1, d.score), source)
-        what = f"{consoles.compiler_name(tc)} {' '.join(flag_list)}"
         if d is None:
             return outcome(f"{what}: doesn't compile:\n{problem.strip()[-1500:]}")
         if ok:

@@ -315,3 +315,30 @@ def test_n64_desktop_attempt_and_interactive_diff_use_rust(project, monkeypatch,
                 assert actual["percent"] == 100
     finally:
         pool.close()
+
+
+def test_a_worker_error_keeps_where_it_was_raised():
+    """An error report showed a worker's FileNotFoundError raised again by attempt_workers.run with no frame of the
+    worker's own: the error that crosses the pipe carries them, and the crash report adds them after "caused by"."""
+    import pickle
+
+    from decompnet.app import attempt_worker_child, error_reports
+
+    def open_the_compiler():
+        raise FileNotFoundError(2, "No such file or directory", "cc1")
+    try:
+        open_the_compiler()
+    except FileNotFoundError as error:
+        sent = pickle.loads(pickle.dumps(attempt_worker_child.with_frames(error)))
+    assert isinstance(sent, FileNotFoundError) and sent.__traceback__ is None
+    assert any("open_the_compiler" in frame for frame in sent.remote_frames)
+    import logging
+    import sys
+    try:
+        try:
+            raise sent
+        except FileNotFoundError as cause:
+            raise RuntimeError("tool failed") from cause
+    except RuntimeError:
+        record = logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1, "tool failed", None, sys.exc_info())
+    assert "open_the_compiler" in error_reports.report(record)["trace"]
