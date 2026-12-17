@@ -1318,9 +1318,12 @@ def call(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str
     """Run one tool for the built-in agent; errors come back as text the model can act on."""
     if name not in HANDLERS:
         return f"error: unknown tool {name!r}"
+    from ..read_cache import ReadPending
     try:
         return _invoke(net, agent, slug, name, args)
-    except NetworkError as e:
+    except (NetworkError, ReadPending) as e:
+        # ReadPending: another task is still building shared metadata the tool reads. The MCP transport already
+        # answers it as a retryable tool error; here it ended the API helper's whole session (an error report).
         return f"error: {e}"
     except TypeError as e:
         return f"error: bad arguments for {name}: {e}"

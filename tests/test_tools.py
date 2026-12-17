@@ -54,6 +54,20 @@ def test_an_old_prompt_calling_an_unoffered_tool_gets_a_sentence(tmp_path):
     assert "can't join functions" in text and "Traceback" not in text
 
 
+def test_the_api_helper_gets_a_sentence_while_shared_metadata_is_built(tmp_path, monkeypatch):
+    """An error report: an API helper's compile_and_diff met ReadPending (another task building the shared metadata
+    the claim check reads) and its whole session ended as "helper failed". It is a retryable answer, as over MCP."""
+    from decompnet.read_cache import ReadPending
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "ws")
+    agent, _ = net.local_agent("api-helper")
+
+    def pending(*_args, **_kwargs):
+        raise ReadPending("Shared metadata is still being prepared. Try again shortly.")
+    monkeypatch.setattr(tools, "_invoke", pending)
+    text = tools.call(net, agent, "rom", "compile_and_diff", {"function": "f", "source": "void f(void){}"})
+    assert text == "error: Shared metadata is still being prepared. Try again shortly."
+
+
 def test_a_rom_engine_that_can_join_offers_it_to_rom_consoles(monkeypatch):
     """#192 adds ROM joins in the engine, not on Console: once its join_functions handler exists (and FORK_ONLY no
     longer hides the tool), every ROM console gets it. Project mode still asks the console: PC joins, GameCube not."""
