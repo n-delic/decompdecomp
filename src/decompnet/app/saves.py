@@ -1765,7 +1765,7 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
                     with verdict_lock:
                         check_cancel()
                         current = (None if name is None or (text is None and name not in verifying) else
-                                   _saved_current(store, pid, name, kind) if judge_code else current_rows[name])
+                                   _saved_current(store, pid, name, kind) if judge_code else current_rows.get(name))
                         needs_attempt = (judge_code and name not in verifying and current is not None
                                          and current['status'] != 'matched'
                                          and not (kind == 'best' and name not in rejudge_best and _same_saved(current['best_source'], text)))
@@ -1818,7 +1818,9 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
                             else:
                                 best += 1
                             break
-                        if name is None or text is None:
+                        if name is None or text is None or current is None:
+                            # current None: the function was joined, split or renamed since by_name was read (a crash
+                            # report: "'NoneType' object is not subscriptable"), so the saved C has no function to judge.
                             lost.append(old_name) if kind == "src" else None
                             break
                         if current["status"] == "matched":

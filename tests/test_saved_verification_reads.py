@@ -90,3 +90,22 @@ def test_function_removed_since_the_snapshot_is_not_compiled_ahead(saved,monkeyp
                                {'best':{'vram':1,'best_by':'author'}},True,lambda:None)
     try:assert next(checks)[-1] is None
     finally:checks.close()
+
+
+@pytest.mark.parametrize('judge_code',[True,False])
+def test_judging_a_save_whose_function_was_removed_counts_it_lost(saved,monkeypatch,tmp_path,judge_code):
+    """A crash report: the row was removed (a join, split or rename) after by_name was read, and the judge loop read
+    current["status"] from None. The saved C is counted lost, as for a name that no longer resolves."""
+    net,store,rows,_,_,source=saved
+    original=saves._saved_current
+    def current(*args):
+        with store.tx() as db:db.execute("DELETE FROM functions WHERE name='best'")
+        return original(*args)
+    monkeypatch.setattr(saves,'_saved_current',current)
+    monkeypatch.setattr(net,'_compile',lambda *_:pytest.fail('a removed function was compiled'))
+    entries={'best':{'vram':1,'matched_by':'author'}}
+    if not judge_code:
+        with store.tx() as db:db.execute("DELETE FROM functions WHERE name='best'")
+    result=saves._judge_saved(net,'game',tmp_path,{},rows,entries,lambda _:None,files={'src/best.c':source},
+                              judge_code=judge_code)
+    assert result['lost']==['best'] and result['matched']==0
