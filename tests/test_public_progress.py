@@ -460,6 +460,24 @@ def test_adopting_judges_every_function_here(tmp_path, monkeypatch):
     assert judged == ["f1", "mine", "f3", "a1"] and result == {"matched": 2, "tried": 4, "improved": 1}
 
 
+def test_a_page_of_links_points_to_its_repository_instead_of_saying_nothing(tmp_path, monkeypatch):
+    """A page published from a fork has no bundle, only links: adopting names the decomp to continue."""
+    sha1, repo = "ef" * 20, "https://github.com/someone/some-decomp"
+    proj = {"id": 1, "slug": "g", "root": str(tmp_path)}
+    net = types.SimpleNamespace(_project=lambda slug: proj, cfg=lambda p: {"rom": {"sha1": sha1}})
+    page = {f"https://x/g/{sha1}/data/functions": {"rows": [["m", None, 4, "f", -1, 0, "k1"], [".", None, 4, "g", -1, 0, ""],
+                                                            ["p", None, 4, "h", -1, 0, "k2"]]},
+            f"https://x/g/{sha1}/code/k1": {"code": "", "link": repo + "/blob/abc/src/f.c", "repo": repo}}
+    monkeypatch.setattr(public_progress, "settings", lambda home: {"url": "https://x"})
+    said = []
+    result = public_progress.adopt(net, tmp_path, "g", said.append, get=page.get)
+    assert result == {"matched": 0, "tried": 0}
+    assert "2 matches" in said[-1] and repo in said[-1] and "Continue a community decomp" in said[-1]
+    page.pop(f"https://x/g/{sha1}/data/functions")  # no page at all: nothing published
+    public_progress.adopt(net, tmp_path, "g", said.append, get=page.get)
+    assert said[-1] == "No one has published matches for this game yet."
+
+
 def test_the_rom_map_is_the_saved_scans_regions_with_groups_as_one(monkeypatch):
     from decompnet.app import view_cache
     report = {"available": True, "size": 64, "regions": [

@@ -607,6 +607,30 @@ def download(url: str, sha1: str, *, get=_get) -> dict | None:
     return out
 
 
+def linked_matches(url: str, sha1: str, *, get=_get) -> str:
+    """What to tell someone whose game's page has no bundle. A page published from a project with a public
+    repository (a fork of a community decomp) lists its matches as links into that repository, not C: there is
+    nothing to import, and its names, headers and addresses aren't this project's, so the way to use them is to
+    continue that decomp. Before this the app told the ROM project of an N64 game that nobody had published
+    matches, while its page, published from a fork, showed 2,000."""
+    nothing = "No one has published matches for this game yet."
+    try:
+        rows = (get(f"{url}/g/{sha1}/data/functions") or {}).get("rows") or []
+        keys = [r[6] for r in rows if isinstance(r, list) and len(r) > 6 and r[0] in ("m", "p") and r[6]]
+        if not keys:
+            return nothing
+        first = get(f"{url}/g/{sha1}/code/{keys[0]}") or {}
+    except (NetworkError, AttributeError, TypeError):
+        return nothing
+    repo = first.get("repo") if isinstance(first, dict) else ""
+    if not (isinstance(repo, str) and _GITHUB.match(repo)):
+        return (f"The page shows {len(keys)} matches for this game, but none as C this project can import: "
+                "whoever published them hasn't shared their code.")
+    return (f"The page's {len(keys)} matches for this game are links into {repo}, not C to import here (they use "
+            "that repository's names and headers). To build on them, continue that decomp: New project, "
+            f"Continue a community decomp, and enter {repo}.")
+
+
 def adopt(net, home: Path, slug: str, log, *, get=_get) -> dict:
     """Start a project from the matches others published for the same ROM. Every function is judged here, like
     an agent's attempt: only C that compiles to this game's exact bytes counts, so nothing on the page is trusted.
@@ -621,7 +645,7 @@ def adopt(net, home: Path, slug: str, log, *, get=_get) -> dict:
         log(f"Couldn't get matches from the page: {error}")
         return {"matched": 0, "tried": 0}
     if not found or not (found["functions"] or found["attempts"]):
-        log("No one has published matches for this game yet.")
+        log(linked_matches(settings(home)["url"], sha1, get=get))
         return {"matched": 0, "tried": 0}
     pid, store = proj["id"], net.project_store(proj["id"])
     with store.tx() as db:
