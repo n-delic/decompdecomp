@@ -23,6 +23,39 @@ def test_the_emulator_is_pinned_and_built_from_source():
         assert (emulator.HERE / name).is_file()
 
 
+def test_the_core_is_built_with_the_flags_gcc_13_needs(tmp_path, monkeypatch):
+    """#6716: GCC 13 failed on the pinned core (a header without <stdint.h>, tentative definitions under the default
+    -fno-common). The fixes go in CPPFLAGS, which the core's Makefile never sets: CFLAGS on the command line would
+    replace the Makefile's own."""
+    from types import SimpleNamespace
+
+    source = tmp_path / 'dest' / 'source'
+    core = source / 'core'
+    unix = core / 'projects' / 'unix'
+    rsp = source / 'rsp-hle' / 'projects' / 'unix'
+    for folder in (unix, rsp, core / 'src' / 'api', core / 'data'):
+        folder.mkdir(parents=True)
+    (unix / f'libmupen64plus.{emulator.SO}.2').touch()
+    (rsp / f'mupen64plus-rsp-hle.{emulator.SO}').touch()
+    (core / 'data' / 'mupen64plus.ini').touch()
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout='-lSDL2', stderr='')
+
+    monkeypatch.setattr(emulator.shutil, 'which', lambda name: f'/usr/bin/{name}')
+    monkeypatch.setattr(emulator.subprocess, 'run', run)
+    monkeypatch.setattr(emulator.limits, 'capped', lambda argv: argv)
+    monkeypatch.setattr(emulator, '_programs', lambda dest, run=None: None)
+    emulator.build(tmp_path / 'dest', Path('/usr/bin/cmake'), log=lambda _: None)
+    makes = [argv for argv in calls if argv[0] == 'make']
+    assert len(makes) == 2  # the core, then the RSP
+    core_make = makes[0]
+    assert 'CPPFLAGS=-fcommon -include stdint.h' in core_make
+    assert not any(a.startswith(('CFLAGS=', 'CXXFLAGS=', 'OPTFLAGS=')) for a in core_make)
+
+
 @pytest.mark.parametrize('missing', ['mupenre-frontend', 'input', 'video', 'audio'])
 def test_current_repairs_a_missing_program_even_with_a_matching_stamp(tmp_path, monkeypatch, missing):
     (tmp_path / 'include').mkdir()

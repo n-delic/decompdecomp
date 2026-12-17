@@ -152,6 +152,14 @@ def _host_cpu() -> str:
     return {"arm64": "aarch64", "amd64": "x86_64"}.get(machine, machine)
 
 
+# #6716: the pinned core doesn't build with GCC 13 as it is. `CDL_FileWriting.hpp` uses uint8_t and uint32_t without
+# including <stdint.h>, and `idec.h` defines `g_r4300_opcodes` (and the core another global, `work`) tentatively in a
+# header, which links only with -fcommon (GCC 10+ and clang 11+ default to -fno-common). The core's Makefile appends
+# to CFLAGS and CXXFLAGS, so a command-line value would replace its own; it never sets CPPFLAGS and passes it to
+# every C and C++ compile, so the fixes go there and the checksummed archive stays as it is. clang accepts both.
+CORE_CPPFLAGS = "-fcommon -include stdint.h"
+
+
 def build(dest: Path, cmake: Path, log=print) -> None:
     """Build the emulator from the pinned sources unpacked in dest/source into dest (toolchains.install calls it)."""
     mac = sys.platform == "darwin"
@@ -190,7 +198,7 @@ def build(dest: Path, cmake: Path, log=print) -> None:
         lib = next((prefix / d for d in ("lib", "lib64") if (prefix / d / "libpng16.a").is_file()), prefix / "lib")
         unix = core / "projects" / "unix"
         run(["make", "all", f"-j{jobs}", f"HOST_CPU={_host_cpu()}", "NO_ASM=1", "OSD=0", "DEBUGGER=1",
-             "PKG_CONFIG=false", f"SDL_CFLAGS=-I{prefix / 'include' / 'SDL2'} -D_THREAD_SAFE",
+             f"CPPFLAGS={CORE_CPPFLAGS}", "PKG_CONFIG=false", f"SDL_CFLAGS=-I{prefix / 'include' / 'SDL2'} -D_THREAD_SAFE",
              "SDL_LDLIBS=" + " ".join(sdl_libs), f"LIBPNG_CFLAGS=-I{prefix / 'include'}",
              f"LIBPNG_LDLIBS={lib / 'libpng16.a'}", "ZLIB_CFLAGS=", "ZLIB_LDLIBS=-lz"], unix, "the core")
         built = next(iter(sorted(unix.glob(f"libmupen64plus*.{SO}*"))), None)
