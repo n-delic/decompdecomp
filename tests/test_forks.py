@@ -2224,3 +2224,30 @@ def test_a_function_moved_to_another_top_level_file_keeps_its_row_and_history(tm
     row = store.one("SELECT id, unit, status, meta FROM functions WHERE id=?", ids["FUN_2"])
     assert (row["unit"], row["status"]) == ("text_b", "open") and '"gone"' not in (row["meta"] or "")
     assert store.one("SELECT COUNT(*) AS n FROM attempts WHERE function_id=?", ids["FUN_2"])["n"] == 1
+
+
+def test_the_stale_file_watch_opens_only_fork_projects_in_use(tmp_path, monkeypatch, caplog):
+    """A crash report: the watch synced every project (ROM and idle ones too) every 15 minutes and met a removed
+    project's closed database. It now checks fork projects in use, and a project removed meanwhile isn't an error."""
+    import sqlite3
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "ws")
+    with net.store.tx() as db:
+        for slug in ("rom", "idle-fork", "busy-fork", "removed-fork"):
+            db.execute("INSERT INTO projects(slug,root,config) VALUES(?,?,'{}')", (slug, str(tmp_path / slug)))
+    monkeypatch.setattr(net, "fork_slug", lambda slug: slug if slug.endswith("fork") else None)
+    net.project_activity = SimpleNamespace(active=lambda slug: slug != "idle-fork")
+    checked = []
+
+    def repair(slug):
+        checked.append(slug)
+        if slug == "removed-fork":
+            with net.store.tx() as db:
+                db.execute("DELETE FROM projects WHERE slug=?", (slug,))
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return []
+    monkeypatch.setattr(net.forks, "repair_stale_files", repair)
+    with caplog.at_level("ERROR", logger="decompdecomp"):
+        net.forks.check_stale_projects()
+    assert checked == ["busy-fork", "removed-fork"]
+    assert "stale file check failed" not in caplog.text

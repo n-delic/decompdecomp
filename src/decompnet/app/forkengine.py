@@ -4043,15 +4043,27 @@ class ForkEngine:
         return put_back
 
     def watch_stale_files(self, stop: threading.Event) -> None:
-        """repair_stale_files for every fork project, every STALE_CHECK_SECONDS, until `stop`."""
+        """repair_stale_files for every fork project in use, every STALE_CHECK_SECONDS, until `stop`."""
         while not stop.wait(self.STALE_CHECK_SECONDS):
-            for row in self.net.store.all("SELECT slug FROM projects"):
-                if stop.is_set():
-                    return
-                try:
-                    self.repair_stale_files(row["slug"])
-                except Exception:  # noqa: BLE001  one project's trouble never stops the others' checks
-                    logging.getLogger("decompdecomp").exception("stale file check failed for %s", row["slug"])
+            self.check_stale_projects(stop)
+
+    def check_stale_projects(self, stop: threading.Event | None = None) -> None:
+        """One pass of watch_stale_files. Only fork projects in use (project_activity) are opened: it used to sync every
+        project, ROM and idle ones too, every 15 minutes, and a project removed meanwhile met its closed database (a
+        crash report, "Cannot operate on a closed database"). A file only breaks while something works in the project."""
+        from .project_activity import active
+        for row in self.net.store.all("SELECT slug FROM projects"):
+            if stop is not None and stop.is_set():
+                return
+            slug = row["slug"]
+            if not self.net.fork_slug(slug) or not active(self.net, slug):
+                continue
+            try:
+                self.repair_stale_files(slug)
+            except Exception:  # noqa: BLE001  one project's trouble never stops the others' checks
+                if self.net.store.one("SELECT 1 FROM projects WHERE slug=?", slug) is None:
+                    continue  # removed while it was checked: nothing is wrong
+                logging.getLogger("decompdecomp").exception("stale file check failed for %s", slug)
 
     def _trials_folder(self) -> Path | None:
         workspace = getattr(self.net, "workspace", None)
