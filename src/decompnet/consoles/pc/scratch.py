@@ -1291,8 +1291,13 @@ _WHOLE_REGISTER = {**{n: f"r{x}x" for x in "abcd" for n in (f"{x}l", f"{x}h", f"
                    **{n: f"r{x}" for x in ("si", "di", "bp", "sp") for n in (x, f"{x}l", f"e{x}", f"r{x}")}}
 
 
-def _whole_register(ins, reg: int) -> str:
+def _whole_register(ins, reg: int) -> str | None:
+    """The register's whole 64-bit register, by name; None where there is no register: a memory operand with an
+    index and no base (`lea eax, [rcx*4 + 7]`, which compilers use to multiply and add) has capstone's
+    X86_REG_INVALID as its base, which capstone has no name for."""
     name = ins.reg_name(reg)
+    if not name:
+        return None
     return _WHOLE_REGISTER.get(name, name.rstrip("bdw") if name[:1] == "r" and name[1:2].isdigit() else name)
 
 
@@ -1315,8 +1320,8 @@ def _code_references_x64(md, pe: PE, start: int, code_end: int, starts: set[int]
             elif op.mem.base == x86.X86_REG_RIP:
                 if in_code(at := ins.address + ins.size + op.mem.disp):
                     data[at] = max(data.get(at, at), at + op.size)
-            elif _whole_register(ins, op.mem.base) in taken and op.mem.index != x86.X86_REG_INVALID:
-                at = taken.pop(_whole_register(ins, op.mem.base))
+            elif (base := _whole_register(ins, op.mem.base)) in taken and op.mem.index != x86.X86_REG_INVALID:
+                at = taken.pop(base)
                 data[at] = max(data.get(at, at), _table_end_x64(pe, at, op.mem.scale, starts))
             elif op.mem.base in held and op.mem.index != x86.X86_REG_INVALID and ins.disp_size == 4 and \
                     in_code(at := pe.image_base + (op.mem.disp & 0xFFFFFFFF)) and not start <= at < code_end:
