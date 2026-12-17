@@ -218,3 +218,31 @@ def test_takeover_with_nothing_unpushed_makes_no_backup(env):
     assert "kept" not in r.stderr
     out = subprocess.run([*GIT, "-C", str(dr), "branch", "--list", "stale/*"], capture_output=True, text=True).stdout
     assert out.strip() == ""
+
+
+def test_slot_builds_go_through_a_shared_capped_niced_rustc_wrapper(env, tmp_path):
+    """Three slots' release builds at once ran six rustc processes on ~10 of 18 cores (load 60): the per-command
+    jobs cap did not hold across slots, so every slot's rustc now waits for a token shared by all of them."""
+    run(env, "claim", "feat/a")
+    cargo = Path(env["DECOMP_REPAIR_SLOTS"]) / ".cargo"
+    wrapper = cargo / "rustc-wrapper.sh"
+    assert f'rustc-wrapper = "{wrapper}"' in (cargo / "config.toml").read_text()
+    log = tmp_path / "log"
+    fake = tmp_path / "fake-rustc"
+    fake.write_text(f'#!/bin/sh\necho start >>"{log}"; sleep 0.6; echo end >>"{log}"; exit 3\n')
+    fake.chmod(0o755)
+    e = dict(env, DECOMP_REPAIR_RUSTC_MAX="2")
+    procs = [subprocess.Popen([str(wrapper), str(fake), "--crate-name", f"c{i}"], env=e) for i in range(4)]
+    assert [p.wait(timeout=30) for p in procs] == [3] * 4  # rustc's status comes back
+    running = peak = 0
+    for line in log.read_text().split():
+        running += 1 if line == "start" else -1
+        peak = max(peak, running)
+    assert peak == 2
+    assert not list((cargo / "rustc-tokens").iterdir())  # every token given back
+    # Version and target probes never wait for a token.
+    (cargo / "rustc-tokens" / "1").mkdir()
+    (cargo / "rustc-tokens" / "1" / "pid").write_text(str(os.getpid()))
+    e["DECOMP_REPAIR_RUSTC_MAX"] = "1"
+    probe = subprocess.run([str(wrapper), "echo", "-vV"], env=e, capture_output=True, text=True, timeout=5)
+    assert probe.stdout.strip() == "-vV"

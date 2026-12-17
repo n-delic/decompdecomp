@@ -45,12 +45,61 @@ setup() {
   # codegen threads take their tokens from cargo's jobserver, so the cap holds inside one crate too: uncapped, two
   # slots' `cargo test --release` took ~12 of 18 cores, pushed the load to 40 and froze the app for 23 s at a time.
   # CARGO_BUILD_JOBS overrides it for one command.
-  local cores jobs
+  #
+  # That cap is per cargo command, so it did not hold across slots: three agents' `cargo test --release` at once ran
+  # six rustc processes on ~10 of 18 cores and ~35 GB of memory, and the load reached 60. Every compile in a slot
+  # therefore goes through rustc-wrapper.sh (written below), which waits for one of $DECOMP_REPAIR_RUSTC_MAX tokens
+  # shared by all slots (default: a sixth of the cores, at least 2) and runs rustc at `nice` $DECOMP_REPAIR_NICE
+  # (default 15), so the app and its judge come first. A build that waits for a token simply takes longer.
+  local cores jobs rustcs wrapper
   cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)"
   jobs="${DECOMP_REPAIR_BUILD_JOBS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}"
-  printf '[build]\njobs = %s\n\n[profile.release]\nincremental = true\n' "$jobs" >"$SLOTS/.cargo/config.toml"
+  rustcs="${DECOMP_REPAIR_RUSTC_MAX:-$(( cores / 6 > 2 ? cores / 6 : 2 ))}"
+  wrapper="$SLOTS/.cargo/rustc-wrapper.sh"
+  write_wrapper "$wrapper" "$rustcs" "${DECOMP_REPAIR_NICE:-15}"
+  printf '[build]\njobs = %s\nrustc-wrapper = "%s"\n\n[profile.release]\nincremental = true\n' "$jobs" "$wrapper" \
+    >"$SLOTS/.cargo/config.toml"
   [ -d "$SLOTS/repo.git" ] || git clone -q --bare "$REMOTE" "$SLOTS/repo.git"
   git -C "$SLOTS/repo.git" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+}
+
+write_wrapper() {  # $1: path, $2: default token count, $3: default niceness; the rustc wrapper every slot build uses
+  local tmp="$1.$$"
+  cat >"$tmp" <<EOF
+#!/usr/bin/env bash
+# Written by warm_repair.sh (setup): cargo runs every rustc of a slot build through this. A compile waits for one of
+# \${DECOMP_REPAIR_RUSTC_MAX:-$2} tokens shared by all slots, then runs at nice \${DECOMP_REPAIR_NICE:-$3}.
+# The cap is soft: a token whose holder died is taken back, and two waiters may both reclaim one.
+case " \$* " in *" --crate-name "*) ;; *) exec "\$@" ;; esac   # version and target probes
+case " \$* " in *" --crate-name ___ "*) exec "\$@" ;; esac
+max="\${DECOMP_REPAIR_RUSTC_MAX:-$2}"
+dir="$SLOTS/.cargo/rustc-tokens"
+mkdir -p "\$dir"
+got=""
+while [ -z "\$got" ]; do
+  for i in \$(seq 1 "\$max"); do
+    t="\$dir/\$i"
+    if mkdir "\$t" 2>/dev/null; then echo \$\$ >"\$t/pid"; got="\$t"; break; fi
+    p="\$(cat "\$t/pid" 2>/dev/null || true)"
+    if [ -n "\$p" ]; then
+      kill -0 "\$p" 2>/dev/null || rm -rf "\$t"
+    elif [ -n "\$(find "\$t" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rm -rf "\$t"   # made but never given a pid: its wrapper died in between
+    fi
+  done
+  [ -n "\$got" ] || sleep 1
+done
+nice -n "\${DECOMP_REPAIR_NICE:-$3}" "\$@" <&0 &
+child=\$!
+trap 'kill "\$child" 2>/dev/null' TERM INT HUP
+status=0
+wait "\$child" || status=\$?
+while kill -0 "\$child" 2>/dev/null; do status=0; wait "\$child" || status=\$?; done
+rm -rf "\$got"
+exit "\$status"
+EOF
+  chmod +x "$tmp"
+  mv -f "$tmp" "$1"
 }
 
 boot_epoch() {  # seconds since the epoch at the last boot; empty when unknown

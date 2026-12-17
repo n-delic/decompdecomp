@@ -365,6 +365,9 @@ The gateway deduplicates pending calls by connection, tool and arguments.
   changed by name, so another change or build output never rides along. If `warm_repair.sh check "$dr" feat/<name>`
   fails, claim a new slot and look for your work on `stale/feat/<name>-*`. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
   incremental cache only works at the slot's own path.
+  Slot builds share a few rustc tokens and run at low priority (the slots' cargo config names `rustc-wrapper.sh`,
+  which `claim` writes): a build that seems to stall is waiting for another slot's compile, not hung, so don't kill it
+  or bypass the wrapper (`RUSTC_WRAPPER=`); three unthrottled release builds at once took the load to 60.
 - **In the primary checkout, never `git pull`/`checkout`/`stash`, `uv sync`, or create branches**: the user's live
   app runs from its `.venv`, and a pull leaves the source ahead of it (the app's judge-worker then failed to import
   decomprepair). Read the latest skill with `git fetch -q origin && git show origin/main:.claude/skills/match-function/SKILL.md`.
