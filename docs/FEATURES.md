@@ -910,7 +910,7 @@ reads that time; `decomp deep-pass stop` and `decomp deep-pass status` stop it a
 `./tools/decomp-ramdisk.sh serve` (or uses the home's app when it already runs, and leaves it running), runs the
 pass on a random project until the given time, keeps a Mac awake meanwhile, and quits the app it started.
 `tools/launchd/com.decompdecomp.nightly-deep-pass.plist` runs it at 02:00 on macOS; its comment says how to
-install it. On Linux, a cron line such as `0 2 * * * DECOMP_HOME=... /path/to/checkout/tools/decomp-nightly-deep-pass.sh`
+install it. Its checkout must be outside `~/Documents`, `~/Desktop` and `~/Downloads`, which macOS keeps launchd jobs out of. On Linux, a cron line such as `0 2 * * * DECOMP_HOME=... /path/to/checkout/tools/decomp-nightly-deep-pass.sh`
 does the same.
 
 To avoid rebuilding a packaged app for each code update, open Settings → Run from Git / update when
