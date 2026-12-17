@@ -15,7 +15,7 @@ from pathlib import Path
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 
 from ... import __version__, consoles, hostenv, linuxvm, toolchains
 from ...agents.api import API_PRESETS
@@ -67,11 +67,53 @@ def register(app: App) -> None:
                         return JSONResponse({'job':await app.control(lambda: jobs.start('Apply library function name',
                             lambda log:net.match_library.apply_name(fid,name,log)))})
                     return JSONResponse({'name':name})
+                if data.get('action')=='export':
+                    from .. import library_share
+                    target=home/'library-share'/time.strftime('match-library-%Y%m%d-%H%M%S')
+                    target=target.with_name(target.name+library_share.SUFFIX)
+                    return JSONResponse({'job':await app.control(lambda: jobs.start('Export match library',
+                        lambda log:library_share.export_bundle(net.match_library,target,log)))})
                 return JSONResponse({'job':await app.control(lambda: jobs.start('Index verified match library', net.match_library.backfill))})
+            if request.query_params.get('download'):
+                import re as _re
+                name=request.query_params['download']
+                path=home/'library-share'/name
+                if not _re.fullmatch(r'match-library-[0-9-]+\.decomplib',name) or not await app.call(path.is_file):
+                    return fail(ValueError('That library file is no longer here. Export the library again.'),404)
+                return FileResponse(path,media_type='application/octet-stream',filename=name,headers={'Cache-Control':'no-store'})
             if request.query_params.get('id'):
                 return JSONResponse(await call(net.match_library.detail,int(request.query_params['id'])))
             return JSONResponse(await call(net.match_library.summary, str(request.query_params.get('search',''))[:200]))
         except (ValueError,KeyError,NetworkError) as error:return fail(error)
+
+    @mcp.custom_route('/api/match-library/import', methods=['POST'])
+    async def api_match_library_import(request):
+        """A library file from another computer or person, streamed to disk and read by a job."""
+        if bad := guard(request, write=True):
+            return bad
+        from .. import library_share
+        upload=home/'uploads'/uuid.uuid4().hex[:8]/'library.decomplib'
+        await app.call(lambda: upload.parent.mkdir(parents=True,exist_ok=True))
+        size=0
+        async with await anyio.open_file(upload,'wb') as f:
+            async for chunk in request.stream():
+                size+=len(chunk)
+                if size>2*1024**3:
+                    await f.aclose()
+                    await app.call(lambda: shutil.rmtree(upload.parent,ignore_errors=True))
+                    return fail(ValueError('That file is larger than any library file.'))
+                await f.write(chunk)
+        if size==0:
+            await app.call(lambda: shutil.rmtree(upload.parent,ignore_errors=True))
+            return fail(ValueError('The file was empty.'))
+        def work(log):
+            try:return library_share.import_bundle(net.match_library,upload,log)
+            finally:shutil.rmtree(upload.parent,ignore_errors=True)
+        try:
+            return JSONResponse({'job':await app.control(lambda: jobs.start('Import shared match library',work))})
+        except ValueError as error:
+            await app.call(lambda: shutil.rmtree(upload.parent,ignore_errors=True))
+            return fail(error,503)
 
     @mcp.custom_route('/api/library-sweep', methods=['GET','POST'])
     async def api_library_sweep(request):

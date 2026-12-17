@@ -2132,6 +2132,12 @@ from the active project database. Existing matches are indexed in the background
 matches** runs that pass manually. Closing/removing a project saves its matches before deleting its
 app records, even if you also remove the project folder. Notes and unfinished attempts are not archived.
 
+**Sharing a library.** Settings → Local match library → **Export library file** writes a `.decomplib` file
+(verified C, headers, compiler settings, names and fingerprints; no ROM data, addresses or paths) of every project
+on this computer plus anything imported earlier. **Import library file** on another computer, or by another
+person, adds it as donors that need no project folder. Imported C is never trusted: each use is compiled with the
+destination's compiler and passes its own judge. Code: `app/library_share.py`.
+
 A shared function has one fingerprint record and links to its games/original function names. Identical
 source and header blobs are stored once; distinct verified source/compiler variants remain available.
 Matches from closed projects participate in normal free cross-project searches. A destination still

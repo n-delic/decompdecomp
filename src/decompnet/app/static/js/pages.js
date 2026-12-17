@@ -956,7 +956,7 @@ async function loadMatchLibrary() {
   const data=await api('/api/match-library?search='+encodeURIComponent($("matchLibrarySearch").value || ''));
   const bytes=data.disk_bytes || 0, unit=bytes>=1048576 ? 'MiB' : bytes>=1024 ? 'KiB' : 'B';
   const size=(bytes/(unit==='MiB' ? 1048576 : unit==='KiB' ? 1024 : 1)).toLocaleString(undefined,{maximumFractionDigits:1});
-  $("matchLibraryCount").textContent=`— ${data.functions.toLocaleString()} functions · ${data.games.toLocaleString()} games · ${data.solutions.toLocaleString()} variants · ${size} ${unit} on disk`;
+  $("matchLibraryCount").textContent=`— ${data.functions.toLocaleString()} functions · ${data.games.toLocaleString()} games · ${data.solutions.toLocaleString()} variants${data.shared?` · ${data.shared.toLocaleString()} from library files`:''} · ${size} ${unit} on disk`;
   const sort=S.librarySort||{key:'games',descending:true};
   data.items.sort((a,b)=>(typeof a[sort.key]==='number'?a[sort.key]-b[sort.key]:String(a[sort.key]||'').localeCompare(String(b[sort.key]||'')))*(sort.descending?-1:1));
   const heading=(key,label)=>`<th scope="col" aria-sort="${sort.key===key?(sort.descending?'descending':'ascending'):'none'}"><button type="button" class="ghost" data-library-sort="${key}">${label}${sort.key===key?(sort.descending?' ↓':' ↑'):''}</button></th>`;
@@ -1031,4 +1031,26 @@ $("matchLibraryIndex").onclick=async()=>{
   const log=$("matchLibraryLog"),done=beginWork(log,'Indexing existing verified matches',[$("matchLibraryIndex")],'Match library updated');
   try{const {job}=await api('/api/match-library',{method:'POST',body:{}});await followJob(job,log,(_lines,state)=>showMatchLibraryProgress(log,state.progress));await loadMatchLibrary();}
   catch(error){showJobError(log,error.message);}finally{done();}
+};
+
+$("matchLibraryExport").onclick=async()=>{
+  const log=$("matchLibraryLog"),done=beginWork(log,'Exporting the match library',[$("matchLibraryExport"),$("matchLibraryImport")],'Library file ready');
+  try{
+    const {job}=await api('/api/match-library',{method:'POST',body:{action:'export'}});
+    const result=await followJob(job,log,(_lines,state)=>showMatchLibraryProgress(log,state.progress));
+    const link=document.createElement('a');link.href='/api/match-library?download='+encodeURIComponent(result.file);link.download=result.file;
+    document.body.appendChild(link);link.click();link.remove();
+    toast(`Exported ${result.entries.toLocaleString()} functions to ${result.file}`+(result.skipped.length?` (${result.skipped.length} project(s) skipped)`:''));
+  }catch(error){showJobError(log,error.message);}finally{done();}
+};
+$("matchLibraryImport").onclick=()=>$("matchLibraryFile").click();
+$("matchLibraryFile").onchange=async()=>{
+  const file=$("matchLibraryFile").files[0];$("matchLibraryFile").value='';if(!file)return;
+  const log=$("matchLibraryLog"),done=beginWork(log,'Importing a library file',[$("matchLibraryExport"),$("matchLibraryImport")],'Library file imported');
+  try{
+    const {job}=await api('/api/match-library/import',{method:'POST',raw:file});
+    const result=await followJob(job,log,(_lines,state)=>showMatchLibraryProgress(log,state.progress));
+    toast(`Imported ${result.new.toLocaleString()} new matches`+(result.rejected?` (${result.rejected} unusable lines skipped)`:'')+'. They are tried when games look for reusable matches.');
+    await loadMatchLibrary();
+  }catch(error){showJobError(log,error.message);}finally{done();}
 };

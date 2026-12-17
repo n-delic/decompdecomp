@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS locations(
 CREATE TABLE IF NOT EXISTS startup_scans(game_id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS archive_receipts(game_id TEXT NOT NULL,function_id INTEGER NOT NULL,
  stamp TEXT NOT NULL,PRIMARY KEY(game_id,function_id));
+CREATE TABLE IF NOT EXISTS shared_texts(hash TEXT PRIMARY KEY, text TEXT NOT NULL);
 '''
 
 
@@ -479,7 +480,9 @@ class Library:
         for suffix in ('','-wal','-shm'):
             try:disk_bytes+=Path(str(self.path)+suffix).stat().st_size
             except FileNotFoundError:pass
-        return {**counts,'disk_bytes':disk_bytes,'items':[dict(r) for r in rows]}
+        with self.connect() as db:
+            shared=db.execute('SELECT COUNT(*) n FROM solutions WHERE source IN (SELECT hash FROM shared_texts)').fetchone()['n']
+        return {**counts,'shared':shared,'disk_bytes':disk_bytes,'items':[dict(r) for r in rows]}
 
     def detail(self, fid):
         """Historical aliases remain visible even when a project is no longer loaded."""
@@ -637,6 +640,9 @@ class Library:
                 if item is None or item['arch']!=processor or item['big']!=int(big) or item['fingerprint']!=fingerprint or item['size']!=size:continue
                 results.append({**item,'id':fn['id'],'game':proj['name'],'source_slug':proj['slug']})
                 if len(results)>=16:break
+        if len(results)<16:
+            from .library_share import shared_candidates
+            results.extend(shared_candidates(self,processor,big,fingerprint,size,exclude,16-len(results)))
         return results
 
     def prune_payloads(self, log=None):
