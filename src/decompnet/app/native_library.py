@@ -15,6 +15,7 @@ Nothing here is needed for correct results: without a C compiler, in a copy that
 """
 import hashlib
 import importlib.util
+import json
 import logging
 import os
 import re
@@ -84,18 +85,33 @@ def _command(package: Path, *arguments: str) -> list[str]:
     return [sys.executable, "-P", str(package / "native_build.py"), "--package", str(package), *arguments]
 
 
-def _run(command: list[str], seconds: float, jobs: int = 1, env: dict | None = None) -> str:
-    """The build's output; '' with a log line when it couldn't run. It never stops the app."""
+def _execute(command: list[str], seconds: float, jobs: int = 1, env: dict | None = None,
+             memory: int | None = None) -> subprocess.CompletedProcess | None:
+    """Run one build step at low priority inside its memory cap (`limits.capped`; `memory` None: the default cap). None
+    with a log line when it couldn't start; a step past `seconds` comes back with returncode TIMED_OUT."""
     priority = {"creationflags": NO_WINDOW}
     if sys.platform == "win32":
         priority = {"creationflags": NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
     elif shutil.which("nice"):
         command = ["nice", "-n", "10", *command]
     try:
-        done = subprocess.run(limits.capped(command), capture_output=True, text=True, timeout=seconds,
+        return subprocess.run(limits.capped(command, memory), capture_output=True, text=True, timeout=seconds,
                               env=dict(os.environ, DECOMPREPAIR_NATIVE_JOBS=str(jobs), **(env or {})), **priority)
+    except subprocess.TimeoutExpired:
+        log.warning("compiling the repair library took more than %d seconds and was stopped", seconds)
+        return subprocess.CompletedProcess(command, TIMED_OUT, "", f"stopped after {seconds:.0f} seconds")
     except (OSError, subprocess.SubprocessError) as error:
         log.warning("compiling the repair library failed: %s", error)
+        return None
+
+
+TIMED_OUT = 124  # _execute's returncode for a step stopped at its time limit (timeout(1)'s)
+
+
+def _run(command: list[str], seconds: float, jobs: int = 1, env: dict | None = None) -> str:
+    """The build's output; '' with a log line when it couldn't run. It never stops the app."""
+    done = _execute(command, seconds, jobs, env)
+    if done is None:
         return ""
     if done.returncode or "not built" in done.stdout:
         log.warning("compiling the repair library: %s", (done.stdout + done.stderr).strip()[-1000:])
@@ -147,6 +163,78 @@ def ensure_rust_core(package: Path | None = None) -> bool:
 REPAIR_LIBRARY_PIN = Path(__file__).resolve().parent.parent / "repair_library.toml"
 REPAIR_LIBRARY_BUILD_SECONDS = 1800
 REPAIR_LIBRARY_MARK = ".repair-library"  # in `<package>/bin/`: the ref of the library installed there
+
+
+# The library's Cargo build peaks at about 11.3 GB (#6874: a 32 GB machine, 3,112 source files), past the 8 GB every other
+# capped command gets (`limits.default_cap`), so under that cap the kernel killed rustc at every start. It gets its own cap:
+# up to 16 GB, while leaving the rest of the machine a quarter of its memory (at least 4 GB).
+REPAIR_LIBRARY_MEMORY = 16 << 30
+REPAIR_LIBRARY_PEAK = 12 << 30  # what a build with cargo's default parallelism needs, with a little room
+REPAIR_LIBRARY_FAILED = "build-failed.json"  # in the cache's parent folder: the build that failed, and on what
+
+
+def repair_build_memory() -> int:
+    """The memory cap of the repair library's Cargo build, in bytes. DECOMP_REPAIR_LIBRARY_MEMORY_MB, set before the app starts,
+    replaces it (a machine the user knows can spare more)."""
+    try:
+        mb = int(os.environ.get("DECOMP_REPAIR_LIBRARY_MEMORY_MB", ""))
+        if mb >= 256:
+            return mb << 20
+    except ValueError:
+        pass
+    total = limits._total_memory()
+    return max(limits.default_cap(), min(REPAIR_LIBRARY_MEMORY, total - max(4 << 30, total // 4)))
+
+
+def repair_build_jobs(memory: int) -> int | None:
+    """Cargo's parallelism under `memory`: None (cargo's default, one job per core) when the cap holds a full build's peak;
+    fewer jobs below it, so rustc runs fewer code generation units at once and peaks lower, instead of being killed at the cap."""
+    if memory >= REPAIR_LIBRARY_PEAK:
+        return None
+    return 2 if memory >= 8 << 30 else 1
+
+
+def _failure_key(pin: dict, memory: int, jobs: int | None) -> dict:
+    return {"ref": pin["ref"], "memory": memory, "jobs": jobs, "total": limits._total_memory()}
+
+
+def _remember_failure(pin: dict, folder: Path, memory: int, jobs: int | None, done: subprocess.CompletedProcess) -> None:
+    """Record a failed build of this pin, so the app doesn't run the same ten-minute build into the same wall at every start
+    (#6874: killed by its memory cap seven times in four days). A new pin, another cap or more memory tries again."""
+    # (the kernel kills rustc, and cargo then exits 101 saying rustc got SIGKILL)
+    if limits.killed_for_memory(done.returncode) or "SIGKILL" in done.stderr or "out of memory" in done.stderr.lower():
+        reason = f"it ran out of its {memory >> 20} MiB memory cap"
+    elif done.returncode == TIMED_OUT:
+        reason = f"it took more than {REPAIR_LIBRARY_BUILD_SECONDS // 60} minutes"
+    elif done.returncode:
+        reason = f"cargo failed: {(done.stdout + done.stderr).strip()[-1000:]}"
+    else:
+        reason = "cargo made no library file"
+    record = folder / REPAIR_LIBRARY_FAILED
+    log.warning("the Rust repair library %s was not built (%s). The app works the same without it, only slower, and won't try this "
+                "build again until the pin changes. To retry, set DECOMP_REPAIR_LIBRARY_MEMORY_MB to more memory than %d, or "
+                "delete %s, and restart decompdecomp.", pin["ref"][:12], reason, memory >> 20, record)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(dict(_failure_key(pin, memory, jobs), reason=reason)), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _forget_failure(folder: Path) -> None:
+    (folder / REPAIR_LIBRARY_FAILED).unlink(missing_ok=True)
+
+
+def failed_before(pin: dict) -> str | None:
+    """Why this pin's build already failed on this machine with the cap it would get now, or None: build it."""
+    memory = repair_build_memory()
+    try:
+        record = json.loads((_repair_library_cache(pin).parent / REPAIR_LIBRARY_FAILED).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or any(record.get(k) != v for k, v in _failure_key(pin, memory, repair_build_jobs(memory)).items()):
+        return None
+    return str(record.get("reason") or "it failed")
 
 
 def repair_library_pin() -> dict | None:
@@ -308,12 +396,17 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
             shutil.rmtree(target, ignore_errors=True)
         command = [cargo, "build", "--release", "--lib", "--locked", "--offline", "--manifest-path", str(source / "Cargo.toml"),
                    "--target-dir", str(target)]
-        _run(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2,
-             env=INCREMENTAL_RELEASE)  # its own log line says why when it fails
+        memory = repair_build_memory()
+        jobs = repair_build_jobs(memory)
+        env = dict(INCREMENTAL_RELEASE, **({"CARGO_BUILD_JOBS": str(jobs)} if jobs else {}))
         built = target / "release" / _rust_lib_name()
-        if not built.is_file():
-            log.warning("the repair library was built without its library file")
+        done = _execute(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2, env=env, memory=memory)
+        if done is None:  # cargo couldn't start: nothing about this machine to remember
             return None
+        if done.returncode or not built.is_file():
+            _remember_failure(pin, cache.parent, memory, jobs, done)
+            return None
+        _forget_failure(cache.parent)
         final = cache / _rust_lib_name()
         shutil.copy2(built, cache / (_rust_lib_name() + ".new"))
         os.replace(cache / (_rust_lib_name() + ".new"), final)
@@ -377,6 +470,10 @@ def ensure_repair_library(package: Path | None = None) -> bool:
     cache = _repair_library_cache(pin)
     library = cache / _rust_lib_name()
     if not library.is_file():
+        if reason := failed_before(pin):
+            log.info("not building the Rust repair library %s again: %s last time (see %s)", pin["ref"][:12], reason,
+                     _repair_library_cache(pin).parent / REPAIR_LIBRARY_FAILED)
+            return False
         print("    compiling the Rust repair library (once per library update)…", flush=True)
         library = _build_repair_library(pin, cache)
         if library is None:
@@ -574,6 +671,9 @@ def sync_report() -> list[str]:
         lines = [f"decomp-repair {label}: using the cached library ({library})"]
     elif built:
         lines = [f"decomp-repair {label}: built ({built})"]
+    elif reason := failed_before(pin):
+        lines = [f"decomp-repair {label}: not built: {reason}; the app runs without it (see "
+                 f"{_repair_library_cache(pin).parent / REPAIR_LIBRARY_FAILED})"]
     else:
         lines = [f"decomp-repair {label}: not built now (no cargo or no network); the app builds it when it starts"]
     if newer := _newer_release(pin):

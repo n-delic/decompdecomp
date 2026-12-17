@@ -67,15 +67,15 @@ def test_a_build_folder_from_before_the_held_version_is_started_again(tmp_path, 
     monkeypatch.setattr(native_library, "_unpack", lambda archive, folder: source)
     seen = []
 
-    def build(command, seconds, jobs=1, env=None):
+    def build(command, seconds, jobs=1, env=None, memory=None):
         seen.append(sorted(p.name for p in (target / "release" / "incremental").iterdir())
                     if (target / "release" / "incremental").is_dir() else [])
         library = target / "release" / native_library._rust_lib_name()
         library.parent.mkdir(parents=True, exist_ok=True)
         library.write_bytes(b"lib")
-        return ""
+        return native_library.subprocess.CompletedProcess(command, 0, "", "")
 
-    monkeypatch.setattr(native_library, "_run", build)
+    monkeypatch.setattr(native_library, "_execute", build)
     pin = {"url": "u", "sha256": "s", "ref": "a" * 40}
     assert native_library._build_repair_library(pin, cache) == cache / native_library._rust_lib_name()
     assert seen == [[]]  # the old state was gone before cargo ran

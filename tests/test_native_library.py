@@ -115,3 +115,110 @@ def test_a_library_from_another_ref_is_outdated(package, monkeypatch):
     assert native_library.repair_library_outdated(package)
     (bin_folder / native_library.REPAIR_LIBRARY_MARK).write_text('new', encoding='ascii')
     assert not native_library.repair_library_outdated(package)
+
+
+# ---- the pinned Rust library's Cargo build: its own memory cap (#6874), and a failure that is not repeated at every start
+
+GB = 1 << 30
+
+
+@pytest.mark.parametrize("total, cap, jobs", [(64 * GB, 16 * GB, None), (32 * GB, 16 * GB, None), (16 * GB, 12 * GB, None),
+                                              (12 * GB, 8 * GB, 2), (8 * GB, 4 * GB, 1), (4 * GB, 2 * GB, 1)])
+def test_the_library_build_gets_a_cap_the_machine_can_afford(monkeypatch, total, cap, jobs):
+    monkeypatch.delenv("DECOMP_REPAIR_LIBRARY_MEMORY_MB", raising=False)
+    monkeypatch.setattr(native_library.limits, "_total_memory", lambda: total)
+    assert native_library.repair_build_memory() == cap
+    assert native_library.repair_build_jobs(cap) == jobs
+    monkeypatch.setenv("DECOMP_REPAIR_LIBRARY_MEMORY_MB", "20480")
+    assert native_library.repair_build_memory() == 20 * GB
+
+
+@pytest.fixture
+def cargo_build(tmp_path, monkeypatch):
+    """A pinned library whose download, unpacking and cargo are stand-ins; `runs` records each cargo command with the
+    environment it got, and `result` is what cargo does: (returncode, stderr), the library file made on 0."""
+    from decompnet import toolchains
+    for name in ("DECOMP_NATIVE_LIBRARY", "DECOMP_RUST_CORE", "DECOMP_BUILD_RUST", "DECOMP_REPAIR_LIBRARY_MEMORY_MB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(toolchains, "data_dir", lambda: tmp_path / "data")
+    pin = {"ref": "c" * 40, "url": "https://example.invalid/x.tar.gz", "sha256": "0" * 64}
+    monkeypatch.setattr(native_library, "repair_library_pin", lambda: pin)
+    monkeypatch.setattr(native_library.limits, "_total_memory", lambda: 32 * GB)
+    monkeypatch.setattr(native_library.limits, "_systemd_run", lambda: "/usr/bin/systemd-run")
+    monkeypatch.setattr(native_library.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(native_library, "_fetch", lambda url, sha, archive: True)
+
+    def unpack(archive, folder):
+        (folder / "crate").mkdir(parents=True)
+        (folder / "crate" / "Cargo.toml").write_text('[package]\nname = "decomprepair-core"\nversion = "1.0.0"\n')
+        return folder / "crate"
+
+    monkeypatch.setattr(native_library, "_unpack", unpack)
+    state = {"runs": [], "result": (0, "")}
+
+    def run(argv, **kwargs):
+        if "cargo" not in " ".join(argv):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        state["runs"].append((argv, kwargs["env"]))
+        code, stderr = state["result"]
+        if code == 0:
+            target = argv[argv.index("--target-dir") + 1]
+            library = native_library.Path(target) / "release" / native_library._rust_lib_name()
+            library.parent.mkdir(parents=True, exist_ok=True)
+            library.write_bytes(b"lib")
+        return subprocess.CompletedProcess(argv, code, "", stderr)
+
+    monkeypatch.setattr(native_library.subprocess, "run", run)
+    package = tmp_path / "site" / "decomprepair"
+    (package / "bin").mkdir(parents=True)
+    state["package"] = package
+    return state
+
+
+def test_the_cargo_build_runs_under_its_own_cap_and_other_commands_keep_theirs(cargo_build):
+    assert native_library.ensure_repair_library(cargo_build["package"])
+    (argv, env), = cargo_build["runs"]
+    assert "MemoryMax=16384M" in argv and "MemorySwapMax=0" in argv  # #6874: the build peaks at 11.3 GB
+    assert "CARGO_BUILD_JOBS" not in env and env["CARGO_PROFILE_RELEASE_INCREMENTAL"] == "true"
+    assert "MemoryMax=8192M" in native_library.limits.capped(["make"])  # everything else: half the memory, at most 8 GB
+
+
+def test_a_small_machine_builds_with_fewer_jobs(cargo_build, monkeypatch):
+    monkeypatch.setattr(native_library.limits, "_total_memory", lambda: 8 * GB)
+    assert native_library.ensure_repair_library(cargo_build["package"])
+    (argv, env), = cargo_build["runs"]
+    assert "MemoryMax=4096M" in argv and env["CARGO_BUILD_JOBS"] == "1"
+
+
+def test_a_build_killed_at_its_cap_is_not_tried_again_at_every_start(cargo_build, monkeypatch, caplog):
+    cargo_build["result"] = (101, "error: could not compile `decomprepair-core`\n(signal: 9, SIGKILL: kill)")
+    package = cargo_build["package"]
+    assert not native_library.ensure_repair_library(package)
+    assert "ran out of its 16384 MiB memory cap" in caplog.text and "DECOMP_REPAIR_LIBRARY_MEMORY_MB" in caplog.text
+    for _ in range(3):  # the next starts
+        assert not native_library.ensure_repair_library(package)
+    assert len(cargo_build["runs"]) == 1
+    # more memory to give it (or a new pin): it is tried again, and a success forgets the failure
+    monkeypatch.setenv("DECOMP_REPAIR_LIBRARY_MEMORY_MB", "20480")
+    cargo_build["result"] = (0, "")
+    assert native_library.ensure_repair_library(package)
+    assert len(cargo_build["runs"]) == 2 and "MemoryMax=20480M" in cargo_build["runs"][1][0]
+    assert native_library.failed_before(native_library.repair_library_pin()) is None
+
+
+def test_a_machine_with_more_memory_tries_again(cargo_build, monkeypatch):
+    cargo_build["result"] = (101, "(signal: 9, SIGKILL: kill)")
+    monkeypatch.setattr(native_library.limits, "_total_memory", lambda: 16 * GB)
+    assert not native_library.ensure_repair_library(cargo_build["package"])
+    assert native_library.failed_before(native_library.repair_library_pin())
+    monkeypatch.setattr(native_library.limits, "_total_memory", lambda: 32 * GB)
+    assert native_library.failed_before(native_library.repair_library_pin()) is None
+
+
+def test_a_build_that_could_not_start_is_not_remembered(cargo_build, monkeypatch):
+    def broken(argv, **kwargs):
+        raise OSError("no such file")
+
+    monkeypatch.setattr(native_library.subprocess, "run", broken)
+    assert not native_library.ensure_repair_library(cargo_build["package"])
+    assert native_library.failed_before(native_library.repair_library_pin()) is None

@@ -234,12 +234,13 @@ def test_every_pin_builds_from_one_source_folder_incrementally(tmp_path, monkeyp
 
     runs = []
 
-    def run(command, seconds, jobs=1, env=None):
+    def run(command, seconds, jobs=1, env=None, memory=None):
         runs.append((command[command.index("--manifest-path") + 1], command[command.index("--target-dir") + 1], env))
-        return ""
+        return nl.subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(nl, "_fetch", fetch)
-    monkeypatch.setattr(nl, "_run", run)
+    monkeypatch.setattr(nl, "_execute", run)
+    monkeypatch.setattr(nl, "repair_build_memory", lambda: 16 << 30)
     root = tmp_path / "repair-library"
     for ref in ("a" * 40, "b" * 40):
         nl._build_repair_library({"ref": ref, "url": "https://x", "sha256": "0"}, root / ref)
