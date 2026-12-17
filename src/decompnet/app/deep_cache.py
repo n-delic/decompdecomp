@@ -8,6 +8,9 @@ starts a new one. The Rust deep search writes the same file directly (deep_trial
 This is only the client: one `decomp-mcp-gateway deep-cache --db PATH` child per file and process, one JSON request per
 line. Without a gateway (or with a child that died) the cache is empty and writes are dropped, which costs compiles and
 never changes a verdict. Writes are buffered (`record`) and sent in groups; `pending` answers for them until then.
+
+A child is closed once it has been idle for IDLE_SECONDS (its buffered writes sent first), and the next request starts
+it again: a sweep that touched every project's cache once left the app with 60 idle children for the rest of its life.
 """
 import atexit
 import json
@@ -27,9 +30,12 @@ KINDS = ('deep-v1:', 'deep-profile-v1:')
 FLUSH_ROWS = 512
 FLUSH_SECONDS = 2.0
 RETRY_SECONDS = 60.0
+IDLE_SECONDS = 120.0
+SWEEP_SECONDS = 30.0
 
 _lock = threading.Lock()
 _caches = {}
+_sweeper = None
 
 
 def path_for(store):
@@ -77,6 +83,7 @@ class Cache:
         self.failed_at = None
         self.buffer = {}  # (function, signature) -> (outcome, reason, feedback, mode), in arrival order
         self.started = time.monotonic()
+        self.used = time.monotonic()
 
     # -- the child -------------------------------------------------------------------------------------------------
 
@@ -100,6 +107,7 @@ class Cache:
             log.warning('The deep search cache could not start (%s); deep searches compile every candidate.', error)
             self.failed_at = time.monotonic()
             return None
+        _start_sweeper()
         return self.process
 
     def _ask(self, request):
@@ -108,6 +116,7 @@ class Cache:
             process = self._child()
             if process is None:
                 return None
+            self.used = time.monotonic()
             try:
                 process.stdin.write(json.dumps(request, separators=(',', ':')) + '\n')
                 process.stdin.flush()
@@ -124,6 +133,22 @@ class Cache:
                 log.warning('The deep search cache refused a request: %s', answer.get('error'))
                 return None
             return answer
+
+    def close_if_idle(self, idle=None):
+        """Send the buffered writes and end the child when nothing has asked it anything for `idle` seconds (default
+        IDLE_SECONDS); whether a child was ended. A cache busy in another thread is left for the next sweep."""
+        idle = IDLE_SECONDS if idle is None else idle
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            if self.process is None or time.monotonic() - self.used < idle:
+                return False
+            if self.buffer:
+                self.flush()
+            self.close()
+            return True
+        finally:
+            self.lock.release()
 
     def close(self):
         with self.lock:
@@ -219,6 +244,33 @@ def flush_all():
     for cache in caches:
         if cache.buffer:
             cache.flush()
+
+
+def close_idle(idle=None):
+    """End every child idle for `idle` seconds (default IDLE_SECONDS); how many were ended."""
+    with _lock:
+        caches = list(_caches.values())
+    ended = 0
+    for cache in caches:
+        try:
+            ended += cache.close_if_idle(idle)
+        except Exception:  # noqa: BLE001 - the sweep must outlive one bad cache; it costs compiles, never a verdict
+            log.exception('Closing an idle deep search cache failed')
+    return ended
+
+
+def _sweep():
+    while True:
+        time.sleep(SWEEP_SECONDS)
+        close_idle()
+
+
+def _start_sweeper():
+    global _sweeper
+    with _lock:
+        if _sweeper is None or not _sweeper.is_alive():
+            _sweeper = threading.Thread(target=_sweep, name='deep-cache-idle', daemon=True)
+            _sweeper.start()
 
 
 @atexit.register
