@@ -1243,12 +1243,23 @@ def _restore(net, source: str, game: Path | None, log) -> dict:
         folder = fetch(source, Path(tmp) / "save", log)
         checkout = folder
         from ..forks.project import ForkProject
-        if not (folder / MANIFEST).exists() and (saved := ForkProject(folder).progress_save()):
+        # (read only: the folder can be another home's, which a restore never writes; #6538)
+        if not (folder / MANIFEST).exists() and (saved := ForkProject(folder, create_state=False).progress_save()):
             folder = saved[0]
+        if not (folder / MANIFEST).exists():
+            # #6538: a GameCube, Wii, PC or DS game's folder (or its progress folder) has no manifest, its matches
+            # being in its own source files: opened as a copy of the project, from this or an older edition's home
+            from . import older_projects
+            if (root := older_projects.project_root(folder)) is not None:
+                return older_projects.open_project(net, root, game, log)
         try:
             manifest = read_manifest(folder)
         except (OSError, ValueError):
-            raise NetworkError(f"{folder} isn't a decompdecomp save (no {MANIFEST} in it)") from None
+            raise NetworkError(
+                f"{folder} isn't a decompdecomp save: it has no {MANIFEST}. Choose the folder that holds {MANIFEST} "
+                f"(a ROM game's project folder or its {SAVE_FOLDER} folder), or, for a GameCube, Wii, PC or DS game, "
+                "its project folder (the one with .decomp.wtf.json, in the home that worked on it, such as "
+                "~/Decomp/<game>). A public decomp's own checkout is added with New project, Fork, instead.") from None
         if manifest.get("format") not in FORMATS:
             raise NetworkError("this save was written by another version of decompdecomp: update it, then try again")
         if game is None:
@@ -1261,6 +1272,10 @@ def _restore(net, source: str, game: Path | None, log) -> dict:
                                f"({manifest['game'].get('file') or 'its original file'}); pick your copy of that one")
         files = _read(folder)
         manifest = _manifest(files, {"rom": {"sha1": game_sha1}})
+        from .older_projects import other_home
+        foreign = Path(source).expanduser().is_dir() and other_home(folder, net) is not None
+        if foreign:
+            log(f"{folder} belongs to another decompdecomp home: copying its save here, leaving that folder as it is")
         if any(name.startswith(("src/", "best/")) for name in files):
             _install_compilers(manifest, log)  # before the import: it can take half an hour, and a failure discards it
         log("importing and splitting your game copy")
@@ -1307,7 +1322,9 @@ def _restore(net, source: str, game: Path | None, log) -> dict:
                     progress.local.busy = True
                     try:
                         # Keep a local checkout in place; keep a clone (including .git) after the temporary directory ends.
-                        if Path(source).expanduser().is_dir():
+                        # A folder in another decompdecomp home (an older edition's ~/Decomp, #6538) is copied like a
+                        # clone: that home owns it, may still be running, and must never be written from here.
+                        if Path(source).expanduser().is_dir() and not foreign:
                             live = folder.resolve()
                         else:
                             project_root = Path(net.project_store(slug).one("SELECT root FROM projects WHERE slug=?", slug)["root"])
@@ -1315,7 +1332,7 @@ def _restore(net, source: str, game: Path | None, log) -> dict:
                             if (live / ".git").exists():
                                 raise NetworkError("This project already has a progress checkout. Pull changes there, or open that local folder.")
                             _publish(live, {}, _read(live))
-                            if folder != checkout:
+                            if folder != checkout and not foreign:
                                 # Retain the complete source checkout and Git history when
                                 # the portable manifest is nested inside a rebuildable repository.
                                 destination = project_root / "source"

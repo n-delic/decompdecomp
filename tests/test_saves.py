@@ -544,3 +544,21 @@ def _umask():
     mask = os.umask(0)
     os.umask(mask)
     return mask
+
+
+def test_a_save_inside_another_home_is_copied_not_written(worked, tmp_path):
+    """#6538: a save in an older edition's home (~/Decomp) is that home's: the restore copies it into this home's
+    project, so the two apps never write one folder, and the original is left exactly as it was."""
+    net, slug, _ = worked
+    old = tmp_path / "one" / "saved"  # inside the first home (its decomp.db is beside it)
+    saves.save(net, slug, old)
+    before = {p: p.read_bytes() for p in old.rglob("*") if p.is_file()}
+    (tmp_path / "two").mkdir()
+    fresh = RomNetwork(tmp_path / "two" / "decomp.db", tmp_path / "two")
+    log = []
+    out = saves.restore(fresh, str(old), ROM, log=log.append)
+    assert out["matched"] == 1 and out["best"] == 1 and not out["lost"]
+    folder = Path(fresh.cfg(fresh.project_row(out["slug"]))["progress_folder"])
+    assert (tmp_path / "two").resolve() in folder.resolve().parents and (folder / saves.MANIFEST).is_file()
+    assert any("another decompdecomp home" in line for line in log)
+    assert {p: p.read_bytes() for p in old.rglob("*") if p.is_file()} == before
