@@ -144,6 +144,21 @@ def test_the_app_quitting_is_not_a_crash_report():
     assert error_reports.report(logged(TimeoutError(), "uvicorn.error", "Exception in ASGI application", ())) is not None
 
 
+def test_an_interrupted_deep_lane_is_not_a_crash_report():
+    """A report: Ctrl-C reached a deep lane's child, whose KeyboardInterrupt the parent raised as a RuntimeError
+    ("Deep search failed"). A lane's other failures still report."""
+    from decompnet.app.deep_lanes import LaneFailure
+
+    def lane_failed(remote_type):
+        try:
+            raise RuntimeError("KeyboardInterrupt") from LaneFailure(remote_type, "KeyboardInterrupt", ["x.py:1 in wait"])
+        except RuntimeError:
+            return logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1,
+                                     "Deep search failed for %s; continuing with other functions", ("f",), sys.exc_info())
+    assert error_reports.report(lane_failed("KeyboardInterrupt")) is None
+    assert error_reports.report(lane_failed("ValueError")) is not None
+
+
 def test_an_import_error_keeps_the_code_names_it_failed_on():
     """`cannot import name <text> from <text>` said nothing; the names are code's and where it was read from tells a
     stale install from a missing name."""

@@ -102,6 +102,15 @@ def _ending(record: logging.LogRecord, value) -> bool:
     both at every quit; a save that the exit stopped is reported where it fails (progress.flush saves in place)."""
     if isinstance(value, RuntimeError) and str(value) == "cannot schedule new futures after interpreter shutdown":
         return True
+    # Ctrl-C reaches a deep lane's child too, and its parent raises the child's KeyboardInterrupt as a RuntimeError
+    # (deep_lanes.LaneFailure keeps the child's type): a report showed it as "Deep search failed".
+    seen = set()
+    while value is not None and id(value) not in seen:
+        seen.add(id(value))
+        if (isinstance(value, (KeyboardInterrupt, SystemExit))
+                or getattr(value, "remote_type", None) in {"KeyboardInterrupt", "SystemExit"}):
+            return True
+        value = value.__cause__ or (None if value.__suppress_context__ else value.__context__)
     return record.name == "uvicorn.error" and str(record.msg).startswith("Cancel %s running task(s), timeout graceful shutdown")
 
 

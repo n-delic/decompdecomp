@@ -264,6 +264,9 @@ class Retention:
         import time
         now=time.monotonic() if now is None else now
         if now<self.next_check:return
+        if getattr(self.jobs,'closing',False):
+            # The app is quitting: Jobs refuses new work, and the refusal was logged as an error (a crash report).
+            return
         self.next_check=now+300
         if now>=self.next_payload_check:
             self.next_payload_check=now+86400

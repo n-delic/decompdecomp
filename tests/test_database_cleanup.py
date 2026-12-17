@@ -119,6 +119,22 @@ def test_automatic_cutoff_is_persisted_bounded_and_can_be_disabled(data):
     assert len(started)==2
 
 
+def test_a_quitting_app_starts_no_automatic_cleanup(data):
+    """A report: the autosave loop's retention check asked Jobs to start a cleanup while the app was quitting, and the
+    refusal ("decompdecomp is shutting down") was logged as an error. It waits for the next run of the app."""
+    import threading
+    net,_,_=data
+    class Jobs:
+        _lock=threading.RLock()
+        jobs={}
+        closing=True
+        def start(self,*args,**kwargs):
+            raise ValueError('decompdecomp is shutting down. Reopen the app before starting work.')
+    retention=cleanup.Retention(net,Jobs())
+    cleanup.save(net,{'removed':False,'before':'2000-01-01','automatic':True})
+    retention.tick(100)
+
+
 def test_old_queued_run_cannot_reenable_automatic_cleanup_after_user_disables_it(data):
     net,_,_=data
     old={'removed':False,'before':'2000-01-01','automatic':True}
