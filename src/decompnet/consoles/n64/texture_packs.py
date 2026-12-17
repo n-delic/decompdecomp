@@ -6,4 +6,6 @@ import sys
 
 from decompassets.n64 import texture_packs
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = texture_packs.__getattribute__
 sys.modules[__name__] = texture_packs

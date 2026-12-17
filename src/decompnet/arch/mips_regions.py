@@ -5,4 +5,6 @@ import sys
 
 from decomprepair import mips_regions
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = mips_regions.__getattribute__
 sys.modules[__name__] = mips_regions

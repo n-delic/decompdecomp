@@ -5,4 +5,6 @@ import sys
 
 from decomprepair import ps1_gte
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = ps1_gte.__getattribute__
 sys.modules[__name__] = ps1_gte

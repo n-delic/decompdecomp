@@ -5,4 +5,6 @@ import sys
 
 from decomprepair import switch_constant_dispatch
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = switch_constant_dispatch.__getattribute__
 sys.modules[__name__] = switch_constant_dispatch

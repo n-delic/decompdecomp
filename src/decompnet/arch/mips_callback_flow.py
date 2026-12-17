@@ -5,4 +5,6 @@ import sys
 
 from decomprepair import mips_callback_flow
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = mips_callback_flow.__getattribute__
 sys.modules[__name__] = mips_callback_flow

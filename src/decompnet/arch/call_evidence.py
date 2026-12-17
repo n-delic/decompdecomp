@@ -5,4 +5,6 @@ import sys
 
 from decomprepair import call_evidence
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = call_evidence.__getattribute__
 sys.modules[__name__] = call_evidence

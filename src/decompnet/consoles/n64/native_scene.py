@@ -6,4 +6,6 @@ import sys
 
 from decompassets.n64 import native_scene
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = native_scene.__getattribute__
 sys.modules[__name__] = native_scene

@@ -5,4 +5,6 @@ import sys
 
 from decomprepair import mips_tail_dispatch
 
+# A thread importing this name while another still runs this file gets this module object: it reads the library's.
+__getattr__ = mips_tail_dispatch.__getattribute__
 sys.modules[__name__] = mips_tail_dispatch

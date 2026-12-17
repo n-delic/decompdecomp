@@ -103,3 +103,31 @@ void example(unsigned int row, unsigned int column) {
     [address] = [candidate for candidate in proposals if labels[candidate] == 'linear_row_address']
     assert '(char *)&grid' in address
     assert 'sizeof(grid[0][0])' in address
+
+
+def test_an_alias_still_being_imported_reads_the_library():
+    """An error report: two deep searches imported `decompnet.arch.mips_runtime` at once. Python hands the second
+    thread the module object the first is still running (it replaces itself in sys.modules only at its last line),
+    so `from ..arch.mips_runtime import entry_context` failed with "cannot import name". Every alias file, run into a
+    fresh module object as that first thread does, must answer the library's names from it."""
+    import importlib
+    import sys
+    import types
+    from pathlib import Path
+
+    import decompnet
+
+    root = Path(decompnet.__file__).parent
+    aliases = [path for path in root.rglob("*.py") if "sys.modules[__name__] =" in path.read_text()]
+    assert len(aliases) > 40
+    for path in aliases:
+        name = "decompnet." + ".".join(path.relative_to(root).with_suffix("").parts)
+        library = importlib.import_module(name)
+        public = next(attr for attr in vars(library) if not attr.startswith("_"))
+        in_flight = types.ModuleType(name)
+        in_flight.__file__ = str(path)
+        try:
+            exec(compile(path.read_text(), str(path), "exec"), in_flight.__dict__)
+        finally:
+            sys.modules[name] = library
+        assert getattr(in_flight, public) is getattr(library, public), name
