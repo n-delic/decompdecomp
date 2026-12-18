@@ -91,3 +91,30 @@ def test_missing_model_identity_still_rejects_filter(history):
     with pytest.raises(NetworkError, match='explicit model'):
         model_checks.tried(net, 'game', SimpleNamespace(name='unknown'))
     assert history.attempt_rows == []
+
+
+def test_session_windows_drive_the_attempts_index_whatever_the_statistics(history):
+    """Given a game's statistics, SQLite walked project -> functions -> every attempt and scanned all the model's
+    session windows for each one: 15 s a check with 2,193 windows. The windows must stay the outer loop."""
+    history.db.executescript('''
+        CREATE INDEX idx_functions_project ON functions(project_id);
+        CREATE INDEX idx_attempts_history ON attempts(function_id,agent_id,created_at);
+        ANALYZE;
+        DELETE FROM sqlite_stat1;
+        INSERT INTO sqlite_stat1 VALUES('attempts','idx_attempts_agent_time','12854 401 1'),
+            ('attempts','idx_attempts_history','12854 9 1 1'),('functions','idx_functions_project','3000 3000'),
+            ('projects','sqlite_autoindex_projects_1','1 1');
+        ANALYZE sqlite_schema;
+    ''')
+    plans = []
+    run = history.all
+
+    def all(sql, *args):
+        if 'json_each' in sql and 'attempts' in sql:
+            plans.append([row[3] for row in history.db.execute('EXPLAIN QUERY PLAN ' + sql, args)])
+        return run(sql, *args)
+
+    history.all = all
+    net = SimpleNamespace(store=history, project_store=lambda project: history)
+    assert model_checks.tried(net, 'game', SimpleNamespace(name='new-worker')) == {1, 2, 3}
+    assert plans and plans[0][0].startswith('SCAN s'), plans

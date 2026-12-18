@@ -2,6 +2,8 @@
 
 A home with 302 projects opened every project's database at startup (to clear a dead permuter's leases) and
 kept each one's readers and caches for good: ~600 idle readers, and 177 s of startup."""
+import pytest
+
 from decompnet import project_files
 from decompnet.network import Network
 from tests.test_project_database_migration import close, legacy
@@ -442,6 +444,46 @@ def test_function_map_never_reads_games_of_another_processor(tmp_path):
         net.peek_project_rows = lambda pid, sql, *args: read.append(pid) or peek(pid, sql, *args)
         proj = net.project_store('first').one("SELECT * FROM projects WHERE slug='first'")
         assert split_peers(net, proj, peer_revision(net)) == set() and read == []
+    finally:
+        close(net)
+
+
+def test_peeks_keep_their_connection_and_still_see_new_writes(tmp_path, monkeypatch):
+    """The sidebar peeks every project every 5 s; each busy game had changed since the last time, so each refresh
+    opened and closed a connection per game, 0.3-0.5 s each while the app was busy."""
+    from decompnet import store as storage
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        made = []
+        real = storage._ThreadReader
+        monkeypatch.setattr(storage, '_ThreadReader', lambda *a: made.append(1) or real(*a))
+        sql = "SELECT name FROM projects WHERE id=?"
+        assert net.peek_project(2, sql, 2)['name'] == 'second'
+        other = Network(path, project_databases=True)  # a worker renames it: the files change
+        with other.project_store('second').tx() as db:
+            db.execute("UPDATE projects SET name='renamed'")
+        close(other)
+        before = len(made)
+        assert net.peek_project(2, sql, 2)['name'] == 'renamed'  # read again, through the kept connection
+        assert len(made) == before and 2 not in net._project_files.opened
+        reader = net._project_files._peek_readers[2][1]
+        net._project_files.remove({'id': 2})
+        assert 2 not in net._project_files._peek_readers
+        with pytest.raises(Exception):
+            reader.conn.execute('SELECT 1')  # closed with its project
+    finally:
+        close(net)
+
+
+def test_peek_connections_are_bounded(tmp_path, monkeypatch):
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        monkeypatch.setattr(project_files, 'MAX_PEEK_READERS', 1)
+        net.peek_project(1, 'SELECT 1 AS one')
+        net.peek_project(2, 'SELECT 1 AS one')
+        assert list(net._project_files._peek_readers) == [2]
     finally:
         close(net)
 

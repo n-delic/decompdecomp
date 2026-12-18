@@ -16,6 +16,10 @@ MAX_HOT_STORES = 8  # most-recently-used project stores that retain warm reader 
 # readers and their caches for good.
 TRIM_EVERY_SECONDS = 30.0
 MAX_PEEKED = 4096  # rows peek() remembers: a few per project
+# Read-only connections peek() keeps between calls. The sidebar peeks every project every 5 s, and each project an
+# agent was working in had changed since the last time, so each refresh opened (functions registered, pragmas set)
+# and closed a connection per busy game: 0.3-0.5 s each while the app was busy, most of /api/projects' 18 s.
+MAX_PEEK_READERS = 32
 # A cold project's database is closed once nobody has asked for it this long, nothing is working in it, and no
 # code still holds its Store. A donor search after each match read every compatible game and left all 302 of a
 # home's projects open until the app quit: only the projects the user opens should stay open.
@@ -42,6 +46,7 @@ class Files:
         self.borrows = {}  # how borrowed() ended: closed, or why the store stayed open
         self._scopes = []  # borrowing(): the projects each scope's work opened
         self._peeked = OrderedDict()  # (project, sql, args) -> (file stamps, row)
+        self._peek_readers = OrderedDict()  # project id -> (path, free _ThreadReader), taken out while in use
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
         self.recover()
@@ -174,14 +179,14 @@ class Files:
             if cached is not None and cached[0] == stamp:
                 self._peeked.move_to_end(key)
                 return cached[1]
-        from .header_storage import Codec
-        from .store import _ThreadReader
-        reader = _ThreadReader(path, Codec(), self.catalog.conn.repair_archive)
+        reader = self._peek_reader(pid, path)
         try:
             cursor = reader.conn.execute(sql, args)
             value = [dict(row) for row in cursor.fetchall()] if many else cursor.fetchone()
-        finally:
+        except BaseException:
             reader.conn.close()
+            raise
+        self._return_peek_reader(pid, path, reader)
         if many:return value  # not remembered: these can carry code blobs
         value = None if value is None else dict(value)
         with self.lock:
@@ -189,6 +194,38 @@ class Files:
             while len(self._peeked) > MAX_PEEKED:
                 self._peeked.popitem(last=False)
         return value
+
+    def _peek_reader(self, pid, path):
+        """A read-only connection to `pid`'s database for one peek, reused from an earlier one when there is one free.
+        Outside a transaction each statement sees what is committed, so a kept connection reads current data."""
+        with self.lock:
+            kept = self._peek_readers.pop(pid, None)
+        if kept is not None and kept[0] == path:
+            return kept[1]
+        if kept is not None:
+            kept[1].conn.close()
+        from .header_storage import Codec
+        from .store import _ThreadReader
+        return _ThreadReader(path, Codec(), self.catalog.conn.repair_archive)
+
+    def _return_peek_reader(self, pid, path, reader):
+        closing = []
+        with self.lock:
+            if pid in self.removed or pid in self._peek_readers:
+                closing.append(reader)  # removed meanwhile, or another thread's peek kept its own
+            else:
+                self._peek_readers[pid] = (path, reader)
+                while len(self._peek_readers) > MAX_PEEK_READERS:
+                    closing.append(self._peek_readers.popitem(last=False)[1][1])
+        for gone in closing:
+            gone.conn.close()
+
+    def close_peek_readers(self, pid=None):
+        with self.lock:
+            pids = list(self._peek_readers) if pid is None else [pid]
+            gone = [self._peek_readers.pop(each)[1] for each in pids if each in self._peek_readers]
+        for reader in gone:
+            reader.conn.close()
 
     def path(self,pid,relative):
         expected = f'project-databases/{pid}.sqlite3'
@@ -412,6 +449,7 @@ class Files:
             self.removed.add(pid)
             removed_store = self.opened.pop(pid, None)
             self.slugs = {k: v for k, v in self.slugs.items() if v != pid}
+        self.close_peek_readers(pid)
         if removed_store is not None:
             removed_store.trim_idle()
 

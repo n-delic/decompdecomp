@@ -24,8 +24,11 @@ def tried(net, project, agent):
     identities = {r['name']:r['id'] for r in net.store.all(
         'SELECT id,name FROM agents WHERE name IN (SELECT value FROM json_each(?))', names)}
     windows = json.dumps([[identities[r['agent']], r['started_at'], r['ended_at']] for r in matching if r['agent'] in identities])
+    # CROSS JOIN keeps the windows outside: left to choose, SQLite sometimes put attempts outside and read every
+    # window for each attempt, 1-15 s a check in games whose model had hundreds of sessions (measured: 2,193 windows,
+    # 15.4 s against 4 ms), and agents' claims ask this on every pick with the never-tried filter.
     attempts = store.all('''SELECT DISTINCT t.function_id FROM json_each(?) s
-        JOIN attempts t ON t.agent_id=json_extract(s.value,'$[0]') AND t.created_at>=json_extract(s.value,'$[1]')
+        CROSS JOIN attempts t ON t.agent_id=json_extract(s.value,'$[0]') AND t.created_at>=json_extract(s.value,'$[1]')
             AND t.created_at<=coalesce(json_extract(s.value,'$[2]'),?)
         JOIN functions f ON f.id=t.function_id JOIN projects p ON p.id=f.project_id WHERE p.slug=?''', windows, float('inf'), project)
     return {row['function_id'] for row in attempts}
