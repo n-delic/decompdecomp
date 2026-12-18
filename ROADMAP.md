@@ -98,7 +98,7 @@ Where to start on a gap:
   given by path; a dropped .exe comes alone (a browser doesn't hand over the folder), a project made before can't take
   its DLLs in yet (Reimport analyses the programs a project has), a project restored or cloned asks only for the .exe
   (`ForkProject.needs` names one file: the DLLs go in `orig/` by hand, as its README says), and a game whose .exe
-  can't start (for ARM, mostly /GL, protected) can't start from its DLLs either. Visual C++ 2017 inlines a file's small
+  can't start (for ARM, a 64-bit /GL game, protected) can't start from its DLLs either. Visual C++ 2017 inlines a file's small
   functions into their callers, defined before them or after: a project's file that holds two of the original's (about 4 KiB
   of functions each) needs `split_file` where the second starts before its callers match (the guide says so).
 - **Windows PC debug symbols** (`consoles/pc/debuginfo.py`): Ghidra's function boundaries stay Ghidra's, though a
@@ -128,6 +128,14 @@ Where to start on a gap:
   of the project.
 
 ## Recently done
+
+- **PC games built with whole-program optimisation (/GL, /LTCG).** A 32-bit PC game whose compiled files were built
+  with /GL (counted from the Rich header, or said by the import's LTCG question) starts and builds in harness mode
+  as an Xbox LTCG game does: each unit's driver in `harness/` compiles the unit with /GL and its own Visual C++
+  flags plus /Ob1, links it with /LTCG through the pack's linker under wine, and cuts the functions out for objdiff
+  (forks/ltcg.py, `tools/ltcg.py`). A game with a few /GL files starts them that way and the rest plain; a mostly
+  /GL game is no longer refused. Tested on a real 2005 SP1 game: 25 of 25 functions sampled from several units
+  matched through their harness links, and on a synthetic 2005 SP1 /GL program imported and matched end to end.
 
 - **decompdecomp on a server: `decomp serve` and its TUI.** A machine with no desktop runs the whole app (the
   server, the agents, the autopilot, updates) with no window and no tray icon, in the foreground of a terminal
@@ -384,8 +392,9 @@ Where to start on a gap:
   the game's own code (the Rich header's compilers, the build its linker shares; without a Rich header, the linker's
   version), how many files were built with whole-program optimisation (/GL), 32 or 64-bit, and the DRM or packer
   its sections show (SteamStub, SecuROM, SafeDisc, StarForce, Themida, VMProtect, Enigma, Denuvo, UPX), only named,
-  never removed. 64-bit programs, mostly-/GL games and wrapped ones aren't started, each with what it means (games
-  built with Visual C++ 2017 and newer were too, until they built with 2017's: see above); a game of a version the
+  never removed. 64-bit games built with /GL and wrapped ones aren't started, each with what it means (a 32-bit game
+  built mostly with /GL starts in harness mode: item E, Recently done; games built with Visual C++ 2017 and newer
+  were too, until they built with 2017's: see above); a game of a version the
   packs don't have imports with the nearest they do, told what can't match until its compiler comes.
 - **C++ classes on Windows PC, by their own names.** A program built with `/GR` keeps each polymorphic class's
   name (`.?AVClassName@@`) next to its vtable, through the RTTI Complete Object Locator. decompdecomp reads it:
@@ -798,9 +807,12 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
   that keep a frame can't match. New splits get their own (`split_flags`); the files split before stay as they are
   until an analysis step (`WindowsPC.on_start`) gives /Oy- to each file whose functions keep a frame, has no entry
   in `file_flags.json` and no matched code, as step 6 did once.
-- **E, whole-program optimisation.** With /GL the linker generates the code for the whole program, so one file's
-  object says nothing about the program's bytes. Find out whether some functions can be judged by compiling their
-  file with /GL and linking it with /LTCG against stubs; until then a mostly-/GL game isn't started.
+- **E, whole-program optimisation.** A 32-bit PC game built with /GL no longer is refused: it starts in harness mode
+  (forks/ltcg.py, as Xbox games do), its units built through a driver and /LTCG by Visual C++'s own linker, and
+  asks the user whether it used /GL (`import_options`), or reads it from the Rich header. A game with only some /GL
+  files builds those in harness mode and others plain, as `cannot_match` says. What's left: 64-bit games built with
+  /GL have no harness (its calls and conventions are 32-bit x86's) and are still refused; the linker runs through
+  wine, whose lack is still found at the first harness build rather than at import (brief 32).
 - **Visual C++ 2017 on Windows, and /Zi under wine.** On a Windows computer the 2017 pack is untested. Under wine,
   /Zi with /FS fails (C1902: no mspdbsrv), which no project's build uses.
 - **F, 64-bit games, what's left** (64-bit games start: Recently done). Each Visual Studio version's own 64-bit

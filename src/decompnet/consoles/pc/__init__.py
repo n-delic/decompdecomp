@@ -14,7 +14,8 @@ x64 one (own-<version>-x64), each before the pack's build.
   off them back to them (merge_pieces, by arch/x86.piece) and cuts each one out of the program into a COFF object
   of its own (the target objdiff compares with); which Visual C++ built it comes from the program's Rich header,
   which also says (with its sections) whether decompdecomp can start it at all: for ARM, mostly whole-program
-  optimised, or wrapped in DRM (scratch.describe). The rebuild check, which is also the
+  optimised, or wrapped in DRM (scratch.describe; a 32-bit game built with /GL starts in harness mode, as an Xbox
+  game does). The rebuild check, which is also the
   project's export, puts the whole program back together from the project (`ninja rebuild`, check_code): each
   function from its C where that compiles to the game's code, else from those objects. Visual C++'s
   exception-handling stubs are set aside (exception_stubs), and so are the import thunks, named after their imports
@@ -84,6 +85,10 @@ class WindowsPC(Console):
     ram = (0x00400000, 0x80000000)  # a 32-bit program's address space above its usual image base
     demo = "demo-pc"
     demo_tools = ("msvc", "objdiff-cli", "wibo", "ghidra", "java")  # Ghidra needs Java 21 or newer
+    import_options = (("ltcg", "Link-time code generation (/GL, /LTCG)", (
+        ("auto", "Detect it from the program (recommended)"),
+        ("on", "The game was built with it: build units through a harness"),
+        ("off", "The game wasn't: build every unit on its own"))),)
     # the whole program rebuilt from the project: like GameCube's and DS's, the project is the export
     own_features = frozenset({REBUILD_CHECK})
     reimports = True  # Ghidra again, read by the newest rules, matches kept (reimport)
@@ -152,10 +157,16 @@ class WindowsPC(Console):
     def default_compiler(self, info: dict, splat_guess: str) -> str:
         return ""  # the program's Rich header says which Visual C++ built it (scratch.guess_compiler)
 
-    def create_project(self, root: Path, game: Path, *, compiler: str | None = None, log=print) -> dict:
+    def create_project(self, root: Path, game: Path, *, compiler: str | None = None, ltcg: str | None = None,
+                       log=print) -> dict:
+        """`ltcg`: the import's answer on link-time code generation: "auto" (None), from the program's Rich header;
+        "on" (True); "off" (False). A game built with /GL starts in harness mode (scratch._whole_program_plan). A
+        game the answer refuses is told so before anything is installed or looked for (tool_args)."""
         from . import scratch
 
-        return scratch.create(root, game, compiler=compiler, log=log, args=self.tool_args())
+        choice = {"on": True, "off": False}.get(ltcg, ltcg if ltcg in (True, False) else None)
+        info = scratch.game_info(game, choice)
+        return scratch.create(root, game, compiler=compiler, log=log, args=self.tool_args(), ltcg=choice, info=info)
 
     def game_info(self, game: Path) -> dict:
         from . import scratch
