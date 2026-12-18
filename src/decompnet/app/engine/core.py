@@ -131,6 +131,9 @@ class Core(Network):
     def is_rom(self, proj) -> bool:
         return self.cfg(proj).get("kind") == "rom"
 
+    def _keeps_set_aside_list(self, fn) -> bool:
+        return not self.is_rom(self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"]))
+
     def console(self, proj) -> consoles.Console:
         """The project's console (consoles/): what the engine asks, instead of comparing platform names."""
         return consoles.of(self.cfg(proj))

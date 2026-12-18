@@ -2436,13 +2436,17 @@ def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[
     and 64-bit), so its code is the library's, which the game's authors didn't write, and agents would spend compiles
     on code they can't match without the library's own build.
 
-    Each match gets a real name in functions.json's "names" where the function has none (debug information, exports
-    and the user's own names come first): one name, or several of one name ("same"). Several different names
-    (Ghidra's FID_conflict) give none: which one it is is a guess. Every match is set aside, in set_aside.json, its
-    reason naming the library function: every name Function ID gave in study 39 was library code, right or not, and
-    a project of the whole program keeps it open (forkengine.sync). A function no C of its own makes (`generated`:
-    an exception-handling stub, an import thunk) stays as it is. A reimport writes set_aside.json again from its rows,
-    keeping the entries the user wrote (FUNCTION_ID_WHY ends ours). Returns (functions named, functions set aside)."""
+    A single match gets a real name in functions.json's "names" where the function has none (debug information,
+    exports and the user's own names come first). Several matches give none: Ghidra's "same" is one method name of
+    any class (its base name leaves the class out), and its bookmark gives the first of them by decorated name, so
+    the class would be a guess; several different names (Ghidra's FID_conflict) are a guess too. Every match is set
+    aside, in set_aside.json, its reason naming the library function (a "same" match by its method's name): Function
+    ID's names on test games were library code, right or not, and a project of the whole program keeps it open
+    (forkengine.sync). Ghidra matches only a function with no imported or user-given name (a DLL's export is never
+    in `rows`). A function no C of its own makes (`generated`: an exception-handling stub, an import thunk) stays as
+    it is, and so does a function the user listed: a reimport writes set_aside.json again from its rows, keeping the
+    entries the user wrote (FUNCTION_ID_WHY ends ours), by their address however it's written (0x401000, 0x00401000).
+    Returns (functions named, functions set aside)."""
     path = root / "config" / version / "functions.json"
     info = json.loads(path.read_text(encoding="utf-8"))
     x64 = info.get("machine") == "x64"
@@ -2454,13 +2458,20 @@ def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[
         fn = entries.get(r["entry"])
         if not r.get("library_match") or fn is None or fn.get("generated"):
             continue
+        single = r["library_match"] == "single"
         symbol = r.get("library") or ""  # ("" for several different names: DecompWtfFunctions.java)
         real = library_name(symbol, x64) if symbol else None
-        if real is not None and (key := f"func_{fn['addr']:08X}") not in names:
+        if single and real is not None and (key := f"func_{fn['addr']:08X}") not in names:
             names[key] = debuginfo._key(real, taken, fn["addr"])
             named += 1
-        what = real or symbol or "one of several library functions of the same code"
-        where = f" ({r['library_from']})" if r.get("library_from") else ""
+        if single:
+            what = real or symbol
+        elif symbol:  # (the method's name alone: which class's it is, is the guess)
+            what = f"one of several library functions named {(real or symbol).rsplit('::', 1)[-1]}"
+        else:
+            what = "one of several library functions of the same code"
+        # (Ghidra says "6 - too many to list" for six libraries or more: nothing to name)
+        where = f" ({r['library_from']})" if r.get("library_from") and "too many" not in r["library_from"] else ""
         aside[f"0x{fn['addr']:08X}"] = f"library code: {what}{where}, {FUNCTION_ID_WHY}"
     if named:
         path.write_text(json.dumps({**info, "names": dict(sorted(names.items()))}, indent=1), encoding="utf-8")
@@ -2470,12 +2481,39 @@ def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[
     except (OSError, ValueError):
         was = {}
     theirs = {a: why for a, why in (was.get("functions") or {}).items() if not str(why).endswith(FUNCTION_ID_WHY)}
+    # (the user's entry for an address stays the only one, however they wrote it: 0x401000 is 0x00401000)
+    for a in theirs:
+        try:
+            aside.pop(f"0x{int(str(a), 0):08X}", None)
+        except ValueError:
+            continue
     now = {**was, "functions": dict(sorted({**aside, **theirs}.items()))}
     if not now["functions"]:
         del now["functions"]
     if now != was:
         listed.write_text(json.dumps(now, indent=1), encoding="utf-8")
     return named, len(aside)
+
+
+def unlist_generated(root: Path, version: str) -> int:
+    """Take Function ID's entries (name_library_functions) out of set_aside.json for functions marked `generated`
+    since, as the Xbox's XDK library code is after the import named it: a function no C of its own makes keeps its
+    own reason, as a reimport, which names the library code after, has it. Returns how many it took out."""
+    listed = root / "config" / version / SET_ASIDE_FILE
+    try:
+        was = json.loads(listed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    info = json.loads((root / "config" / version / "functions.json").read_text(encoding="utf-8"))
+    generated = {f"0x{fn['addr']:08X}" for fns in info["units"].values() for fn in fns if fn.get("generated")}
+    functions = was.get("functions") or {}
+    gone = [a for a, why in functions.items() if a in generated and str(why).endswith(FUNCTION_ID_WHY)]
+    if gone:
+        now = {**was, "functions": {a: why for a, why in functions.items() if a not in gone}}
+        if not now["functions"]:
+            del now["functions"]
+        listed.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    return len(gone)
 
 
 def function_id_named(root: Path, version: str) -> bool:

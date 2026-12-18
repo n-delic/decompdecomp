@@ -387,10 +387,62 @@ def test_library_code_given_back_to_the_agents_stays_open_and_counts(tmp_path, m
     assert _sums(net) == (3, 1)  # the game's own two and lib_b
     assert (m["total_functions"], m["set_aside_functions"]) == (3, 2)
     row = net.store.one("SELECT status, meta FROM functions WHERE name='lib_b'")
-    assert set_aside(row) == {} and json.loads(row["meta"])["reopened"]
+    assert set_aside(row) == {} and json.loads(row["meta"])["given_back"]
     net.forks.set_scope(slug, "program", log=lambda *_: None)  # (and the scope's switch, both ways)
     net.forks.set_scope(slug, "game", log=lambda *_: None)
     assert _statuses(net)["lib_b"] == "open" and _sums(net) == (3, 1)
+
+
+def test_code_given_back_for_another_reason_is_set_aside_when_its_library_code(tmp_path, monkeypatch):
+    """Only giving back code the project set aside overrides set_aside.json. A function the user set aside and gave
+    back (as agents' wrong "no C makes it" is) is still set aside when a reimport finds it's library code."""
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    slug = _project(net, root, monkeypatch)
+    net.forks.sync(slug, log=lambda *_: None)
+    net.set_aside_by_you("game_b", slug, "a piece of game_a")
+    net.reopen("game_b", slug)
+    meta = json.loads(net.store.one("SELECT meta FROM functions WHERE name='game_b'")["meta"])
+    assert meta["reopened"] and meta["given_back"] is False
+    listed = root / "config" / "v" / "set_aside.json"
+    listed.write_text(json.dumps({**json.loads(listed.read_text()), "game_b": "library code (found since)"}))
+    net.forks.sync(slug, log=lambda *_: None)
+    assert _statuses(net)["game_b"] == "asm" and _sums(net) == (1, 1)
+
+
+def test_library_code_given_back_before_given_back_was_kept_stays_open(tmp_path, monkeypatch):
+    """A give-back an older decompdecomp made left `reopened` and no `given_back` (any give-back outlasted the list
+    then). The update doesn't undo it: the function stays open and counts as the game's own, as it did, whatever the
+    project's scope. From that sync on a give-back is as it is now: one for another reason doesn't outlast the list."""
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    slug = _project(net, root, monkeypatch)
+    net.forks.sync(slug, log=lambda *_: None)
+
+    def as_an_older_decompdecomp_left_it(name: str) -> None:  # its reopen: open again, "reopened", the rest of the meta
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status='open', meta=json_set(json_remove(meta, '$.asm_code', '$.set_aside'), "
+                       "'$.reopened', json('true')) WHERE name=?", (name,))
+
+    def given_back(name: str) -> bool:
+        return json.loads(net.store.one("SELECT meta FROM functions WHERE name=?", name)["meta"])["given_back"]
+
+    net.forks.set_scope(slug, "program", log=lambda *_: None)  # (where the list sets nothing aside, to begin with)
+    as_an_older_decompdecomp_left_it("lib_b")
+    net.forks.sync(slug, log=lambda *_: None)
+    assert given_back("lib_b") is True
+    m = net.forks.set_scope(slug, "game", log=lambda *_: None)
+    assert _statuses(net) == {"game_a": "matched", "game_b": "open", "lib_a": "matched", "lib_b": "open",
+                              "lib_c": "nosource"}
+    assert _sums(net) == (3, 1) and (m["total_functions"], m["set_aside_functions"]) == (3, 2)
+
+    net.set_aside_by_you("lib_b", slug, "hand-written, I think")  # set aside since, by you: a give-back is as it is now
+    net.reopen("lib_b", slug)
+    assert given_back("lib_b") is False
+    net.forks.sync(slug, log=lambda *_: None)
+    assert _statuses(net)["lib_b"] == "asm" and _sums(net) == (2, 1)
 
 
 def _unanalysed(monkeypatch, left: list[str]) -> list[str]:

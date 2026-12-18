@@ -34,7 +34,7 @@ public class DecompWtfFunctions extends GhidraScript {
     private String library(Function f) {
         String kind = "", name = "", from = "";
         for (Bookmark b : currentProgram.getBookmarkManager().getBookmarks(f.getEntryPoint())) {
-            if (!b.getCategory().equals("Function ID Analyzer")) continue;
+            if (!b.getCategory().equals("Function ID Analyzer") || b.getComment() == null) continue;
             String text = b.getComment().trim();
             kind = text.contains("Single Match") ? "single" : text.contains("Matches, Same") ? "same" : "different";
             String[] words = text.split("\\s+");
