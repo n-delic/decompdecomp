@@ -129,6 +129,13 @@ Where to start on a gap:
 
 ## Recently done
 
+- **Files split off before split_file kept their flags.** An analysis step (WindowsPC.on_start step 9) reads the
+  frames again, as step 6 did: a file with no entry in file_flags.json whose functions keep an ebp frame gets /Oy- (in
+  practice the files split off before #346), and one whose functions don't say follows the nearest file up its chain
+  of splits that does (the project's Split commits name them). A file with an entry, with matched code or with flags
+  search_flags chose keeps its flags; Xbox projects get the step too. A Reimport reads the frames of the source files
+  it adds, as the import does.
+
 - **decompdecomp on a server: `decomp serve` and its TUI.** A machine with no desktop runs the whole app (the
   server, the agents, the autopilot, updates) with no window and no tray icon, in the foreground of a terminal
   (`screen` or `tmux`). In the window's place: a text front end in that terminal (projects, the function map with
@@ -797,11 +804,6 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
   program: a DLL of the game's built the other way (/MT where the program has /MD, or the reverse) builds as the
   program does, and its calls into the C runtime may not match; the import says which. Giving each program its
   own needs per-file flags that a file keeps through split_file.
-- **Files split off before split_file kept their flags.** Until #346 a file split_file made got its source's
-  compiler but not its flags, so a file split off one built with /Oy- builds without it, and its open functions
-  that keep a frame can't match. New splits get their own (`split_flags`); the files split before stay as they are
-  until an analysis step (`WindowsPC.on_start`) gives /Oy- to each file whose functions keep a frame, has no entry
-  in `file_flags.json` and no matched code, as step 6 did once.
 - **E, whole-program optimisation.** With /GL the linker generates the code for the whole program, so one file's
   object says nothing about the program's bytes. Find out whether some functions can be judged by compiling their
   file with /GL and linking it with /LTCG against stubs; until then a mostly-/GL game isn't started.

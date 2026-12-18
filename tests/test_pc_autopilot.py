@@ -374,6 +374,104 @@ def test_on_start_reads_frames_only_for_files_without_matched_code(tmp_path):
     assert scratch_pe.set_frame_flags(root, "g") is None  # without the program: next start
 
 
+def _split_project(tmp_path, parts: dict[str, list[bytes]], flags: dict[str, list[str]], subjects: list[str]):
+    """A one-program project whose units are `parts` (their functions' code, in order), with `flags` in
+    file_flags.json and `subjects` committed after "start" (oldest first), as split_file or search_flags left them."""
+    root = tmp_path / "p"
+    code, units = b"", {}
+    for unit, bodies in parts.items():
+        units[unit] = []
+        for body in bodies:
+            units[unit].append({"name": f"_func_{AT + len(code):08X}", "addr": AT + len(code),
+                                "offset": 0x200 + len(code), "size": len(body), "relocs": []})
+            code += body
+    (root / "orig").mkdir(parents=True)
+    (root / "orig" / "game.exe").write_bytes(_tiny_exe(code))
+    (root / "config" / "g").mkdir(parents=True)
+    (root / "config" / "g" / "functions.json").write_text(json.dumps({"exe": "orig/game.exe", "units": units}))
+    (root / "src" / "auto").mkdir(parents=True)
+    for u in units:
+        (root / "src" / "auto" / f"{u}.cpp").write_text("")
+    scratch_pe.flags_file(root, "g").write_text(json.dumps(flags))
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, capture_output=True)
+    for message in ("start", *subjects):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "--allow-empty",
+                        "-m", message], cwd=root, check=True, capture_output=True)
+    return root
+
+
+def test_a_split_file_that_does_not_say_follows_its_sources_flags(tmp_path):
+    """A file whose own functions don't say (all tiny) and which a Split commit says was split off another takes its
+    source's /Oy- from file_flags.json, not the whole program's answer (mostly frameless here)."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMELESS] * 3}, {"src/auto/a.cpp": ["/Oy-"]},
+                          ["Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 1
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/a.cpp": ["/Oy-"], "src/auto/b.cpp": ["/Oy-"]}
+
+
+def test_a_split_file_follows_the_nearest_file_up_its_splits_that_says(tmp_path):
+    """c was split off b, b off a. b has no entry but its own functions keep no frame: that decides for c, not a's
+    /Oy- further up. An entry without /Oy- on b decides the same way, in a program that mostly keeps frames."""
+    splits = ["Split a.cpp at _func_00401022: b.cpp", "Split b.cpp at _func_00401044: c.cpp"]
+    root = _split_project(tmp_path / "own", {"a": [FRAMED], "b": [FRAMELESS], "c": [TINY], "d": [FRAMELESS] * 3},
+                          {"src/auto/a.cpp": ["/Oy-"]}, splits)
+    assert scratch_pe.set_frame_flags(root, "g") == 0
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/a.cpp": ["/Oy-"]}
+    flags = {"src/auto/a.cpp": ["/Oy-"], "src/auto/b.cpp": ["/GS-"]}
+    root = _split_project(tmp_path / "entry", {"a": [FRAMED], "b": [TINY], "c": [TINY], "d": [FRAMED] * 3}, flags,
+                          ["Split a.cpp at _func_00401022: b.cpp", "Split b.cpp at _func_00401027: c.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 1
+    assert scratch_pe.file_flags(root, "g") == {**flags, "src/auto/d.cpp": ["/Oy-"]}
+
+
+def test_a_split_file_follows_a_source_this_run_gives_oy(tmp_path):
+    """a has no entry yet but its functions keep a frame, so this run gives it /Oy-: b, split off it, takes the same,
+    though the program mostly keeps none."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMELESS] * 3}, {},
+                          ["Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 2
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/a.cpp": ["/Oy-"], "src/auto/b.cpp": ["/Oy-"]}
+
+
+def test_a_split_file_whose_sources_do_not_say_follows_the_program(tmp_path):
+    """No file up the chain says (no entry, no match, functions all tiny): the split file takes the whole program's
+    answer, as one with no Split commit does."""
+    root = _split_project(tmp_path, {"a": [TINY], "b": [TINY], "c": [FRAMED] * 3}, {},
+                          ["Split a.cpp at _func_00401005: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 3
+    assert set(scratch_pe.file_flags(root, "g")) == {"src/auto/a.cpp", "src/auto/b.cpp", "src/auto/c.cpp"}
+
+
+def test_a_split_file_whose_source_matched_without_oy_gets_none(tmp_path):
+    """a has matched code and no entry: it matches with the project's flags, so without /Oy-. b, split off it, says
+    nothing itself and takes that, in a program that mostly keeps frames."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMED] * 3}, {},
+                          ["Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g", keep={"src/auto/a.cpp"}) == 1
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/c.cpp": ["/Oy-"]}
+
+
+def test_flags_search_flags_chose_are_left_alone(tmp_path):
+    """search_flags matched a function of a with the project's flags only (no entry left), and the match was lost
+    since: a keeps no /Oy- though its functions keep a frame, and b, split off it, follows it. try_compiler's commit
+    names no flags and changes nothing."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMED] * 3}, {},
+                          ["Build src/auto/c.cpp with MSVC/7.1", "Build src/auto/a.cpp with (the project's flags only)",
+                           "Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 1
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/c.cpp": ["/Oy-"]}
+
+
+def test_split_commits_pair_files_by_name_only_where_one_has_it():
+    """Both forms of split commit pair the files (a function's name or an address); two current files of one name
+    can't be told apart, so neither is paired; the newest commit naming a file wins."""
+    sources = {"src/auto/a.cpp", "src/auto/b.cpp", "src/auto/c.cpp", "src/auto/x/d.cpp", "src/auto/y/d.cpp",
+               "src/auto/e.cpp"}
+    subjects = ["Split c.cpp at 0x401040: b.cpp", "Split a.cpp at _func_00401020: b.cpp", "Split a.cpp at f: d.cpp",
+                "Split d.cpp at g: e.cpp", "Split a.cpp at h: gone.cpp", "Split a.cpp: c.cpp", "start"]
+    assert scratch_pe._split_parents(subjects, sources) == {"src/auto/b.cpp": "src/auto/c.cpp"}
+
+
 def test_the_ghidra_header_is_what_drafts_include():
     assert "typedef unsigned int undefined4;" in drafts.GHIDRA_H and "#define CONCAT44" in drafts.GHIDRA_H
     assert struct.calcsize("<I") == 4
