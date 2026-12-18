@@ -3,9 +3,7 @@ title: IDO unsigned word table initialization and global read-back
 kind: function
 compiler: ido-7.1 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul -woff 649,838,712
 evidence: observation
-families:
-  - unsigned_word_table_init
-  - unsigned_word_table_init_readback
+families: unsigned_word_table_init, unsigned_word_table_init_readback
 date: 2026-12-18
 ---
 
