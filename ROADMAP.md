@@ -746,7 +746,7 @@ real games: a whole one rebuilt from C, then the console's status can say recomm
 
 ### Game Boy Advance from your own copy
 
-ROM mode, as 1.0.2 had it: luvdis (MIT) finds the functions, agbcc (pret's GCC 2.95 rebuild) compiles the C, the
+ROM mode, as 1.0.2 had it: luvdis (MIT) finds the functions, agbcc (pret's GCC 2.95 rebuild, built from source on macOS) compiles the C, the
 ARM/Thumb judge links each candidate at its address and compares the bytes, and the export rebuilds the cartridge.
 The console, its header check, its demo, the luvdis splitter, the ARM/Thumb judge, editing and the export are back
 (`consoles/gba/`, `projects/demo-gba`): the demo imports, all 123 functions are found after splitting/adding the
