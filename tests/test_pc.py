@@ -5392,6 +5392,23 @@ def test_a_64_bit_programs_functions_are_its_pdata_and_the_code_between():
     assert scratch_pe.merge_pieces(pe, functions, log=lambda *_: None) == (functions, {})
 
 
+def test_an_indexed_operand_with_no_base_is_no_register():
+    """A memory operand with an index and no base (`lea eax, [rcx*4 + 7]`, Visual C++ 2017's `x*4 + 7`) has no base
+    register for capstone to name: it is no register, not a crash, and reads no table, in a function .pdata lists
+    and in one the sweep finds. With a lea's address in rax and rax then used as an index only (`mov ecx, [rax*4]`),
+    that address isn't read through: it stays a function's start, as an address taken and never read through does."""
+    code = bytes.fromhex("8d048d07000000c3")  # lea eax, [rcx*4 + 7]; ret
+    pdata = struct.pack("<III", 0x1000, 0x1000 + len(code), 0x2000)  # (its unwind information at 0x2000: no codes)
+    pe = scratch_pe.read_pe(_tiny_exe64(code, bytes.fromhex("01000000") + pdata, {3: (0x2004, len(pdata))}))
+    assert scratch_pe.pdata_extents(pe) == [(X64_BASE + 0x1000, X64_BASE + 0x1008)]
+    assert [(f.addr - X64_BASE, f.size) for f in scratch_pe.analyse(pe, [])] == [(0x1000, 8)]
+    pe = scratch_pe.read_pe(_tiny_exe64(code))  # (no .pdata: the sweep finds it)
+    assert [(f.addr - X64_BASE, f.size) for f in scratch_pe.analyse(pe, [])] == [(0x1000, 8)]
+    # lea rax, [rip + 9] (0x1010); mov ecx, [rax*4]; ret; int3; ret (at 0x1010)
+    pe = scratch_pe.read_pe(_tiny_exe64(bytes.fromhex("488d05090000008b0c8500000000c3ccc3")))
+    assert [(f.addr - X64_BASE, f.size) for f in scratch_pe.analyse(pe, [])] == [(0x1000, 0xF), (0x1010, 1)]
+
+
 def test_the_64_bit_sweep_stops_where_the_loaded_code_ends():
     """Review of #209: the sweep between .pdata's functions ran to the end of .text in the file (SizeOfRawData,
     rounded up to the file alignment), so a prologue's bytes in that padding became a function the loader never maps.
