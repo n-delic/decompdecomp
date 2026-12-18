@@ -2215,6 +2215,37 @@ def test_a_2017_game_without_its_sdk_or_wine_says_so_before_ghidra_runs(tmp_path
     assert not (tmp_path / "project").exists()
 
 
+@pytest.mark.parametrize("name, flags, rows, says", [
+    # its code's section unnamed and marked as data, as a protector leaves it
+    (b"", 0xC0000040, [(0x401000, 0x401007), (0x401008, 0x401010)],
+     "Ghidra found 2 functions in this program, but its headers mark no code where they are: an unnamed section (at "
+     "0x00401000). "),
+    # marked as code, but Ghidra's one function is past what the loader maps
+    (b".text", 0x60000020, [(0x401010, 0x401011)],
+     "Ghidra found 1 function in this program, but none in code decompdecomp can read")])
+def test_an_import_that_keeps_no_function_says_why_before_the_first_build(tmp_path, monkeypatch, name, flags, rows,
+                                                                            says):
+    """GitHub #408: an unpacked program whose headers didn't mark its code as code. Ghidra found its functions, analyse
+    kept none of them, and the import went on with no source file until ninja refused the build.ninja: "expected path".
+    It stops after the analysis now, says why, and leaves no project folder behind."""
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
+    (tmp_path / "toolchains" / "msvc" / "6.0").mkdir(parents=True)
+    (tmp_path / "toolchains" / "msvc" / toolchains.MANIFEST).write_text("{}")
+    monkeypatch.setattr(toolchains, "runtime_error", lambda tid: None)
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    monkeypatch.setattr(ghidra, "functions", lambda program, timeout=3600: [_row(*r) for r in rows])
+    # push ebp; mov ebp, esp; xor eax, eax; pop ebp; ret; int3; and the same with inc eax
+    program = bytearray(_tiny_exe(bytes.fromhex("558bec33c05dc3cc558bec33c0405dc3")))
+    section = 0x40 + 24 + 0xE0  # (where its section's header is)
+    struct.pack_into("<8s", program, section, name)
+    struct.pack_into("<I", program, section + 36, flags)
+    game = tmp_path / "game.exe"
+    game.write_bytes(program)
+    with pytest.raises(ForkError, match=re.escape(says)):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=["--msvc", str(tmp_path)])
+    assert not (tmp_path / "project").exists()
+
+
 RICH_2008_HOTFIX = [(0x84, 30411, 300), (0x91, 30411, 1)]  # a 2008 hotfix build: its cl.exe runs under wibo
 RICH_2019 = [(0x109, 30137, 658), (0x104, 24234, 556), (0x105, 24215, 395), (0x102, 30137, 1)]  # 2019's: wine runs it
 

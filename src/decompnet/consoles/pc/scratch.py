@@ -3222,6 +3222,22 @@ def _program_units(pe: PE, found: list[dict], log, sources: dict[int, str] | Non
     return units(functions, pe, sources)
 
 
+def no_code(pe: PE, found: list[dict]) -> str:
+    """Why an import stops when analyse kept none of Ghidra's functions (`found`): the sections they're in that the
+    program's headers don't mark as code, which is what a protector leaves, and an unpacker that doesn't write the
+    headers again (#408). Functions kept out for another reason (past the code the loader maps) are only counted."""
+    count = f"{len(found):,} function{'s' if len(found) != 1 else ''}"
+    data = [s for s in pe.sections if not s.code and any(pe.section_at(r["entry"]) is s for r in found)]
+    if not data:
+        return (f"Ghidra found {count} in this program, but none in code decompdecomp can read, so there is nothing "
+                "to start.")
+    where = " and ".join(f"{s.name or 'an unnamed section'} (at 0x{s.va:08X})" for s in data)
+    return (f"Ghidra found {count} in this program, but its headers mark no code where they are: {where}. A packed or "
+            "protected program is like this, and decompdecomp never unpacks or gets around protection. One that is "
+            "unpacked already can be like this too, when the unpacker left its headers as they were: mark the section "
+            "that holds its code as code (its flags: 0x60000020, code that can be run and read), then import it again.")
+
+
 def own_symbols(functions: list[Function], taken: set[str]) -> None:
     """A program's functions whose symbols another program of the project has (the .exe's and a DLL's import thunks
     for one import: _RtlUnwind@16, ?start@App@@QAEXXZ) go by their address instead, as other functions do, and so do
@@ -3333,6 +3349,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if debug is not None:
         log(f"{debug.source}: {debug.info.summary()}")
     groups = _program_units(pe, found, log, debug.info.units if debug is not None else None)
+    if not groups:  # (with no source file, build.ninja's delink rule makes nothing: "expected path", said ninja)
+        raise ForkError(no_code(pe, found))
     log(f"{sum(map(len, groups.values()))} functions; {info['compiler_why']}: Visual C++ {compiler}")
     plan = plan(pe, [f for fns in groups.values() for f in fns]) if plan is not None else {}
     cl_flags = plan.get("cl_flags", cl_flags)
