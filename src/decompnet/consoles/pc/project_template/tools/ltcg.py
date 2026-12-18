@@ -57,6 +57,7 @@ LINK_LINE = re.compile(r"^[ \t]*//[ \t]*HARNESS-LINK:[ \t]*([^\r\n]*)", re.M)
 # undecorated, take their operands on the stack and pop them (ret 16), as the C runtime's do.
 CRT_STUBS = {
     "fltused": "int _fltused = 0x9875;\n",
+    "security_cookie": "void __fastcall __security_check_cookie(unsigned int cookie) { }\n",
     "purecall": "int __cdecl _purecall(void) { return 0; }\n",
     "ftol2": "long __cdecl _ftol2(void) { return 0; }\n",
     "chkstk": "void __cdecl _chkstk(void) { }\n",
@@ -113,6 +114,31 @@ def link_flags(paths: list[Path]) -> list[str]:
     return [f for f in out if not f.lower().startswith("/d2:")] + d2[-1:]
 
 
+def _harness_flags(flags: list[str]) -> list[str]:
+    """The unit's compile flags for a harness file: the game's own, with /GL for the linker and /Ob1 in place of its
+    inlining setting. The driver calls the unit's functions and takes their addresses; with /Ob2 (what /O2 sets) the
+    compiler inlines a function's body into HarnessEntry and the linker emits no function of that name, or one under
+    a custom convention, so nothing of it can be compared. /Ob1 keeps them as functions (XBOX_CL_FLAGS has it for the
+    same reason)."""
+    out = [f for f in flags if f.upper() != "/GL" and not re.fullmatch(r"[-/]Ob\d?", f.strip(), re.I)]
+    return [*out, "/Ob1", "/GL"]
+
+
+def _librarian(cl: str) -> Path:
+    """The pack's lib.exe for `cl`: the one beside the compiler, or another build of the same Visual C++ in the pack
+    (the msvc2005 pack's 8.0SP1 has no lib.exe: 8.0's builds the same COFF archive)."""
+    beside = Path(cl).parent
+    for p in (beside / "lib.exe", beside / "LIB.EXE"):
+        if p.exists():
+            return p
+    major = beside.parent.name.split(".")[0]
+    try:
+        sibling = next(iter(sorted(beside.parent.parent.glob(f"{major}*/Bin/*ib.exe"))), None)
+    except OSError:
+        sibling = None
+    return sibling or beside / "lib.exe"
+
+
 def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, compiler_of, py: str,
                 headers: list[str]) -> tuple[set[str], list[str]]:
     """Ninja rules and builds for every unit whose driver defines HarnessEntry. `compiler_of(source)`: the unit's
@@ -147,12 +173,12 @@ def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, co
         cl, includes, flags, runner = compiler_of(src.as_posix())
         beside = Path(cl).parent
         link = next((p for p in (beside / "link.exe", beside / "LINK.EXE") if p.exists()), beside / "link.exe")
-        lib = next((p for p in (beside / "lib.exe", beside / "LIB.EXE") if p.exists()), beside / "lib.exe")
+        lib = _librarian(cl)
         if support_lib is None:  # shortcut: one support.lib for every unit, built by the first one's Visual C++
             support_lib = (out / "support.lib").as_posix()
             n.build(support_lib, "ltcg_support", implicit=["tools/ltcg.py"],
                     variables={"cl": cl, "lib": str(lib), "runner": shell(runner).replace("$", "$$")})
-        gl = [f for f in flags if f.upper() != "/GL"] + ["/GL"]
+        gl = _harness_flags(flags)
         sources = [src, driver, *extras]
         objs = []
         for i, path in enumerate(sources):

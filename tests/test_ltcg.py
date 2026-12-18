@@ -216,6 +216,25 @@ def test_an_ltcg_project_gets_the_setting_and_a_driver_per_game_unit(tmp_path):
     assert "/GL" not in ltcg.XBOX_CL_FLAGS and "/Ob1" in ltcg.XBOX_CL_FLAGS
 
 
+def test_harness_files_build_with_ob1_and_an_8_0sp1_unit_uses_its_siblings_librarian(tmp_path):
+    """The harness's files compile with /Ob1 (the game's own inlining setting replaced), or LTCG inlines the unit's
+    functions into HarnessEntry; and the msvc2005 pack's 8.0SP1 archive has no lib.exe, so support.lib is built by
+    another build of the same Visual C++ in the pack."""
+    assert template_ltcg._harness_flags(["/nologo", "/O2", "/Ob2", "/GL"]) == ["/nologo", "/O2", "/Ob1", "/GL"]
+    assert template_ltcg._harness_flags(["/nologo", "/O1"]) == ["/nologo", "/O1", "/Ob1", "/GL"]
+    root = tmp_path / "msvc2005"
+    (root / "8.0SP1/Bin").mkdir(parents=True)
+    (root / "8.0/Bin").mkdir(parents=True)
+    (root / "9.0/Bin").mkdir(parents=True)
+    cl = root / "8.0SP1/Bin/cl.exe"
+    cl.write_bytes(b"")
+    (root / "8.0/Bin/lib.exe").write_bytes(b"")
+    (root / "9.0/Bin/lib.exe").write_bytes(b"")
+    assert template_ltcg._librarian(str(cl)) == root / "8.0/Bin/lib.exe"
+    (root / "8.0SP1/Bin/lib.exe").write_bytes(b"")  # beside the compiler: that one
+    assert template_ltcg._librarian(str(cl)) == root / "8.0SP1/Bin/lib.exe"
+
+
 def test_tools_brought_up_to_date_keep_a_projects_ltcg_setting(tmp_path):
     root = tmp_path / "p"
     shutil.copytree(TOOLS.parent, root)
@@ -278,7 +297,9 @@ def test_a_harness_compile_goes_through_the_files_runner_as_a_plain_units_does(t
             assert (build["cl"], build["runner"]) == (compilers[unit], runner)
             # harness/ before the compiler's own header folders, for a stand-in's headers
             assert build["includes"] == f"--include harness --include /packs/{unit}/Include"
-            assert build["flags"] == "/nologo /c /O2 /GL"
+            # /GL for the link, and /Ob1 in place of the game's inlining: with /Ob2 LTCG inlines the unit's functions
+            # into HarnessEntry and nothing of them is left to compare
+            assert build["flags"] == "/nologo /c /O2 /Ob1 /GL"
     # the compile's own code among what makes an object out of date, as the cl rule has
     assert written.count("| include/common.h tools/compile.py\n") == 8
     assert re.search(r"^rule ltcg_support\n  command = (.*)$", written, re.M)[1] == (
@@ -707,10 +728,10 @@ def test_the_import_asks_whether_the_game_used_ltcg_through_the_consoles_options
     from decompnet import consoles
     from decompnet.app import tools
 
+    for kind in ("xbox", "pc"):
+        asked = consoles.get(kind).describe()["import_options"]
+        assert [o["id"] for o in asked] == ["ltcg"] and [c["value"] for c in asked[0]["choices"]] == ["auto", "on", "off"]
     xbox = consoles.get("xbox")
-    asked = xbox.describe()["import_options"]
-    assert [o["id"] for o in asked] == ["ltcg"] and [c["value"] for c in asked[0]["choices"]] == ["auto", "on", "off"]
-    assert consoles.get("pc").describe()["import_options"] == []
 
     seen = {}
 
@@ -722,6 +743,8 @@ def test_the_import_asks_whether_the_game_used_ltcg_through_the_consoles_options
     net = type("Net", (), {"forks": Forks(), "saved_file": lambda self, data, name: tmp_path / name})()
     xbox.import_game(net, tmp_path / "default.xbe", options={"ltcg": "off", "nonsense": "1"})
     assert seen["options"] == {"ltcg": "off"}  # (answers to questions the console doesn't ask are dropped)
+    consoles.get("pc").import_game(net, tmp_path / "game.exe", options={"ltcg": "on", "nonsense": "1"})
+    assert seen["options"] == {"ltcg": "on"}
     assert "standins_for" in tools.tool_names(True, xbox, ltcg=True)
     assert "standins_for" not in tools.tool_names(True, xbox) and "standins_for" not in tools.tool_names(False)
 
@@ -734,3 +757,93 @@ def test_the_user_can_say_the_game_did_not_use_ltcg(demo, tmp_path):
     assert not fp.manifest.get("ltcg") and "LTCG = False" in (fp.root / "tools" / "configure.py").read_text()
     assert not any(line.startswith("link-time code generation? ") for line in said)  # (nothing to detect)
     assert not list((fp.root / "harness").glob("*.drv.cpp"))
+
+
+# ------------------------------------------------------------------------ a PC program built with /GL and /LTCG
+
+PC_VERSION = "9.0SP1"
+PC_SOURCE = """int add(int a, int b) { return a + b; }
+int mul(int a, int b) { return a * b; }
+int (*keep[])(int, int) = { add, mul };
+void start(void) { keep[0](1, 2); }
+"""
+
+
+def _pc_ltcg_ready() -> bool:
+    from decompnet.forks import ghidra
+
+    return (_installed("msvc2005", "wibo", "objdiff-cli") and ghidra.available()
+            and (sys.platform == "win32" or wine.find() is not None))
+
+
+@pytest.fixture(scope="module")
+def pc_ltcg(tmp_path_factory):
+    """A PC program built with Visual C++ 2005 SP1's compiler /GL and its linker /LTCG, made here from our own C
+    (no game data): two functions an address table takes (so the linker keeps them, with standard conventions) and
+    start. The linker runs through wine in a prefix of the test's own, which the project's build finds through
+    $DECOMPNET_WINE_PREFIX too."""
+    if not _pc_ltcg_ready():
+        pytest.skip("the PC LTCG build needs Visual C++ 2005 (msvc2005), wibo, wine, Ghidra and objdiff")
+    with pytest.MonkeyPatch.context() as mp:
+        prefix = tmp_path_factory.mktemp("pc-wine")
+        mp.setenv("DECOMPNET_WINE_PREFIX", str(prefix))
+        work = tmp_path_factory.mktemp("pc-ltcg")
+        (work / "game.c").write_text(PC_SOURCE)
+        pack = toolchains.require("msvc2005") / PC_VERSION / "Bin"
+        cl = next(p for p in (pack / "CL.EXE", pack / "cl.exe") if p.exists())
+        link = next(p for p in (pack / "link.exe", pack / "LINK.EXE") if p.exists())
+        runs, env = ([], None) if sys.platform == "win32" else (
+            [str(toolchains.binary("wibo"))], None)
+        done = subprocess.run([*runs, str(cl), "/nologo", "/c", "/O2", "/GL", "/GS-", "game.c"], cwd=work,
+                              capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stdout + done.stderr
+        if sys.platform == "win32":
+            runs, env = [], None
+        else:
+            runs = [wine.find()]
+            env = {**os.environ, **wine.QUIET, "WINEPREFIX": str(prefix)}
+        done = subprocess.run([*runs, str(link), "/nologo", "/NODEFAULTLIB", "/ENTRY:start", "/SUBSYSTEM:CONSOLE",
+                               "/FIXED", "/OPT:NOREF", "/LTCG", "/MAP:game.map", "/OUT:game.exe", "game.obj"],
+                              cwd=work, capture_output=True, text=True, env=env, timeout=300)
+        assert done.returncode == 0, done.stdout + done.stderr
+        yield work / "game.exe", work / "game.map"
+
+
+@pytest.fixture(scope="module")
+def pc_project(pc_ltcg, tmp_path_factory):
+    work = tmp_path_factory.mktemp("pc-ltcg-project")
+    net = RomNetwork(work / "app.db", work)
+    said: list[str] = []
+    slug = net.import_rom(pc_ltcg[0], confirmed=True, log=said.append)
+    return net, slug, said
+
+
+def test_a_pc_game_built_with_gl_starts_in_harness_mode_and_its_function_matches(pc_ltcg, pc_project):
+    """The Rich header says every compiled file was built with /GL: instead of refusing the game, the import starts it
+    in harness mode (manifest ltcg, LTCG = True in configure.py, a driver skeleton per unit), and a function matches
+    through its unit's harness link."""
+    net, slug, said = pc_project
+    fp = net.forks.get(slug)[1]
+    assert fp.manifest["ltcg"] is True
+    assert "\nLTCG = True\n" in (fp.root / "tools" / "configure.py").read_text()
+    drivers = list((fp.root / "harness").glob("*.drv.cpp"))
+    assert len(drivers) == 1 and "HarnessEntry" in drivers[0].read_text()
+    assert not template_ltcg.has_entry(drivers[0])  # (the unit builds plain until its driver defines its entry)
+    assert any("compiled files were built with whole-program optimisation (/GL): their functions match in harness "
+               "mode (tools/ltcg.py)" in line for line in said)
+    info = json.loads((fp.root / "config" / fp.manifest["version"] / "functions.json").read_text())
+    name = next(f["name"] for f in info["units"]["game"] if f["addr"] == 0x401000)
+    assert info["names"].get("func_00401000") == "add"
+    agent, _ = net.local_agent("pc-ltcg-agent")
+    net.claim(agent, slug, name)
+    # the driver calls add as the original does (arguments on the stack) and takes its address as the original's
+    # table does, so the linker emits it with the standard convention rather than choosing one from the call
+    (fp.root / "harness" / "game.drv.cpp").write_text(
+        '#include "common.h"\n\ns32 func_00401000(s32 a, s32 b);\n'
+        'extern "C" __declspec(dllexport) void *keep_00401000 = reinterpret_cast<void *>(&func_00401000);\n\n'
+        'extern "C" __declspec(dllexport) s32 HarnessEntry(s32 a, s32 b)\n{\n    return func_00401000(a, b);\n}\n',
+        encoding="utf-8")
+    res = net.attempt(agent, name, "s32 func_00401000(s32 a, s32 b) { return a + b; }\n", slug)
+    assert res["matched"], res["text"]
+    report = json.loads((fp.root / "build" / fp.manifest["version"] / "src" / "auto" / "game.ltcg.json").read_text())
+    assert report["functions"][name]["conflicts"] == [] and report["problems"] == []

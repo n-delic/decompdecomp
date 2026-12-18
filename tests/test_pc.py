@@ -2349,14 +2349,70 @@ def test_a_dll_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidr
     assert not (tmp_path / "project").exists()
 
 
-def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_refused():
+def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_builds_in_harness_mode(tmp_path, monkeypatch):
+    """A game built mostly with /GL isn't refused: it starts in harness mode, as an Xbox LTCG game does (its units'
+    drivers build with /GL and /LTCG). The user can say otherwise; a 64-bit game is still refused (the harness is
+    32-bit x86 only)."""
     mostly = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
     assert (mostly.whole_program, mostly.compiled) == (300, 400)
-    assert "300 of its 400 compiled files" in mostly.blockers()[0] and "/LTCG" in mostly.blockers()[0]
+    assert mostly.harness() and mostly.blockers() == []
+    harness_said = ("300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions "
+                    "match in harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them")
+    assert mostly.cannot_match() == [harness_said]
+    assert "300 of its 400 compiled files with whole-program optimisation" in mostly.summary()
+    assert mostly.blockers(False)[0] == (
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL and /LTCG): the linker made "
+        "their code for the whole program at once, inlining across files, so no file's code can be matched on its own")
+    assert mostly.cannot_match(False) == [
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
+    assert not scratch_pe.describe(_windows_program(machine=0x8664, rich=[(0x60, 3077, 100), (0x64, 3077, 300)])
+                                   ).harness()  # x64: the harness is 32-bit x86 only
+    # only some files: harness mode too, the rest builds as today
     some = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300), (0x64, 3077, 10)]))
-    assert some.blockers() == [] and some.cannot_match() == [
+    assert some.harness() and some.blockers() == []
+    assert some.cannot_match() == [
+        "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions match in "
+        "harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them"]
+    assert some.cannot_match(False) == [
         "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
     assert "10 of its 310 compiled files with whole-program optimisation" in some.summary()
+    # the user's choice ("on"/"off") overrides the Rich header's word
+    none = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert not none.harness() and none.blockers() == [] and none.cannot_match() == []
+    assert none.harness(True) and none.blockers(True) == [] and none.cannot_match(True) == []
+    assert not none.harness(False)
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    info = scratch_pe.game_info(game)
+    assert info["ltcg"] is True and info["cannot_match"] == [harness_said]
+    assert scratch_pe._whole_program_plan()(None, [])["manifest"] == {"ltcg": True}
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        scratch_pe.game_info(game, False)
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert scratch_pe.game_info(game)["ltcg"] is False
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    # the console asks the question and passes the answer on as True/False (auto: None)
+    pc = consoles.get("pc")
+    seen = {}
+    monkeypatch.setattr(scratch_pe, "create", lambda root, game, **kw: seen.update(kw) or {"platform": "pc"})
+    monkeypatch.setattr(scratch_pe, "tool_args", lambda *a, **k: [])  # (the choice passed on, whatever is installed)
+    for choice, want in (("auto", None), ("on", True), ("off", False), (None, None)):
+        pc.create_project(tmp_path / "x", game, ltcg=choice)
+        assert seen["ltcg"] is want
+
+
+def test_the_imports_ltcg_choice_refuses_a_mostly_gl_game_when_told_off(tmp_path):
+    from decompnet.app.engine import RomNetwork
+
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        net.import_rom(game, confirmed=True, log=lambda *_: None, options={"ltcg": "off"})
+    assert not list((tmp_path / "work").glob("game*"))
 
 
 def test_a_program_for_another_processor_is_the_pcs_and_told_why_it_cant_start(tmp_path):
