@@ -332,7 +332,12 @@ async function checkUpdate(refresh = false, ask = true) {
 function offerUpdate() {
   const u = updateInfo;
   if (!u) return;
-  const c = u.current || {};
+  const c = u.current || {}, set = (S.st && S.st.settings) || {};
+  // With "Install updates by itself" on, the user has answered already: the question says what happens, and its second
+  // button turns the setting off. A "Later" that left it on was ignored: the app installed the update anyway (#316).
+  const byItself = Boolean(u.can_apply && set.auto_update && set.check_updates);
+  const asked = () => { try { localStorage.setItem(UPDATE_SKIP, updateTarget(u)); } catch { /* storage off */ } };
+  if (byItself) asked();  // said once per version, however long the helpers work
   const notes = (u.notes || []).map((n) => `<li>${esc(n)}</li>`).join("");
   const body = dialog("A new decompdecomp is ready", `<p>${c.channel === "branch"
       ? `New on the <b>${esc(c.branch)}</b> branch: <code>${esc((u.latest.commit || "").slice(0, 7))}</code> (you have <code>${esc((c.commit || "?").slice(0, 7))}</code>).`
@@ -340,10 +345,17 @@ function offerUpdate() {
     ${notes ? `<ul class="up-notes">${notes}</ul>` : ""}
     ${u.link ? `<p class="small"><a class="link" href="${esc(u.link)}" target="_blank" rel="noopener">Every change</a></p>` : ""}
     <p class="muted small">${u.can_apply ? "One click: decompdecomp installs it and restarts by itself, and this tab follows along. Helper agents pause for a moment and carry on." : esc(u.why_not)}</p>
-    <div class="row"><button class="primary" id="upGo" type="button" ${u.can_apply ? "" : "disabled"}>Update now</button><button class="ghost" id="upLater" type="button">Later</button></div>`);
-  body.querySelector("#upLater").onclick = () => {
-    try { localStorage.setItem(UPDATE_SKIP, updateTarget(u)); } catch { /* storage off */ }
+    ${byItself ? `<p class="small"><b>Install updates by itself</b> is on: this installs as soon as no helper agent is working.</p>` : ""}
+    <div class="row"><button class="primary" id="upGo" type="button" ${u.can_apply ? "" : "disabled"}>Update now</button><button class="ghost" id="upLater" type="button">${byItself ? "Turn that off" : "Later"}</button></div>`);
+  body.querySelector("#upLater").onclick = async () => {
+    if (byItself) {
+      try { S.st.settings = await api("/api/settings", { method: "POST", body: { auto_update: false } }); }
+      catch (err) { return toast(esc(err.message), "err"); }  // still on: the dialog stays and says so
+      toast("decompdecomp asks before updating.");
+    }
+    asked();
     closeAll();
+    if (byItself) checkUpdate(false, false);  // an install that had begun by then goes on: follow it
   };
   body.querySelector("#upGo").onclick = async (e) => {
     const log = document.createElement("pre");

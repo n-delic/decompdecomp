@@ -279,9 +279,10 @@ class Updater:
             self.last = cur = check()
         return {**cur, "job": {k: (v[-200:] if k == "log" else v) for k, v in self.job.items()}}
 
-    def apply(self, channel: str = "", branch: str = "") -> None:
+    def apply(self, channel: str = "", branch: str = "", wanted=None) -> None:
         """Install the update in the background, then restart into it. `channel` (and `branch`): another source
-        instead, from then on followed by updates (switch_to)."""
+        instead, from then on followed by updates (switch_to). `wanted`: asked once more after the check, which can
+        take seconds: the user may have turned "Install updates by itself" off meanwhile."""
         with self._lock:
             if self.job["state"] in ("installing", "restarting"):
                 return
@@ -292,6 +293,8 @@ class Updater:
             ok, why = can_apply()
             if not ok:
                 raise ValueError(why)
+            if wanted is not None and not wanted():
+                return
             self.job = {"state": "installing", "log": [], "error": None}
 
         def log(line: str) -> None:

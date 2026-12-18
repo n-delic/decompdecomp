@@ -92,6 +92,15 @@ def test_the_agents_dollar_figure_is_the_cost_of_tokens_not_a_charge():
                    capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_the_update_question_offers_no_later_when_updates_install_by_themselves():
+    """#316: with "Install updates by itself" on, "Later" closed the question and the app installed the update anyway.
+    The question says so now, and its second button turns the setting off (tests/gui_update.js)."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_update.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_launcher_keeps_single_and_multiple_model_modes_for_every_provider():
     if NODE is None:
         pytest.skip("needs node to run the GUI's scripts")

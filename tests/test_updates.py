@@ -185,6 +185,46 @@ def test_update_api(tmp_path, monkeypatch):
     assert "build" in client.get("/health").json()
 
 
+def test_an_update_stops_installing_by_itself_the_moment_the_setting_is_off(tmp_path, monkeypatch):
+    """The watcher's one look (life.install_by_itself): nothing installs with the setting off or a helper working, and
+    not when the setting is turned off while apply still asks GitHub for the newest version, which can take seconds
+    (#316: the question's second button turns it off)."""
+    from types import SimpleNamespace
+
+    from decompnet.app.routes import life
+    from decompnet.app.support import Settings
+
+    settings, helper = Settings(tmp_path / "settings.json"), SimpleNamespace(state="waiting")
+    during, installed = [], []
+
+    def check() -> dict:
+        if during:
+            during.pop()()
+        return {"current": updates.installed(), "available": True, "latest": {"version": "9.9.9", "commit": ""},
+                "error": None, "checked": 1e12, "can_apply": True, "why_not": ""}
+
+    def look() -> bool:
+        updater = updates.Updater(lambda: None, 0, "")
+        updater.status()  # (kept, so the look's only check is apply's own)
+        during[:] = [turn_off] if turn_off else []
+        life.install_by_itself(updater, SimpleNamespace(sessions={"a helper": helper}), settings)
+        return updater.job["state"] != "idle"
+
+    turn_off = None
+    monkeypatch.setattr(updates, "check", check)
+    monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
+    monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found))
+    monkeypatch.setattr(updates, "restart", lambda *a, **k: None)
+    assert look() is False  # the setting is off
+    settings.data["auto_update"] = True
+    helper.state = "working"
+    assert look() is False
+    helper.state = "waiting"
+    assert look() is True
+    turn_off = lambda: settings.data.update(auto_update=False)  # noqa: E731
+    assert look() is False
+
+
 def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
     """The app's cached check can be minutes old: installing from it recorded an older commit than `decomp update`
     had just found, so the same update was offered again."""
