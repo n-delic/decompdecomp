@@ -988,6 +988,9 @@ class ForkEngine:
             cfg["platform"] = platform
             self._save_cfg(proj, cfg)
             proj = self.net._project(slug)
+        # Every build asks the project its console (build_invocation). Without the recorded one it parsed the splat
+        # YAML again each time: a fifth of a fork Autopilot function's time on an N64 game with a large config.
+        fp.platform = cfg.get("platform") or None
         return proj, fp, cfg
 
     def _save_cfg(self, proj, cfg: dict) -> None:
@@ -5074,41 +5077,44 @@ class ForkEngine:
                     return 'skip'  # Preserve a scored result under the previous generator.
             report = {'key':input_key, 'compiled':False, 'scored':False, 'matched':False, 'trials':0, 'failures':[]}
             outcomes = []
-            for prelude, code in self._autopilot_drafts(proj, fp, cfg, fn, unit, report):
-                _, span = self._find(code, names)
-                if span is None:
-                    continue
-                try:
-                    res = self.attempt(agent, proj["slug"], fn["name"], code, keep=False, prelude=prelude)
-                except NetworkError as error:
-                    # One generated variant can contain declarations the fork's editor cannot place.
-                    # Keep earlier scored drafts and try the remaining variants instead of losing the run.
+            # The drafts' tries at this unit are one run (as the permuter's): a try that isn't kept puts the file back
+            # without rebuilding it, and the unit is built once at the end, not after every draft.
+            with self.trial_run(proj, unit.name):
+                for prelude, code in self._autopilot_drafts(proj, fp, cfg, fn, unit, report):
+                    _, span = self._find(code, names)
+                    if span is None:
+                        continue
+                    try:
+                        res = self.attempt(agent, proj["slug"], fn["name"], code, keep=False, prelude=prelude)
+                    except NetworkError as error:
+                        # One generated variant can contain declarations the fork's editor cannot place.
+                        # Keep earlier scored drafts and try the remaining variants instead of losing the run.
+                        report['trials'] += 1
+                        draft_reports.failure(report, 'candidate', 'project_draft', str(error))
+                        outcomes.append('fail')
+                        continue
                     report['trials'] += 1
-                    draft_reports.failure(report, 'candidate', 'project_draft', str(error))
-                    outcomes.append('fail')
-                    continue
-                report['trials'] += 1
-                report['compiled'] |= res.get('score') is not None
-                report['scored'] |= res.get('score') is not None
-                report['matched'] |= res['matched']
-                if res["matched"]:
-                    if proj['slug'] in self.net.links:
-                        report['host_confirmed'] = res.get('host_confirmed',False)
-                        if not report['host_confirmed']:
-                            draft_reports.failure(report,'host confirmation','room',res['text'])
-                    report['complete'] = True
-                    draft_reports.save(self.net, fid, report, project_id=proj['id'])
-                    return "match"
-                if res["score"] is None:
-                    phase = 'link' if 'objdiff' in res['text'] else 'compiler'
-                    if phase == 'link':
-                        report['compiled'] = True
-                        report['compiled_source'] = prelude+'\n'+code
-                    draft_reports.failure(report, phase, 'project_draft', res['text'])
-                    why = [ln for ln in res["text"].splitlines() if re.search(r"error|Error", ln) and "ninja" not in ln]
-                    logging.getLogger("decompdecomp").info("autopilot: %s's draft didn't build: %s", fn["name"],
-                                                         " | ".join(why[:4])[:600] or res["text"][-300:])
-                outcomes.append("fail" if res["score"] is None else "near" if (res.get("percent") or 0) >= 90 else "far")
+                    report['compiled'] |= res.get('score') is not None
+                    report['scored'] |= res.get('score') is not None
+                    report['matched'] |= res['matched']
+                    if res["matched"]:
+                        if proj['slug'] in self.net.links:
+                            report['host_confirmed'] = res.get('host_confirmed',False)
+                            if not report['host_confirmed']:
+                                draft_reports.failure(report,'host confirmation','room',res['text'])
+                        report['complete'] = True
+                        draft_reports.save(self.net, fid, report, project_id=proj['id'])
+                        return "match"
+                    if res["score"] is None:
+                        phase = 'link' if 'objdiff' in res['text'] else 'compiler'
+                        if phase == 'link':
+                            report['compiled'] = True
+                            report['compiled_source'] = prelude+'\n'+code
+                        draft_reports.failure(report, phase, 'project_draft', res['text'])
+                        why = [ln for ln in res["text"].splitlines() if re.search(r"error|Error", ln) and "ninja" not in ln]
+                        logging.getLogger("decompdecomp").info("autopilot: %s's draft didn't build: %s", fn["name"],
+                                                             " | ".join(why[:4])[:600] or res["text"][-300:])
+                    outcomes.append("fail" if res["score"] is None else "near" if (res.get("percent") or 0) >= 90 else "far")
             if not outcomes:
                 draft_reports.failure(report, 'generation', 'project_draft', 'No new machine draft was available; inspect the unit assembly and draft decompiler.')
             report['complete'] = True

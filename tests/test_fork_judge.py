@@ -463,6 +463,38 @@ def test_a_run_of_tries_builds_each_once_and_the_file_once_at_its_end(fork, monk
     assert net.compile_and_diff(agent, "scale", SCALE, slug).startswith("✅ MATCH")
 
 
+def test_autopilot_drafts_of_one_function_are_one_run_of_tries(fork, monkeypatch):
+    """Autopilot tried each draft and then rebuilt the file it put back: two builds a draft. Its drafts of a function
+    are one run (trial_run, as the permuter's), so the unit is built once a draft and once at the end."""
+    net, slug, agent = fork
+    proj = net.project_row(slug)
+    fn = net._function('scale', slug)
+    path = Path(proj["root"]) / "src" / "lit.c"
+    before = path.read_text()
+    variants = [('', SCALE.replace('1.1', constant)) for constant in ('1.2', '1.3', '1.4')]
+    monkeypatch.setattr(net.forks, '_autopilot_drafts', lambda *args, **kwargs: iter(variants))
+    builds = []
+    build = net.forks._build_unit
+    monkeypatch.setattr(net.forks, "_build_unit", lambda *a, **k: builds.append(1) or build(*a, **k))
+    assert net.forks.autopilot_one(agent, proj, fn['id']) in ('near', 'far')
+    assert len(builds) <= len(variants) + 2  # (a baseline at most, one build a draft, one at the end)
+    assert path.read_text() == before
+    _, fp, _ = net.forks.get(slug)
+    assert fp.diff(fp.unit("lit"), None).unit_scores.get("offset") == 100  # the object is the file's again
+
+
+def test_a_fork_gives_its_recorded_console_without_reading_its_config_again(fork, monkeypatch):
+    """Every build asked the project its console, and an N64 fork parsed its splat YAML each time."""
+    from decompnet.forks.project import ForkProject
+
+    net, slug, _ = fork
+    _, _, cfg = net.forks.get(slug)
+    assert cfg.get("platform")
+    monkeypatch.setattr(ForkProject, "detect_platform", lambda self: pytest.fail("the console is already recorded"))
+    _, fp, cfg = net.forks.get(slug)
+    assert fp.platform == cfg["platform"]
+
+
 def test_queued_machine_draft_skips_a_function_that_already_matches(fork, monkeypatch):
     net, slug, agent = fork
     assert _status(net, slug, 'offset') == 'matched'
