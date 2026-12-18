@@ -87,6 +87,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **One missing `lw` of a spilled value just after a store to it (ours reuses the spill register):** reload inherits a
   stored spill until a label; write the `if` before the reload as an `if`/`else` whose `else` starts the use
   (`default_expression_into_then`; docs/learnings/function/spilled-limit-reload-after-else-label.md).
+- **IDO, a store's address built `lui $v0; addiu $v0` (uopt's `$v0`/`$v1`) in an `-O1` function, each value stored
+  twice:** the function is `-O2` and the stores are chained, `G2 = G1 = arg0;` (each alone worse; one trial: 90 -> 0;
+  decomp-repair `same_value_store_chain`, docs/learnings/function/ido-o2-chained-store-setter.md).
 - **Two calls where the target has one:** one call per branch (cross-jumping merges the tail).
 - **Jump table one entry larger than the cases:** an empty `case`. A switch on a call's result inside a switch: an inner switch.
 - **A few stores or loads in the wrong order:** a store-order grid (`grid.py`). More than 8 statements: a move-one-line hill
