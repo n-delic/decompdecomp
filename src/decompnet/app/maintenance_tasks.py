@@ -211,6 +211,18 @@ def library_sweep(net, job, log_):
     return result
 
 
+def _stopped(log_) -> bool:
+    """Whether a job log's Stop was pressed (its check_cancel raises)."""
+    check = getattr(log_, "check_cancel", None)
+    if check is None:
+        return False
+    try:
+        check()
+    except Exception:
+        return True
+    return False
+
+
 def deep_run(net, slug: str, name: str, minutes, variants, log_, *, maximum_seconds=None, parallel_claims=None):
     """deep_permuter.run in the worker, its lines and progress written to `log_`; Unavailable to run it here."""
     worker = worker_of(net)
@@ -219,10 +231,17 @@ def deep_run(net, slug: str, name: str, minutes, variants, log_, *, maximum_seco
     stop = getattr(log_, "cancel_event", None) or threading.Event()
 
     def status(fields):
-        if "line" in fields:
-            log_(fields["line"])
-        if "progress" in fields and hasattr(log_, "progress"):
-            log_.progress(fields["progress"])
+        try:
+            if "line" in fields:
+                log_(fields["line"])
+            if "progress" in fields and hasattr(log_, "progress"):
+                log_.progress(fields["progress"])
+        except Exception:
+            # A stopped job's log refuses new lines with its cancellation; the child's line was already on its way.
+            # That is the Stop, not a failure to show progress (an error report): end the run, drop the line.
+            if not _stopped(log_):
+                raise
+            stop.set()
 
     payload = {"slug": slug, "name": name, "minutes": minutes, "variants": variants,
                "maximum_seconds": maximum_seconds, "parallel_claims": parallel_claims}

@@ -83,6 +83,54 @@ def test_a_deep_runs_error_comes_back_as_the_apps_own(app):
         maintenance_tasks.deep_run(net, "game", "no_such_function", 1, 1, Log())
 
 
+def test_a_line_arriving_after_stop_ends_the_handoff_quietly(monkeypatch):
+    """A stopped job's log raises its cancellation; a child's late line came back from the status callback as
+    "A background pass's progress could not be shown" (an error report) instead of ending the run."""
+    stop_pressed = threading.Event()
+    seen = {}
+
+    class Log:
+        def __call__(self, line):
+            self.check_cancel()
+
+        def progress(self, value):
+            self.check_cancel()
+
+        def check_cancel(self):
+            if stop_pressed.is_set():
+                raise RuntimeError("CPU repair handoff cancelled. Saved improvements are retained.")
+
+    class Worker:
+        def run_task(self, kind, payload, *, stop, on_status):
+            on_status({"line": "working"})
+            stop_pressed.set()
+            on_status({"line": "a late line", "progress": {"done": 1}})  # (raised before the fix)
+            seen["stopped"] = stop.is_set()
+            return {}
+
+    monkeypatch.setattr(maintenance_tasks, "worker_of", lambda net: Worker())
+    with pytest.raises(RuntimeError, match="cancelled"):  # (the Stop is still reported, as the in-app run does)
+        maintenance_tasks.deep_run(None, "game", "f", 1, 1, Log())
+    assert seen["stopped"]
+
+
+def test_a_status_error_while_running_still_surfaces(monkeypatch):
+    class Log:
+        def __call__(self, line):
+            raise ValueError("broken log")
+
+        def check_cancel(self):
+            pass
+
+    class Worker:
+        def run_task(self, kind, payload, *, stop, on_status):
+            on_status({"line": "working"})
+
+    monkeypatch.setattr(maintenance_tasks, "worker_of", lambda net: Worker())
+    with pytest.raises(ValueError, match="broken log"):
+        maintenance_tasks.deep_run(None, "game", "f", 1, 1, Log())
+
+
 def test_without_a_worker_the_pass_runs_in_the_app(app, monkeypatch):
     net, _ = app
     monkeypatch.setenv("DECOMP_MAINTENANCE_WORKER", "0")
