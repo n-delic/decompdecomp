@@ -129,6 +129,57 @@ def test_a_psp_cso_is_not_taken_for_a_gamecube_disc():
     assert consoles.identify(gc_ciso) is consoles.get("gc")
 
 
+def _dol() -> bytes:
+    """A GameCube program with one section of nothing (scratch.is_dol)."""
+    dol = bytearray(0x120)
+    for at, value in ((0x00, 0x100), (0x48, 0x80003100), (0x90, 0x20), (0xE0, 0x80003100)):
+        struct.pack_into(">I", dol, at, value)
+    return bytes(dol)
+
+
+def _gc_disc(size: int = 0x3000) -> bytes:
+    """The header of a GameCube disc image, and nothing else in it."""
+    return b"GTST01".ljust(0x1C, b"\0") + struct.pack(">I", 0xC2339F3D) + bytes(size - 0x20)
+
+
+def test_a_folder_with_one_game_file_in_it_is_that_game(tmp_path):
+    """#316: a GameCube user whose disc was too big to copy through the window gave the folder holding the disc image,
+    and an extracted disc's sys folder; both were refused, with words about a Windows game's .exe. The one game in a
+    folder is taken, whatever its console. sys/boot.bin is a disc's header alone: no second game."""
+    disc, extracted = tmp_path / "disc", tmp_path / "sys"
+    for folder, files in ((disc, {"game.iso": _gc_disc(), "readme.txt": b"hello"}),
+                          (extracted, {"main.dol": _dol(), "boot.bin": _gc_disc(0x440), "bi2.bin": bytes(0x2000)})):
+        folder.mkdir()
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+    assert consoles.game_in(disc) == disc / "game.iso"
+    assert consoles.game_in(extracted) == extracted / "main.dol"
+
+
+def test_a_folder_with_several_games_or_none_says_what_it_holds(tmp_path):
+    """Which of several games is meant is the user's to say, so the error names them. With none, it says only the
+    folder's own files were looked at: a game's .exe or disc image is often one folder further down."""
+    (tmp_path / "System").mkdir()
+    (tmp_path / "System" / "game.exe").write_bytes(NOT_A_GAME["tiny.exe"])
+    with pytest.raises(RomError, match="holds no game file.* not its subfolders"):
+        consoles.game_in(tmp_path)
+    for n in range(7):
+        (tmp_path / f"disc{n}.iso").write_bytes(_gc_disc())
+    with pytest.raises(RomError, match=r"more than one game file: disc0.iso, .*, disc4.iso and 2 more\."):
+        consoles.game_in(tmp_path)
+
+
+def test_only_a_pc_games_folder_brings_more_than_its_file(tmp_path):
+    """The page offers the path of a game's folder (its .exe brings its DLLs along) where the console's describe says
+    its games are folders. The Xbox keeps the default's program_in only to refuse them (it inherits the PC's, which
+    takes a folder with a Windows program in it), and its own overriding method counted as taking them: an Xbox user
+    was told to use the game's folder, which game_in then refused."""
+    assert [console.id for console in STARTABLE if console.describe()["games_in_folders"]] == ["pc"]
+    (tmp_path / "tiny.exe").write_bytes(NOT_A_GAME["tiny.exe"])
+    assert consoles.get("xbox").program_in(tmp_path) is None
+    assert consoles.game_in(tmp_path) == tmp_path / "tiny.exe"
+
+
 def test_mips_code_in_a_forks_object_isnt_judged_without_its_console():
     """A fork's objects don't say their console, and which registers carry arguments depends on it (the PS2's EABI
     passes them in t0-t3): a MIPS function there isn't set aside as hand-written, though its console would."""

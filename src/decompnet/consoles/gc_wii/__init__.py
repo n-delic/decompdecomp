@@ -60,8 +60,8 @@ class GameCube(Console):
     def sniff(self, head: bytes, file) -> bool:
         from . import scratch
 
-        if scratch.disc_kind(head) in self.disc_kinds:
-            return True
+        if len(head) != scratch.DISC_HEAD_BYTES and scratch.disc_kind(head) in self.disc_kinds:
+            return True  # (an extracted disc's sys/boot.bin is a disc's header and nothing after it)
         if not isinstance(file, Path):
             return scratch.is_dol(bytes(file))
         return file.stat().st_size < SMALL and scratch.is_dol(file.read_bytes())
@@ -196,7 +196,7 @@ class Wii(GameCube):
     def sniff(self, head: bytes, file) -> bool:
         from . import scratch
 
-        return scratch.disc_kind(head) in self.disc_kinds
+        return len(head) != scratch.DISC_HEAD_BYTES and scratch.disc_kind(head) in self.disc_kinds
 
 
 GAMECUBE = GameCube()

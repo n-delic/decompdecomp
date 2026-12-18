@@ -40,6 +40,7 @@ JUDGES = {ROM: "link and compare", PROJECT: "objdiff"}
 # features a console has beyond the basics (with its processor's, arch.COMPILER_MAP and the rest)
 EXPORT = "export"  # "Export project" writes a tree that rebuilds the game byte for byte
 REBUILD_CHECK = "rebuild_check"  # the project's build can be checked against the user's copy (Overview: rebuild)
+GAMES_NAMED = 5  # how many of a folder's games the error for several names (game_in)
 HEAD_BYTES = 0x10000  # how much of a file sniff sees: a CD's file system starts at 0x9318 in a raw image
 
 
@@ -200,6 +201,13 @@ class Console:
         """The game's file in a folder the user pointed at, when this console's games are folders (a PC game's .exe
         and its DLLs); None: not one of its games."""
         return None
+
+    @property
+    def game_is_folder(self) -> bool:
+        """Whether its game is a folder (program_in is its own, not this default's): a PC game's .exe and its DLLs.
+        The page offers a dropped one its path, for what the file leaves out; any other game's folder only holds its
+        file (game_in). The Xbox inherits the PC's program_in, so it takes this default's back."""
+        return type(self).program_in is not Console.program_in
 
     # ROM mode
 
@@ -650,7 +658,7 @@ class Console:
                 "sets_aside": self.mode == PROJECT and self.sets_aside,
                 "import_options": [{"id": i, "label": q, "choices": [{"value": v, "text": t} for v, t in c]}
                                    for i, q, c in self.import_options] if self.mode == PROJECT else [],
-                "games_in_folders": type(self).program_in is not Console.program_in}  # (a dropped file comes alone)
+                "games_in_folders": self.game_is_folder}  # (a dropped file comes alone)
 
 
 def _registry() -> list[Console]:
@@ -727,12 +735,31 @@ def identify(file: bytes | Path) -> Console:
 
 
 def game_in(folder: Path) -> Path:
-    """The game's file in a folder the user pointed at (Console.program_in), or a RomError saying there's none."""
+    """The game's file in a folder the user pointed at: a PC game's program (Console.program_in: its folder holds its
+    DLLs too), else the one file directly in it that is a game of any console, as if the user had picked that file
+    (#316: the folder holding a GameCube disc image, and an extracted disc's sys folder with its main.dol, were
+    refused). A RomError says what it holds instead: several games, which only the user can tell apart, or none."""
     found = next((path for console in startable() if (path := console.program_in(folder)) is not None), None)
-    if found is None:
-        raise RomError(f"{folder} holds no game file decompdecomp starts from a folder (a Windows game's .exe): "
-                       "pick the game's file itself")
-    return found
+    if found is not None:
+        return found
+    games = []
+    for path in sorted(folder.glob("*")):
+        if path.is_file():
+            try:
+                console = identify(path)
+            except (RomError, OSError):  # not a game, or not readable
+                continue
+            if not console.game_is_folder:  # (its program_in said no already: a Windows DLL is no game)
+                games.append(path)
+    if len(games) == 1:
+        return games[0]
+    if games:
+        named = ", ".join(path.name for path in games[:GAMES_NAMED])
+        more = f" and {len(games) - GAMES_NAMED} more" if len(games) > GAMES_NAMED else ""
+        raise RomError(f"{folder} holds more than one game file: {named}{more}. Give the path of the one to start from")
+    raise RomError(f"{folder} holds no game file decompdecomp starts from (only the files directly in it were looked "
+                   "at, not its subfolders). Give the path of the game's ROM, disc image or program itself, or of the "
+                   "folder it is in")
 
 
 def compiler(compiler_id: str) -> tuple[Console, Compiler] | None:

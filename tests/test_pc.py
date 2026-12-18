@@ -5069,7 +5069,7 @@ def test_importing_a_folder_starts_from_its_program(tmp_path, monkeypatch):
     said = []
     net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
     assert net.import_rom(top, confirmed=True, log=said.append) == "s"
-    assert started == [top / "game.exe"] and said == ["the game's program in that folder: game.exe"]
+    assert started == [top / "game.exe"] and said == ["the game's file in that folder: game.exe"]
 
 
 def _project_with_dlls(tmp_path: Path) -> Path:
