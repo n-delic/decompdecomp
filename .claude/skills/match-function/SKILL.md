@@ -69,6 +69,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   summed in the `return` are the excess: `register u8` without the masks, the calls written in the sum with a `u8`
   return, and any `s32` pointer parameter or global typed as what it points to (`ido_register_byte_frame_retyped`;
   docs/learnings/function/ido-flood-fill-byte-register-frame.md).
+- **IDO `-O1`, the frame too large with `register s32` locals that hold bytes or nothing (pads keeping `$s2..$s4` free)
+  and an unused word between stack slots:** homes follow declared width and order: `register u8` for them (the masks
+  dropped), and the register pointer's declaration moved down into that slot; two `|` words written the other way round
+  only pay off together (IDO rotates temporaries). decomp-repair `ido_register_byte_home`, `or_operand_commute_pair`
+  (82 -> 65 -> 0; docs/learnings/function/ido-display-list-register-byte-homes.md).
 - **IDO `-O1`, a `u8`-subscripted global byte pointer or a row/column byte sum whose `addu` has the base second:** a
   same-type cast on the base (`((u8 *)D)[arg1]`) loads it first; the sum `(D + r * 0x4B0) + c * 3` is a record index
   `(u8 *)&((Rec *)D)[r].e[c]`; m2c's `register s32` counters stepped as `(v + 1) & 0xFF` are `register u8` with `v++`
