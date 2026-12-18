@@ -293,11 +293,22 @@ def brief(net, agent, slug, function):
                 'Use this revision with compile_patch or try_recipes. get_function has assembly and notes.')
 
 
+@contextmanager
+def _locked_for_judging(net, engine, slug, function):
+    """The unit lock for a compile through the judge. The autopilot's draft builds under the same lock, so it's
+    waited for first; once the lock is held the judge doesn't wait for it again (net.holding_unit): the draft can't
+    build until the lock is let go, so that wait could only stall both until it ran out. (The autopilot claims a
+    function before it takes the lock: a claim made after the check would have stalled them all the same.)"""
+    net._yield_autopilot(function, slug)
+    with _locked(engine, slug, function), net.holding_unit():
+        yield
+
+
 def compile_patch(net, agent, slug, function, revision, edits):
     """Check the revision under the unit lock, then submit exact edits to the ordinary judge."""
     engine = net.forks
     proj, _, _ = engine.get(slug)
-    with _locked(engine, slug, function):
+    with _locked_for_judging(net, engine, slug, function):
         fn, source, current = snapshot(engine, slug, function)
         if revision != current:
             raise NetworkError('Stale revision: get function_brief again before editing.')

@@ -361,6 +361,10 @@ def set_aside_libraries(root: Path, info: dict) -> str | None:
     lib = xdk and kits.find(xdk, xdklib.XAPILIB).parent
     if lib is not None and (n := xdklib.set_aside_xdk_functions(root, info["id"], lib, info["libraries"])):
         said.append(f"{n} functions in .text are the XDK's library code, as your XDK's libraries match them")
+    if said:  # (the import listed Function ID's matches among them before they were marked: the reasons are these)
+        from ..pc import scratch as pc
+
+        pc.unlist_generated(root, info["id"])
     return "; ".join(said) + ": set aside" if said else None
 
 

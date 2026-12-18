@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from ... import consoles, scoring
 from ...network import LIMIT_EXEMPT, MACHINE_AGENTS, WAITING, Agent, Network, NetworkError, compile_limit, stall_line
 from ...rom.symbols import SymbolTable
 from .common import _AUTO_TOKEN, BATCH_INSNS
+
+_judging = threading.local()  # this thread's judging: whether it holds a unit lock (holding_unit)
 
 # Releases with no compile pushed back per claim with the full advice; then the agent is told to stop (_push_back)
 UNCOMPILED_PUSH_BACKS = 2
@@ -124,17 +127,34 @@ class JudgeMixin:
             out.append(f"### {name}\n{res['text']}")
         return f"{matched} of {len(names)} matched.\n\n" + "\n\n".join(out)
 
-    def _yield_autopilot(self, function: str | None, project: str | None) -> None:
-        """The autopilot holds a function only while its draft compiles: an agent that wants it waits for that."""
+    def _autopilot_holds(self, function: str | None, project: str | None) -> bool:
+        """Whether the autopilot holds the function now: it does only while its draft compiles."""
         if not function:
-            return
+            return False
         try:
             fid = self._function(function, project)["id"]
         except NetworkError:
+            return False
+        held = self.store.one("SELECT a.name FROM claims c JOIN agents a ON a.id=c.agent_id WHERE c.function_id=?", fid)
+        return held is not None and held["name"] == "autopilot"
+
+    @contextmanager
+    def holding_unit(self):
+        """The caller holds the function's unit lock (compile_tools._locked_for_judging): the autopilot's draft builds
+        under it, so _yield_autopilot doesn't wait for a draft that can't build until the caller lets go."""
+        was = getattr(_judging, "holding_unit", False)
+        _judging.holding_unit = True
+        try:
+            yield
+        finally:
+            _judging.holding_unit = was
+
+    def _yield_autopilot(self, function: str | None, project: str | None) -> None:
+        """The autopilot holds a function only while its draft compiles: an agent that wants it waits for that."""
+        if getattr(_judging, "holding_unit", False):
             return
         for _ in range(100):
-            held = self.store.one("SELECT a.name FROM claims c JOIN agents a ON a.id=c.agent_id WHERE c.function_id=?", fid)
-            if not held or held["name"] != "autopilot":
+            if not self._autopilot_holds(function, project):
                 return
             time.sleep(0.2)
 

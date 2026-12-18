@@ -3311,24 +3311,26 @@ def _matched(rows: list[dict]) -> list[dict]:
 
 def test_function_ids_matches_are_named_and_set_aside_as_library_code(tmp_path):
     """Ghidra's Function ID names the C runtime, MFC and ATL linked into a game, and decompdecomp dropped the names
-    (an ANALYSIS name isn't the game's): each match is named now where nothing named it before, one name a function
-    (a second CFoo::Get is CFoo::Get_<address>), and every match is set aside in set_aside.json with the library
-    function in its reason. An operator (no real name pairs with it) and a conflict (several names: a guess) are set
-    aside without a name. Writing it again keeps the user's own entries and drops Function ID's old ones."""
+    (an ANALYSIS name isn't the game's): each single match is named now where nothing named it before, and every
+    match is set aside in set_aside.json with the library function in its reason. An operator (no real name pairs
+    with it), a "same" match (one method name, of any class: the class is a guess) and a conflict (several names: a
+    guess) are set aside without a name. Writing it again keeps the user's own entries and drops Function ID's old
+    ones."""
     root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
     conf = root / "config" / "game"
     info = json.loads((conf / "functions.json").read_text())
     _replace_json(conf / "functions.json", {**info, "names": {"func_00401000": "UpdateTown"}})  # (its .map's)
     (conf / "set_aside.json").write_text(json.dumps({"ranges": [{"from": "0x401050", "to": "0x401060"}], "functions": {
         "0x00401050": "middleware the user named", "0x00401060": f"library code: gone, {scratch_pe.FUNCTION_ID_WHY}"}}))
-    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (2, 5)
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (1, 5)
     assert json.loads((conf / "functions.json").read_text())["names"] == {
-        "func_00401000": "UpdateTown", "func_00401010": "CFoo::Get", "func_00401040": "CFoo::Get_00401040"}
+        "func_00401000": "UpdateTown", "func_00401040": "CFoo::Get"}
     why = scratch_pe.FUNCTION_ID_WHY
     assert json.loads((conf / "set_aside.json").read_text()) == {
         "ranges": [{"from": "0x401050", "to": "0x401060"}], "functions": {
             "0x00401000": f"library code: CFoo::Get (Visual Studio 2003 Release), {why}",
-            "0x00401010": f"library code: CFoo::Get (Visual Studio 2003 Debug, Visual Studio 2003 Release), {why}",
+            "0x00401010": f"library code: one of several library functions named Get (Visual Studio 2003 Debug, "
+                          f"Visual Studio 2003 Release), {why}",
             "0x00401020": f"library code: ??4CFoo@@QAEAAV0@ABV0@@Z, {why}",
             "0x00401030": f"library code: one of several library functions of the same code (Visual Studio 2017 "
                           f"Release), {why}",
@@ -3346,6 +3348,21 @@ def test_function_ids_matches_are_named_and_set_aside_as_library_code(tmp_path):
     assert scratch_pe.library_name("?push_back@?$vector@H@std@@QAEXABH@Z", x64=False) is None
 
 
+def test_function_ids_entries_yield_to_the_users_for_an_address_however_its_written(tmp_path):
+    """The user's entry for an address (0x401000, written without its zeros) is the only one there: Function ID's
+    0x00401000 beside it made two entries for one function, and which one set it aside was the order of the keys.
+    Ghidra's "6 - too many to list" names no library, so the reason names none either."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    conf = root / "config" / "game"
+    (conf / "set_aside.json").write_text(json.dumps({"functions": {"0x401000": "middleware the user named"}}))
+    rows = [{**r, "library_match": "single", "library": "_strlen", "library_from": "6 - too many to list"}
+            if r["entry"] == 0x401020 else r for r in _matched(LIBRARY_ROWS)]
+    assert scratch_pe.name_library_functions(root, "game", rows) == (3, 4)
+    listed = json.loads((conf / "set_aside.json").read_text())["functions"]
+    assert listed["0x401000"] == "middleware the user named" and "0x00401000" not in listed
+    assert listed["0x00401020"] == f"library code: strlen, {scratch_pe.FUNCTION_ID_WHY}"
+
+
 def test_a_function_no_c_of_its_own_makes_keeps_its_reason_over_function_ids(tmp_path):
     """A match on an exception-handling stub or an import thunk (`generated`) stays as it is: set aside already, for
     what it is."""
@@ -3354,8 +3371,47 @@ def test_a_function_no_c_of_its_own_makes_keeps_its_reason_over_function_ids(tmp
     info = json.loads(path.read_text())
     info["units"]["text_00401000"][0]["generated"] = "an import thunk"
     _replace_json(path, info)
-    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (2, 4)
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (1, 4)
     assert "0x00401000" not in json.loads((root / "config" / "game" / "set_aside.json").read_text())["functions"]
+
+
+def test_library_code_marked_generated_after_the_import_keeps_only_its_own_reason(tmp_path):
+    """#394's review: an Xbox import named and listed Function ID's matches (name_library_functions) before it set
+    aside the XDK's library sections (`generated`), so they were in set_aside.json too until a reimport. Those
+    entries go; the others, and the user's own on a generated function, stay."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    conf = root / "config" / "game"
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (2, 5)
+    listed = json.loads((conf / "set_aside.json").read_text())
+    listed["functions"]["0x00401020"] = "the user's own reason"
+    (conf / "set_aside.json").write_text(json.dumps(listed))
+    info = json.loads((conf / "functions.json").read_text())
+    for fn in (fn for fns in info["units"].values() for fn in fns):
+        if fn["addr"] in (0x401000, 0x401010, 0x401020):
+            fn["generated"] = "the XDK's library code (its DSOUND section): Microsoft's, not the game's"
+    _replace_json(conf / "functions.json", info)
+    assert scratch_pe.unlist_generated(root, "game") == 2
+    after = json.loads((conf / "set_aside.json").read_text())["functions"]
+    assert sorted(after) == ["0x00401020", "0x00401030", "0x00401040"]
+    assert after["0x00401020"] == "the user's own reason"
+    assert scratch_pe.unlist_generated(root, "game") == 0
+    # what a reimport writes: the same
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (0, 2)
+    assert json.loads((conf / "set_aside.json").read_text())["functions"] == after
+
+
+def test_an_xbox_imports_library_sections_take_function_ids_entries_off_the_list(tmp_path, monkeypatch):
+    """The Xbox import's order (#394's review): the PC import names and lists Function ID's matches, then
+    set_aside_libraries marks the XDK's sections. Its functions there are listed no more."""
+    from decompnet.consoles.xbox import scratch as xbox_scratch
+
+    monkeypatch.setattr(xbox_scratch.kits, "folder", lambda kit: None)  # (no XDK of the user's own: sections only)
+    monkeypatch.setattr(xbox_scratch.kits, "folders", lambda kit: [])
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS))
+    info = {"id": "game", "library_sections": [".text"], "libraries": [], "xdk_build": None}
+    assert xbox_scratch.set_aside_libraries(root, info).startswith("5 functions are library code")
+    assert "functions" not in json.loads((root / "config" / "game" / "set_aside.json").read_text())
 
 
 def test_a_reimport_names_and_sets_aside_library_code_and_the_game_still_rebuilds(tmp_path, monkeypatch):
@@ -3370,9 +3426,9 @@ def test_a_reimport_names_and_sets_aside_library_code_and_the_game_still_rebuild
     monkeypatch.setattr(ghidra, "functions", lambda program, timeout=3600: _matched(LIBRARY_ROWS))
     said = net.forks.reimport("p", root / "orig" / "game.exe", log=lambda *_: None)
     assert said["said"] == ("5 functions are library code Ghidra's Function ID knows (Visual C++'s runtime, MFC, "
-                            "ATL): set aside, 2 of them named after their library function")
+                            "ATL): set aside, 1 of them named after their library function")
     names = json.loads((root / "config" / "game" / "functions.json").read_text())["names"]
-    assert names == {"func_00401000": "CFoo::Get", "func_00401010": "CFoo::Get_00401010", "func_00401040": "MyGet"}
+    assert names == {"func_00401000": "CFoo::Get", "func_00401040": "MyGet"}
     assert json.loads((root / ".decomp.wtf.json").read_text())["rebuild"]["identical"]
     statuses = {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
     assert set(statuses.values()) == {"asm"} and net.summary("p")["set_aside"] == 5
