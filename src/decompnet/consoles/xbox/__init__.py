@@ -30,7 +30,7 @@ import tempfile
 from pathlib import Path
 
 from ...network import NetworkError
-from .. import BETA, Compiler
+from .. import BETA, Compiler, Console
 from ..pc import WindowsPC
 
 GAME_STEP = ("`orig/{version}.exe` is your copy of the game's default.xbe made a Windows program at the same addresses: "
@@ -52,6 +52,10 @@ class Xbox(WindowsPC):
     guides = ("x86", "xbox", "cpp")
     ram = (0x00010000, 0x80000000)  # an XBE loads at 0x10000; the kernel is above 0x80000000
     demo = "demo-xbox"
+    # The default's program_in, not the PC's it inherits: an Xbox game is its default.xbe or its disc image, never a
+    # folder of DLLs. A method of its own returning None says the same to a reader, but counts as taking folders
+    # (Console.game_is_folder), and did: the page told Xbox users to use their game's folder for its DLLs.
+    program_in = Console.program_in
     import_options = (("ltcg", "Link-time code generation (/GL, /LTCG)", (
         ("auto", "Detect it from the program (recommended)"),
         ("on", "The game was built with it: build units through a harness"),
@@ -73,9 +77,6 @@ class Xbox(WindowsPC):
         from ... import wine
 
         return wine.build_env(always=True)
-
-    def program_in(self, folder: Path) -> Path | None:
-        return None  # an Xbox game is its default.xbe or its disc image, never a folder of DLLs
 
     def tool_args(self) -> list[str]:
         """The PC's, and the compilers of the kits the user set up (each XDK's own Visual C++: MSVC/xdk-3911)."""
