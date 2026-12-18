@@ -536,3 +536,13 @@ def test_owned_relocated_division_builds_reject_changed_images(key, image):
     changed = bytearray(body)
     changed[-1] ^= 1
     assert sdk_linked.identify(bytes(changed), image) is None
+
+
+def test_sqrtf_release_is_a_complete_sdk_assembly_body(monkeypatch):
+    digest = 'b6734913923fe896811dcd9a80dc62ec436b4b9b440e7ba45c9f097eb8917e25'
+    monkeypatch.setattr(pack.hashlib, 'sha256', lambda _: SimpleNamespace(hexdigest=lambda: digest))
+    proof = pack.identify(bytes(8))
+    assert proof['name'] == 'sqrtf' and not proof.get('from_c')
+    assert proof['reference'].endswith('/gu/sqrtf.s')
+    assert pack.identify(bytes(8), big_endian=False) is None
+    assert pack.identify(bytes(12)) is None

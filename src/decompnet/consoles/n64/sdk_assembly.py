@@ -194,6 +194,8 @@ KNOWN = {
         ('osUnmapTLBAll', 68, 'libultra 2.0I–2.0L', 'os/unmaptlball.s'),
     '998df2b024334c9bd4f11f2da7a3c96bfaffc1fec06bac31766d83cbd8b463d0':
         ('osWritebackDCache', 116, 'libultra 2.0I debug library', 'os/writebackdcache.s'),
+    'b6734913923fe896811dcd9a80dc62ec436b4b9b440e7ba45c9f097eb8917e25':
+        ('sqrtf', 8, 'libultra 2.0H–2.0L', 'gu/sqrtf.s'),
     'd3ee816e0177eb33107228096347c8cbb1f85472af6f347933eb3ffa5441c410':
         ('sqrtf', 12, 'libultra 2.0I debug library', 'gu/sqrtf.s'),
 }
