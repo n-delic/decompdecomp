@@ -179,7 +179,7 @@ class JudgeMixin:
         return scope, image, scoring.ALIGN_BRANCH_TARGETS
 
     def _judge_random_batch(self, fn, proj, objects, *, count=None):
-        from ...rom.desktop_judge import direct_judge
+        from ...rom.desktop_judge import direct_judge, preferred_key
         from ...rom.verifier_link import PackReader
 
         console = self.console(proj)
@@ -192,13 +192,13 @@ class JudgeMixin:
         overlay = console.export_overlay(target)
         if overlay is None and type(target) is not match.RomTarget:
             return None
-        with direct_judge() as judge:
+        symbols = self.symbols(proj["id"])
+        read = PackReader(self, proj, fn)
+        with direct_judge(preferred_key(read, symbols) if overlay is None else None) as judge:
             if judge is None:
                 return None
-            symbols = self.symbols(proj["id"])
             canonical = console.target_object(fn, self.cfg(proj), symbols)
             canonical.cpu = console.cpu_variant
-            read = PackReader(self, proj, fn)
             if count is None:
                 results = judge.batch(objects, target, canonical, symbols, read, overlay)
             else:

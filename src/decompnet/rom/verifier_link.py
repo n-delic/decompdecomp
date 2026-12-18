@@ -28,20 +28,31 @@ class PackReader:
         return self.fallback(address, size)
 
     def inputs(self, symbols):
+        return {**self.base_inputs(symbols), "slot_images": self.slot_images()}
+
+    @cached_property
+    def _split(self):
+        return any(Path(self.project["root"]).glob("*.yaml"))
+
+    def base_inputs(self, symbols):
+        """Everything but `slot_images`: the same for every function of the project, so the Rust judge's client caches
+        it per project (desktop_judge.project_inputs) and adds each function's own slot data."""
         root = Path(self.project["root"])
         cfg = self.net.cfg(self.project)
         images = []
-        slot_images = []
-        if any(root.glob("*.yaml")):
+        if self._split:
             from ..app.engine.core import _load_images
 
             images = _load_images(self.net, self.project)
-            slot_images = own_slot_data(self.net, self.project, self.function)
         segments = [{"exclusive_ram_id": "", **segment} for segment in cfg["segments"]]
         return {"root": str(root), "image": cfg["rom"]["file"], "image_sha1": cfg["rom"].get("sha1"),
-                "segments": segments, "images": images, "slot_images": slot_images,
+                "segments": segments, "images": images,
                 "names": {name: symbol.address for name, symbol in symbols.by_name.items()},
                 "addresses": {address: (symbol.name, symbol.size) for address, symbol in symbols.by_addr.items()}}
+
+    def slot_images(self):
+        """This function's own RAM-slot bank and jump-table data (#5890): it differs between functions of one game."""
+        return own_slot_data(self.net, self.project, self.function) if self._split else []
 
 
 def own_slot_data(net, project, function):

@@ -5,6 +5,7 @@ import hashlib
 import json
 import subprocess
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -33,13 +34,73 @@ def image_identity(root, image):
     return _identity(root / image), manifest_id, payload_id
 
 
+# The Rust judge's project inputs, by project: shared by every judge, since judges move between projects.
+MAX_PROJECT_INPUTS = 16
+MAX_PROJECT_INPUT_BYTES = 256 << 20
+_project_inputs = OrderedDict()  # (root, config) -> (identity, symbols, base inputs, base key, JSON size)
+_project_inputs_lock = threading.Lock()
+
+
+def project_inputs(read, symbols):
+    """The project's inputs and their key for the function `read` is for.
+
+    The symbol part is built and hashed once per symbol table, project and image: copying every symbol into two dicts
+    and hashing their JSON takes about 5 ms for a game with 12,000 symbols, and linking asked for it on every candidate
+    (#5620). It used to be cached in each judge, one project at a time, but judges are a pool shared by every project:
+    with ten games' autopilots running, a judge seldom met the project it last saw, so most links rebuilt it, holding
+    the GIL in `json.dumps` while a hundred threads waited. It is cached here by project instead.
+
+    `slot_images` (#5890) are the function's own: the data of the RAM-slot bank or jump table its code is in. They
+    are added per call and are part of the key, so a judge that last linked another bank's function is sent the
+    inputs again (the per-judge cache, keyed by the project alone, gave the next function the last one's banks).
+    The image files' identities (a stat each) are still read every time, so a rebuilt image is noticed; a table changed
+    in place (`add`, `rename`) changes its counts or is a new table after the engine's generation bump."""
+    project = read.project
+    root, config = str(project["root"]), project["config"]
+    cfg = read.net.cfg(project)
+    images = image_identity(root, cfg["rom"]["file"])
+    identity = (len(symbols.by_name), len(symbols.by_addr), images)
+    entry_key = (root, config)
+    with _project_inputs_lock:
+        cached = _project_inputs.get(entry_key)
+        if cached is not None and cached[0] == identity and cached[1] is symbols:
+            _project_inputs.move_to_end(entry_key)
+        else:
+            cached = None
+    if cached is None:
+        base = read.base_inputs(symbols)
+        encoded = json.dumps((base, images), sort_keys=True).encode()
+        # (the table is held, so a new table is never mistaken for it)
+        cached = (identity, symbols, base, hashlib.sha256(encoded).hexdigest(), len(encoded))
+        with _project_inputs_lock:
+            _project_inputs[entry_key] = cached
+            _project_inputs.move_to_end(entry_key)
+            total = sum(item[4] for item in _project_inputs.values())
+            while len(_project_inputs) > 1 and (len(_project_inputs) > MAX_PROJECT_INPUTS
+                                                or total > MAX_PROJECT_INPUT_BYTES):
+                total -= _project_inputs.popitem(last=False)[1][4]
+    slots = read.slot_images()
+    key = hashlib.sha256(f"{cached[3]}:{json.dumps(slots)}".encode()).hexdigest()
+    return {**cached[2], "slot_images": slots}, key
+
+
+def preferred_key(read, symbols):
+    """The project key a judge for `read` will be sent, so the pool can hand out one already holding it; None when the
+    inputs can't be read (the link then declines, as before)."""
+    if not isinstance(read, verifier_link.PackReader):
+        return None
+    try:
+        return project_inputs(read, symbols)[1]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 class RustJudge:
     def __init__(self, program=None):
         self.program = program
         self.process = None
         self.project_key = None
         self.available = True
-        self._inputs = None  # (identity, symbols, inputs, key): the last project's inputs, see _project_inputs
 
     def close(self):
         process, self.process = self.process, None
@@ -116,23 +177,7 @@ class RustJudge:
                                       lambda action, request, _: self._project_request(action, request, symbols, read))
 
     def _project_inputs(self, read, symbols):
-        """The project's inputs and their key, built once per symbol table, project and image. Building them copies every
-        symbol into two dicts and hashes their JSON, about 5 ms for a game with 12,000 symbols, and the deep search's
-        Python lanes asked for them on every candidate they linked: most of the pass's "Linking" time, with the link itself
-        already in Rust. The image files' identities (a stat each) are still read every time, so a rebuilt image is noticed;
-        a table changed in place (`add`, `rename`) changes its counts or is a new table after the engine's generation bump."""
-        project = read.project
-        root, config = project["root"], project["config"]
-        cfg = read.net.cfg(project)
-        images = image_identity(root, cfg["rom"]["file"])
-        identity = (id(symbols), len(symbols.by_name), len(symbols.by_addr), str(root), config, images)
-        cached = self._inputs
-        if cached is not None and cached[0] == identity and cached[1] is symbols:
-            return cached[2], cached[3]
-        inputs = read.inputs(symbols)
-        key = hashlib.sha256(json.dumps((inputs, images), sort_keys=True).encode()).hexdigest()
-        self._inputs = (identity, symbols, inputs, key)  # (the table is held, so its id cannot be reused while cached)
-        return inputs, key
+        return project_inputs(read, symbols)
 
     def _project_request(self, action, request, symbols, read):
         try:
@@ -244,11 +289,19 @@ class JudgePool:
         free = len(self._free) + (self.size - self._made)
         return free > (self.reserve if background else 0)
 
-    def take(self, background=False):
+    def take(self, background=False, prefer=None):
+        """A free judge, preferring one whose Rust process already holds the project snapshot `prefer` (a project key):
+        any other has to be sent the whole project again. Without one, the judge left free longest, so the judges
+        warm for other projects stay warm (ten games' autopilots share this pool)."""
         with self._condition:
             self._condition.wait_for(lambda: self._available(background))
             if self._free:
-                return self._free.pop()
+                if prefer is None:
+                    return self._free.pop()
+                for index in range(len(self._free) - 1, -1, -1):
+                    if getattr(self._free[index], "project_key", None) == prefer:
+                        return self._free.pop(index)
+                return self._free.pop(0)
             self._made += 1
         judge = self._make()
         atexit.register(judge.close)
@@ -266,12 +319,12 @@ _direct_pool = JudgePool(compiler.concurrency_limit())
 
 
 @contextmanager
-def direct_judge():
+def direct_judge(prefer=None):
     program = mcp_gateway.program()
     if program is None:
         yield None
         return
-    judge = _direct_pool.take(compiler.is_background())
+    judge = _direct_pool.take(compiler.is_background(), prefer)
     try:
         if judge.program != program:
             judge.close()
@@ -286,7 +339,7 @@ def direct_judge():
 
 
 def direct_link(obj, target, symbols, read):
-    with direct_judge() as judge:
+    with direct_judge(preferred_key(read, symbols)) as judge:
         return judge.link(obj, target, symbols, read) if judge is not None else None
 
 
