@@ -6,13 +6,12 @@ again next time. Use --progress-file for independent project selections.
 Ctrl-C requests cancellation of an Autopilot started by this script.
 """
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
 
 from cross_game_all import project_path
-from project_batch import App, Reconnected, finish_project, queue
+from project_batch import App, Reconnected, default_home, finish_project, queue
 
 
 def run_project(app, slug, interval=5):
@@ -58,10 +57,11 @@ def run_project(app, slug, interval=5):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--home', type=Path, default=Path(os.environ.get('DECOMP_HOME', '~/Decomp-RetroReversing')).expanduser())
+    parser.add_argument('--home', type=Path, help='the app\'s data home (default: DECOMP_HOME, else the running app\'s)')
     parser.add_argument('--project', action='append', metavar='SLUG')
     parser.add_argument('--progress-file', type=Path)
     args = parser.parse_args()
+    args.home = args.home or default_home()
     app = App(args.home)
     path = args.progress_file or app.home / '.decomp' / 'autopilot-batch.json'
     try:

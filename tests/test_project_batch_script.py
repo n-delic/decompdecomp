@@ -52,3 +52,34 @@ def test_reconnect_probes_before_retrying_post(tmp_path, monkeypatch):
         raise AssertionError('expected a reconciliation request')
     assert calls == [('http://127.0.0.1:123/api/cross-game/run', 'POST'),
                      ('http://127.0.0.1:123/api/projects?brief=1', 'GET')]
+
+
+def _serving(home, pid):
+    (home / '.decomp').mkdir(parents=True)
+    (home / '.decomp' / 'server.json').write_text(json.dumps({'port': 1, 'secret': 'x', 'pid': pid}))
+    return home.resolve()
+
+
+def test_default_home_is_the_one_running_app(tmp_path, monkeypatch):
+    """With only a development copy running, the runners used to wait forever on the installed app's home."""
+    import os
+    monkeypatch.delenv('DECOMP_HOME', raising=False)
+    release, dev, stale = tmp_path / 'release', tmp_path / 'dev', tmp_path / 'stale'
+    release.mkdir()
+    _serving(dev, os.getpid())
+    _serving(stale, 2 ** 31 - 2)  # server.json left by an app that has quit
+    assert batch.default_home([release, dev, stale]) == dev.resolve()
+
+
+def test_default_home_asks_when_none_or_several_run(tmp_path, monkeypatch):
+    import os
+
+    import pytest
+    monkeypatch.delenv('DECOMP_HOME', raising=False)
+    with pytest.raises(SystemExit, match='No decompdecomp app is running'):
+        batch.default_home([tmp_path / 'none'])
+    homes = [_serving(tmp_path / 'a', os.getpid()), _serving(tmp_path / 'b', os.getpid())]
+    with pytest.raises(SystemExit, match='Several'):
+        batch.default_home(homes)
+    monkeypatch.setenv('DECOMP_HOME', str(tmp_path / 'b'))
+    assert batch.default_home(homes) == tmp_path / 'b'
