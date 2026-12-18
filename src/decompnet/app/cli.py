@@ -1054,6 +1054,7 @@ def shortcut(args) -> int:
 
 
 DEEP_PASS_POLL_SECONDS = 60.0
+DEEP_PASS_PROGRESS_SECONDS = 300.0  # --next-after: how often the pass's progress is read (the full status, not the poll's)
 
 
 def _open_functions(project: dict) -> int:
@@ -1131,30 +1132,78 @@ def deep_pass_cmd(args) -> int:
         # start
         if args.random == bool(args.project):
             raise SystemExit("Name one project, or pass --random to let decomp pick one.")
-        slug = args.project
-        if args.random:
-            candidates = _deep_pass_candidates(_ask(running, "/api/projects", timeout=120), args.skip_working)
+        if args.next_after and not (args.random and args.until):
+            raise SystemExit("--next-after moves to another random project: use it with --random and --until.")
+        visited: set[str] = set()
+
+        def pick():
+            """A random project the pass hasn't visited this run, or None when none is left."""
+            candidates = [p for p in _deep_pass_candidates(_ask(running, "/api/projects", timeout=120), args.skip_working)
+                          if p["slug"] not in visited]
             if not candidates:
-                raise SystemExit("No project has open functions and no deep search running: nothing to start.")
+                return None
             chosen = random.choice(candidates)
-            slug = chosen["slug"]
-            print(f"picked {slug} ({chosen.get('title') or slug}, {_open_functions(chosen)} open) "
-                  f"of {len(candidates)} projects")
+            print(f"{time.strftime('%H:%M')} picked {chosen['slug']} ({chosen.get('title') or chosen['slug']}, "
+                  f"{_open_functions(chosen)} open) of {len(candidates)} projects")
+            return chosen["slug"]
+
+        def begin(slug):
+            visited.add(slug)
+            body = {"slug": slug, "action": "start", "repeat": args.repeat}
+            if args.threads is not None:
+                body["threads"] = args.threads
+            if args.maximum_throughput:
+                body["maximum_throughput"] = True
+            _ask(running, "/api/permuter/pass", body, timeout=120)
+            print(f"started the deep pass on {slug}")
+
+        def progress(slug):
+            """What changes while the pass gets somewhere: the project's open functions (fewer as they match), its
+            finished searches, and its improved functions' scores."""
+            state = _ask(running, "/api/permuter/pass?" + urllib.parse.urlencode({"slug": slug}), timeout=120)
+            improvements = state.get("improvements") or []
+            return (state.get("total"), state.get("completed"), len(improvements),
+                    sum(i.get("new_score") or 0 for i in improvements))
+
+        slug = args.project
+        if args.random and (slug := pick()) is None:
+            raise SystemExit("No project has open functions and no deep search running: nothing to start.")
         deadline = _until(args.until) if args.until else None
-        body = {"slug": slug, "action": "start", "repeat": args.repeat}
-        if args.threads is not None:
-            body["threads"] = args.threads
-        if args.maximum_throughput:
-            body["maximum_throughput"] = True
-        _ask(running, "/api/permuter/pass", body, timeout=120)
-        print(f"started the deep pass on {slug}")
+        begin(slug)
         if deadline is None:
             return 0
-        print(f"stopping it at {time.strftime('%Y-%m-%d %H:%M', time.localtime(deadline))}")
+        print(f"stopping it at {time.strftime('%Y-%m-%d %H:%M', time.localtime(deadline))}"
+              + (f"; moving to another project after {args.next_after:g} minutes without progress" if args.next_after else ""))
+        stall_seconds = args.next_after * 60
+        last_seen = progress(slug) if stall_seconds else None
+        last_change = checked = time.time()
+
+        def move_on(reason):
+            """Stop the pass here and start one on another random project; False when none is left."""
+            nonlocal slug, last_seen, last_change, checked
+            _ask(running, "/api/permuter/pass", {"slug": slug, "action": "stop"})
+            print(f"{time.strftime('%H:%M')} stopped the deep pass on {slug}: {reason}")
+            if (following := pick()) is None:
+                print("no other project is left to search")
+                return False
+            slug = following
+            begin(slug)
+            last_seen, last_change = progress(slug), time.time()
+            checked = last_change
+            return True
+
         while (left := deadline - time.time()) > 0:
             time.sleep(min(DEEP_PASS_POLL_SECONDS, left))
             try:
                 state = status(slug)
+                if stall_seconds and state.get("state") == "running" and time.time() - checked >= DEEP_PASS_PROGRESS_SECONDS:
+                    checked = time.time()
+                    if (seen := progress(slug)) != last_seen:
+                        last_seen, last_change = seen, checked
+                    elif checked - last_change >= stall_seconds:
+                        if not move_on(f"no progress for {args.next_after:g} minutes"):
+                            return 0
+                        continue
             except SystemExit as e:  # a busy app can answer late: keep waiting while it still listens
                 if not _listening(running["port"]):
                     raise SystemExit(f"{edition.NAME} stopped while the deep pass ran") from None
@@ -1162,6 +1211,10 @@ def deep_pass_cmd(args) -> int:
                 continue
             if state.get("state") not in ("running", None):
                 print(line(slug, state))
+                if args.next_after and state.get("state") in ("done", "idle"):
+                    if not move_on("its pass ended"):
+                        return 0
+                    continue
                 return 0 if state.get("state") in ("done", "cancelled", "idle") else 1
         _ask(running, "/api/permuter/pass", {"slug": slug, "action": "stop"})
         print(f"stopped the deep pass on {slug} at {args.until}; verified improvements are saved")
@@ -1248,6 +1301,9 @@ def main(argv: list[str] | None = None) -> int:
                           help="wait, and stop the pass when the clock reads this (the next time it does)")
     dp_start.add_argument("--wait", type=float, default=0, metavar="SECONDS",
                           help="wait this long for an app that is still starting to answer (default 30 s)")
+    dp_start.add_argument("--next-after", type=float, default=0, metavar="MINUTES",
+                          help="with --random and --until: when the pass makes no progress for this long (no match, no "
+                               "better score, no search finished), or ends, move on to another random project")
     dp_start.add_argument("--repeat", action="store_true", help="search functions an earlier pass already finished again")
     dp_start.add_argument("--threads", type=int, help="functions searched at once (default: automatic)")
     dp_start.add_argument("--maximum-throughput", action="store_true", help="use every core for the pass")

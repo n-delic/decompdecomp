@@ -27,7 +27,7 @@ def app(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".decomp").mkdir(parents=True)
     monkeypatch.setenv("DECOMP_HOME", str(home))
-    seen = {"requests": [], "state": {"state": "running", "progress": {"phase": "Searching", "done": 3}}}
+    seen = {"requests": [], "full": 0, "advancing": False, "state": {"state": "running", "progress": {"phase": "Searching", "done": 3}}}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -47,6 +47,10 @@ def app(tmp_path, monkeypatch):
             seen["requests"].append(("GET", self.path, None, self.headers.get("User-Agent")))
             if self.path == "/api/projects":
                 return self.answer(200, PROJECTS)
+            if "view=control" not in self.path:  # the full status: what --next-after reads as progress
+                seen["full"] += 1
+                return self.answer(200, {"total": 40, "completed": seen["full"] if seen["advancing"] else 3,
+                                         "improvements": [{"new_score": 100}]})
             return self.answer(200, seen["state"])
 
         def do_POST(self):
@@ -149,3 +153,46 @@ def test_status_says_how_the_pass_goes(app, capsys):
 def test_status_is_1_when_the_app_isnt_running(tmp_path, monkeypatch):
     monkeypatch.setenv("DECOMP_HOME", str(tmp_path))
     assert cli.main(["deep-pass", "status"]) == 1
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = {"t": 1_000_000.0}
+    monkeypatch.setattr(cli, "_until", lambda text, now_=None: now["t"] + 3600)
+    monkeypatch.setattr(cli.time, "time", lambda: now["t"])
+    monkeypatch.setattr(cli.time, "sleep", lambda s: now.__setitem__("t", now["t"] + s))
+    monkeypatch.setattr("random.choice", lambda items: items[-1])  # open-game first, then busy-game
+    return now
+
+
+def actions(app):
+    return [(body["slug"], body["action"]) for _, body in posts(app)]
+
+
+def test_next_after_moves_to_another_project_when_the_pass_stalls(app, clock, capsys):
+    assert cli.main(["deep-pass", "start", "--random", "--until", "09:00", "--next-after", "10"]) == 0
+    assert actions(app) == [("open-game", "start"), ("open-game", "stop"),
+                            ("busy-game", "start"), ("busy-game", "stop")]
+    out = capsys.readouterr().out
+    assert "stopped the deep pass on open-game: no progress for 10 minutes" in out
+    assert "no other project is left to search" in out
+    assert clock["t"] < 1_000_000 + 3600  # it left before the deadline: nothing else to search
+
+
+def test_next_after_stays_while_the_pass_gets_somewhere(app, clock):
+    app["advancing"] = True
+    assert cli.main(["deep-pass", "start", "--random", "--until", "09:00", "--next-after", "10"]) == 0
+    assert actions(app) == [("open-game", "start"), ("open-game", "stop")]
+
+
+def test_next_after_moves_on_when_the_pass_ends_by_itself(app, clock, capsys):
+    app["state"] = {"state": "done"}
+    assert cli.main(["deep-pass", "start", "--random", "--until", "09:00", "--next-after", "10"]) == 0
+    assert actions(app) == [("open-game", "start"), ("open-game", "stop"), ("busy-game", "start"), ("busy-game", "stop")]
+    assert "its pass ended" in capsys.readouterr().out
+
+
+def test_next_after_needs_random_and_until(app, capsys):
+    assert cli.main(["deep-pass", "start", "open-game", "--until", "09:00", "--next-after", "10"]) == 1
+    assert cli.main(["deep-pass", "start", "--random", "--next-after", "10"]) == 1
+    assert posts(app) == []

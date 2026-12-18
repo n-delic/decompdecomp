@@ -905,7 +905,7 @@ instance before using the launcher so the next app process inherits the scratch 
 **A scheduled deep pass.** `decomp deep-pass start PROJECT` (or `--random`: a project with open functions and no
 deep search running; `--skip-working` also skips projects helpers work on) starts the project's deep pass as the
 Deep Permuter panel's Run deep pass does, on the running app. `--until 09:00` waits and stops it when the clock
-reads that time; `decomp deep-pass stop` and `decomp deep-pass status` stop it and say how it goes.
+reads that time, and with `--next-after 30` (and `--random`) moves on to another random project once the pass has gone 30 minutes without progress (no match, no better score, no search finished) or has ended: one project's queue is often used up hours before morning; `decomp deep-pass stop` and `decomp deep-pass status` stop it and say how it goes.
 `tools/decomp-nightly-deep-pass.sh` puts them together for a scheduler: it starts the app headless with
 `./tools/decomp-ramdisk.sh serve` (or uses the home's app when it already runs, and leaves it running), runs the
 pass on a random project until the given time, keeps a Mac awake meanwhile, and quits the app it started.
