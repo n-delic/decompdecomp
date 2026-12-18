@@ -83,6 +83,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   original was one statement, `cur = *(u8 *)(data + pos++);`; write the loop's `while ((a < b) != 0)` as
   `while (a < b)` with it (each alone worse, together 35 -> 0; decomp-repair `byte_temp_postinc_store` #3478,
   docs/learnings/function/ido-bit-reader-byte-postinc-store.md).
+- **IDO `-O1`, a `void * volatile` parameter (or `* volatile *` casts) and a block-local copy `void *p = arg0;` in a
+  saved best whose `if (A && B) { ... }` is the whole body:** the source had guard clauses, `if (!A) return; if (!B)
+  return;` (the label after each `return` makes ugen reload), with a plain parameter and no copy (each alone worse,
+  together 100 -> 0; decomp-repair `ido_guard_return_split`, docs/learnings/function/ido-o1-guard-returns-reload-parameter.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
