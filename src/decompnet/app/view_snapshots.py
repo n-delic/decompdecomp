@@ -142,7 +142,7 @@ def cross_project_ids(net, proj):
         key = ('map-peers-of', proj['id'], proj['arch'], proj['big_endian'])
         def saved():
             with borrowing():
-                return frozenset(persistent(home, key, revision, lambda: sorted(split_peers(net, proj))))
+                return frozenset(persistent(home, key, revision, lambda: sorted(split_peers(net, proj, revision))))
         return home.read_cache.get(key, revision, saved)
     def build():
         rows = net.store.all('SELECT f.id,f.project_id,f.target FROM functions f JOIN projects p ON p.id=f.project_id '
@@ -158,22 +158,58 @@ def cross_project_ids(net, proj):
     return net.store.read_cache.get(('map-peers', proj['arch'], proj['big_endian']), revision, persisted)
 
 
-def split_peers(net, proj):
-    """Functions of `proj` whose code another project of the same processor also has."""
-    owners, own = {}, {}
-    for project in net.store.all('SELECT id FROM projects ORDER BY id'):
-        store = net.project_store(project['id'])
-        def fingerprints(store=store, project=project):
-            row = store.one('SELECT arch,big_endian FROM projects WHERE id=?', project['id'])
-            if row is None:raise RuntimeError('Missing project metadata while finding related functions.')
-            if (row['arch'], row['big_endian']) != (proj['arch'], proj['big_endian']):return {}
-            return {r['id']:hashlib.sha256(r['target']).hexdigest() for r in store.all(
-                'SELECT id,target FROM functions WHERE project_id=? AND gone_mark IS NULL AND length(target)>0', project['id'])}
-        found = store.read_cache.get(('map-peer-fingerprints', project['id'], proj['arch'], proj['big_endian']),
-                                     store.read_version('targets'), fingerprints)
-        if project['id'] == proj['id']:own = found
-        for value in set(found.values()):owners[value] = owners.get(value, 0) + 1
-    return frozenset(fid for fid, value in own.items() if owners[value] > 1)
+PEER_TARGETS = 'SELECT id,target FROM functions WHERE project_id=? AND gone_mark IS NULL AND length(target)>0'
+MAX_PEER_DIGEST_BYTES = 64 << 20  # every function of a home of 367 games (762,000) is about 6 MB
+
+
+def _digest(target):
+    return int.from_bytes(hashlib.sha256(target).digest()[:8], 'little')
+
+
+def peer_digests(net, pid, revision):
+    """The code digests of another project's functions, kept per targets revision for the whole app.
+
+    They were kept in each project's own store, which `borrowing` closes again: so whenever any game's code changed
+    (a reimport, a split, an agent's boundary call), the next function map opened every project of the processor, 236
+    of a home's 299, installed their views and hashed all their functions, for ten to fifteen minutes. Now only the
+    games whose code changed are read again, through a read-only peek that never opens a store."""
+    cache = net.__dict__.setdefault('_map_peer_digests', OrderedDict())
+    lock = net.__dict__.setdefault('_map_peer_digests_lock', threading.Lock())
+    if revision is not None:
+        with lock:
+            hit = cache.get(pid)
+            if hit is not None and hit[0] == revision:
+                cache.move_to_end(pid)
+                return hit[1]
+    from array import array
+    digests = array('Q', sorted({_digest(row['target']) for row in net.peek_project_rows(pid, PEER_TARGETS, pid)}))
+    if revision is not None:
+        with lock:
+            cache[pid] = (revision, digests)
+            cache.move_to_end(pid)
+            total = sum(len(item[1]) * item[1].itemsize for item in cache.values())
+            while len(cache) > 1 and total > MAX_PEER_DIGEST_BYTES:
+                _, (_, gone) = cache.popitem(last=False)
+                total -= len(gone) * gone.itemsize
+    return digests
+
+
+def split_peers(net, proj, revision=None):
+    """Functions of `proj` whose code another project of the same processor also has. `revision` is peer_revision's
+    per-project targets revisions; without it every peer is read again."""
+    revisions = dict(revision) if isinstance(revision, tuple) else {}
+    own = {row['id']: _digest(row['target'])
+           for row in net.project_store(proj['id']).all(PEER_TARGETS, proj['id'])}
+    wanted, shared = set(own.values()), set()
+    # The catalog knows every project's processor: a game of another one is never read at all.
+    for project in net.store.all('SELECT id FROM projects WHERE arch IS ? AND big_endian IS ? AND id<>? ORDER BY id',
+                                 proj['arch'], proj['big_endian'], proj['id']):
+        if not wanted:
+            break
+        found = wanted.intersection(peer_digests(net, project['id'], revisions.get(project['id'])))
+        shared |= found
+        wanted -= found
+    return frozenset(fid for fid, value in own.items() if value in shared)
 
 
 def map_payload(net, slug, since=None, delta=False, *, quick=False):

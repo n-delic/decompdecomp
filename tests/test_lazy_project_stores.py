@@ -402,6 +402,50 @@ def test_function_map_peer_marks_open_other_projects_only_when_their_code_change
         close(net)
 
 
+def test_function_map_peers_are_peeked_and_reread_only_when_their_code_changes(tmp_path):
+    """Whenever any game's code changed, the next function map opened every game of the processor (236 of a home's
+    299) and hashed all their functions again: ten to fifteen minutes before the project page showed its map."""
+    from decompnet.app.view_snapshots import peer_revision, split_peers
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        read = []
+        peek = net.peek_project_rows
+        net.peek_project_rows = lambda pid, sql, *args: read.append(pid) or peek(pid, sql, *args)
+        proj = net.project_store('first').one("SELECT * FROM projects WHERE slug='first'")
+        assert split_peers(net, proj, peer_revision(net)) == {10}
+        assert read == [2] and 2 not in net._project_files.opened  # peeked, never opened
+        assert split_peers(net, proj, peer_revision(net)) == {10} and read == [2]  # unchanged: not read again
+        other = Network(path, project_databases=True)  # a worker changes the other game's code
+        with other.project_store('second').tx() as db:
+            db.execute('UPDATE functions SET target=?', (b'\1' * 4,))
+        close(other)
+        assert split_peers(net, proj, peer_revision(net)) == set() and read == [2, 2]
+        assert 2 not in net._project_files.opened
+    finally:
+        close(net)
+
+
+def test_function_map_never_reads_games_of_another_processor(tmp_path):
+    from decompnet.app.view_snapshots import peer_revision, split_peers
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        net.store._migration_admin = True  # (the catalog guards a moved project's row)
+        try:
+            with net.store.tx() as db:
+                db.execute("UPDATE projects SET arch='ppc' WHERE slug='second'")
+        finally:
+            net.store._migration_admin = False
+        read = []
+        peek = net.peek_project_rows
+        net.peek_project_rows = lambda pid, sql, *args: read.append(pid) or peek(pid, sql, *args)
+        proj = net.project_store('first').one("SELECT * FROM projects WHERE slug='first'")
+        assert split_peers(net, proj, peer_revision(net)) == set() and read == []
+    finally:
+        close(net)
+
+
 def test_a_project_writer_keeps_the_smaller_page_cache(tmp_path):
     from decompnet import store as storage
     path = upgraded(tmp_path)
