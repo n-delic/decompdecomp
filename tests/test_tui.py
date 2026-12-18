@@ -143,12 +143,29 @@ def tui_on(live: Live, size=(100, 30)):
     return DecompApp(live.client, lambda: "a-fresh-code").run_test(size=size)
 
 
+async def until(pilot, done, what: str, seconds: float = 30) -> None:
+    """Settles until done() is true. An ask can come back empty: the client gives up after its TIMEOUT
+    (tui/client.py), and the screen asks again only on its next poll, which settle's rounds don't wait for."""
+    deadline = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{what} didn't come within {seconds} seconds")
+        await settle(pilot, rounds=1)
+        await pilot.pause(0.1)
+
+
 async def open_map(pilot):
-    """The seeded project's map, opened the way a user does: its row on screen 1, Enter."""
+    """The seeded project's map, opened the way a user does: its row on screen 1, Enter. It waits for screen 1's
+    list first: the first ask after many functions were added syncs the project's progress, which on a slow machine
+    took longer than the client waits, and Enter on an empty list opened nothing (issue #405)."""
     await settle(pilot)
+    projects = pilot.app.screens["projects"]
+    await until(pilot, lambda: len(projects.projects) > 1, "screen 1's list of projects")
     await pilot.press("down", "enter")  # the readable project is the second row
     await settle(pilot)
-    return pilot.app.screens["map"]
+    map_screen = pilot.app.screens["map"]
+    await until(pilot, lambda: bool(map_screen.map_cells), "the map")
+    return map_screen
 
 
 def fields_of(value, path: str) -> list:
@@ -366,6 +383,9 @@ def add_functions(live: Live, n: int) -> None:
         db.executemany("INSERT INTO functions(id, project_id, name, vram, size, n_insns, asm, relocs, status, "
                        "attempts) VALUES(?, 1, ?, ?, 4, 1, '', '[]', 'open', 0)",
                        [(i, f"func_{0x80001000 + 16 * i:08X}", 0x80001000 + 16 * i) for i in range(9, 9 + n)])
+    # the project's progress syncs the new functions here, before the TUI starts: in the TUI's first ask, a slow
+    # machine took longer than the client waits, and screen 1 stayed empty (issue #405)
+    live.net.summary(SLUG)
 
 
 @pytest.mark.anyio
