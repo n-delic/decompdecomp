@@ -41,9 +41,15 @@ MAX_ENTRY_BYTES = 4 * 1024 * 1024  # the session cache's per-entry limit
 # A process sweeps on its first store, then after writing this fraction of the limit: entries from earlier runs are
 # counted without scanning the folder on every compile.
 SWEEP_FRACTION = 16
-KEEP_FRACTION = 0.9  # a sweep leaves room, so the next stores don't start another at once
+# A sweep leaves room, so the next stores don't start another at once. 0.9 left room for a tenth of the limit: a full
+# store (708,000 entries, 1 GB) was scanned again every ~100 MB written, 44 s of the app's processor in 11 minutes.
+KEEP_FRACTION = 0.6
 STALE_SECONDS = 3600  # temporary files a killed writer left, and a sweep lock a killed sweeper left
 SWEEP_LOCK = '.sweep.lock'
+# What the last sweep measured, for every process: one that starts (a tool worker, an autopilot worker, the permuter's)
+# counts from it instead of scanning the whole store on its first store. Trusted for this long.
+SWEEP_STATE = '.sweep.json'
+STATE_SECONDS = 1800
 _PACKAGE = Path(__file__).resolve().parent
 _MEMO_LIMIT = 256
 
@@ -327,6 +333,8 @@ def _schedule_sweep(root: Path, limit: int, size: int) -> None:
     # due when this process's writes could take it over the limit, or after it wrote a whole limit's worth (other
     # processes write to it too).
     with _lock:
+        if root not in _sizes and (measured := _measured(root)) is not None:
+            _sizes[root], _written[root] = measured, 0  # (a sweep's count from another process, or an earlier run)
         written = _written.get(root)
         _written[root] = (written or 0) + size
         known = _sizes.get(root)
@@ -411,7 +419,24 @@ def _remove_oldest(root: Path, limit: int) -> int:
         compile_timing.add('object_cache_evictions', removed)
     with _lock:
         _sizes[root] = total
+    try:
+        state = root / SWEEP_STATE
+        tmp = state.with_name(f'{SWEEP_STATE}.{os.getpid()}.tmp')
+        tmp.write_text(json.dumps({'total': total, 'at': time.time()}))
+        os.replace(tmp, state)
+    except OSError:
+        pass
     return removed
+
+
+def _measured(root: Path) -> int | None:
+    """The store's size as the last sweep left it, when that was recent."""
+    try:
+        state = json.loads((root / SWEEP_STATE).read_text())
+        total, at = int(state['total']), float(state['at'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return total if 0 <= time.time() - at < STATE_SECONDS else None
 
 
 def _remove(path) -> bool:

@@ -1,8 +1,10 @@
 """The persistent compiled-object cache: reused across sessions and processes only for the exact same inputs and
 compiler, bounded, self-repairing, and never a verdict."""
+import json
 import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -109,7 +111,7 @@ def test_the_store_stays_within_its_limit_keeping_the_most_recently_used(builds)
     compile_cache.load(keys[0])  # used again: the newest now
     removed = compile_cache.sweep(limit=1024 * 1024)
     sizes = sum(path.stat().st_size for path in entries())
-    assert removed > 0 and sizes <= 0.9 * 1024 * 1024
+    assert removed > 0 and sizes <= compile_cache.KEEP_FRACTION * 1024 * 1024
     assert compile_cache.load(keys[0]) is not None and compile_cache.load(keys[-1]) is not None
     assert compile_cache.load(keys[1]) is None
 
@@ -253,3 +255,26 @@ def test_a_store_within_its_limit_is_not_scanned_again_until_a_limits_worth_is_w
     compile_cache.wait_for_sweeps()
     compile_cache.sweep()
     assert len(scans) >= 2 and sum(path.stat().st_size for path in entries()) <= 1024 * 1024
+
+
+def test_a_new_process_counts_from_the_last_sweep_instead_of_scanning(builds, monkeypatch):
+    """A worker process's first store scanned the whole store (708,000 entries in a busy home): a recent sweep's count,
+    left beside the store, is trusted instead."""
+    monkeypatch.setenv('DECOMP_OBJECT_CACHE_MB', '1')
+    compile_cache.store(bytes(32), compiler.CompileResult(True, bytes(10_000), ''))
+    compile_cache.wait_for_sweeps()
+    assert (compile_cache.directory() / compile_cache.SWEEP_STATE).exists()
+    compile_cache._sizes.clear();compile_cache._written.clear()  # (another process: nothing measured yet)
+    scans = []
+    real = compile_cache._remove_oldest
+    monkeypatch.setattr(compile_cache, '_remove_oldest', lambda root, limit: scans.append(1) or real(root, limit))
+    compile_cache.store((1).to_bytes(32, 'big'), compiler.CompileResult(True, bytes(10_000), ''))
+    compile_cache.wait_for_sweeps()
+    assert scans == []
+    # an old count is not trusted
+    state = compile_cache.directory() / compile_cache.SWEEP_STATE
+    state.write_text(json.dumps({'total': 0, 'at': time.time() - compile_cache.STATE_SECONDS - 1}))
+    compile_cache._sizes.clear();compile_cache._written.clear()
+    compile_cache.store((2).to_bytes(32, 'big'), compiler.CompileResult(True, bytes(10_000), ''))
+    compile_cache.wait_for_sweeps()
+    assert scans == [1]
