@@ -35,8 +35,14 @@ log = logging.getLogger("decompdecomp")
 
 KEY = "!compile:"  # after gateway_writes.PREFIX + "<agent>:": sorts before a release's function id
 # The read revisions a plan depends on (store.py _track_reads): any change leaves the next compiles to the app until a
-# new plan is made.
-REVISIONS = ("inputs", "naming", "targets", "scope_symbols", "scope_context", "compiler_rows")
+# new plan is made. Only what a plan is made from: the project-wide `inputs` and `compiler_rows` move with every score
+# and status in the project (239 and 33 times in 30 s on a project with 15 helpers), which left every compile stale.
+REVISIONS = ("naming", "targets", "scope_symbols", "scope_context", "audit_layout")
+# The project config's bookkeeping, which no plan reads and which changes all the time: a compiler suggestion, a range
+# check, the autopilot's state. Other functions' compiler profiles are left out too (`plan_config`).
+BOOKKEEPING = ("suggestions", "range_checks", "compiler_survey", "autopilot", "measures", "legal", "spend",
+               "progress_revision", "knowledge_auto", "auto_repository_sync", "auto_push", "folder_owner",
+               "boundaries", "collab", "export", "project_layout", "score_commits", "unverified_function_compilers")
 REFRESH_SECONDS = 1.0
 MAX_PLANS = 64
 
@@ -47,6 +53,32 @@ def _sha(data) -> str:
     if isinstance(data, str):
         data = data.encode("utf-8")
     return hashlib.sha256(bytes(data)).hexdigest()
+
+
+def plan_config(text: str | None, vram) -> str:
+    """The project config as a plan reads it, for one function: without its bookkeeping, and with only the compiler
+    profiles of this function's address. Sorted, compact JSON that serde_json writes alike (gateway/src/compiles.rs
+    `plan_config`), with every float (a time or a score, which no plan reads, and which the two write differently) as
+    null."""
+    cfg = json.loads(text or "{}")
+    if not isinstance(cfg, dict):
+        return text or ""
+    for key in BOOKKEEPING:
+        cfg.pop(key, None)
+    profiles = cfg.get("function_compilers")
+    if isinstance(profiles, dict):
+        cfg["function_compilers"] = {k: v for k, v in profiles.items() if isinstance(v, dict) and v.get("vram") == vram}
+    return json.dumps(_no_floats(cfg), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _no_floats(value):
+    if isinstance(value, float):
+        return None
+    if isinstance(value, dict):
+        return {k: _no_floats(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_no_floats(v) for v in value]
+    return value
 
 
 def stamp(net, proj_id: int, fn_id: int) -> dict | None:
@@ -63,7 +95,7 @@ def stamp(net, proj_id: int, fn_id: int) -> dict | None:
         revisions[key] = row["revision"] if row else 0
     row = store.one("SELECT revision FROM read_revisions WHERE kind='targets'")
     revisions["targets"] = row["revision"] if row else 0
-    return {"revisions": revisions, "config": _sha(proj["config"]),
+    return {"revisions": revisions, "config": _sha(plan_config(proj["config"], fn["vram"])),
             "function": _sha(json.dumps([fn["name"], fn["vram"], fn["size"], fn["unit"] or "", _sha(fn["target"]),
                                          fn["relocs"] or "", fn["meta"] or ""]))}
 

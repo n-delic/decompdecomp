@@ -189,9 +189,6 @@ fn stamp_of(db: &Connection, project_id: i64, function_id: i64, wanted: &Value) 
         }
     }
     let config: Option<String> = db.query_row("SELECT config FROM projects WHERE id=?", [project_id], |r| r.get(0)).optional().ok()??;
-    if config.map(|c| sha_hex(c.as_bytes())).unwrap_or_default() != wanted.get("config")?.as_str()? {
-        return Some(false);
-    }
     let row = db
         .query_row(
             "SELECT name,vram,size,unit,target,relocs,meta FROM functions WHERE id=?",
@@ -209,6 +206,9 @@ fn stamp_of(db: &Connection, project_id: i64, function_id: i64, wanted: &Value) 
         .optional()
         .ok()???;
     let (name, vram, size, unit, target, relocs, meta) = row;
+    if sha_hex(plan_config(config.as_deref(), vram)?.as_bytes()) != wanted.get("config")?.as_str()? {
+        return Some(false);
+    }
     let listed = json!([
         name.unwrap_or_default(),
         vram,
@@ -221,6 +221,38 @@ fn stamp_of(db: &Connection, project_id: i64, function_id: i64, wanted: &Value) 
     // (serde_json's compact text with Python's separators and ASCII escapes, as json.dumps writes it)
     let text = python_dumps(&listed)?;
     Some(sha_hex(text.as_bytes()) == wanted.get("function")?.as_str()?)
+}
+
+/// gateway_compiles.BOOKKEEPING
+const BOOKKEEPING: [&str; 18] = [
+    "suggestions", "range_checks", "compiler_survey", "autopilot", "measures", "legal", "spend", "progress_revision",
+    "knowledge_auto", "auto_repository_sync", "auto_push", "folder_owner", "boundaries", "collab", "export",
+    "project_layout", "score_commits", "unverified_function_compilers",
+];
+
+/// Every float as null (gateway_compiles._no_floats): Python and serde_json write some floats differently.
+fn no_floats(value: &mut Value) {
+    match value {
+        Value::Number(n) if n.is_f64() => *value = Value::Null,
+        Value::Array(items) => items.iter_mut().for_each(no_floats),
+        Value::Object(map) => map.values_mut().for_each(no_floats),
+        _ => {}
+    }
+}
+
+/// gateway_compiles.plan_config: the config without its bookkeeping and other addresses' compiler profiles, as sorted
+/// compact JSON (serde_json's map is sorted; Python's sort_keys orders by code point, which UTF-8's byte order keeps).
+fn plan_config(text: Option<&str>, vram: Option<i64>) -> Option<String> {
+    let mut config: Value = serde_json::from_str(text.unwrap_or("{}")).ok()?;
+    let Some(map) = config.as_object_mut() else { return Some(text.unwrap_or("").to_string()) };
+    for key in BOOKKEEPING {
+        map.remove(key);
+    }
+    if let Some(Value::Object(profiles)) = map.get_mut("function_compilers") {
+        profiles.retain(|_, p| p.is_object() && p.get("vram").and_then(Value::as_i64) == vram && vram.is_some());
+    }
+    no_floats(&mut config);
+    serde_json::to_string(&config).ok()
 }
 
 /// `json.dumps` of a list of strings, integers and nulls: ", " between items, ASCII with \uXXXX escapes.
@@ -267,14 +299,17 @@ fn py_json_string(text: &str) -> String {
     out
 }
 
-/// An attempt's source: in the row, or packed in `text_payloads` (payload_storage.install).
-fn attempt_source(text: Option<String>, packed: Option<Vec<u8>>) -> Option<String> {
+/// An attempt's source: in the row, or packed in `text_payloads` (payload_storage.install). Ok(None): the attempt keeps
+/// no source (older attempts are pruned to their scores), which the app's repeat check skips too; Err: one that won't
+/// unpack.
+fn attempt_source(text: Option<String>, hash: Option<String>, packed: Option<Vec<u8>>) -> Result<Option<String>, ()> {
     if let Some(text) = text {
-        return Some(text);
+        return Ok(Some(text));
     }
+    let Some(packed) = packed else { return if hash.is_some() { Err(()) } else { Ok(None) } };
     let mut out = String::new();
-    flate2::read::ZlibDecoder::new(packed?.as_slice()).read_to_string(&mut out).ok()?;
-    Some(out)
+    flate2::read::ZlibDecoder::new(packed.as_slice()).read_to_string(&mut out).map_err(|_| ())?;
+    Ok(Some(out))
 }
 
 /// One of the claim's compiles, as stall_status reads it.
@@ -476,17 +511,17 @@ pub fn attempt(
         let mine = normalized(&source);
         let mut earlier = db
             .prepare(
-                "SELECT a.source,(SELECT payload FROM text_payloads WHERE hash=a.source_hash) FROM main.attempts a \
+                "SELECT a.source,a.source_hash,(SELECT payload FROM text_payloads WHERE hash=a.source_hash) FROM main.attempts a \
                  WHERE a.function_id=? ORDER BY a.id DESC LIMIT ?",
             )
             .map_err(|_| "earlier")?;
         let sources = earlier
-            .query_map(params![function_id, REPEAT_LOOKBACK], |r| Ok(attempt_source(r.get(0)?, r.get(1)?)))
+            .query_map(params![function_id, REPEAT_LOOKBACK], |r| Ok(attempt_source(r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(|_| "earlier")?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "earlier")?;
         for found in sources {
-            let found = found.ok_or("earlier source")?;
+            let Some(found) = found.map_err(|_| "earlier source")? else { continue };
             if other_line_breaks(&found) || normalized(&found) == mine {
                 return Err("respaced repeat");
             }
@@ -643,6 +678,23 @@ mod tests {
         assert!(arguments(&json!({"function": "f, g", "source": "x"})).is_none());
         assert!(arguments(&json!({"function": "f", "source": "x", "repair_note": "n"})).is_none());
         assert!(arguments(&json!({"function": " f", "source": "x"})).is_none());
+    }
+
+    #[test]
+    fn plan_config_is_what_python_writes() {
+        // (gateway_compiles.plan_config's output for this config, written by Python)
+        let config: String = serde_json::from_str(r#""{\"compiler\": {\"toolchain\": \"ido-7.1\", \"flags\": [\"-O2\", \"-G\", \"0\"], \"ro_paths\": []}, \"name\": \"Caf\\u00e9 \\u201cquotes\\u201d \\\\ \\u001f tab\\t\", \"zeta\": 1, \"Alpha\": [1, 2, {\"b\": null, \"a\": true}], \"function_compilers\": {\"1:2147483648\": {\"vram\": 2147483648, \"function\": \"f\", \"toolchain\": \"gcc\", \"flags\": [\"-O1\"]}, \"2:2147483652\": {\"vram\": 2147483652, \"function\": \"g\", \"toolchain\": \"gcc\", \"flags\": []}}, \"suggestions\": [{\"score\": 0.5}], \"spend\": {\"usd\": 1.25}, \"\\u00e9\": {\"\\u00fc\": \"\\u00df\"}}""#).unwrap();
+        let python: String = serde_json::from_str(r#""{\"Alpha\":[1,2,{\"a\":true,\"b\":null}],\"compiler\":{\"flags\":[\"-O2\",\"-G\",\"0\"],\"ro_paths\":[],\"toolchain\":\"ido-7.1\"},\"function_compilers\":{\"1:2147483648\":{\"flags\":[\"-O1\"],\"function\":\"f\",\"toolchain\":\"gcc\",\"vram\":2147483648}},\"name\":\"Caf\u00e9 \u201cquotes\u201d \\\\ \\u001f tab\\t\",\"zeta\":1,\"\u00e9\":{\"\u00fc\":\"\u00df\"}}""#).unwrap();
+        assert_eq!(plan_config(Some(&config), Some(2147483648)).unwrap(), python);
+        let floats = r#"{"compiler": {"t": "x"}, "at": 1.5e-05, "n": [1, 2.0, {"k": 1e+16}], "export": {"t": 3.2}}"#;
+        assert_eq!(plan_config(Some(floats), None).unwrap(), r#"{"at":null,"compiler":{"t":"x"},"n":[1,null,{"k":null}]}"#);
+    }
+
+    #[test]
+    fn a_pruned_attempt_is_skipped_and_a_broken_one_is_not() {
+        assert_eq!(attempt_source(None, None, None), Ok(None));
+        assert_eq!(attempt_source(None, Some("ab".into()), None), Err(()));
+        assert_eq!(attempt_source(Some("x".into()), None, None), Ok(Some("x".into())));
     }
 
     #[test]
