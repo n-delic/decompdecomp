@@ -50,6 +50,7 @@ _MEMO_LIMIT = 256
 _lock = threading.Lock()
 _digests = {}
 _written = {}
+_sizes = {}  # root -> the store's size at its last sweep, plus what this process wrote since
 _sweepers = {}
 _home = []
 
@@ -321,10 +322,18 @@ def _store(entry, result, *, metric='object_cache_stores'):
 
 
 def _schedule_sweep(root: Path, limit: int, size: int) -> None:
+    # A sweep stats every entry: 675,000 files in a busy home, ~5 s of the app's processor, every 64 MB written,
+    # though the store was within its limit and nothing was removed. Once a sweep has measured the store, the next is
+    # due when this process's writes could take it over the limit, or after it wrote a whole limit's worth (other
+    # processes write to it too).
     with _lock:
         written = _written.get(root)
         _written[root] = (written or 0) + size
-        due = written is None or _written[root] >= limit // SWEEP_FRACTION
+        known = _sizes.get(root)
+        if known is not None:
+            _sizes[root] = known + size
+        due = (written is None or _written[root] >= limit if known is not None and known + size < limit
+               else written is None or _written[root] >= limit // SWEEP_FRACTION)
         running = _sweepers.get(root)
         if not due or (running is not None and running.is_alive()):
             return
@@ -400,6 +409,8 @@ def _remove_oldest(root: Path, limit: int) -> int:
             total -= size
     if removed:
         compile_timing.add('object_cache_evictions', removed)
+    with _lock:
+        _sizes[root] = total
     return removed
 
 

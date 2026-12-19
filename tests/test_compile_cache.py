@@ -29,6 +29,7 @@ def builds(tmp_path, monkeypatch):
         calls.append(source)
         return compiler.CompileResult(True, b'object:' + source.encode(), 'warning: ok', language='c')
     monkeypatch.setattr(compiler, '_compile_as', compile_as)
+    compile_cache._sizes.clear();compile_cache._written.clear()  # (each test's store starts unmeasured)
     yield cfg, calls, tool, include
     compile_cache.wait_for_sweeps()
 
@@ -231,3 +232,24 @@ def test_donor_cache_keeps_a_fresh_cpp_fallback_after_a_c_error(builds, monkeypa
         assert not compile_in_session(replace(cfg, cplusplus=True)).ok
         assert compile_in_session(replace(cfg, cplusplus=True)).ok
     assert calls == ['c', 'cpp', 'c', 'cpp']
+
+
+def test_a_store_within_its_limit_is_not_scanned_again_until_a_limits_worth_is_written(builds, monkeypatch):
+    """A sweep stats every entry (675,000 files in a busy home, ~5 s of the app's processor). Once one has measured the
+    store, writes that cannot take it over the limit start no other, until a whole limit's worth was written."""
+    monkeypatch.setenv('DECOMP_OBJECT_CACHE_MB', '1')
+    scans = []
+    real = compile_cache._remove_oldest
+    monkeypatch.setattr(compile_cache, '_remove_oldest', lambda root, limit: scans.append(1) or real(root, limit))
+    compile_cache.store(bytes(32), compiler.CompileResult(True, bytes(10_000), ''))
+    compile_cache.wait_for_sweeps()
+    assert scans == [1]  # (this process's first store)
+    for index in range(1, 40):  # ~400 KB: more than 1/16 of the limit, still within it
+        compile_cache.store(index.to_bytes(32, 'big'), compiler.CompileResult(True, bytes(10_000), ''))
+    compile_cache.wait_for_sweeps()
+    assert scans == [1]
+    for index in range(40, 120):  # past the limit: swept back within it
+        compile_cache.store(index.to_bytes(32, 'big'), compiler.CompileResult(True, bytes(10_000), ''))
+    compile_cache.wait_for_sweeps()
+    compile_cache.sweep()
+    assert len(scans) >= 2 and sum(path.stat().st_size for path in entries()) <= 1024 * 1024

@@ -11,7 +11,10 @@ from .project_migration import parse, save, state
 from .store import CorruptDatabaseError, Store
 
 PENDING = 'project-registration:'
-MAX_HOT_STORES = 8  # most-recently-used project stores that retain warm reader pools & ReadCaches
+# Most-recently-used project stores that retain warm reader pools & ReadCaches. A busy home works 10-20 projects at
+# once (helpers, Autopilot, drafts, saves): with 8, each open trimmed projects in use, whose next reads rebuilt their
+# readers and caches.
+MAX_HOT_STORES = 24
 # How often a cached lookup trims the cold stores. Trimming only when a new store opened meant that once a
 # cross-project scan had opened every project, nothing was trimmed again: a home with 302 projects kept ~600 idle
 # readers and their caches for good.
@@ -400,7 +403,10 @@ class Files:
                 except Exception:  # housekeeping: opening the project must not fail on it
                     import logging
                     logging.getLogger(__name__).exception('Project store open hook failed')
-        if needs_trim:
+        if needs_trim and time.monotonic() - self._trimmed_at >= TRIM_EVERY_SECONDS:
+            # (at most every TRIM_EVERY_SECONDS, like get(): a scan opening projects one after another trimmed every
+            # other open store, and returned memory to the system, at each open)
+            self._trimmed_at = time.monotonic()
             self.trim_idle()
         return existing
 

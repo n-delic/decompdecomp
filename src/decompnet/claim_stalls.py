@@ -316,10 +316,17 @@ def grants(net, proj, agent):
     store = net.project_store(proj['id'])
     from .pause_scope import identity
     suffix=identity(net,proj,agent)[0]
-    rows=store.all("SELECT f.*,s.value AS stall FROM functions f JOIN settings s ON s.key=? || f.id || ? WHERE f.project_id=? AND f.status='open'",PREFIX,suffix,proj['id'])
-    common=common_state(net,proj) if rows else None
-    return [f['id'] for f in rows if (r:=json.loads(f['stall'])).get('retry_grant')
-            and r.get('stamp')==signature(net,proj,f,common)]
+    # The records first, the functions' rows only for a grant: every claim asked this, and reading each paused
+    # function's whole row (code, sources) was one of a busy app's largest costs.
+    records=store.all("SELECT f.id,s.value AS stall FROM functions f JOIN settings s ON s.key=? || f.id || ? "
+                      "WHERE f.project_id=? AND f.status='open'",PREFIX,suffix,proj['id'])
+    granted={r['id']:record for r in records if (record:=json.loads(r['stall'])).get('retry_grant')}
+    if not granted:
+        return []
+    rows=store.all("SELECT * FROM functions WHERE project_id=? AND status='open' AND id IN (SELECT value FROM json_each(?))",
+                   proj['id'],json.dumps(sorted(granted)))
+    common=common_state(net,proj)
+    return [f['id'] for f in rows if granted[f['id']].get('stamp')==signature(net,proj,f,common)]
 
 
 def consume(net, proj, fn, agent, db):

@@ -410,6 +410,48 @@ def test_peeks_read_the_catalogs_journal_once_per_version(tmp_path):
         close(net)
 
 
+def test_the_overviews_donor_names_open_no_donor(tmp_path):
+    """The overview (polled every few seconds) names where cross-game attempts came from: opening each donor for two
+    rows kept 117 projects of a busy home open."""
+    from decompnet.app.engine import RomNetwork
+    path = upgraded(tmp_path)
+    net = RomNetwork(path, tmp_path, project_databases=True)
+    try:
+        with net.project_store('first').tx() as db:
+            db.execute("INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,source_function_id,"
+                       "outcome,reason,created_at) VALUES(1,10,2,20,'match','',1)")
+        files = net._project_files
+        files._close(2)
+        assert 2 not in files.opened
+        results = net.twins.cross_game_results('first')
+        match = results['matches'][0]
+        assert (match['source'], match['game'], match['source_slug']) == ('function', 'second', 'second')
+        assert 2 not in files.opened
+    finally:
+        close(net)
+
+
+def test_opening_projects_one_after_another_trims_at_most_every_interval(tmp_path, monkeypatch):
+    """A scan opening projects one after another trimmed every other open store (and gave memory back) at each open."""
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        files = net._project_files
+        for pid in list(files.opened):
+            files._close(pid)
+        monkeypatch.setattr(project_files, 'MAX_HOT_STORES', 0)
+        trims = []
+        monkeypatch.setattr(files, 'trim_idle', lambda *a: trims.append(1))
+        files._trimmed_at = project_files.time.monotonic()  # (just trimmed)
+        files._get('first');files._get('second')
+        assert trims == []
+        files._trimmed_at -= project_files.TRIM_EVERY_SECONDS
+        files._close(2);files._get('second')
+        assert trims == [1]
+    finally:
+        close(net)
+
+
 def test_a_borrowed_project_closes_again_unless_it_was_open_or_is_held(tmp_path):
     """The donor search after each match borrows every compatible game and gives it back closed."""
     path = upgraded(tmp_path)

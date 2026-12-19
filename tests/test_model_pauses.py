@@ -241,3 +241,22 @@ def test_retry_only_grants_candidates_inside_finishing_queue(tmp_path):
         claim_stalls.released(net, fn, agent=agent, exhausted=True)
     net.set_selection('game', agent.name, {'strategy': 'finishing'})
     assert retry_paused.retry(net, 'game', agent)['functions'] == ['f2']
+
+
+def test_grants_read_whole_function_rows_only_for_a_grant(tmp_path,monkeypatch):
+    """Every claim asks for grants: paused functions' whole rows (code, sources) were read on each, one of a busy
+    app's largest costs. Only a function with a retry grant is read in full."""
+    net,(a,_,_)=setup(tmp_path,3)
+    proj=net._project('game');store=net.project_store('game')
+    for name in ('f0','f1','f2'):
+        claim_stalls.released(net,net._function(name,'game'),agent=a,exhausted=True)
+    reads=[];original=store.all
+    def all_(sql,*args):
+        reads.append(sql);return original(sql,*args)
+    monkeypatch.setattr(store,'all',all_)
+    assert claim_stalls.grants(net,proj,a)==[]
+    assert not any('SELECT *' in sql or 'f.*' in sql for sql in reads)
+    retry_paused.retry(net,'game',a,1)
+    reads.clear()
+    granted=claim_stalls.grants(net,proj,a)
+    assert len(granted)==1 and sum('SELECT *' in sql for sql in reads)==1
