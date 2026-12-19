@@ -3,14 +3,31 @@
 #   gcloud builds submit --config packaging/offload/cloudbuild.yaml --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT/REPO/offload-worker .
 # A private image of your own with IDO: add ,_ACCEPT_PROPRIETARY=ido
 steps:
+# The compilers image's name: a fingerprint of the compiler list (install_free.py --manifest).
+- name: python:3.12-slim
+  entrypoint: bash
+  args:
+  - -c
+  - |
+    ACCEPT_PROPRIETARY="${_ACCEPT_PROPRIETARY}" PYTHONPATH=src python packaging/offload/install_free.py --manifest /workspace/manifest.json &&
+    echo "c-$$(sha256sum /workspace/manifest.json | cut -c1-16)" > /workspace/compilers_tag && cat /workspace/compilers_tag
+# Build the compilers image only when none has that name; then the worker, which copies the compilers from it.
 - name: gcr.io/cloud-builders/docker
   entrypoint: bash
   args:
   - -c
   - |
+    COMPILERS="${_IMAGE}-compilers:$$(cat /workspace/compilers_tag)" &&
     docker buildx create --use --driver docker-container >/dev/null &&
+    if docker buildx imagetools inspect "$$COMPILERS" >/dev/null 2>&1; then
+      echo "Reusing the compilers image $$COMPILERS"
+    else
+      echo "Building the compilers image $$COMPILERS (the compiler list changed)" &&
+      docker buildx build --platform linux/amd64 -f packaging/offload/Dockerfile --target compilers-image \
+        --build-arg ACCEPT_PROPRIETARY=${_ACCEPT_PROPRIETARY} -t "$$COMPILERS" --push .
+    fi &&
     docker buildx build --platform linux/amd64 -f packaging/offload/Dockerfile \
-      --build-arg ACCEPT_PROPRIETARY=${_ACCEPT_PROPRIETARY} \
+      --build-arg ACCEPT_PROPRIETARY=${_ACCEPT_PROPRIETARY} --build-arg COMPILERS="$$COMPILERS" \
       --cache-from type=registry,ref=${_IMAGE}:buildcache \
       --cache-to type=registry,ref=${_IMAGE}:buildcache,mode=max \
       -t ${_IMAGE}:latest --push .

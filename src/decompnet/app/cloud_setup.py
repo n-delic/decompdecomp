@@ -100,8 +100,13 @@ class BuildNarrator:
         return STAGES.get(stage, stage)
 
     def __call__(self, raw: str) -> None:
-        line = raw.strip()
-        if match := STEP.match(line):
+        line = re.sub(r"^Step #\d+(?: - \"[^\"]*\")?: ", "", raw.strip())  # a build of several steps prefixes each line
+        if line.startswith("Reusing the compilers image"):
+            self._say("Reused the compilers image: the compiler list hasn't changed, so nothing to install or upload")
+        elif line.startswith("Building the compilers image"):
+            self.current = "Building the compilers image (the compiler list changed; about 10 minutes, then reused)"
+            self._say(f"{self.current}…")
+        elif match := STEP.match(line):
             number, stage, _, _, text = match.groups()
             if number not in self.steps:
                 self.steps[number] = self._part(stage, text)
@@ -132,10 +137,11 @@ class BuildNarrator:
 
 
 # Each build leaves its image behind (70 GB in a week of updates, billed per GB): keep the build cache, the newest
-# image (`latest`, which a spot VM pulls), the one Cloud Run runs (`deployed`) and the 3 newest; the rest go after a day.
+# image (`latest`, which a spot VM pulls), the one Cloud Run runs (`deployed`), the compilers images (`c-<fingerprint>`,
+# rebuilt only when the compiler list changes) and the 3 newest; the rest go after a day.
 CLEANUP_POLICY = [
     {"name": "keep-tagged", "action": {"type": "Keep"},
-     "condition": {"tagState": "TAGGED", "tagPrefixes": ["latest", "buildcache", "deployed"]}},
+     "condition": {"tagState": "TAGGED", "tagPrefixes": ["latest", "buildcache", "deployed", "c-"]}},
     {"name": "keep-recent", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 3}},
     {"name": "delete-old", "action": {"type": "Delete"}, "condition": {"tagState": "ANY", "olderThan": "1d"}},
 ]

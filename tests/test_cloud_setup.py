@@ -181,3 +181,12 @@ def test_setup_keeps_the_registry_small_and_the_deployed_image(monkeypatch, tmp_
     assert tag[4] == "r@sha256:abc" and tag[5].endswith(":deployed")
     kept = cloud_setup.CLEANUP_POLICY[0]["condition"]["tagPrefixes"]
     assert {"latest", "buildcache", "deployed"} <= set(kept)
+
+
+def test_build_narrator_reads_lines_of_a_build_with_several_steps():
+    lines = []
+    narrate = cloud_setup.BuildNarrator(lines.append, every=1e9)
+    narrate("Step #1: Reusing the compilers image us-central1-docker.pkg.dev/p/r/w-compilers:c-0123")
+    narrate("Step #1: #12 [repair 2/4] RUN cd /repair && cargo chef cook --release")
+    text = "\n".join(lines)
+    assert "Reused the compilers image" in text and "Compiling the repair library (Rust)" in text

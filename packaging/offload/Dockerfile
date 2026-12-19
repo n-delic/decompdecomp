@@ -11,6 +11,11 @@
 
 # cargo-chef: each Rust part cooks its dependencies in a layer keyed on their list alone (the recipe), then compiles its
 # own code. A new decomp-repair pin or a gateway change recompiles only that crate, not its hundreds of dependencies.
+# The compilers come from an image of their own, named after a fingerprint of the compiler list
+# (cloudbuild.yaml builds it only when no image with that name exists yet, with --target compilers-image).
+# Without one (a plain docker build) they are installed here, in the stages below.
+ARG COMPILERS=compilers-image
+
 FROM --platform=linux/amd64 rust:1-slim-bookworm AS chef
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates python3 \
     && rm -rf /var/lib/apt/lists/* && cargo install cargo-chef --locked
@@ -46,13 +51,34 @@ COPY --from=repair-source /ref /ref
 RUN cargo build --release --lib --locked --manifest-path /repair/Cargo.toml --target-dir /target \
     && mkdir -p "/out/$(cat /ref)" && cp /target/release/libdecomprepair_core.so "/out/$(cat /ref)/"
 
-# The compiler layer's key: the chosen packs' own entries (install_free.py --manifest), not all of toolchains.toml.
+# The compilers image: every free compiler and tool (install_free.py), so a new instance starts ready. Proprietary
+# compilers only by name, for a private image of your own: --build-arg ACCEPT_PROPRIETARY=ido. It holds only
+# /opt/toolchains (the tools' own Python included), so it is reused unchanged until the compiler list changes.
 FROM --platform=linux/amd64 python:3.12-slim AS compilers-manifest
 ARG ACCEPT_PROPRIETARY=""
 COPY src/ /build/src/
 COPY packaging/offload/install_free.py /build/
 RUN ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/src python /build/install_free.py --manifest /manifest.json /installer \
     && cp /build/install_free.py /installer/
+
+FROM --platform=linux/amd64 debian:bookworm-slim AS compilers-install
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zstd xz-utils g++ make zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# the tools' virtual environments (m2c, the permuter...) get a Python inside /opt/toolchains, so they never point at
+# the app's own Python, which the worker image may update without them
+ENV HOME=/data DECOMPNET_TOOLCHAINS=/opt/toolchains UV_PYTHON_INSTALL_DIR=/opt/toolchains/.python UV_LINK_MODE=copy
+ARG ACCEPT_PROPRIETARY=""
+COPY pyproject.toml uv.lock /build/
+COPY --from=compilers-manifest /installer/ /build/installer/
+RUN mkdir -p /data && uv venv --quiet --python 3.12 /build/venv \
+    && uv export --quiet --frozen --no-dev --no-hashes --no-emit-project --project /build | uv pip install --quiet --python /build/venv/bin/python -r - \
+    && ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/installer /build/venv/bin/python /build/installer/install_free.py
+
+FROM scratch AS compilers-image
+COPY --from=compilers-install /opt/toolchains /opt/toolchains
+
+FROM ${COMPILERS} AS compilers
 
 # The Python dependencies, keyed on the lock file.
 FROM --platform=linux/amd64 rust:1-slim-bookworm AS python
@@ -72,15 +98,9 @@ COPY --from=python /app/.venv /app/.venv
 COPY --from=python /usr/local/bin/uv /usr/local/bin/uv
 ENV HOME=/data DECOMP_HOME=/data/home DECOMPNET_TOOLCHAINS=/opt/toolchains DECOMP_WINDOW=0 DECOMP_TRAY=0 \
     UV_PYTHON_INSTALL_DIR=/opt/python UV_LINK_MODE=copy PATH=/app/.venv/bin:$PATH
-# Every free compiler and tool (install_free.py), so a new instance starts ready. Proprietary compilers only by name,
-# for a private image of your own: --build-arg ACCEPT_PROPRIETARY=ido. The layer is keyed on the manifest alone
-# and the installer's own modules (install_free.py --manifest copies them out), so editing other packs' entries or
-# any other code doesn't redo the downloads or re-upload the layer.
-ARG ACCEPT_PROPRIETARY=""
-COPY --from=compilers-manifest /manifest.json /build/manifest.json
-# the installer's own modules only (copied by content, so another module's change leaves this layer and the next alone)
-COPY --from=compilers-manifest /installer/ /build/installer/
-RUN mkdir -p /data && ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/installer python /build/installer/install_free.py
+# from the compilers image (copied by content: the same image is the same cached layer, never uploaded again)
+COPY --from=compilers /opt/toolchains /opt/toolchains
+RUN mkdir -p /data
 # where native_library keeps it (toolchains.data_dir(), under HOME=/data), so the app only copies it in
 COPY --from=repair /out /data/.local/share/decompnet/repair-library
 COPY . /app

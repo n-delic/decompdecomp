@@ -102,6 +102,14 @@ Elsewhere, give the image `DECOMP_OFFLOAD_IDLE_MINUTES` and power the machine of
 an HTTPS address in front. On a VPS, `docker run` behind Caddy or an SSH tunnel (`http://127.0.0.1:...` is accepted
 for a worker on your own computer).
 
+### How the image is built
+
+The compilers (about 4.7 GB of the 5.3 GB image) are an image of their own, `<image>-compilers:c-<fingerprint>`, named
+after `install_free.py --manifest`: the chosen packs' entries in toolchains.toml, the accepted proprietary packs and
+`INSTALLER_VERSION`. cloudbuild.yaml builds it only when no image of that name exists (about 12 minutes), and the
+worker copies `/opt/toolchains` from it, so an update that leaves the compiler list alone installs and uploads no
+compiler: about 3 minutes. Bump `INSTALLER_VERSION` when a change to how packs are installed should rebuild it.
+
 ## Search options and the run's time limit
 
 A cloud search searches the way your Deep permuter does: the card sends its options (Try every known repair,

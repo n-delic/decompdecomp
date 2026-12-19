@@ -16,7 +16,7 @@ from pathlib import Path
 SKIP = {"mupenre", "n64recomp", "torch"}
 # Bump when this installer or toolchains.install changes how a pack is installed: the image's compiler layer is keyed
 # on the manifest below, not on toolchains.py, so an unrelated edit there no longer reinstalls and re-uploads gigabytes.
-INSTALLER_VERSION = 1
+INSTALLER_VERSION = 1  # also names the compilers image (cloudbuild.yaml): bump it to rebuild that
 from decompnet import toolchains
 
 accepted = {name.strip() for name in os.environ.get("ACCEPT_PROPRIETARY", "").split(",") if name.strip()}
