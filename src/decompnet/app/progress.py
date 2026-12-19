@@ -1791,6 +1791,17 @@ class Progress:
         finally:
             self.local.foreground = previous
 
+    @contextmanager
+    def explicit(self):
+        """A check the user asked for (the banner's Resume verification): it judges what "Pause automatic rechecks"
+        and the recheck interval left waiting, instead of leaving it for later again."""
+        previous = getattr(self.local, 'explicit', False)
+        self.local.explicit = True
+        try:
+            yield
+        finally:
+            self.local.explicit = previous
+
     def foreground_changed(self, slug, name=''):
         if self.applying:
             return
@@ -2767,14 +2778,14 @@ class Progress:
         rechecks. They wait until `recheck_minutes` have passed since the last recheck, then run together. A changed
         file, a function that is not matched yet, and a shared build input (a header, a compiler) are judged at once."""
         minutes = self.recheck_minutes
-        if minutes <= 0:
-            return set(), True, set()
-        row = store.one("SELECT value FROM settings WHERE key=?", f"saved_recheck_at:{pid}")
-        try:
-            last = float(row["value"]) if row else 0.0
-        except ValueError:
-            last = 0.0
-        if time.time() - last >= minutes * 60:
+        if minutes > 0 and not getattr(self.local, 'explicit', False):
+            row = store.one("SELECT value FROM settings WHERE key=?", f"saved_recheck_at:{pid}")
+            try:
+                last = float(row["value"]) if row else 0.0
+            except ValueError:
+                last = 0.0
+        if minutes <= 0 or getattr(self.local, 'explicit', False) or time.time() - last >= minutes * 60:
+            # (also what the pause left waiting, on the banner's Resume or with no interval at all)
             row = store.one("SELECT value FROM settings WHERE key=?", f"saved_recheck_pending:{pid}")
             return set(), True, set(json.loads(row["value"])) if row else set()
         if shared is None:
@@ -3043,6 +3054,7 @@ class Progress:
             input_changes = changed
             compared_manifest = {}
             deferred, recheck_due = set(), False
+            held = set()  # (what "Pause automatic rechecks" leaves for later: see below)
             judging_change = True  # Unknown import shapes conservatively invalidate in-flight results.
             needs_judging = True  # Unknown plans still require the shared verification lane.
             pending = {}
@@ -3156,6 +3168,21 @@ class Progress:
                 judging_change = all_code or bool(affected) or any(name.startswith(("src/", "best/", "include/"))
                                                  for name in changed)
                 needs_judging = bool(pending_matches) or judging_change and (code_files or database_code)
+                held = set()
+                if needs_judging and self.matched_rechecks_paused and not getattr(self.local, 'explicit', False):
+                    # "Pause automatic rechecks" holds a recheck that a shared input started too (a renamed symbol, a
+                    # header, the layout): an N64 game's helpers renamed symbols while it was on, and every tool call's
+                    # sync judged all 1,100 saved functions again, minutes at a time, its helpers waiting behind it.
+                    # Only a contributed file is judged now. The rest keep their verdicts: matches stay queued in
+                    # saved_match_checks, open functions wait in saved_recheck_pending, both checked once the pause
+                    # lifts or on the banner's Resume (Progress.explicit).
+                    names = {row['name'] for row in function_rows} if all_code else set(affected)
+                    contributed = {source_name(path, names | known_names) for path in changed
+                                   if path.startswith(('src/', 'best/')) and path.endswith('.c')}
+                    held = names - contributed
+                    recheck_due = False
+                    if held and not (names - held) and not pending_matches:
+                        needs_judging = False  # (nothing to compile: no verification lane, no full-recheck banner)
                 if (needs_judging and self.matched_rechecks_paused and not getattr(self.local, 'forced', False) and not pending_matches and not all_code
                         and _verification_causes(input_changes, False, False, compared_manifest, merged_manifest) == ['candidate-source']):
                     # The pause ("Pause automatic rechecks") covers the saved C of open functions too: re-judging an open
@@ -3176,8 +3203,8 @@ class Progress:
                                                   compared_manifest, merged_manifest)
                     saves.log.info('Saved verification planned project=%s causes=%s functions=%s',
                                    slug, ','.join(causes), 'all' if all_code else len(affected or ()))
-                    self._activity(slug, reason=reason, full_recheck=all_code or bool(function_rows) and
-                                   all(row["name"] in (affected or set()) for row in function_rows))
+                    self._activity(slug, reason=reason, full_recheck=not held and (all_code or bool(function_rows) and
+                                   all(row["name"] in (affected or set()) for row in function_rows)))
                 if toolchain and needs_judging:
                     if not toolchains.known(toolchain):
                         # #118: no Setup can install a compiler decompdecomp doesn't know. Open the project and
@@ -3245,6 +3272,10 @@ class Progress:
                     for row in rows:
                         if row["name"] in deferred and row["id"] not in checks:
                             continue  # its saved C is the database's own verdict: checked again when due
+                        if row["name"] in held and row["status"] != "matched":
+                            # (the pause: its verdict, status and claims stay; judged once rechecks resume)
+                            deferred.add(row["name"])
+                            continue
                         impacted = all_code or row["name"] in impacted_names
                         file = saves._source_file(row["name"])
                         path = f"src/{file}"
@@ -3323,6 +3354,8 @@ class Progress:
             saved = manifest.get("functions") or {}
             if affected is not None and needs_judging:
                 saved = {name: info for name, info in saved.items() if name in affected}
+            if held:
+                saved = {name: info for name, info in saved.items() if name not in held}
             verifying = {}
             if checks and match_checks_paused:
                 # Keep the old verdict and the disk inputs for resumption, including

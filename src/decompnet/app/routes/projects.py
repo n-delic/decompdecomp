@@ -1267,7 +1267,10 @@ def register(app: App) -> None:
             net.progress.pause(slug)
         else:
             net.progress.resume(slug)
-            jobs.start("saved progress verification", lambda log: net.progress.sync(slug, force=True, logger=log))
+            def verify(log):
+                with net.progress.explicit():
+                    return net.progress.sync(slug, force=True, logger=log)
+            jobs.start("saved progress verification", verify)
         return {"ok": True}
 
     def p_open(slug, request, data):

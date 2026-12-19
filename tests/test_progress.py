@@ -4564,3 +4564,37 @@ def test_a_saved_best_is_the_databases_c_although_the_save_added_a_newline():
     assert _same_saved("int f(void) { return 0; }\n", "int f(void) { return 0; }\n")
     assert not _same_saved("int f(void) { return 1; }", "int f(void) { return 0; }\n")
     assert not _same_saved(None, "x\n")
+
+
+def test_the_pause_also_holds_a_full_recheck_of_unchanged_saved_functions(project):
+    """An N64 game's agents renamed symbols while "Pause automatic rechecks" was on: each rename changed a shared
+    input, and every tool call's sync judged all 1,100 saved functions again ("Rechecking saved progress" for
+    minutes, every few minutes). Saved C the database already gave its verdict on waits for the pause to lift."""
+    net, folder, judged = project
+    pid = _identical_saved_match(net, folder)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='draft g',best_score=10 WHERE name='g'")
+    net.progress.sync("game", force=True)
+    judged.clear()
+    with net.store.tx() as db:
+        db.execute("INSERT INTO claims(function_id,agent_id,claimed_at,expires_at) "
+                   "SELECT id,1,0,9e9 FROM functions WHERE name='g'")
+    net.progress.matched_rechecks_paused = True
+    (folder / "include/common.h").write_text("int shared_input;\n", encoding="utf-8")
+    net.progress.sync("game", force=True)
+    assert judged == []
+    assert net._function("f", "game")["status"] == "matched"
+    assert saves._same_saved(net._function("g", "game")["best_source"], "draft g\n")
+    assert net.project_store(pid).one("SELECT 1 FROM claims WHERE function_id=(SELECT id FROM functions WHERE name='g')")
+    # A changed file is still judged at once.
+    (folder / "best/g.c").write_text("contributed draft\n", encoding="utf-8")
+    net.progress.sync("game", force=True)
+    assert judged == [("g", "contributed draft\n")]
+
+    # Resuming verification (the banner's Resume, Check again) judges what waited, without waiting for the interval.
+    judged.clear()
+    net.progress.matched_rechecks_paused = False
+    with net.progress.explicit():
+        net.progress.sync("game", force=True)
+    assert ("f", "good local\n") in judged
+    assert not net.progress._pending_match_checks(net.store, pid)
