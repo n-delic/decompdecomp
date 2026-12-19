@@ -196,3 +196,41 @@ def test_next_after_needs_random_and_until(app, capsys):
     assert cli.main(["deep-pass", "start", "open-game", "--until", "09:00", "--next-after", "10"]) == 1
     assert cli.main(["deep-pass", "start", "--random", "--next-after", "10"]) == 1
     assert posts(app) == []
+
+
+def rotation_of(home):
+    return json.loads((home / ".decomp" / cli.DEEP_PASS_ROTATION).read_text())
+
+
+def test_rotate_skips_projects_that_had_their_turn_across_runs(app, tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    monkeypatch.setattr("random.choice", lambda items: items[-1])
+    assert cli.main(["deep-pass", "start", "--random", "--rotate"]) == 0  # night one: open-game
+    assert cli.main(["deep-pass", "start", "--random", "--rotate"]) == 0  # night two: busy-game, not open-game again
+    assert actions(app) == [("open-game", "start"), ("busy-game", "start")]
+    assert rotation_of(home) == {"round": 1, "visited": ["open-game", "busy-game"]}
+    assert "of 1 projects not yet visited in round 1" in capsys.readouterr().out
+
+
+def test_rotate_starts_a_new_round_once_every_project_had_its_turn(app, tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    (home / ".decomp" / cli.DEEP_PASS_ROTATION).write_text(json.dumps({"round": 3, "visited": ["open-game", "busy-game"]}))
+    monkeypatch.setattr("random.choice", lambda items: items[0])
+    assert cli.main(["deep-pass", "start", "--random", "--rotate"]) == 0
+    assert actions(app) == [("busy-game", "start")]
+    assert rotation_of(home) == {"round": 4, "visited": ["busy-game"]}
+    assert "every project has had its turn: starting round 4" in capsys.readouterr().out
+
+
+def test_rotate_with_next_after_moves_through_unvisited_projects(app, clock, tmp_path):
+    home = tmp_path / "home"
+    (home / ".decomp" / cli.DEEP_PASS_ROTATION).write_text(json.dumps({"round": 1, "visited": ["open-game"]}))
+    assert cli.main(["deep-pass", "start", "--random", "--rotate", "--until", "09:00", "--next-after", "10"]) == 0
+    # busy-game had no turn yet; then this round is done, and the next one may not revisit tonight's busy-game
+    assert actions(app) == [("busy-game", "start"), ("busy-game", "stop"), ("open-game", "start"), ("open-game", "stop")]
+    assert rotation_of(home) == {"round": 2, "visited": ["open-game"]}
+
+
+def test_rotate_needs_random(app):
+    assert cli.main(["deep-pass", "start", "open-game", "--rotate"]) == 1
+    assert posts(app) == []

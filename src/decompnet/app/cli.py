@@ -1054,6 +1054,7 @@ def shortcut(args) -> int:
 
 
 DEEP_PASS_POLL_SECONDS = 60.0
+DEEP_PASS_ROTATION = "deep-pass-rotation.json"  # --rotate: the projects that have had their turn this round
 DEEP_PASS_PROGRESS_SECONDS = 300.0  # --next-after: how often the pass's progress is read (the full status, not the poll's)
 
 
@@ -1135,20 +1136,56 @@ def deep_pass_cmd(args) -> int:
         if args.next_after and not (args.random and args.until):
             raise SystemExit("--next-after moves to another random project: use it with --random and --until.")
         visited: set[str] = set()
+        if args.rotate and not args.random:
+            raise SystemExit("--rotate chooses among random projects: use it with --random.")
+        rotation_file = home_dir() / ".decomp" / DEEP_PASS_ROTATION
+
+        def rotation() -> dict:
+            try:
+                data = json.loads(rotation_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {"round": 1, "visited": []}
+            ok = isinstance(data, dict) and isinstance(data.get("visited"), list) and isinstance(data.get("round"), int)
+            return data if ok else {"round": 1, "visited": []}
+
+        def save_rotation(data):
+            temporary = rotation_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            temporary.replace(rotation_file)
+
+        def remember(slug):
+            """--rotate: note that the project has had its turn this round (kept across runs, in the home)."""
+            data = rotation()
+            if slug not in data["visited"]:
+                save_rotation(data | {"visited": [*data["visited"], slug]})
 
         def pick():
-            """A random project the pass hasn't visited this run, or None when none is left."""
+            """A random project the pass hasn't visited this run, or None when none is left. With --rotate, one that
+            hasn't had its turn this round either; once every project has, a new round begins."""
             candidates = [p for p in _deep_pass_candidates(_ask(running, "/api/projects", timeout=120), args.skip_working)
                           if p["slug"] not in visited]
             if not candidates:
                 return None
+            note = ""
+            if args.rotate:
+                data = rotation()
+                fresh = [p for p in candidates if p["slug"] not in data["visited"]]
+                if not fresh:
+                    data = {"round": data["round"] + 1, "visited": []}
+                    save_rotation(data)
+                    print(f"every project has had its turn: starting round {data['round']}")
+                    fresh = candidates
+                candidates = fresh
+                note = f" not yet visited in round {data['round']}"
             chosen = random.choice(candidates)
             print(f"{time.strftime('%H:%M')} picked {chosen['slug']} ({chosen.get('title') or chosen['slug']}, "
-                  f"{_open_functions(chosen)} open) of {len(candidates)} projects")
+                  f"{_open_functions(chosen)} open) of {len(candidates)} projects{note}")
             return chosen["slug"]
 
         def begin(slug):
             visited.add(slug)
+            if args.rotate:
+                remember(slug)
             body = {"slug": slug, "action": "start", "repeat": args.repeat}
             if args.threads is not None:
                 body["threads"] = args.threads
@@ -1304,6 +1341,9 @@ def main(argv: list[str] | None = None) -> int:
     dp_start.add_argument("--next-after", type=float, default=0, metavar="MINUTES",
                           help="with --random and --until: when the pass makes no progress for this long (no match, no "
                                "better score, no search finished), or ends, move on to another random project")
+    dp_start.add_argument("--rotate", action="store_true",
+                          help="with --random: pick only projects that haven't had a turn this round, across runs; once "
+                               "every project has, start a new round (kept in the home's .decomp/" + DEEP_PASS_ROTATION + ")")
     dp_start.add_argument("--repeat", action="store_true", help="search functions an earlier pass already finished again")
     dp_start.add_argument("--threads", type=int, help="functions searched at once (default: automatic)")
     dp_start.add_argument("--maximum-throughput", action="store_true", help="use every core for the pass")

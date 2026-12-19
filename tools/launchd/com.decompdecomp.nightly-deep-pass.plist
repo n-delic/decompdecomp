@@ -29,6 +29,7 @@
         <string>--skip-working</string>
         <string>--next-after</string>
         <string>30</string>
+        <string>--rotate</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
