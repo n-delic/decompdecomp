@@ -75,6 +75,11 @@ def public(suggestion):
 SCOPE = ('function', 'vram', 'size')
 
 
+def needs_compact(cfg) -> bool:
+    return any(item.get('status') != 'open' and set(item.get('function_match') or ()) - set(SCOPE)
+               for item in cfg.get('suggestions', ()))
+
+
 def compact(cfg) -> None:
     """Drop the source and header of suggestions that are no longer open, keeping the function they were about.
     Only an open suggestion is applied, renamed or merged with a new one (apply, editing's renames,

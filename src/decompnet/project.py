@@ -67,12 +67,17 @@ def settings(text: str) -> dict:
     """A project's parsed settings, shared by everyone who reads the same version of them: read it, never change it
     (code that edits a copy parses its own, json.loads(proj["config"]))."""
     global _settings_bytes
-    hash(text)  # hashed before the lock, once per string (a config is up to megabytes): the lock only finds it
-    with _settings_lock:
-        parsed = _settings.get(text)
-        if parsed is not None:
+    hash(text)  # hashed once per string (a config is up to megabytes), before anything else
+    # A hit takes no lock: the dict's get and move_to_end are each atomic under the interpreter lock. Taking ours here
+    # made every thread queue behind one that held it while it waited for the interpreter (an overview request was
+    # caught waiting on this line in 36 of 213 stalled samples).
+    parsed = _settings.get(text)
+    if parsed is not None:
+        try:
             _settings.move_to_end(text)
-            return parsed
+        except KeyError:
+            pass  # (another thread evicted it meanwhile: the parse we hold is still this text's)
+        return parsed
     parsed = json.loads(text)
     with _settings_lock:
         if not _settings:

@@ -2940,6 +2940,13 @@ class Progress:
         if not net.is_rom(proj):
             return False  # PROJECT mode's source files already belong to its build and git repository.
         cfg = net.cfg(proj)
+        from . import function_profile_suggestions
+        if function_profile_suggestions.needs_compact(cfg):
+            # Once per project: closed suggestions' C from before it was dropped on settings updates (an update
+            # compacts them), on a project in use (a sync runs only for those).
+            net._update_cfg(slug, lambda cfg: None, synchronize=False)
+            proj = net._project(slug)
+            cfg = net.cfg(proj)
         if not cfg.get("rom", {}).get("sha1") or net._context(proj["id"]) is None:
             return False  # import has not registered the game's fingerprint and shared header yet
         folder = saves.default_folder(net, slug)

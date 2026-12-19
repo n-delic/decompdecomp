@@ -857,6 +857,9 @@ class Store:
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_functions_room_credit ON functions(project_id,matched_agent_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_agents_origin_owner ON agents(origin,owner)")
         self._track_reads('functions', 'audit_layout', 'name,vram,rom_offset,size,project_id')
+        # What the overview's status breakdown and libultra report read (app/engine/gui.py overview), besides the SDK
+        # signatures (sdk_names) and the settings.
+        self._track_reads('functions', 'assembly_report', 'name,status,size,meta,target,relocs,vram,unit,project_id')
         self._slow_queries = {}
         self._last_writer = None  # (where, when) the last write transaction ended: named by a writer that waited
         from .db_diagnostics import WalWatch

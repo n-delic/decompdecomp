@@ -214,14 +214,30 @@ class GuiMixin:
         from ..view_snapshots import cache
         revision = self.project_store(proj['id']).one('SELECT map_revision FROM project_totals WHERE project_id=?', proj['id'])
         base = self._overview(slug, proj, room_members=room_members)
-        def diagnostics():
+        in_tx = getattr(self.project_store(proj['id'])._local, 'in_tx', False)
+
+        def assembly():
             from ..libultra import report
             from ..source_assembly import breakdown
-            return {'status_breakdown':breakdown(self,proj), 'libultra':base['libultra'] if 'libultra' in base else report(self,proj),
-                    'readable':self.readability.counts(proj)['readable'],
-                    'helper_matches':self._helper_match_count(proj)}
-        details = diagnostics() if getattr(self.project_store(proj['id'])._local, 'in_tx', False) else cache(self).get(
-            ('overview',slug,revision['map_revision'] if revision else proj['config']),diagnostics,ttl=5)
+            return {'status_breakdown':breakdown(self,proj), 'libultra':base['libultra'] if 'libultra' in base else report(self,proj)}
+
+        def diagnostics():
+            # The breakdown re-proves every assembly function (its SDK identity and fingerprint) and the report reads
+            # every SDK signature the game's code has: kept until what they read changes (assembly_report: the
+            # functions' rows; sdk_names; the settings), not the 5 s of the rest, which a busy project's every attempt
+            # (map_revision) cut shorter still, so each window poll built them again. 120 s bounds a source file's
+            # stamp (an SDK assembly proof's) changing on disk.
+            if in_tx:
+                return assembly()
+            key = ('assembly', slug, self.project_store(proj['id']).read_version('assembly_report', proj['id']),
+                   self.store.read_version('sdk_names'), hash(proj['config']))
+            return cache(self).get(key, assembly, ttl=120)
+
+        def details_now():
+            return diagnostics() | {'readable':self.readability.counts(proj)['readable'],
+                                    'helper_matches':self._helper_match_count(proj)}
+        details = details_now() if in_tx else cache(self).get(
+            ('overview',slug,revision['map_revision'] if revision else proj['config']),details_now,ttl=5)
         twins = self.twins.visible_job(proj["slug"])
         from ..code_coverage import snapshot as coverage_snapshot
         from ..source_preparation import settings as source_settings
