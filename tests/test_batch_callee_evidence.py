@@ -27,10 +27,19 @@ def data(tmp_path,request):
     close(net)
 
 
+def forget_callees(store):
+    """Drop the project's memo of matched callees, as a matched_evidence change does."""
+    cache=store.read_cache
+    with cache.lock:
+        for key in [key for key in cache.entries if key[0]=='candidate-callee-names']:
+            cache._evict(key)
+
+
 def test_batch_reads_each_referenced_helper_once_and_matches_standalone(data,monkeypatch):
     net,store,proj=data
     rows=store.all("SELECT * FROM functions WHERE status='open' ORDER BY id")
     expected=[candidate_scope.state(net,proj,row) for row in rows]
+    forget_callees(store)
     queries=[];decoded=[];original=store.all
     def select_all(sql,*args):
         if sql.startswith('SELECT name,matched_source'):queries.append(1)
@@ -42,8 +51,9 @@ def test_batch_reads_each_referenced_helper_once_and_matches_standalone(data,mon
     batch=candidate_scope.batch_context(net,proj)
     actual=[candidate_scope.state(net,proj,row,batch) for row in rows]
     assert actual==expected and len(queries)==1 and len(decoded)==1
-    assert batch['callee_evidence']['missing']==[]
-    assert all(len(digest)==64 for values in batch['callee_evidence'].values() for _,digest in values)
+    # The next batch (claim_stalls.blocked builds one whenever a release record changes) reads none of them again.
+    again=candidate_scope.batch_context(net,proj)
+    assert [candidate_scope.state(net,proj,row,again) for row in rows]==expected and len(queries)==1
 
 
 def test_new_batches_observe_helper_source_status_and_newly_matched_names(data):
@@ -67,7 +77,6 @@ def test_source_parser_order_cap_and_bounded_fallback_keep_identical_signatures(
                    'int f0(){'+''.join(f' aaa{i}();' for i in range(25))+' helper_b(); }'):
         current={**fn,'best_source':source}
         assert candidate_scope.state(net,proj,current,batch)==candidate_scope.state(net,proj,current)
-        assert len(batch['callee_evidence'])<=1
 
 
 def test_selected_payload_still_checks_checksum_in_a_new_batch(data):
@@ -75,6 +84,7 @@ def test_selected_payload_still_checks_checksum_in_a_new_batch(data):
     candidate_scope.state(net,proj,fn,candidate_scope.batch_context(net,proj))
     with store.tx() as db:
         db.execute('DELETE FROM text_payloads WHERE hash=?',(payload_storage.digest(('void helper_a(){}\n')*100),))
+    forget_callees(store)  # (hashes the project already holds are not read again)
     with pytest.raises(Exception,match='user-defined function'):
         candidate_scope.state(net,proj,fn,candidate_scope.batch_context(net,proj))
 
@@ -129,6 +139,7 @@ def test_candidates_reuse_settings_scans_and_helpers_and_give_the_same_scope(dat
     sources=['int f0(){ helper_a(); }','int f0(){ helper_a(); helper_b(); }','int f0(){ return D_80001234 + 0x10; }',
              'int f0(){ helper_b(); }','int f0(){ helper_a(); /* again */ }']
     expected=[joined_scan_state(net,proj,{**fn,'best_source':source}) for source in sources]
+    forget_callees(store)
     parses=[];loads=project.json.loads
     monkeypatch.setattr(project.json,'loads',lambda text,*a,**k:parses.append(1) or loads(text,*a,**k))
     project._settings.clear()

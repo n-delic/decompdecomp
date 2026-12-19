@@ -74,7 +74,8 @@ def dependencies(root, source):
     return sorted((str(p),value) for p,value in seen.items())
 
 
-BATCH_CALLEES = 256
+# How many matched callees' hashes the project's memo keeps (a few hundred bytes each).
+BATCH_CALLEES = 2048
 
 
 CALLEE_NAMES = 64
@@ -234,12 +235,12 @@ def state(net,proj,fn,shared=None):
     source = (fn['best_source'] or '')+'\n'+(fn['seed'] or '')
     def callee_hashes():
         return _callee_evidence(net,proj,fn,source,shared,store)
-    # A scheduling batch caches its complete result. Thousands of one-use callee
-    # entries would evict that project result from the bounded shared cache and
-    # force the next claim in the same batch to recompute every paused function.
-    if hasattr(store, 'read_cache') and shared is None:
+    if hasattr(store, 'read_cache'):
         # Kept per callee rather than per source: a search's candidates call the same few helpers, and a cache keyed
         # by the whole source missed for every candidate, reading and hashing each helper's matched C again.
+        # A scheduling batch uses it too, at the batch's own matched_evidence version: with a memo of its own, every
+        # paused-function check (claim_stalls.blocked, again whenever any helper's release record changed) read each
+        # paused function's callees afresh, 74-144 reads a claim_function or project_info in a busy home.
         memo = store.read_cache.get(('candidate-callee-names', proj['id'], id(store)),
                                     _version(store,proj,'matched_evidence',shared), dict)
         evidence = _callee_evidence(net,proj,fn,source,memo,store)
