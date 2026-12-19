@@ -131,6 +131,26 @@ class BuildNarrator:
             self._say(f"Still working: {self.current}")
 
 
+# Each build leaves its image behind (70 GB in a week of updates, billed per GB): keep the build cache, the newest
+# image (`latest`, which a spot VM pulls), the one Cloud Run runs (`deployed`) and the 3 newest; the rest go after a day.
+CLEANUP_POLICY = [
+    {"name": "keep-tagged", "action": {"type": "Keep"},
+     "condition": {"tagState": "TAGGED", "tagPrefixes": ["latest", "buildcache", "deployed"]}},
+    {"name": "keep-recent", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 3}},
+    {"name": "delete-old", "action": {"type": "Delete"}, "condition": {"tagState": "ANY", "olderThan": "1d"}},
+]
+
+
+def _cleanup(log, project: str) -> None:
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as policy:
+        json.dump(CLEANUP_POLICY, policy)
+    try:
+        _run(log, ["artifacts", "repositories", "set-cleanup-policies", REPOSITORY, f"--location={REGION}",
+                   f"--project={project}", f"--policy={policy.name}", "--no-dry-run"], "set the image cleanup", quiet=True)
+    finally:
+        os.unlink(policy.name)
+
+
 def _run(log, args: list[str], what: str, quiet: bool = False, check: bool = True, narrate=None) -> str:
     """One gcloud command; its output goes to the log line by line (or through `narrate`), and Stop ends it."""
     log.check_cancel()
@@ -348,6 +368,7 @@ def run(net, log, target: str = "run") -> dict:
                       "--format=value(name)"], "find the image repository", quiet=True, check=False).strip():
         _run(log, ["artifacts", "repositories", "create", REPOSITORY, "--repository-format=docker",
                    f"--location={REGION}", f"--project={project}"], "make the image repository")
+    _cleanup(log, project)
     image = f"{REGION}-docker.pkg.dev/{project}/{REPOSITORY}/{SERVICE}"
     log.progress({"phase": "Building the worker (about 20 minutes the first time, less after)", "done": 3, "total": 6})
     source, temp, commit = _source(log)
@@ -384,6 +405,14 @@ def run(net, log, target: str = "run") -> dict:
                f"--set-env-vars=DECOMP_OFFLOAD_TOKEN={token}", "--allow-unauthenticated"], "deploy the worker", quiet=True)
     url = _run(log, ["run", "services", "describe", SERVICE, f"--region={REGION}", f"--project={project}",
                      "--format=value(status.url)"], "read the worker's address", quiet=True).strip()
+    # Tag what Cloud Run now runs, so the cleanup never deletes the image its new instances start from.
+    revision = _run(log, ["run", "services", "describe", SERVICE, f"--region={REGION}", f"--project={project}",
+                          "--format=value(status.latestReadyRevisionName)"], "read the worker's revision", quiet=True).strip()
+    digest = _run(log, ["run", "revisions", "describe", revision, f"--region={REGION}", f"--project={project}",
+                        "--format=value(status.imageDigest)"], "read the worker's image", quiet=True, check=False).strip()
+    if "@sha256:" in digest:
+        _run(log, ["artifacts", "docker", "tags", "add", digest, f"{image}:deployed"], "tag the deployed image",
+             quiet=True, check=False)
     cloud_offload.save_settings(net, url, token, 8)
     _write_state(net, target="run", url=url.rstrip("/"))
     log.progress({"phase": "Checking the worker", "done": 5, "total": 6})

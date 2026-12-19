@@ -165,3 +165,19 @@ def test_failed_lookup_answers_nothing(monkeypatch):
     assert cloud_setup._run(log, ["-c", script], "find the VM", quiet=True, check=False) == ""
     with pytest.raises(NetworkError, match="was not found"):
         cloud_setup._run(log, ["-c", script], "find the VM", quiet=True)
+
+
+def test_setup_keeps_the_registry_small_and_the_deployed_image(monkeypatch, tmp_path):
+    from decompnet.app import cloud_offload
+    monkeypatch.setattr(cloud_setup, "_proprietary", lambda: "")
+    monkeypatch.setattr(cloud_setup, "_source", lambda log: (tmp_path, None, None))
+    monkeypatch.setattr(cloud_offload, "save_settings", lambda *a: None)
+    monkeypatch.setattr(cloud_offload.Client, "health", lambda self: {})
+    calls = stub(monkeypatch, {"auth list": "me", "billing accounts list": "billingAccounts/A",
+                               "run services describe": "https://w", "run revisions describe": "r@sha256:abc"})
+    cloud_setup.run(Net(tmp_path), Log())
+    assert any(c[:3] == ["artifacts", "repositories", "set-cleanup-policies"] for c in calls)
+    tag = next(c for c in calls if c[:3] == ["artifacts", "docker", "tags"])
+    assert tag[4] == "r@sha256:abc" and tag[5].endswith(":deployed")
+    kept = cloud_setup.CLEANUP_POLICY[0]["condition"]["tagPrefixes"]
+    assert {"latest", "buildcache", "deployed"} <= set(kept)
