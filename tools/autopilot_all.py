@@ -5,6 +5,12 @@ Progress is stored in HOME/.decomp/autopilot-batch.json. A completed run starts
 again next time. Use --progress-file for independent project selections.
 Ctrl-C requests cancellation of every Autopilot started by this script.
 
+A project that fails (its Autopilot stopped, the app refused it) doesn't stop the
+batch: it goes to the end of the queue for one more try, and a second failure
+skips it for this pass. The skipped projects and why are listed at the end and
+kept in the progress file. (While the app can't be reached the script waits for
+it instead: that isn't a project's failure.)
+
 --parallel runs that many projects at once. They share the one app process (its
 Python interpreter lock, its compile slots), so two projects finish sooner than
 one after the other only while each leaves the processor idle part of the time:
@@ -17,7 +23,7 @@ import time
 from pathlib import Path
 
 from cross_game_all import project_path
-from project_batch import App, Reconnected, default_home, finish_project, queue, save
+from project_batch import App, Reconnected, default_home, queue, save
 
 PRINT_EVERY = 30  # seconds between lines within one phase, so a long run over hundreds of projects stays readable
 
@@ -122,10 +128,34 @@ def run_project(app, slug, interval=5, *, label='', stop=None):
         raise
 
 
+def failed(path, state, slug, error):
+    """A project's failure: to the end of the queue for one more try, then skipped for this pass. Returns what
+    happened to it, for the line the caller prints."""
+    state['remaining'].remove(slug)
+    retried = state.setdefault('retried', [])
+    if slug in retried:
+        retried.remove(slug)
+        state.setdefault('skipped', {})[slug] = str(error)
+        outcome = 'skipped for this pass'
+    else:
+        retried.append(slug)
+        state['remaining'].append(slug)
+        outcome = 'will try again after the others'
+    save(path, state)
+    return outcome
+
+
+def done(path, state, slug):
+    state['remaining'].remove(slug)
+    if slug in state.get('retried', ()):
+        state['retried'].remove(slug)
+    save(path, state)
+
+
 def run_parallel(home, path, state, count, *, make_app=None, interval=5):
     """Up to `count` projects at once, each with its own connection (each notices an app restart for itself). A
-    project is taken off the saved list only when its Autopilot finishes. A project that fails starts no more;
-    the others finish first. Returns the failures, [(slug, error)]."""
+    project is taken off the saved list only when its Autopilot finishes; one that fails is tried once more after the
+    others, then skipped (`failed`). Returns the failures, [(slug, error)]."""
     make_app = make_app or (lambda: App(home))
     lock, stop, failures = threading.Lock(), threading.Event(), []
     running = []
@@ -138,11 +168,11 @@ def run_parallel(home, path, state, count, *, make_app=None, interval=5):
         except (OSError, ValueError, KeyError, RuntimeError) as error:
             with lock:
                 failures.append((slug, error))
-            print(f'{slug}: stopped: {error}', file=sys.stderr, flush=True)
+                outcome = failed(path, state, slug, error)
+            print(f'{slug}: stopped: {error} ({outcome})', file=sys.stderr, flush=True)
             return
         with lock:
-            state['remaining'].remove(slug)
-            save(path, state)
+            done(path, state, slug)
             left = len(state['remaining'])
         print(f'{slug}: done; {left} projects remaining', flush=True)
 
@@ -152,8 +182,6 @@ def run_parallel(home, path, state, count, *, make_app=None, interval=5):
             with lock:
                 busy = {t.name for t in running}
                 waiting = [slug for slug in state['remaining'] if slug not in busy]
-            if failures:
-                waiting = []
             while waiting and len(running) < count:
                 slug = waiting.pop(0)
                 with lock:
@@ -189,17 +217,22 @@ def main():
         projects = app.read('/api/projects?brief=1')
         state = queue(path, projects, args.project)
         if args.parallel > 1:
-            failures = run_parallel(app.home, path, state, args.parallel)
-            if failures:
-                names = ', '.join(slug for slug, _ in failures)
-                print(f'Autopilot batch stopped: {names} failed. Progress is saved in {path}.', file=sys.stderr)
-                return 1
+            run_parallel(app.home, path, state, args.parallel)
         while state['remaining']:
             slug = state['remaining'][0]
             print(f'{slug}: {len(state["remaining"])} projects remaining', flush=True)
-            run_project(app, slug)
-            finish_project(path, state)
+            try:
+                run_project(app, slug)
+            except (OSError, ValueError, KeyError, RuntimeError) as error:
+                print(f'{slug}: stopped: {error} ({failed(path, state, slug, error)})', file=sys.stderr, flush=True)
+                continue
+            done(path, state, slug)
+        skipped = state.get('skipped') or {}
         print('All projects completed. The next run starts from the first project.')
+        if skipped:
+            print(f'{len(skipped)} skipped after failing twice (kept in {path}):', file=sys.stderr)
+            for slug, error in skipped.items():
+                print(f'  {slug}: {error}', file=sys.stderr)
         return 0
     except KeyboardInterrupt:
         return 130

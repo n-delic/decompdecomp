@@ -98,24 +98,63 @@ def test_parallel_runs_at_most_n_projects_and_saves_each_as_it_finishes(tmp_path
     assert json.loads(path.read_text())['remaining'] == []
 
 
-def test_parallel_failure_starts_no_more_and_keeps_the_project(tmp_path):
+class Flaky:
+    """An app where the named projects' Autopilot stops (`fails` times each), and every other one finishes."""
+
+    def __init__(self, fails, started):
+        self.fails, self.started, self.slug = fails, started, None
+
+    def request(self, path, body=None):
+        if body is not None:
+            self.slug = body['slug']
+            self.started.append(self.slug)
+            return {'autopilot': {'state': 'running', 'started_at': len(self.started)}}
+        if self.slug is None:
+            return {'autopilot': None}
+        if self.fails.get(self.slug):
+            self.fails[self.slug] -= 1
+            return {'autopilot': {'state': 'stopped'}}
+        return {'autopilot': {'state': 'done'}}
+
+
+def test_parallel_failure_retries_once_after_the_others_then_skips(tmp_path, capsys):
+    """A batch over 240 projects stopped at its first two failures (one not in the catalog, one whose run raced a
+    saved-folder write), with 229 still to go."""
+    import json
     path = tmp_path / 'batch.json'
-    state = {'selection': [], 'remaining': ['bad', 'b', 'c']}
+    state = {'selection': [], 'remaining': ['bad', 'flaky', 'b', 'c']}
+    fails, started = {'bad': 9, 'flaky': 1}, []
+    failures = batch.run_parallel(tmp_path, path, state, 1, make_app=lambda: Flaky(fails, started), interval=0)
+    assert [slug for slug, _ in failures] == ['bad', 'flaky', 'bad']
+    assert started == ['bad', 'flaky', 'b', 'c', 'bad', 'flaky']  # each failure tried again after the others
+    saved = json.loads(path.read_text())
+    assert saved['remaining'] == [] and list(saved['skipped']) == ['bad'] and saved['retried'] == []
+    assert 'skipped for this pass' in capsys.readouterr().err
+
+
+def test_one_at_a_time_also_goes_on_after_a_failure(tmp_path, monkeypatch, capsys):
+    import json
+    path, started = tmp_path / 'batch.json', []
 
     class App:
-        slug = None
+        def __init__(self, home):
+            self.home = tmp_path
 
-        def request(self, path, body=None):
-            if body is not None:
-                self.slug = body['slug']
-                return {'autopilot': {'state': 'running', 'started_at': 1}}
-            if self.slug is None:
-                return {'autopilot': None}
-            return {'autopilot': {'state': 'stopped' if self.slug == 'bad' else 'done'}}
+        def read(self, path):
+            return [{'slug': 'bad'}, {'slug': 'b'}]
 
-    failures = batch.run_parallel(tmp_path, path, state, 1, make_app=App, interval=0)
-    assert [slug for slug, _ in failures] == ['bad']
-    assert state['remaining'] == ['bad', 'b', 'c']
+    def run_project(app, slug):
+        started.append(slug)
+        if slug == 'bad':
+            raise RuntimeError('This project is not in the catalog.')
+
+    monkeypatch.setattr(batch, 'App', App)
+    monkeypatch.setattr(batch, 'run_project', run_project)
+    monkeypatch.setattr('sys.argv', ['autopilot_all.py', '--home', str(tmp_path), '--progress-file', str(path)])
+    assert batch.main() == 0
+    assert started == ['bad', 'b', 'bad']
+    assert json.loads(path.read_text())['skipped'] == {'bad': 'This project is not in the catalog.'}
+    assert '1 skipped after failing twice' in capsys.readouterr().err
 
 
 def test_a_stop_from_another_thread_stops_the_autopilot_this_started():
