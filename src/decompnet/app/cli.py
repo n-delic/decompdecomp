@@ -185,6 +185,8 @@ def run(args) -> int:
     log.info("%s %s starting (%s)", edition.NAME, build_info.label(), sys.executable)
     from . import gc_tuning
     gc_tuning.install(log)
+    from . import comparison_pool
+    comparison_pool.enable(home)  # compiler comparisons judge their profiles in worker processes
     from . import diagnostics
     diagnostics.install(internal, log)  # hard crashes, and every thread's stack on SIGUSR1, for `decomp diagnostics`
     if why := native_library.unavailable(native_library.package_folder()):

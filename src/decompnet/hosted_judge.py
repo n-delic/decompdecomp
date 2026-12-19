@@ -153,10 +153,11 @@ def judge(net, request: dict) -> dict:
         import hashlib
         shown["code"] = hashlib.sha1("\n".join(str(row[2]) for row in diff.rows).encode()).hexdigest()[:16]
     if matched:
-        return {"score": 0, "detail": "byte-identical", **shown}
+        return {"score": 0, "detail": "byte-identical", "percent": 100.0, **shown}
     if diff is None:
         return {"score": None, "detail": (log or "it didn't compile")[-2000:]}
-    return {"score": max(1, int(diff.score)), "detail": (log or "")[-2000:], **shown}
+    # `percent` is what the compiler comparison ranks profiles by (app/comparison_pool.py)
+    return {"score": max(1, int(diff.score)), "percent": diff.percent, "detail": (log or "")[-2000:], **shown}
 
 
 def lookup(net, request: dict):
