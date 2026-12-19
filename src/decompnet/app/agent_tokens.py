@@ -656,7 +656,8 @@ def _function_view(net, agent, slug, function, section='all'):
         from . import agent_evidence
         return agent_evidence.warnings(net,agent,net._function(function,slug))
     if section == 'brief':
-        text=brief(net,net.get_function(function,slug,agent),slug,agent)
+        from .tool_workers import brief as built
+        text=brief(net,built(net,function,slug,agent),slug,agent)  # (in a worker process when one is free)
         fn=net._function(function,slug)
         if net.project_store(fn['project_id']).one('SELECT 1 FROM claims WHERE function_id=? AND agent_id=?',fn['id'],agent.id):
             source,revision=candidate(net,agent,slug,function)
@@ -691,7 +692,8 @@ def _function_view(net, agent, slug, function, section='all'):
         return get_candidate(net, agent, slug, function)
     if section not in ('all', 'notes', 'declarations', 'compiler', 'layouts'):
         raise NetworkError('Choose section all, history, candidate, experiment, quality, notes, declarations, compiler or layouts.')
-    text = assembly_blocks(net, slug, agent, net.get_function(function, slug, agent))
+    from .tool_workers import brief as built
+    text = assembly_blocks(net, slug, agent, built(net, function, slug, agent))
     if section == 'all':
         return text + history(net, net._function(function, slug))
     titles = {'notes': ('Notes',), 'declarations': ('Declarations', 'Data it uses'),

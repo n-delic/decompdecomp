@@ -75,6 +75,10 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     from .remote_judge import LocalVerifiers
     net.local_verifiers = LocalVerifiers(home)
     net.permuter = PermuterWorker(net)
+    # Function briefs for agents' tool calls, built in processes of their own (tool_workers.py)
+    if not getattr(net, "tool_workers", None):
+        from . import tool_workers
+        net.tool_workers = tool_workers.Pool(net) if tool_workers.size() else None
     # The helpers' address: the MCP gateway's when it runs (app/mcp_gateway.py), else this server's own /mcp.
     mcp_url = mcp_url or f"http://127.0.0.1:{port}/mcp"
     from . import build_info
@@ -126,6 +130,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         bounded('Stopping deep searches and queued repairs',lambda _:net.deep_sweeps.shutdown(),5)
         bounded('Stopping local verifiers',lambda _:net.local_verifiers.close(),5)
         bounded('Stopping the permuter process',lambda _:net.permuter.close(),5)
+        if getattr(net,'tool_workers',None):bounded('Stopping the tool workers',lambda _:net.tool_workers.close(),5)
         stopped=bounded('Saving agent recovery and releasing claims',lambda notify:manager.shutdown(notify=notify),30)
         if net.attempt_workers is not None:
             bounded('Stopping compile and judge workers',lambda _:net.attempt_workers.close(),5)
