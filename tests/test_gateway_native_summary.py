@@ -1,7 +1,7 @@
 """get_function's summary of an open function answered by the MCP gateway itself (gateway/src/native/summary.rs), byte
 for byte as the app's endpoint answers it, hints included: the stub line, the closer attempt under another compiler
-profile (kept, or a compiler_experiments record in the project's database or its sidecar) and, where it is surely
-absent, the neighbours' level. A line that needs the compiler family's levels is the app's."""
+profile (kept, or a compiler_experiments record in the project's database or its sidecar) and the neighbours'
+level (the family's levels come in the routes; a compiler they don't list is the app's)."""
 import hashlib
 import json
 import time
@@ -162,10 +162,41 @@ def test_no_neighbours_level_when_they_do_not_agree(world):  # noqa: F811
     assert "nearest matched neighbours" not in summary(world, "h")
 
 
-def test_the_neighbours_level_is_the_apps(world):  # noqa: F811
+def test_the_neighbours_level_is_the_gateways(world):  # noqa: F811
     neighbours(world, ["-O1"] * 8 + [None] * 4)
-    text = summary(world, "h", native=False)
-    assert "8 of its 8 nearest matched neighbours use -O1" in text
+    text = summary(world, "h")
+    assert "8 of its 8 nearest matched neighbours use -O1, not its own level (no draft judged there yet)" in text
+
+
+@pytest.mark.parametrize("feedback", [{"score": 370, "text": "m2c", "level": "-O1", "count": 8, "of": 8},
+                                      {"score": None}, {}, "not json"])
+def test_the_neighbours_level_with_what_a_draft_there_scored(world, feedback):  # noqa: F811
+    from decompnet.app import neighbour_levels
+    s = world
+    neighbours(s, ["-O1"] * 8 + [None] * 4)
+    fn = row(s, "h")
+    signature = neighbour_levels._signature(fn, {"toolchain": COMPILER["toolchain"], "flags": ["-G0", "-O1"]})
+    with s.net.project_store("game").tx() as db:
+        db.execute("INSERT INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,'tried','',?)",
+                   (fn["id"], signature, feedback if isinstance(feedback, str) else json.dumps(feedback)))
+    # (a record serde can't read may be one Python can, NaN say: the app reads it)
+    text = summary(s, "h", native=feedback != "not json")
+    said = ("a draft there scores 370" if feedback and feedback != "not json" and feedback.get("score")
+            else "a draft there scores None" if isinstance(feedback, dict) and feedback else "no draft judged there yet")
+    assert f"use -O1, not its own level ({said})" in text
+
+
+def test_the_neighbours_level_of_a_compiler_the_routes_do_not_list_is_the_apps(world, monkeypatch):  # noqa: F811
+    from decompnet.app import tool_reader
+    monkeypatch.setattr(tool_reader, "_levels", lambda: {})
+    world.net.__dict__.pop("_route_parts", None)
+    neighbours(world, ["-O1"] * 8 + [None] * 4)
+    assert "8 of its 8 nearest matched neighbours use -O1" in summary(world, "h", native=False)
+
+
+def test_a_level_the_family_does_not_have_gives_no_line(world):  # noqa: F811
+    neighbours(world, ["-Og"] * 8 + [None] * 4)  # (GCC's levels in the flag search: -O0 to -O3 and -Os)
+    assert "nearest matched neighbours" not in summary(world, "h")
 
 
 def test_settings_python_reads_another_way_are_the_apps(world):  # noqa: F811

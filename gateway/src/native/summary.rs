@@ -6,9 +6,9 @@
 //!   row and, in a ROM project, compiler_experiments' durable trials (app/match_brief.py `trials`, in the project's
 //!   database or its `.compiler-trials.sqlite3` beside it), measured against the function's own profile
 //!   (project.py `compiler_for`, from the project's settings);
-//! - the neighbours' level (app/neighbour_levels.py `hint`): proven absent here (no clear majority of the nearest
-//!   matched neighbours on another level). When one is there, the line needs the compiler family's levels
-//!   (opt_levels.levels, from the toolchain registry) and the app answers.
+//! - the neighbours' level (app/neighbour_levels.py `hint`): a clear majority of the nearest matched neighbours on
+//!   another of the compiler family's levels (opt_levels.levels, which the app sends in the routes: `levels`), and
+//!   what a draft at that level scored (its `reuse_trials` record). A compiler the routes don't list is the app's.
 //!
 //! Anything unusual (settings or records Python would read differently, raise on, or print another way) is `None`:
 //! the app answers it.
@@ -232,7 +232,7 @@ fn flag_list(profile: &Value, split: bool) -> Option<Vec<String>> {
 // ------------------------------------------------------------------------------------------------------- the view
 
 /// The summary of `name` in project `slug`, or None for the app to answer.
-pub(super) fn summary(db: &Connection, slug: &str, name: &str, trials_db: Opener) -> Option<String> {
+pub(super) fn summary(db: &Connection, slug: &str, name: &str, trials_db: Opener, levels: &Levels) -> Option<String> {
     let mut statement = db
         .prepare_cached(
             "SELECT f.id,f.project_id,f.status,f.n_insns,f.best_score,f.best_source,f.target,f.size,f.vram,f.rom_offset,\
@@ -280,8 +280,8 @@ pub(super) fn summary(db: &Connection, slug: &str, name: &str, trials_db: Opener
         if let Some(line) = profile_hint(db, cfg, &function, trials_db)? {
             hints.push(line);
         }
-        if !no_neighbour_level(db, cfg, &function)? {
-            return None;
+        if let Some(line) = neighbour_level(db, cfg, &function, levels)? {
+            hints.push(line);
         }
     }
     drop(found);
@@ -541,23 +541,111 @@ fn profile_hint(db: &Connection, cfg: &Map<String, Value>, function: &Function, 
 
 static LEVEL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 
+fn level_pattern() -> regex::Regex {
+    regex::Regex::new(r"\A-O(?:\d|s|g)?(?:,[ps])?\z").expect("a valid pattern")
+}
+
 /// neighbour_levels.level: the level the flags name (the last one), without CodeWarrior's `,p`.
 fn level(flags: &[String]) -> Option<String> {
-    let pattern = LEVEL.get_or_init(|| regex::Regex::new(r"\A-O(?:\d|s|g)?(?:,[ps])?\z").expect("a valid pattern"));
+    let pattern = LEVEL.get_or_init(level_pattern);
     flags.iter().rev().find(|f| pattern.is_match(f)).map(|f| f.split(',').next().unwrap_or("").to_string())
 }
 
-/// Whether neighbour_levels.hint gives no line: Some(true) when it surely doesn't, Some(false) when a finding may be
-/// there (its line needs the compiler family's levels: the app's), None when unsure.
-fn no_neighbour_level(db: &Connection, cfg: &Map<String, Value>, function: &Function) -> Option<bool> {
+/// Each compiler's optimisation levels (opt_levels.levels), as the app sends them in the routes.
+pub(super) type Levels = std::collections::HashMap<String, Vec<String>>;
+
+/// neighbour_levels.with_level: the flags with `new` in place of their level (added when they name none), CodeWarrior's
+/// `,p` kept.
+fn with_level(flags: &[String], new: &str) -> Vec<String> {
+    let pattern = LEVEL.get_or_init(level_pattern);
+    let Some(current) = flags.iter().rev().find(|f| pattern.is_match(f)) else {
+        let mut out = flags.to_vec();
+        out.push(new.to_string());
+        return out;
+    };
+    let suffix = current.find(',').map_or("", |at| &current[at..]);
+    flags.iter().map(|f| if pattern.is_match(f) { format!("{new}{suffix}") } else { f.clone() }).collect()
+}
+
+/// Python's repr of a str, for the plain text a signature holds; None for anything it would escape or quote otherwise.
+fn py_repr(text: &str) -> Option<String> {
+    (text.chars().all(|c| (' '..='~').contains(&c) && c != '\'' && c != '\\')).then(|| format!("'{text}'"))
+}
+
+/// neighbour_levels._signature: the reuse_trials record of a draft at the neighbours' level.
+fn level_signature(function: &Function, toolchain: &str, flags: &[String]) -> Option<String> {
+    let mut digest = function.target.to_vec();
+    digest.extend_from_slice(format!(":{}", function.size).as_bytes());
+    let target = &hex(&Sha256::digest(&digest))[..20];
+    let flags: Vec<String> = flags.iter().map(|f| py_repr(f)).collect::<Option<_>>()?;
+    let flags = match flags.len() {
+        0 => "()".to_string(),
+        1 => format!("({},)", flags[0]),
+        _ => format!("({})", flags.join(", ")),
+    };
+    let text = format!("('{target}', {}, {flags})", py_repr(toolchain)?);
+    Some(format!("neighbour-level-v1:{}", hex(&Sha256::digest(text.as_bytes()))))
+}
+
+/// neighbour_levels.hint: Some(None) without a line, Some(line), or None when the app has to say.
+fn neighbour_level(db: &Connection, cfg: &Map<String, Value>, function: &Function, levels: &Levels) -> Option<Option<String>> {
+    let Some(no_line) = neighbour_finding(db, cfg, function)? else { return Some(None) };
+    let Finding { toolchain, flags, level, count, of } = no_line;
+    let Some(known) = levels.get(&toolchain) else { return None }; // (a compiler the app didn't list: its to say)
+    if !known.contains(&level) {
+        return Some(None);
+    }
+    let signature = level_signature(function, &toolchain, &with_level(&flags, &level))?;
+    let feedback: Option<rusqlite::types::Value> = db
+        .query_row("SELECT feedback FROM reuse_trials WHERE function_id=? AND signature=?",
+                   rusqlite::params![function.id, signature], |r| r.get(0))
+        .optional()
+        .ok()?;
+    use rusqlite::types::Value as V;
+    let seen = match feedback {
+        None => None,
+        Some(V::Text(text)) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(seen)) => Some(seen),
+            _ => return None, // (json.loads' failure is no record; Python's own JSON or a non-dict: the app's)
+        },
+        Some(V::Null) => None, // (json.loads(None) raises TypeError: no record)
+        Some(_) => return None,
+    };
+    let scored = match seen {
+        Some(seen) if !seen.is_empty() => match seen.get("score")? {
+            Value::Number(n) if n.is_i64() => format!("a draft there scores {n}"),
+            Value::Null => "a draft there scores None".to_string(),
+            Value::String(s) => format!("a draft there scores {s}"),
+            _ => return None,
+        },
+        _ => "no draft judged there yet".to_string(),
+    };
+    Some(Some(format!(
+        "{count} of its {of} nearest matched neighbours use {level}, not its own level ({scored}): \
+         get_function(section=\"brief\") says how to try it."
+    )))
+}
+
+/// What neighbour_levels.decide finds before it checks the family's levels.
+struct Finding {
+    toolchain: String,
+    flags: Vec<String>,
+    level: String,
+    count: i64,
+    of: i64,
+}
+
+/// neighbour_levels.finding up to the family's levels: Some(None) when it surely gives no line, Some(finding) when a
+/// clear majority of the nearest matched neighbours use another level, None when unsure.
+fn neighbour_finding(db: &Connection, cfg: &Map<String, Value>, function: &Function) -> Option<Option<Finding>> {
     // profile_detection.supported: a local ROM project (a room's projects are busy: the app answers them)
     if cfg.get("kind").and_then(Value::as_str) != Some("rom") {
-        return Some(true);
+        return Some(None);
     }
     // (neighbour_levels._seen gives no line for anything that raises: a project without a default compiler, say)
     let profile = |vram, place: Option<&Place>| match compiler_for(cfg, vram, place) {
         Ok(found) => Ok(found),
-        Err(Why::Raises) => Err(Some(true)),
+        Err(Why::Raises) => Err(Some(None)),
         Err(Why::Unsure) => Err(None),
     };
     let own = match profile(function.place.vram, Some(function.place)) {
@@ -565,18 +653,18 @@ fn no_neighbour_level(db: &Connection, cfg: &Map<String, Value>, function: &Func
         Err(answer) => return answer,
     };
     if !own.get("toolchain").is_some_and(truthy) || own.get("cmd").is_some_and(truthy) {
-        return Some(true);
+        return Some(None);
     }
     let own_toolchain = own.get("toolchain")?;
     if !own_toolchain.is_string() {
-        return Some(true); // (opt_levels.levels of a toolchain that isn't a name raises)
+        return Some(None); // (opt_levels.levels of a toolchain that isn't a name raises)
     }
     let mine = level(&flag_list(&own, true)?);
     // nearest: by ROM offset, else address
     let (column, at) = match (function.place.rom_offset, function.place.vram) {
         (Some(offset), _) => ("rom_offset", offset),
         (None, Some(vram)) => ("vram", vram),
-        (None, None) => return Some(true),
+        (None, None) => return Some(None),
     };
     let mut near: Vec<(i64, String, Option<i64>, Option<i64>)> = Vec::new();
     for (side, order) in [("<", "DESC"), (">", "ASC")] {
@@ -627,17 +715,36 @@ fn no_neighbour_level(db: &Connection, cfg: &Map<String, Value>, function: &Func
         }
     }
     let Some((best, count)) = counts.iter().max_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0))) else {
-        return Some(true);
+        return Some(None);
     };
     if Some(best) == mine.as_ref() || *count < MIN_AGREE || (*count as f64) < MAJORITY * of as f64 {
-        return Some(true);
+        return Some(None);
     }
-    Some(false)
+    Some(Some(Finding { toolchain: own_toolchain.as_str()?.to_string(), flags: flag_list(&own, true)?, level: best.clone(),
+                        count: *count, of }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_neighbour_level_signature_and_flags_are_pythons() {
+        // (neighbour_levels._signature and with_level, printed by Python for the same function and flags)
+        let place = Place { name: "f", vram: None, rom_offset: None };
+        let function = Function { id: 1, project: 1, best: None, target: &[1, 2], size: "8", place: &place };
+        let flags = |list: &[&str]| list.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        for (list, digest) in [
+            (flags(&[]), "d629a3594ea4d749b5a37ebd08c067bac302d29c94015a92fc59e88bf9507107"),
+            (flags(&["-O1"]), "68da7210555b1548585ef21b962f9dc01750f97f0ee3588424258eb952adb978"),
+            (flags(&["-G0", "-O4,p"]), "26404857d2eef0405f2c01a5f0fa2b2be69e578067425d0aac20521aeece0cf4"),
+        ] {
+            assert_eq!(level_signature(&function, "mwcc-2.4", &list), Some(format!("neighbour-level-v1:{digest}")));
+        }
+        assert_eq!(level_signature(&function, "it's", &[]), None); // (a repr in double quotes: the app's)
+        assert_eq!(with_level(&flags(&["-G0", "-O4,p"]), "-O2"), flags(&["-G0", "-O2,p"]));
+        assert_eq!(with_level(&flags(&["-G0"]), "-O2"), flags(&["-G0", "-O2"]));
+    }
 
     #[test]
     fn python_formatting() {

@@ -53,9 +53,9 @@ the SQLite databases, read-only:
     function's meta, `Class::method`, a name with parameters or quotes, units), `context_function`, queries that
     aren't printable ASCII or that are outside 1-20 names of 1-200 characters, an address past 64 bits.
   - `get_function`: every other section; `summary` of an open function whose neighbours' level line would be there
-    (its nearest matched neighbours mostly on another level: the line needs the compiler family's levels, from the
-    toolchain registry), or whose settings and records Python would read differently (a profile the settings' order
-    picks, a float score, a record only Python's JSON reads); `quality` or `experiment` once anything was saved for the function (a
+    for a compiler the routes' `levels` don't list (the app sends each registry compiler's levels: `tool_reader._levels`),
+    or whose settings and records Python would read differently (a profile the settings' order picks, a float score,
+    a record only Python's JSON reads, a flag Python's repr would quote another way); `quality` or `experiment` once anything was saved for the function (a
     report, a checkpoint, a planned experiment) or one of its last 20 notes could read as a concern (or isn't ASCII);
     a name that isn't exactly a stored name; arguments of another type. Paging (`start`, `limit`) is the app's own
     arithmetic, by characters.

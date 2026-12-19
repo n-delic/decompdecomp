@@ -108,6 +108,8 @@ pub struct Routes {
     pub writers: HashSet<i64>,
     /// (helper, function) -> the claim's progress as the release rules judge it (app/gateway_writes.py releases).
     pub releases: HashMap<(i64, i64), Held>,
+    /// compiler -> its optimisation levels (app/opt_levels.py levels), for get_function's neighbours' level line.
+    pub levels: HashMap<String, Vec<String>>,
 }
 
 /// A held claim as the app judged it when it published the routes: the gateway releases it only if the database still
@@ -222,6 +224,18 @@ impl Routes {
                 .map(|a| a.iter().filter_map(|pair| Some((pair.get(0)?.as_i64()?, pair.get(1)?.as_i64()?))).collect())
                 .unwrap_or_default(),
             writers: numbers("writers"),
+            levels: value
+                .get("levels")
+                .and_then(Value::as_object)
+                .map(|all| {
+                    all.iter()
+                        .filter_map(|(toolchain, levels)| {
+                            let levels = levels.as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect::<Option<_>>()?;
+                            Some((toolchain.clone(), levels))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             releases: value
                 .get("releases")
                 .and_then(Value::as_object)
@@ -565,7 +579,7 @@ impl Native {
                 // (compiler_experiments' records, kept beside the project's database: app/compiler_trial_storage.py)
                 let trials = format!("{}.compiler-trials.sqlite3", project.db);
                 let sidecar = || std::path::Path::new(&trials).is_file().then(|| self.connection(&trials)).flatten();
-                more::get_function(&db, &slug, arguments, &sidecar)?
+                more::get_function(&db, &slug, arguments, &sidecar, &routes.levels)?
             }
             "read_data" => more::read_data(&db, project, arguments)?,
             "resolve_addresses" => more::resolve_addresses(&db, agent_id, project, arguments)?,

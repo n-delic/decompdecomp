@@ -418,7 +418,8 @@ fn page(text: String, start: i64, limit: i64) -> String {
 
 /// agent_tokens.function_view for the sections that read the function's own rows alone: `summary` (with an open
 /// function's hints: summary.rs), `draft`, `matched`, `history`, and `quality` and `experiment` of one nothing was saved for. The paged reading of a long text or one asked from an offset, and every other section, are the app's.
-pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value, sidecar: super::summary::Opener) -> Option<String> {
+pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value, sidecar: super::summary::Opener,
+                           levels: &super::summary::Levels) -> Option<String> {
     if !only(arguments, &["function", "section", "start", "limit"]) {
         return None;
     }
@@ -438,7 +439,7 @@ pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value, sidec
     let function = found.first()?;
     let Py::Int(id) = field(function, "id")? else { return None };
     if section == "summary" {
-        return super::summary::summary(db, slug, name, sidecar);
+        return super::summary::summary(db, slug, name, sidecar, levels);
     }
     if section == "history" {
         return Some(page(history_text(db, *id)?, start, integer(arguments, "limit", 6000)?));

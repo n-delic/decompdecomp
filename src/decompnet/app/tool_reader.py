@@ -318,10 +318,24 @@ def _parts(net, assignments: dict, manual: dict) -> dict:
     helpers = {**assignments, **pairings, **manual}
     # Releases the gateway made whose side effects nobody applied (a restart, a report never read): done in the background.
     gateway_writes.sweep(net, set(helpers.values()))
-    return {"pairings": pairings,
+    return {"pairings": pairings, "levels": _levels(),
             "projects": _projects(net, set(helpers.values())),
             "hidden": _hidden(net, helpers),
             "releases": gateway_writes.releases(net, helpers, gateway_writes.writers(net, helpers))}
+
+
+def _levels() -> dict:
+    """Each known compiler's optimisation levels (opt_levels.levels), for get_function's line about the level its
+    nearest matched neighbours share (gateway/src/native/summary.rs). A compiler not listed is the app's to answer."""
+    from .. import toolchains
+    from . import opt_levels
+    out = {}
+    for toolchain in toolchains._registry_data():
+        try:
+            out[toolchain] = list(opt_levels.levels(toolchain))
+        except Exception:  # (one the levels can't be read for: the app answers its functions)
+            continue
+    return out
 
 
 def _cached_parts(net, assignments: dict, manual: dict) -> dict:
@@ -386,6 +400,8 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
         "tasks": {str(agent): task for agent, task in getattr(net, "_agent_tool_tasks", {}).items()},
         "busy": sorted(busy),
         "hidden": {agent: hidden for agent, hidden in parts["hidden"].items() if agent in helpers},
+        # Each compiler's optimisation levels, for get_function's neighbours' level line (gateway/src/native/summary.rs).
+        "levels": parts["levels"],
         # The helpers whose plain add_note and upvote_repair_example the gateway may write itself (app/gateway_writes.py).
         "writers": writers,
         # What it needs to release a function a helper holds (app/gateway_writes.py releases).
