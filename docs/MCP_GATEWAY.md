@@ -43,7 +43,8 @@ the SQLite databases, read-only:
 - `get_context`: the unit's latest header, else the project's, from the compressed header store;
 - `guide`. The app sends every topic's text once per platform (`tool_reader.guides`), plus the tools' extended help.
 - `search_notes`, `resolve_addresses`, `read_data` and some sections of `get_function` (`gateway/src/native/more.rs`):
-  `draft`, `matched` and `history` (pages read from an offset included); `summary` of a function that isn't open; `quality` and `experiment` of a function nothing
+  `draft`, `matched` and `history` (pages read from an offset included); `summary`, an open function's hints included
+  (`gateway/src/native/summary.rs`); `quality` and `experiment` of a function nothing
   was saved for. They read the project's database and the catalog's agent names, and answer exactly as
   `network.py`, `app/address_lookup.py` and `app/agent_tokens.py` do. What each leaves to the reader and the app:
   - `search_notes`: a query that matches nothing and that Python would quote differently (both quote marks, a
@@ -51,8 +52,10 @@ the SQLite databases, read-only:
   - `resolve_addresses`: a name the app's looser lookup finds (a symbol stored as `symbol@unit`, a name kept in a
     function's meta, `Class::method`, a name with parameters or quotes, units), `context_function`, queries that
     aren't printable ASCII or that are outside 1-20 names of 1-200 characters, an address past 64 bits.
-  - `get_function`: every other section; `summary` of an open function (its stub, closer-profile and neighbour-level
-    hints come from the app's analysis); `quality` or `experiment` once anything was saved for the function (a
+  - `get_function`: every other section; `summary` of an open function whose neighbours' level line would be there
+    (its nearest matched neighbours mostly on another level: the line needs the compiler family's levels, from the
+    toolchain registry), or whose settings and records Python would read differently (a profile the settings' order
+    picks, a float score, a record only Python's JSON reads); `quality` or `experiment` once anything was saved for the function (a
     report, a checkpoint, a planned experiment) or one of its last 20 notes could read as a concern (or isn't ASCII);
     a name that isn't exactly a stored name; arguments of another type. Paging (`start`, `limit`) is the app's own
     arithmetic, by characters.
@@ -137,7 +140,7 @@ memory stays with the app.
 | `search_code` | native | `ForkEngine.search`: the project's C/C++ sources and headers |
 | `list_functions` | native, the fork's own form (`ForkEngine.list_functions`: name, unit, size, best score, by size) | database |
 | `get_claims`, compact `project_info`, `search_notes`, `guide` | native, as for a ROM project | the handlers don't branch on the kind |
-| `get_function` | `draft`, `matched`, `history`, `summary` of a function that isn't open, `quality` and `experiment` of a function nothing was saved for: native | the same database sections; the brief and the rest need the build |
+| `get_function` | `draft`, `matched`, `history`, `summary` (an open function's stub and kept closer-attempt lines included), `quality` and `experiment` of a function nothing was saved for: native | the same database sections; the brief and the rest need the build |
 | `add_note`, `upvote_repair_example` | native (`writes.rs`) | the same rows as for a ROM project |
 | `get_assembly` | app | `objdiff` reads the unit's target object |
 | `read_data` | app | the target objects' data symbols |

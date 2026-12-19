@@ -39,6 +39,7 @@ pub const TOOLS: [&str; 12] = [
 
 mod fork;
 mod more;
+mod summary;
 
 #[derive(Clone, Debug, Default)]
 pub struct Project {
@@ -560,7 +561,12 @@ impl Native {
             "project_info" => project_info(&db, project, arguments)?,
             "get_context" => get_context(&db, agent_id, &slug, project, arguments)?,
             "get_assembly" => get_assembly(&db, agent_id, &agent_name, &slug, project, &routes, arguments)?,
-            "get_function" => more::get_function(&db, &slug, arguments)?,
+            "get_function" => {
+                // (compiler_experiments' records, kept beside the project's database: app/compiler_trial_storage.py)
+                let trials = format!("{}.compiler-trials.sqlite3", project.db);
+                let sidecar = || std::path::Path::new(&trials).is_file().then(|| self.connection(&trials)).flatten();
+                more::get_function(&db, &slug, arguments, &sidecar)?
+            }
             "read_data" => more::read_data(&db, project, arguments)?,
             "resolve_addresses" => more::resolve_addresses(&db, agent_id, project, arguments)?,
             "search_notes" if routes.catalog == project.db => more::search_notes(&db, &db, project, arguments)?,

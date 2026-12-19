@@ -203,7 +203,8 @@ def test_list_functions_leaves_a_bad_status_to_the_app(forked):
 DATABASE = [("get_claims", {}), ("project_info", {}), ("search_notes", {"query": "none"}), ("guide", {}),
             ("guide", {"topic": "fork"}), ("guide", {"topic": "workflow"}), ("get_function", {"function": "g1", "section": "draft"}),
             ("get_function", {"function": "g3", "section": "matched"}), ("get_function", {"function": "g3"}),
-            ("get_function", {"function": "g1", "section": "history"}), ("get_function", {"function": "g1", "section": "quality"})]
+            ("get_function", {"function": "g1", "section": "history"}), ("get_function", {"function": "g1", "section": "quality"}),
+            ("get_function", {"function": "g1"}), ("get_function", {"function": "g2"})]
 
 
 @pytest.mark.parametrize("name,arguments", DATABASE, ids=[f"{n}-{json.dumps(a)}" for n, a in DATABASE])
@@ -216,6 +217,20 @@ def test_what_a_fork_reads_from_its_database_is_the_apps(forked, name, arguments
     if name == "get_claims":
         s.net.claim_row(s.agent, "game", "g1") if not s.net.store.one("SELECT 1 FROM claims") else None
     same(s, name, arguments)
+
+
+def test_an_open_functions_closer_attempt_in_a_fork(forked):
+    """A fork's closer attempt is the kept one alone (its compiler_experiments records are judged by file compiler)."""
+    from decompnet.app import profile_attempts
+
+    s = forked
+    proj = s.net.project_row("game")
+    for name, score in (("g1", 9), ("g2", 300)):
+        profile_attempts.keep(s.net, proj, s.net._function(name, "game"), "mwcc_242_81", ["-O4,p"], score, "int x;")
+    s.gateway.changed()
+    time.sleep(0.3)
+    assert "A closer attempt (score 9) is kept under mwcc_242_81 -O4,p:" in text_of(same(s, "get_function", {"function": "g1"}))
+    assert "A closer attempt (score 300)" in text_of(same(s, "get_function", {"function": "g2"}))  # (no saved best)
 
 
 def test_notes_and_votes_of_a_fork_are_written_by_the_gateway(forked):

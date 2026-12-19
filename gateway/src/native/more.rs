@@ -416,9 +416,9 @@ fn page(text: String, start: i64, limit: i64) -> String {
     )
 }
 
-/// agent_tokens.function_view for the sections that read the function's own rows alone: `summary` of a function that
-/// isn't open, `draft`, `matched`, `history`, and `quality` and `experiment` of one nothing was saved for. The paged reading of a long text or one asked from an offset, and every other section, are the app's.
-pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Option<String> {
+/// agent_tokens.function_view for the sections that read the function's own rows alone: `summary` (with an open
+/// function's hints: summary.rs), `draft`, `matched`, `history`, and `quality` and `experiment` of one nothing was saved for. The paged reading of a long text or one asked from an offset, and every other section, are the app's.
+pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value, sidecar: super::summary::Opener) -> Option<String> {
     if !only(arguments, &["function", "section", "start", "limit"]) {
         return None;
     }
@@ -438,23 +438,7 @@ pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Op
     let function = found.first()?;
     let Py::Int(id) = field(function, "id")? else { return None };
     if section == "summary" {
-        // The hints that follow the line (a stub, a closer attempt under another profile, the neighbours' compiler
-        // level) are only ever given for an open function, and those need the app's analysis.
-        let Py::Str(status) = field(function, "status")? else { return None };
-        if status == "open" {
-            return None;
-        }
-        let score = match field(function, "best_score")? {
-            Py::None => "unavailable".to_string(),
-            other => other.str(),
-        };
-        return Some(format!(
-            "{}: {status}; {} instructions; saved historical score {score}.\nUse section=brief for a working packet, \
-             candidate for complete editable C, history/quality/notes for evidence, or get_assembly for instruction \
-             pages. Supporting sections accept character offsets start/limit.",
-            field(function, "name")?.str(),
-            field(function, "n_insns")?.str()
-        ));
+        return super::summary::summary(db, slug, name, sidecar);
     }
     if section == "history" {
         return Some(page(history_text(db, *id)?, start, integer(arguments, "limit", 6000)?));
