@@ -345,6 +345,18 @@ def test_the_drop_zone_takes_64_bit_programs_and_tells_arm_and_dos_ones_apart(gu
     assert damaged[0] is None and "header is damaged" in damaged[1]
 
 
+def test_the_path_dialog_takes_any_games_folder_and_a_drop_offers_it_to_a_pc_game_alone(gui):
+    """#316: the dialog asks for a game's file or the folder it is in, whatever the console. The "use its path" offer
+    under a dropped game is for a PC game's DLLs: the Xbox's showed too (its program_in of its own, there only to
+    refuse folders, counted as taking them)."""
+    said = gui["checks"]["pathDialog"]
+    assert "Path to the game file, or the folder it is in" in said["text"]
+    assert "the path of a folder with only that game in it" in said["text"]
+    pc, xbox = said["offered"]["pc"], said["offered"]["xbox"]
+    assert pc[0] == "win32" and len(pc[1]) == 1 and "use its path" in pc[1][0]
+    assert xbox == ["xbox", []]
+
+
 def test_each_computer_in_a_room_has_one_colour_on_every_screen(gui):
     """In a room, every agent's name had the same look whoever ran it. Each computer has a colour now, the same on
     the host's screen and every guest's: the host's first, then the members in the order they joined."""
