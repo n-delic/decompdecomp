@@ -338,7 +338,8 @@ def prepare(net, log) -> None:
                  "-o", "ServerAliveInterval=30", "-L", f"{TUNNEL_PORT}:127.0.0.1:8080"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     current = cloud_offload.settings(net)
-    deadline = time.monotonic() + 15 * 60  # a first boot pulls the image
+    started = time.monotonic()
+    deadline = started + 15 * 60  # a first boot pulls the image
     while True:
         log.check_cancel()
         try:
@@ -346,6 +347,13 @@ def prepare(net, log) -> None:
             log("The spot VM's worker answers")
             return
         except Exception as error:
+            # A VM that powered itself off again never got its worker running (its start script failed): say so
+            # now instead of waiting out the deadline.
+            if time.monotonic() - started > 90 and _run(
+                    log, ["compute", "instances", "describe", VM, *where, "--format=value(status)"], "check the spot VM",
+                    quiet=True, check=False).strip() not in ("RUNNING", "STAGING", "PROVISIONING", ""):
+                raise NetworkError("The spot VM stopped before its worker answered. Its start-up log is in Cloud Logging "
+                                   f"(Compute Engine VM instance {VM}); click Update the spot VM to set it up again.")
             if time.monotonic() > deadline:
                 raise NetworkError(f"The spot VM's worker did not answer within 15 minutes: {error}") from error
             if _tunnel[project].poll() is not None:  # the tunnel fails until sshd is up: open it again

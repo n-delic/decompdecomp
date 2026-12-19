@@ -7,8 +7,15 @@ meta() { curl -sf -H "Metadata-Flavor: Google" "http://metadata.google.internal/
 IMAGE=$(meta offload-image)
 TOKEN=$(meta offload-token)
 IDLE=$(meta offload-idle-minutes || echo 15)
-docker-credential-gcr configure-docker --registries="${IMAGE%%/*}" >/dev/null 2>&1 || true
-docker pull "$IMAGE"
+# Log Docker in to the registry with the VM's own service account. Container-Optimized OS keeps /root read-only, so
+# `docker-credential-gcr configure-docker` saved nothing there and every pull was refused ("Unauthenticated").
+export DOCKER_CONFIG=/var/lib/offload-docker
+mkdir -p "$DOCKER_CONFIG"
+ACCESS=$(curl -sf -H "Metadata-Flavor: Google" \
+  "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" \
+  | sed -E 's/.*"access_token" *: *"([^"]+)".*/\1/')
+echo "$ACCESS" | docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}"
+for attempt in 1 2 3; do docker pull "$IMAGE" && break; sleep 10; done
 # The worker exits after IDLE minutes with nothing to do; it only listens on this machine, reached by an SSH tunnel.
 docker run --rm --name offload -p 127.0.0.1:8080:8080 \
   -e DECOMP_OFFLOAD_TOKEN="$TOKEN" -e DECOMP_OFFLOAD_IDLE_MINUTES="${IDLE:-15}" "$IMAGE"
