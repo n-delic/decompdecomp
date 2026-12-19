@@ -430,13 +430,26 @@ class GuiMixin:
                  "(SELECT MAX(created_at) FROM events e WHERE e.project_id=p.id) AS last_activity "
                  "FROM projects p LEFT JOIN project_totals t ON t.project_id=p.id")
         catalog = self.store.all(query + ' ORDER BY p.id DESC')
-        rows = []
-        for row in catalog:
-            # A peek, not project_store(): drawing the sidebar must not open every project's database.
-            rows.append(self.peek_project(row['id'], query + ' WHERE p.id=?', row['id']))
-        if any(row is None for row in rows):
-            raise RuntimeError('A project database is missing its summary; reopen the project.')
-        local.rows = {row['slug']:dict(row) for row in rows}
+
+        def peeked():
+            rows = []
+            for row in catalog:
+                # A peek, not project_store(): drawing the sidebar must not open every project's database.
+                rows.append(self.peek_project(row['id'], query + ' WHERE p.id=?', row['id']))
+            if any(row is None for row in rows):
+                raise RuntimeError('A project database is missing its summary; reopen the project.')
+            return [dict(row) for row in rows]
+        if self._project_files is None or getattr(self.store._local, 'in_tx', False):
+            rows = peeked()
+        else:
+            # Peeking about 300 projects took the sidebar's request 10 s and more while agents wrote. The round is
+            # kept by the files' stamps (what peek() keeps each row by), and a new one is taken off the request's
+            # thread (Snapshots.latest): after a commit the list waits up to 0.5 s for it, then shows the last one.
+            from ..view_snapshots import cache
+            files = self._project_files
+            version = tuple((row['id'], row['slug'], row['name'], repr(files.stamp_of(row['id']))) for row in catalog)
+            rows = [dict(row) for row in cache(self).latest(('project-summaries',), version, peeked, ttl=3600)]
+        local.rows = {row['slug']:row for row in rows}
         try:
             yield rows
         finally:

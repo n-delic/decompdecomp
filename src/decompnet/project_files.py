@@ -197,6 +197,17 @@ class Files:
             while len(self._peeked) > MAX_PEEKED:
                 self._peeked.popitem(last=False)
 
+    def stamp_of(self, pid: int):
+        """The stamp peek() keeps a project's rows by (its files' sizes and times): a caller that peeks every project
+        compares these to know, without reading, whether a new round of peeks can answer anything different."""
+        with self.lock:
+            store = None if pid in self.removed else self.opened.get(pid)
+        if store is not None:
+            return self._stamp(store.path)
+        journal = self._journal()
+        relative = journal['projects'].get(str(pid)) if journal and journal['phase'] == 'ready' else None
+        return None if relative is None else self._stamp(self.path(pid, relative))
+
     def peek(self, pid: int, sql: str, *args, many: bool = False,
              remember: bool | None = None) -> dict | list[dict] | None:
         """One row from a project's database without opening its Store: an open project answers from its own,

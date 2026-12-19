@@ -189,8 +189,21 @@ def peer_revision(net):
     return tuple((row['id'], targets(row['id'])) for row in projects)
 
 
+PEER_REVISION_SECONDS = 10
+
+
+def current_peer_revision(net):
+    """peer_revision, read at most every PEER_REVISION_SECONDS and off the request's thread (Snapshots.latest).
+
+    It peeks every project of the home (about 300), and each function map build asked it again: on a busy home that
+    held a page worker for 10 s. Another game's new functions reach the map's twin marks a few seconds later."""
+    if getattr(net, '_project_files', None) is None or getattr(net.store._local, 'in_tx', False):
+        return peer_revision(net)
+    return cache(net).latest(('peer-revision',), 0, lambda: peer_revision(net), ttl=PEER_REVISION_SECONDS)
+
+
 def cross_project_ids(net, proj):
-    revision = peer_revision(net)
+    revision = current_peer_revision(net)
     home = net.project_store(proj['id'])
     if home is not net.store:
         # Kept per revision (peeked: peer_revision), in memory and in the project: each refresh of the function map
@@ -201,7 +214,12 @@ def cross_project_ids(net, proj):
         def saved():
             with borrowing():
                 return frozenset(persistent(home, key, revision, lambda: sorted(split_peers(net, proj, revision))))
-        return home.read_cache.get(key, revision, saved)
+        if getattr(home._local, 'in_tx', False):
+            return home.read_cache.get(key, revision, saved)
+        # When another game changed, the peers are hashed again (10 s on a busy home): the map keeps its last
+        # twin marks meanwhile instead of holding a page worker.
+        return cache(net).latest(('map-peers-of', proj['id']), revision,
+                                 lambda: home.read_cache.get(key, revision, saved), ttl=3600)
     def build():
         rows = net.store.all('SELECT f.id,f.project_id,f.target FROM functions f JOIN projects p ON p.id=f.project_id '
                              'WHERE p.arch=? AND p.big_endian=? AND f.gone_mark IS NULL AND length(f.target)>0',
@@ -351,7 +369,7 @@ def incremental_map(net, slug):
     try:
         revision = store.one('SELECT revision FROM map_clock WHERE id=1')['revision']
         snapshots.map_phase(pid, 'reading shared state')
-        shared = (peer_revision(net), store.read_version('fingerprints', pid),
+        shared = (current_peer_revision(net), store.read_version('fingerprints', pid),
                   store.read_version('naming', pid), store.read_version('sdk_names'), proj['config'],
                   repr(net.links[slug].claims) if slug in net.links else '',
                   active(net,slug))
