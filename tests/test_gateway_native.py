@@ -94,6 +94,17 @@ def test_the_claim_token_is_the_apps(setup):
     assert claims[0]["claim_token"] == current(setup.net, fn, setup.agent) != ""
 
 
+def declined(setup) -> dict:
+    """What the gateway's /health says it left to the app, by tool and why."""
+    health = httpx.get(setup.gateway.url.removesuffix("/mcp") + "/health", timeout=10).json()
+    return health["declined"]["by_reason"]
+
+
+WHY = {"detail": "project_info: the tool's answer needs the app", "app_only": "get_claims: helper's state is the app's",
+       "busy": "get_claims: project busy", "fork": "get_claims: not served for this project",
+       "no_routes": "get_claims: helper has no project in the routes", "other_tool": None}
+
+
 @pytest.mark.parametrize("case", ["detail", "app_only", "busy", "fork", "no_routes", "other_tool"])
 def test_leaves_the_rest_to_the_app(setup, case):
     name, arguments = "get_claims", {}
@@ -118,6 +129,8 @@ def test_leaves_the_rest_to_the_app(setup, case):
     from_gateway = call(setup.gateway.url, setup.token, name, arguments)
     assert setup.reached == [name]  # the app answered
     assert from_gateway == call(setup.app, setup.token, name, arguments)
+    # (/health says why: a tool it never answers isn't counted)
+    assert declined(setup) == ({WHY[case]: 1} if WHY[case] else {})
 
 
 def test_stale_routes_go_to_the_app(setup):
@@ -126,3 +139,4 @@ def test_stale_routes_go_to_the_app(setup):
     setup.reached.clear()
     call(setup.gateway.url, setup.token, "get_claims", {})
     assert setup.reached == ["get_claims"]
+    assert declined(setup) == {"get_claims: routes too old": 1}

@@ -345,7 +345,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         from . import tool_reader
         tool_reader.watch(net, lambda: [side.changed() for side in served_elsewhere])
         for side in served_elsewhere:
-            side.attach(lambda: tool_reader.routes(net, manager, settings, jobs),
+            side.attach(lambda: tool_reader.routes(net, manager, settings, jobs, cached=True),
                         lambda message: tool_reader.apply_report(net, manager, message))
         if gateway is not None:
             gateway.guides = tool_reader.guides

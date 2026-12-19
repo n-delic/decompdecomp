@@ -1124,6 +1124,7 @@ async fn health(State(gateway): State<Arc<Gateway>>) -> Response {
         "reader": gateway.config.reader.is_some(),
         "read_by_reader": gateway.read.load(Ordering::Relaxed),
         "passed_to_app": gateway.declined.load(Ordering::Relaxed),
+        "declined": gateway.native.declines(),
         "answered_by_gateway": gateway.answered.load(Ordering::Relaxed),
         "accepted_in_background": gateway.acknowledged.load(Ordering::Relaxed),
         "prepared_claims_given": gateway.claims_given.load(Ordering::Relaxed),

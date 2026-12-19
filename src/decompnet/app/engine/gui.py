@@ -242,9 +242,7 @@ class GuiMixin:
                        "priority": cfg.get("priority", []), "save_folder": str(saves.save_folder(self, slug)),
                        "missing": missing,
                        # (a suggestion its own check disproved isn't one: older ones were filed)
-                       "suggestions": [function_profile_suggestions.public(s) for s in cfg.get("suggestions", []) if s["status"] == "open"
-                                       and not re.search(r"does not match|doesn't compile", s["check"] or "")
-                                       and function_profile_suggestions.actionable(self, proj, s)],
+                       "suggestions": function_profile_suggestions.open_suggestions(self, proj, cfg),
                        "boundaries": [r for r in cfg.get("boundaries", []) if r["status"] == "open"],
                        # (what agents proposed for you to approve: agent_proposals, listed in its drawer)
                        "proposals": agent_proposals.pending_count(self, proj),

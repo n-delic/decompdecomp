@@ -298,8 +298,66 @@ def start(net, internal: Path, window: dict | None = None) -> Reader | None:
     return reader
 
 
-def routes(net, manager, settings, jobs=None) -> dict:
-    """What the reader needs from the app's memory to answer as the app would (see the module docstring)."""
+# The routes' parts read from the databases (pairings, each project's saved facts, the tools each helper's settings hide,
+# what the gateway may release) are refreshed in the background at most this often when routes are sent `cached`.
+PARTS_SECONDS = 1.0
+
+
+def _parts(net, assignments: dict, manual: dict) -> dict:
+    """The routes' parts that need database reads. With 22 helpers they were about 100 reads, made every second on the
+    thread that sends the routes: in a busy app (each read waiting about 1.8 s for the interpreter) one build took
+    longer than the gateway's STALE_SECONDS, so the gateway left every tool to the app, which was then busier still.
+    Each of these may lag a build behind: a helper or project new since is left to the app (the gateway declines what
+    its routes don't name), and the gateway rereads a release's facts in its own transaction (gateway_writes.releases)."""
+    from . import gateway_writes
+    try:
+        pairings = {str(r["agent_id"]): r["project"]
+                    for r in net.store.all("SELECT agent_id,project FROM pairings WHERE state='approved'")}
+    except Exception:  # (no pairing yet: the table comes with the first)
+        pairings = {}
+    helpers = {**assignments, **pairings, **manual}
+    # Releases the gateway made whose side effects nobody applied (a restart, a report never read): done in the background.
+    gateway_writes.sweep(net, set(helpers.values()))
+    return {"pairings": pairings,
+            "projects": _projects(net, set(helpers.values())),
+            "hidden": _hidden(net, helpers),
+            "releases": gateway_writes.releases(net, helpers, gateway_writes.writers(net, helpers))}
+
+
+def _cached_parts(net, assignments: dict, manual: dict) -> dict:
+    """The last _parts, rebuilt on a thread of its own once PARTS_SECONDS old (built here only the first time)."""
+    state = net.__dict__.setdefault("_route_parts", {"parts": None, "at": 0.0, "building": False,
+                                                     "lock": threading.Lock()})
+    with state["lock"]:
+        parts, stale = state["parts"], time.monotonic() - state["at"] >= PARTS_SECONDS
+        build = parts is not None and stale and not state["building"]
+        if build:
+            state["building"] = True
+    if parts is None:
+        parts = _parts(net, assignments, manual)
+        with state["lock"]:
+            state.update(parts=parts, at=time.monotonic())
+        return parts
+    if build:
+        def rebuild():
+            try:
+                fresh = _parts(net, assignments, manual)
+                with state["lock"]:
+                    state.update(parts=fresh, at=time.monotonic())
+            except Exception:
+                log.exception("The MCP gateway's routes could not be rebuilt; the last ones stay")
+            finally:
+                with state["lock"]:
+                    state["building"] = False
+        threading.Thread(target=rebuild, daemon=True, name="gateway-route-parts").start()
+    return parts
+
+
+def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
+    """What the reader needs from the app's memory to answer as the app would (see the module docstring).
+
+    `cached` (the routes sent every second): what the app holds in memory is read now, and the parts that need the
+    databases are the last ones built (_cached_parts), so a busy app still sends routes in time."""
     from . import gateway_writes, manual_mcp
     from .session_budget import Budget
     progress = getattr(net, "progress", None)
@@ -310,32 +368,28 @@ def routes(net, manager, settings, jobs=None) -> dict:
     assignments = {str(agent): slug for agent, slug in list(manager.assignments.items())}
     manual = {str(item["id"]): slug for item in manual_mcp.connections(settings)
               if (slug := item.get("chosen") if item["slug"] == manual_mcp.ALL else item["slug"])}
-    try:
-        pairings = {str(r["agent_id"]): r["project"]
-                    for r in net.store.all("SELECT agent_id,project FROM pairings WHERE state='approved'")}
-    except Exception:  # (no pairing yet: the table comes with the first)
-        pairings = {}
+    parts = _cached_parts(net, assignments, manual) if cached else _parts(net, assignments, manual)
+    pairings = parts["pairings"]
     helpers = {**assignments, **pairings, **manual}
+    # (in memory: the facts that decide who may write are read now, so a helper that became focused is left to the app)
     writers = gateway_writes.writers(net, helpers)
-    # Releases the gateway made whose side effects nobody applied (a restart, a report never read): done in the background.
-    gateway_writes.sweep(net, set(helpers.values()))
     return {
         "at": time.time(),
         "catalog": str(net.store.path),
         "assignments": assignments,
         "pairings": pairings,
         "manual": manual,
-        "projects": _projects(net, {*assignments.values(), *pairings.values(), *manual.values()}),
+        "projects": {slug: project for slug, project in parts["projects"].items() if slug in set(helpers.values())},
         "app_only": sorted({agent for agent, _slug in getattr(net, "_pending_tool_handshakes", set())}
                            | set(getattr(net, "_asset_investigators", {}))
                            | set(getattr(net, "_boundary_investigators", {})) | set(spent)),
         "tasks": {str(agent): task for agent, task in getattr(net, "_agent_tool_tasks", {}).items()},
         "busy": sorted(busy),
-        "hidden": _hidden(net, {**assignments, **pairings, **manual}),
+        "hidden": {agent: hidden for agent, hidden in parts["hidden"].items() if agent in helpers},
         # The helpers whose plain add_note and upvote_repair_example the gateway may write itself (app/gateway_writes.py).
         "writers": writers,
         # What it needs to release a function a helper holds (app/gateway_writes.py releases).
-        "releases": gateway_writes.releases(net, helpers, writers),
+        "releases": {agent: held for agent, held in parts["releases"].items() if int(agent) in writers},
         # (agent, function) with a kept compile diff: get_assembly's default view starts at its first mismatch, which
         # only the app knows.
         "diffs": sorted({(agent, function) for agent, function in list(getattr(net, "_last_diffs", {}))}),

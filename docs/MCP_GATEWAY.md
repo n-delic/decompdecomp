@@ -94,6 +94,11 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
   - the helpers with app-only state;
   - the projects it is rechecking or sharing;
   - each active project's database, and the saved parts of its project_info.
+
+  What it holds in memory is read as each routes message is sent; the parts that need the databases (pairings,
+  projects, hidden tools, releases) are rebuilt on a thread of their own at most once a second and sent as last
+  built (`tool_reader._cached_parts`). Built on the sending thread, they made a busy app's routes older than 5 s, and
+  the gateway then left every call to the app. A helper or project newer than the last parts waits for the next.
 - Each call it answers goes back to the app on standard output, so the app keeps the transcript, session budget,
   tool usage and activity (`apply_report`). It doesn't update the helper's advisory last-seen time.
 - Whatever it isn't sure of goes on to the reader and then the app:
@@ -374,6 +379,9 @@ its CPU, all of it under the interpreter lock the background work holds, so busy
   ends too. If the gateway ends while the app runs, the app starts it again on the same port.
 - Its log is `.decomp/logs/mcp-gateway.log`; `GET /health` on the gateway's port reports counters, and under
   `tools` how long helpers waited for each tool's replies (calls, mean and longest, over 10 s, "still running").
+  `declined` says why the gateway left calls of its own tools to the app: `by_reason`, counted by tool and reason
+  ("get_claims: routes too old", "project_info: the tool's answer needs the app", ...), and `routes_age_s`, how old
+  its routes are now.
 - Where a slow call's time went in the app: every call of a second or more is kept with its phases (the wait for a
   thread in its lane, SQL and the writer's lock, the build, the candidate lock, saved progress) in
   `.decomp/logs/slow-tool-calls.log`; `python -m decompnet.app.tool_latency <that file>` sums it up per tool

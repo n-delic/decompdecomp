@@ -371,7 +371,9 @@ def _variant_project_info(net: RomNetwork, slug: str, detail: bool = False) -> s
             "JOIN projects p ON p.id=f.project_id WHERE p.slug=?", slug)) and milestones['total']:
         text += (f"\nMeasured regional objectives: {milestones['total']} functions, "
                  f"{milestones['later'] or 0} later exact matches.")
-    open_ = net.overview(slug).get("suggestions") or []
+    from .function_profile_suggestions import open_suggestions
+    # (the overview's suggestions, without building the project page's whole overview: ~1,100 reads on a big game)
+    open_ = open_suggestions(net, net._project(slug))
     if open_ and not detail:
         text += f'\nOpen suggestions: {len(open_)} compiler/setup suggestions; project_info(detail=true) lists them.'
     if open_ and detail:  # so agents agree with one (suggest the same) rather than repeat it in other words
@@ -507,12 +509,30 @@ def _port_readiness(net: RomNetwork, slug: str) -> str:
     return describe(readiness(net, slug))
 
 
+def _info_facts(net: RomNetwork, slug: str) -> dict:
+    """The parts of a ROM project's overview (engine/gui.py overview) project_info shows, read the way it reads them.
+    The whole overview also reads the reuse results, diagnostics, coverage and the room for the project's page."""
+    proj = net._project(slug)
+    cfg = net.cfg(proj)
+    console = net.console(proj)
+    store = net.project_store(proj['id'])
+    agg = store.one("SELECT total,matched,bytes,matched_bytes,attempts FROM project_totals WHERE project_id=?", proj['id']) or {}
+    context = store.one("SELECT version FROM context_versions WHERE project_id=? AND unit='' ORDER BY version DESC LIMIT 1",
+                        proj['id'])
+    return {"title": console.display_title(proj["name"], cfg.get("rom", {})),
+            "rom": {k: cfg["rom"].get(k) for k in ("game_code", "region")},
+            "compiler": {"name": consoles.compiler_name(cfg["compiler"]["toolchain"]), "flags": cfg["compiler"]["flags"]},
+            "compiler_ranges": net._range_rows(cfg), "compilers": [c.id for c in console.compilers_for(cfg)],
+            **{key: (agg[key] if agg else 0) or 0 for key in ("matched", "bytes", "matched_bytes", "attempts")},
+            "functions": (agg["total"] if agg else 0) or 0, "context_version": context["version"] if context else 0}
+
+
 def _project_info(net: RomNetwork, slug: str, detail: bool = True) -> str:
     if not detail:
         return _compact_project_info(net,slug)
     if net.fork_slug(slug):
         return net.forks.info(slug)
-    ov = net.overview(slug)
+    ov = _info_facts(net, slug)
     pct = 100 * ov["matched_bytes"] / (ov["bytes"] or 1)
     ranges = "".join(f"\n  0x{r['start']:X}-0x{r['end']:X}: {r['name']} {' '.join(r['flags'])}" for r in ov["compiler_ranges"]) if detail else ""
     return (f"{ov['title']} ({ov['rom']['game_code']}, {ov['rom']['region']})\n"

@@ -411,3 +411,40 @@ def test_accept_all_cancellation_precedes_config_read(monkeypatch):
         def check_cancel(self):raise RuntimeError('cancelled')
     monkeypatch.setattr(net.store,'one',lambda *a:pytest.fail('cancelled preparation must not query'))
     with pytest.raises(RuntimeError,match='cancelled'):profiles.accept_all(net,'game',Log())
+
+
+def test_open_suggestions_read_their_functions_together_and_keep_what_actionable_keeps(monkeypatch):
+    """project_info(detail=true) and the project page list open suggestions; a game with 500 of them read one function
+    each (actionable), about 1,100 reads per project_info in a busy app. open_suggestions reads them in one query and
+    keeps exactly the suggestions actionable keeps."""
+    import re
+
+    from decompnet import store as storemod
+    net, _agent = fixture(monkeypatch)
+    proj = net._project('game')
+    fn = net.store.one("SELECT name,vram,size FROM functions WHERE id=1")
+    bundle = lambda name, vram, size: {'function': name, 'vram': vram, 'size': size}  # noqa: E731
+    suggestions = [
+        {'id': 'open', 'toolchain': 'gcc', 'function_match': bundle(fn['name'], fn['vram'], fn['size'])},
+        {'id': 'resized', 'toolchain': 'gcc', 'function_match': bundle(fn['name'], fn['vram'], fn['size'] + 4)},
+        {'id': 'matched', 'toolchain': 'gcc', 'function_match': bundle('neighbor', 4100, 4)},
+        {'id': 'gone', 'toolchain': 'gcc', 'function_match': bundle('removed', 1, 4)},
+        {'id': 'setup', 'toolchain': ''},
+        {'id': 'range', 'toolchain': 'gcc', 'ranges': [[4092, 4104]]},
+        {'id': 'disproved', 'toolchain': 'gcc', 'check': 'checked: does not match'},
+    ]
+    for s in suggestions:
+        s.update(status='open', check=s.get('check', ''), flags=['-O1'], text='', agents=['a'])
+    suggestions.append({'id': 'closed', 'status': 'applied', 'toolchain': 'gcc', 'check': '', 'flags': [], 'text': '',
+                        'agents': []})
+    net._update_cfg('game', lambda cfg: cfg.__setitem__('suggestions', suggestions))
+    proj = net._project('game')
+    expected = [profiles.public(s) for s in net.cfg(proj)['suggestions'] if s['status'] == 'open'
+                and not re.search(r"does not match|doesn't compile", s['check'] or '')
+                and profiles.actionable(net, proj, s)]
+    reads = []
+    original = storemod.Store._read
+    monkeypatch.setattr(storemod.Store, '_read', lambda self, *a, **k: reads.append(a[0]) or original(self, *a, **k))
+    assert profiles.open_suggestions(net, proj) == expected
+    assert [s['id'] for s in expected] == ['open', 'setup', 'range']
+    assert len(reads) == 1  # the single-function suggestions' functions, together

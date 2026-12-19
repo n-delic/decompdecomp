@@ -108,6 +108,32 @@ def actionable(net, proj, suggestion):
     return True
 
 
+def open_suggestions(net, proj, cfg=None) -> list[dict]:
+    """The open suggestions the project's page and project_info(detail=true) list (public), those actionable() keeps,
+    without a check that already disproved them. actionable() reads one function per suggestion: a game with 500 open
+    ones made project_info take about 1,100 reads (it built the page's overview twice), 15-34 s in a busy app. The
+    functions of single-function suggestions are read here in one query each 500."""
+    cfg = cfg if cfg is not None else net.cfg(proj)
+    candidates = [s for s in cfg.get("suggestions", []) if s["status"] == "open"
+                  and not re.search(r"does not match|doesn't compile", s["check"] or "")]
+    names = sorted({s["function_match"]["function"] for s in candidates if s.get("toolchain") and s.get("function_match")})
+    rows: dict = {}
+    store = net.project_store(proj["id"]) if names else None
+    for start in range(0, len(names), 500):
+        chunk = names[start:start + 500]
+        for row in store.all(f"SELECT name,status,vram,size FROM functions WHERE project_id=? AND name IN "
+                             f"({','.join('?' * len(chunk))})", proj["id"], *chunk):
+            rows[row["name"]] = row  # (a name is one function's: functions(project_id,name) is unique)
+
+    def keep(suggestion):
+        bundle = suggestion.get("function_match")
+        if not suggestion.get("toolchain") or not bundle:
+            return actionable(net, proj, suggestion)
+        fn = rows.get(bundle["function"])
+        return bool(fn and fn["status"] == "open" and (fn["vram"], fn["size"]) == (bundle["vram"], bundle["size"]))
+    return [public(s) for s in candidates if keep(s)]
+
+
 def accept_all(net, slug, log):
     """Apply a snapshot sequentially through the usual verification and match protections."""
     log.check_cancel()
