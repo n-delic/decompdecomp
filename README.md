@@ -141,6 +141,60 @@ Full install notes, including source installs and moving to another computer: [d
 3. **Watch the map.** Each square is a function and turns green when it matches. The autopilot does the easy ones free.
 4. **Export** a project that builds your game again, byte for byte.
 
+## Run the Deep Permuter overnight
+
+The Deep Permuter searches C rewrites of near-miss functions until they match, which takes a lot of CPU. You can
+have it run while you sleep, on one project after another. It runs inside the app, so the app must be running (with
+or without a window), and the `decomp deep-pass` command drives it (`uv run decomp ...` from a source checkout):
+
+```bash
+decomp deep-pass start --random --rotate --until 10:00 --next-after 30 --skip-working
+```
+
+- `--random --rotate` picks a project that has open functions, and gives every project a turn before any project
+  gets a second one (across nights; the list is `.decomp/deep-pass-rotation.json` in your data home).
+- `--until 10:00` waits, then stops the pass at that time. Verified improvements are saved as they are found.
+- `--next-after 30` moves to another project once the pass has gone 30 minutes without progress.
+- `--skip-working` leaves alone projects your agents are working on.
+- `decomp deep-pass status` shows how it's going; `decomp deep-pass stop` stops it.
+
+`tools/decomp-nightly-deep-pass.sh` wraps this for a scheduler, from a source checkout with [uv](https://docs.astral.sh/uv/). If the app is already running it uses it (and leaves
+it running); otherwise it starts the app with no window and with compiler scratch on a RAM disk
+(`tools/decomp-ramdisk.sh`), and quits it at the end. It also keeps a Mac awake while it works.
+
+**macOS (launchd).** macOS doesn't let scheduled jobs read `~/Documents`, `~/Desktop` or `~/Downloads`, so give the
+job its own checkout somewhere else:
+
+```bash
+git clone https://github.com/RetroReversing/decompdecomp.git ~/decompdecomp-nightly && cd ~/decompdecomp-nightly && uv sync
+```
+
+Copy `tools/launchd/com.decompdecomp.nightly-deep-pass.plist` to `~/Library/LaunchAgents/`, fill in its placeholders
+(the checkout, your home folder and your data home; its comment says how) and load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.decompdecomp.nightly-deep-pass.plist
+```
+
+It starts at 02:00 by default; change `Hour` and `--until` in the file for other hours. To have the Mac wake for it,
+schedule a wake a minute before (this needs your password):
+
+```bash
+sudo pmset repeat wakeorpoweron MTWRFSU 01:59:00
+```
+
+Its log is `.decomp/nightly-deep-pass.log` in your data home. To try it now:
+`launchctl kickstart gui/$(id -u)/com.decompdecomp.nightly-deep-pass`; to remove it: `launchctl bootout
+gui/$(id -u)/com.decompdecomp.nightly-deep-pass`.
+
+**Linux (cron).** Add a line with `crontab -e`, with the paths of your checkout and data home:
+
+```
+0 2 * * * DECOMP_HOME=$HOME/Decomp-RetroReversing $HOME/decompdecomp/tools/decomp-nightly-deep-pass.sh --until 09:00 --skip-working --next-after 30 --rotate >> $HOME/nightly-deep-pass.log 2>&1
+```
+
+More: [docs/FEATURES.md](docs/FEATURES.md) ("A scheduled deep pass").
+
 ## More
 
 - [The guide](docs/GUIDE.md) · [Full feature reference](docs/FEATURES.md) · [ROADMAP.md](ROADMAP.md) ·
