@@ -168,3 +168,44 @@ def test_a_poll_skips_project_databases_with_no_commit_since_it_caught_up(scoped
     activity_index.sync(net)
     assert 2 in asked and (stores[1] is stores[2] or 1 not in asked)
     assert [row['detail'] for row in net.events_after(0)['events']][-1] == 'later'
+
+
+def test_a_poll_never_waits_for_another_delivery_or_the_catalog_writer(scoped):
+    """The window polls the feed on the UI lane: a poll that queued behind another poll's delivery and then behind the
+    catalog's writer (busy with seven Autopilots) held a lane worker 10-20 s, and the whole window waited with it."""
+    import threading
+    import time
+    net, stores = scoped
+    bind(net)
+    activity_index.bootstrap(net)
+    mark = net.events_after(None)['last']
+    event(stores[1],1,5,'while busy')
+
+    # Another thread is delivering: the poll answers at once from what is indexed.
+    lock = net.__dict__.setdefault('_activity_delivery_lock',threading.RLock())
+    held, release = threading.Event(), threading.Event()
+    def deliverer():
+        with lock:
+            held.set()
+            release.wait(10)
+    other = threading.Thread(target=deliverer);other.start();held.wait(5)
+    started = time.monotonic()
+    assert net.events_after(mark)['events'] == []
+    assert time.monotonic() - started < 2
+    release.set();other.join()
+
+    # The catalog's writer is busy: the poll writes nothing, waits for nothing, and a background thread delivers.
+    held.clear();release.clear()
+    def writer():
+        with net.store.tx():
+            held.set()
+            release.wait(10)
+    other = threading.Thread(target=writer);other.start();held.wait(5)
+    started = time.monotonic()
+    assert net.events_after(mark)['events'] == []
+    assert time.monotonic() - started < 2
+    release.set();other.join()
+    later = net.__dict__.get('_activity_later')
+    assert later is not None
+    later.join(10)
+    assert [row['detail'] for row in net.events_after(mark)['events']] == ['while busy']
