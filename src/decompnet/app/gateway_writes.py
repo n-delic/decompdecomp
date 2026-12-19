@@ -36,17 +36,15 @@ log = logging.getLogger("decompdecomp")
 
 # (gateway/src/writes.rs TOOLS)
 PREFIX = "gateway-release:"
-WRITE_TOOLS = ("add_note", "upvote_repair_example", "report_candidate_issue", "release_function")
+WRITE_TOOLS = ("add_note", "upvote_repair_example", "report_candidate_issue", "release_function", "release_and_continue")
+RELEASES = ("release_function", "release_and_continue")
 
 
-def writers(net, helpers: dict) -> list[int]:
-    """The helpers whose plain writes the gateway may answer: those whose calls the app would run with nothing more
-    than the handler. Anything the app wraps a call in for them is its to do: a focused run, an automatic assignment,
-    an asset, boundary, data or port assignment, a session budget about to rotate the conversation."""
-    from ..network import Agent
+def _assigned_elsewhere(net, agent) -> bool:
+    """A helper the app wraps every call of in an assignment of another kind (an asset, boundary, data, polish,
+    playthrough, filing, port or dev-boot assignment, or a focused run)."""
     from . import (
         asset_agents,
-        automatic_assignment,
         boundary_investigations,
         data_agents,
         dev_boot_agents,
@@ -55,21 +53,61 @@ def writers(net, helpers: dict) -> list[int]:
         global_polish,
         playthrough_agents,
         port_agents,
-        session_budget,
     )
+    return bool(asset_agents.scope(net, agent) or boundary_investigations.scope(net, agent) or data_agents.scope(net, agent)
+                or global_polish.scope(net, agent) or playthrough_agents.scope(net, agent)
+                or filing_agents.scope(net, agent)
+                or port_agents.scope(net, agent) or dev_boot_agents.scope(net, agent)
+                or focused_agents.scope(net, agent))
+
+
+def writers(net, helpers: dict) -> list[int]:
+    """The helpers whose plain writes the gateway may answer: those whose calls the app would run with nothing more
+    than the handler. Anything the app wraps a call in for them is its to do: a focused run, an automatic assignment,
+    an asset, boundary, data or port assignment, a session budget about to rotate the conversation."""
+    from ..network import Agent
+    from . import automatic_assignment, session_budget
     out = []
     for agent_id, slug in helpers.items():
         try:
             agent = Agent(int(agent_id), "", "", False)
-            if (asset_agents.scope(net, agent) or boundary_investigations.scope(net, agent) or data_agents.scope(net, agent)
-                    or global_polish.scope(net, agent) or playthrough_agents.scope(net, agent)
-                    or filing_agents.scope(net, agent)
-                    or port_agents.scope(net, agent) or dev_boot_agents.scope(net, agent)
-                    or focused_agents.scope(net, agent)
-                    or automatic_assignment.enabled(net, agent)):
+            if _assigned_elsewhere(net, agent) or automatic_assignment.enabled(net, agent):
                 continue
             budget = session_budget.current(net, agent, slug)
             if budget is not None and (budget.rotate or budget.waiting):
+                continue
+            out.append(int(agent_id))
+        except Exception:  # (anything unexpected: the app answers this helper)
+            continue
+    return sorted(out)
+
+
+# How far from its session's end an automatically assigned helper must be for the gateway to give its next assignment:
+# the routes are up to a few seconds old, and its calls and replies meanwhile count towards the budget.
+CONTINUE_CALLS = 5
+CONTINUE_CHARS = 20000
+
+
+def continuing(net, helpers: dict) -> list[int]:
+    """The automatically assigned helpers whose release_and_continue the gateway may answer (gateway/src/writes.rs
+    `assign`): a release of the one function it holds, then the next assignment, which automatic_assignment.after_tool
+    would give, from the claim prepared for it (claim_ahead.py). Only while its session has room for another assignment
+    by a margin (`available`, CONTINUE_CALLS, CONTINUE_CHARS) and no work-availability wait is cached: a session that
+    ends, or a wait, is the app's to say."""
+    from ..network import Agent
+    from . import automatic_assignment, session_budget, work_availability
+    out = []
+    for agent_id, slug in helpers.items():
+        try:
+            agent = Agent(int(agent_id), "", "", False)
+            if _assigned_elsewhere(net, agent) or not automatic_assignment.enabled(net, agent, slug):
+                continue
+            budget = session_budget.current(net, agent, slug)
+            if budget is None or budget.rotate or budget.waiting or budget.calls + CONTINUE_CALLS >= budget.tool_limit:
+                continue
+            if not automatic_assignment.available(net, agent, slug, budget, completed=1, response=" " * CONTINUE_CHARS):
+                continue
+            if work_availability.cached(net, agent, slug):
                 continue
             out.append(int(agent_id))
         except Exception:  # (anything unexpected: the app answers this helper)
@@ -82,11 +120,11 @@ def applied(net, slug: str, name: str, write) -> None:
     transcript, session budget and usage every reported call gets."""
     if not isinstance(write, dict):
         return
-    if name == "release_function" and write.get("effect"):
+    if name in RELEASES and write.get("effect"):
         # the held function's side effects: now, off the thread that reads the gateway's reports (the helper's next call
         # settles them first if they are not done by then)
         threading.Thread(target=apply, args=(net, slug, str(write["effect"])), daemon=True, name="gateway-release-applied").start()
-    if (name == "add_note" and write.get("kind") == "note") or (name == "release_function" and write.get("kind") == "release"):
+    if (name == "add_note" and write.get("kind") == "note") or (name in RELEASES and write.get("kind") == "release"):
         progress = getattr(net, "progress", None)
         # tools._tool_foreground: a note (and a release, which notes) is a foreground change a running recheck must read again. Reading the
         # recheck needs no lock; setting it takes the project's, which a long save may hold: that waits off the
@@ -242,6 +280,8 @@ def apply(net, slug: str, key: str) -> bool:
             claim_stalls.released(net, fn, agent=agent, exhausted=bool(progress["compiles"] and progress["no_better"] >= progress["after"]))
             candidate_quality.capture(net, fn, agent, effect["notes"], progress)
             agent_review.observe(net, fn, agent, effect["notes"], progress)
+            if effect.get("assigned"):
+                assigned(net, agent, slug)
     except Exception:
         log.exception("The side effects of a release the MCP gateway made could not be applied (%s)", key)
         _failures[key] = _failures.get(key, 0) + 1
@@ -266,3 +306,15 @@ def apply(net, slug: str, key: str) -> bool:
     except Exception:
         log.exception("The background part of a release the MCP gateway made failed (%s)", key)
     return True
+
+
+def assigned(net, agent, slug) -> None:
+    """What automatic_assignment.after_tool and the claim's work_availability.observe do in memory when a release
+    hands over the next assignment, for one the gateway gave (release_and_continue): the session counts it, and the
+    helper is no longer waiting for work."""
+    from . import session_budget
+    getattr(net, "_idle_claims", {}).pop((agent.id, slug), None)
+    budget = session_budget.current(net, agent, slug)
+    if budget is not None:
+        budget.assignments += 1
+        budget.waiting = False

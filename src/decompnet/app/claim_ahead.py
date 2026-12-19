@@ -16,6 +16,9 @@ small neighbours Network.claim_many would add, read one at a time with the same 
 The gateway records it as claim_function(function="first, second, ..."), which claims the first by name and picks
 its neighbours as any batch does; a neighbour taken meanwhile makes the app's answer differ, and the helper hears.
 
+An automatically assigned helper's next claim is prepared too, and release_and_continue hands it over: the gateway
+releases the held function and claims the next in one transaction (gateway_writes.continuing, gateway/src/writes.rs).
+
 Left to the app, which picks then: a helper working on a focus, a function named, a strategy the helper chose, a
 fork or room project, a function only a retry grant opens, a function a routing comparison measures alone.
 """
@@ -126,8 +129,9 @@ def prepare(net, agent_id: int, slug: str, taken=()) -> dict | None:
     if row is None:
         return None
     agent = Agent(row["id"], row["name"], row["owner"], bool(row["trusted"]))
-    if automatic_assignment.enabled(net, agent, slug):
-        return None
+    # An automatically assigned helper's next claim is the one automatic_assignment.claim takes (count 1), handed over
+    # by release_and_continue (gateway_writes.continuing), never by claim_function, which it doesn't have.
+    automatic = automatic_assignment.enabled(net, agent, slug)
     proj = net._project(slug)
     order = json.loads(proj["config"] or "{}").get("claim_order") or ""
     from ..network import CLAIM_ORDERS
@@ -147,6 +151,11 @@ def prepare(net, agent_id: int, slug: str, taken=()) -> dict | None:
     text = receipt(net, fn, agent)
     entry = {"slug": slug, "function_id": fn["id"], "function": fn["name"], "text": text, "at": now,
              "stamp": [fn["attempts"], fn["best_score"]], "batches": {}, "members": {}}
+    if automatic:
+        # (the gateway claims it itself: a function a routing comparison would start measuring is the app's)
+        if fn["id"] in (plan[1].get("routing_trial") or {}).get("arms", {}):
+            return None
+        return entry | {"automatic": True}
     from ..routing_experiment import exclusive
     if exclusive(net, proj, fn["id"], agent.id):
         return entry  # (one function measured alone: a batch is the app's)

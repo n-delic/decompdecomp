@@ -1013,3 +1013,88 @@ def test_a_fork_function_nobody_holds_is_released_by_the_app(forking):
     s.reached.clear()
     call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."})
     assert s.reached == ["release_function"]
+
+
+# ------------------------------------------------------------------- release_and_continue of an automatic assignment
+
+def token_free(text):
+    """A reply without its claim tokens (each claim's own) and lease times."""
+    import re
+    return re.sub(r"lease expires in [^\n]*", "lease", re.sub(r"(?m)^claim_token: [0-9a-f]+$", "claim_token", text))
+
+
+@pytest.fixture
+def continuing(holding):
+    """The helper is automatically assigned (it holds f) with a session that has room, and its next claim (g) is
+    prepared."""
+    from decompnet.app import automatic_assignment, claim_ahead, session_budget
+    from decompnet.app.agents import Session
+    s = holding
+    with s.net.store.tx() as db:
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,vram) "
+                   "SELECT project_id,'g',size,n_insns,'open',unit,vram+0x100 FROM functions WHERE name='f'")
+    session = Session("auto", "api", "Automatic worker", "game", s.agent.name, {"automatic_assignment": True})
+    session.state = "working"
+    automatic_assignment.bind(s.net, s.agent, session)
+    s.budget = session_budget.start(s.net, s.agent.id, "game", session.options)
+    s.net._claims_ahead = claim_ahead.Ahead(s.net, lambda: {s.agent.id: "game"})
+    s.net._claims_ahead.tick()
+    s.session = session
+    return s
+
+
+def test_release_and_continue_is_the_apps_release_and_next_assignment_exactly(continuing):
+    """release_and_continue (461 calls in an hour, median 22 s, each waiting for the busy app) answered by the gateway:
+    the release, then the next assignment claimed in the same transaction, with the reply and rows the app gives."""
+    s = continuing
+    ready(s)
+    assert s.net._claims_ahead.routes()[str(s.agent.id)]["function"] == "g"
+    assert str(s.agent.id) in tool_reader.routes(s.net, SimpleNamespace(assignments={s.agent.id: "game"}),
+                                                 SimpleNamespace(data={}))["continuing"]
+    arguments = {"function": "f", "notes": "Stuck on the loop; the second block differs."}
+    start = whole(s.net)
+    from_app = text_of(call(s.app, s.token, "release_and_continue", arguments))
+    by_app = whole(s.net)
+    assert "Automatic assignment:" in from_app and s.budget.assignments == 1
+    put_back(s.net, start)
+    s.budget.assignments = 0
+    s.queued.clear()
+    s.reached.clear()
+    route(s)
+    from_gateway = text_of(call(s.gateway.url, s.token, "release_and_continue", arguments))
+    assert s.reached == [], "the app ran it"
+    settled(s)
+    by_gateway = whole(s.net)
+    assert token_free(from_gateway) == token_free(from_app)
+    assert "being recorded" not in from_gateway
+    # the token in the receipt is the claim's own: get_claims (the app's) gives the same
+    claims = json.loads(text_of(call(s.app, s.token, "get_claims", {})))["claims"]
+    assert [c["function"] for c in claims] == ["g"] and f"claim_token: {claims[0]['claim_token']}" in from_gateway
+    claimed = lambda saved: [(r["function_id"], r["agent_id"]) for r in saved["claims"]]  # noqa: E731
+    assert claimed(by_gateway) == claimed(by_app)
+    rows = lambda saved: {k: v for k, v in normal(saved).items() if k != "claims"}  # noqa: E731
+    assert rows(by_gateway) == rows(by_app)
+    assert s.budget.assignments == 1
+
+
+def test_release_and_continue_is_the_apps_when_the_session_has_no_room_or_the_next_is_taken(continuing):
+    s = continuing
+    ready(s)
+    other, _ = s.net.local_agent("other")
+    s.net.claim_row(other, "game", "g")
+    route(s)
+    s.reached.clear()
+    call(s.gateway.url, s.token, "release_and_continue", {"function": "f", "notes": "Findings."})
+    assert s.reached == ["release_and_continue"]
+
+
+def test_only_automatic_helpers_with_room_continue(continuing):
+    s = continuing
+    helpers = {s.agent.id: "game"}
+    assert gateway_writes.continuing(s.net, helpers) == [s.agent.id]
+    assert gateway_writes.writers(s.net, helpers) == []
+    s.budget.calls = s.budget.tool_limit - 2
+    assert gateway_writes.continuing(s.net, helpers) == []
+    s.budget.calls = 0
+    s.session.stop.set()
+    assert gateway_writes.continuing(s.net, helpers) == []

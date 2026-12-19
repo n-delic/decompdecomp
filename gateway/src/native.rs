@@ -104,6 +104,8 @@ pub struct Routes {
     pub diffs: HashSet<(i64, i64)>,
     /// helper -> its next claim, prepared by the app (app/claim_ahead.py).
     pub prepared: HashMap<i64, Prepared>,
+    /// automatically assigned helper -> what release_and_continue hands it next (app/gateway_writes.py continuing).
+    pub continuing: HashMap<i64, Continuing>,
     /// helpers the app says may have a plain write answered by the gateway (writes.rs; app/gateway_writes.py).
     pub writers: HashSet<i64>,
     /// (helper, function) -> the claim's progress as the release rules judge it (app/gateway_writes.py releases).
@@ -142,8 +144,49 @@ pub struct Prepared {
     pub batches: HashMap<i64, (Vec<String>, String)>,
 }
 
+impl Prepared {
+    fn of(p: &Value) -> Option<Prepared> {
+        Some(Prepared {
+            slug: p.get("slug")?.as_str()?.to_string(),
+            function_id: p.get("function_id")?.as_i64()?,
+            function: p.get("function")?.as_str()?.to_string(),
+            text: p.get("text")?.as_str()?.to_string(),
+            at: p.get("at")?.as_f64()?,
+            batches: p
+                .get("batches")
+                .and_then(Value::as_object)
+                .map(|batches| {
+                    batches
+                        .iter()
+                        .filter_map(|(count, batch)| {
+                            let functions = batch.get("functions")?.as_array()?;
+                            let functions: Option<Vec<String>> =
+                                functions.iter().map(|f| f.as_str().map(String::from)).collect();
+                            Some((count.parse().ok()?, (functions?, batch.get("text")?.as_str()?.to_string())))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// An automatically assigned helper's next assignment, which release_and_continue may hand over after releasing its
+/// claim (app/gateway_writes.py continuing; writes.rs).
+#[derive(Clone, Debug)]
+pub struct Continuing {
+    /// The function automatic_assignment.claim would give it now, with its receipt (app/claim_ahead.py).
+    pub next: Prepared,
+    /// Network.claim_ttl
+    pub ttl: f64,
+    /// network.ESCALATE_AFTER: a function given up this often starts a routing record when claimed (the app's).
+    pub escalate: i64,
+    /// The receipt's claim_token line, for the token of the claim written (claim_ahead.PENDING_TOKEN).
+    pub pending: String,
+}
+
 /// How long a prepared claim may be handed over (claim_ahead.KEEP_SECONDS).
-const PREPARED_KEEP: f64 = 90.0;
+pub(crate) const PREPARED_KEEP: f64 = 90.0;
 
 fn int_keys(value: Option<&Value>) -> HashMap<i64, String> {
     value
@@ -270,34 +313,29 @@ impl Routes {
                     found
                 })
                 .unwrap_or_default(),
+            continuing: value
+                .get("continuing")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(k, c)| {
+                            Some((k.parse().ok()?, Continuing {
+                                next: Prepared::of(c.get("next")?)?,
+                                ttl: c.get("ttl")?.as_f64()?,
+                                escalate: c.get("escalate")?.as_i64()?,
+                                pending: c.get("pending")?.as_str()?.to_string(),
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             prepared: value
                 .get("prepared")
                 .and_then(Value::as_object)
                 .map(|map| {
                     map.iter()
                         .filter_map(|(k, p)| {
-                            Some((k.parse().ok()?, Prepared {
-                                slug: p.get("slug")?.as_str()?.to_string(),
-                                function_id: p.get("function_id")?.as_i64()?,
-                                function: p.get("function")?.as_str()?.to_string(),
-                                text: p.get("text")?.as_str()?.to_string(),
-                                at: p.get("at")?.as_f64()?,
-                                batches: p
-                                    .get("batches")
-                                    .and_then(Value::as_object)
-                                    .map(|batches| {
-                                        batches
-                                            .iter()
-                                            .filter_map(|(count, batch)| {
-                                                let functions = batch.get("functions")?.as_array()?;
-                                                let functions: Option<Vec<String>> =
-                                                    functions.iter().map(|f| f.as_str().map(String::from)).collect();
-                                                Some((count.parse().ok()?, (functions?, batch.get("text")?.as_str()?.to_string())))
-                                            })
-                                            .collect()
-                                    })
-                                    .unwrap_or_default(),
-                            }))
+                            Some((k.parse().ok()?, Prepared::of(p)?))
                         })
                         .collect()
                 })

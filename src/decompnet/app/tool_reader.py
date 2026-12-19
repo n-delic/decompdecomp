@@ -321,7 +321,8 @@ def _parts(net, assignments: dict, manual: dict) -> dict:
     return {"pairings": pairings, "levels": _levels(),
             "projects": _projects(net, set(helpers.values())),
             "hidden": _hidden(net, helpers),
-            "releases": gateway_writes.releases(net, helpers, gateway_writes.writers(net, helpers))}
+            "releases": gateway_writes.releases(net, helpers, sorted({*gateway_writes.writers(net, helpers),
+                                                                      *gateway_writes.continuing(net, helpers)}))}
 
 
 def _levels() -> dict:
@@ -372,7 +373,8 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
 
     `cached` (the routes sent every second): what the app holds in memory is read now, and the parts that need the
     databases are the last ones built (_cached_parts), so a busy app still sends routes in time."""
-    from . import gateway_writes, manual_mcp
+    from ..network import ESCALATE_AFTER
+    from . import claim_ahead, gateway_writes, manual_mcp
     from .session_budget import Budget
     progress = getattr(net, "progress", None)
     busy = set(getattr(progress, "rechecking", {}) or {}) | set(net.links) | set(net.rooms)
@@ -387,6 +389,13 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
     helpers = {**assignments, **pairings, **manual}
     # (in memory: the facts that decide who may write are read now, so a helper that became focused is left to the app)
     writers = gateway_writes.writers(net, helpers)
+    ahead = getattr(net, "_claims_ahead", None)
+    prepared = ahead.routes() if ahead is not None else {}
+    continuing = {}
+    for agent in gateway_writes.continuing(net, helpers):
+        if (entry := prepared.get(str(agent))) and entry.get("automatic"):
+            continuing[str(agent)] = {"next": entry, "ttl": net.claim_ttl, "escalate": ESCALATE_AFTER,
+                                      "pending": claim_ahead.PENDING_TOKEN}
     return {
         "at": time.time(),
         "catalog": str(net.store.path),
@@ -405,21 +414,25 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
         # The helpers whose plain add_note and upvote_repair_example the gateway may write itself (app/gateway_writes.py).
         "writers": writers,
         # What it needs to release a function a helper holds (app/gateway_writes.py releases).
-        "releases": {agent: held for agent, held in parts["releases"].items() if int(agent) in writers},
+        "releases": {agent: held for agent, held in parts["releases"].items()
+                     if int(agent) in writers or agent in continuing},
         # (agent, function) with a kept compile diff: get_assembly's default view starts at its first mismatch, which
         # only the app knows.
         "diffs": sorted({(agent, function) for agent, function in list(getattr(net, "_last_diffs", {}))}),
         # The app's guard refuses every page while it prepares a runtime update (server.build guard).
         "preparing": bool(getattr(jobs, "source_update_preparing", False)),
         # Each helper's next claim, for the gateway to hand over at once (app/claim_ahead.py).
-        "prepared": ahead.routes() if (ahead := getattr(net, "_claims_ahead", None)) is not None else {},
+        "prepared": {agent: entry for agent, entry in prepared.items() if not entry.get("automatic")},
+        # An automatically assigned helper's next assignment, which release_and_continue hands over (gateway_writes.py
+        # continuing; gateway/src/writes.rs assign).
+        "continuing": continuing,
     }
 
 
 # The tools the gateway answers itself (gateway/src/native.rs TOOLS).
 GATEWAY_TOOLS = ("get_claims", "list_functions", "project_info", "get_assembly", "get_context", "guide", "claim_function",
                  "search_notes", "resolve_addresses", "get_function", "read_data", "add_note", "upvote_repair_example",
-                 "report_candidate_issue", "release_function", "read_file", "search_code")
+                 "report_candidate_issue", "release_function", "release_and_continue", "read_file", "search_code")
 
 
 def _hidden(net, helpers: dict) -> dict:

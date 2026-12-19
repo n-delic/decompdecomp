@@ -34,10 +34,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::native::{lease_token, Held, Native, Routes, Served};
+use crate::native::{lease_token, Continuing, Held, Native, Routes, Served, PREPARED_KEEP};
 use crate::{bearer, Gateway};
 
-pub const TOOLS: [&str; 4] = ["add_note", "upvote_repair_example", "report_candidate_issue", "release_function"];
+pub const TOOLS: [&str; 5] = ["add_note", "upvote_repair_example", "report_candidate_issue", "release_function", "release_and_continue"];
 
 /// How long a write waits for another process's writer lock, and for SQLite's own lock: then it declines.
 const GATE: Duration = Duration::from_secs(3);
@@ -81,7 +81,8 @@ impl Writes {
     /// `gateway-release:<agent>:` in its project's settings): its calls are the app's until it has applied them, as the
     /// app's own release finished them before the helper's next call. Blocking.
     pub fn pending(&self, auth: &str) -> bool {
-        let Some((routes, agent_id, _, slug)) = self.native.helper(auth, "release_function") else { return false };
+        // (project_info: a tool every helper has; release_function is hidden from automatically assigned ones)
+        let Some((routes, agent_id, _, slug)) = self.native.helper(auth, "project_info") else { return false };
         let Some(project) = routes.projects.get(&slug) else { return false };
         let Some(connection) = self.connection(&project.db) else { return true };
         let connection = connection.lock().unwrap();
@@ -98,20 +99,30 @@ impl Writes {
     /// The answer, and what the app has to do for it, or None: nothing was written. Blocking.
     fn attempt(&self, state: &AtomicU8, auth: &str, tool: &str, arguments: &Value, alone: bool) -> Option<(Served, Value)> {
         let (routes, agent_id, agent_name, slug) = self.native.helper(auth, tool)?;
-        if !routes.writers.contains(&agent_id) {
-            return None;
-        }
         let project = routes.projects.get(&slug)?;
-        // A fork's release of a held claim is answered too (`held` declines what only the app can match); its other
-        // release_function cases and every other tool of a fork stay with `serves`.
-        if !project.serves(tool) && !(tool == "release_function" && project.fork && project.fork_root.is_some()) {
-            return None;
-        }
+        // release_and_continue: an automatically assigned helper's release and its next assignment (`held`), for the
+        // helpers the app publishes as `continuing`; ROM projects only.
+        let continuing = if tool == "release_and_continue" {
+            if project.fork {
+                return None;
+            }
+            Some(routes.continuing.get(&agent_id)?.clone())
+        } else {
+            if !routes.writers.contains(&agent_id) {
+                return None;
+            }
+            // A fork's release of a held claim is answered too (`held` declines what only the app can match); its other
+            // release_function cases and every other tool of a fork stay with `serves`.
+            if !project.serves(tool) && !(tool == "release_function" && project.fork && project.fork_root.is_some()) {
+                return None;
+            }
+            None
+        };
         let plan = match tool {
             "add_note" => Plan::note(arguments)?,
             "upvote_repair_example" => Plan::vote(arguments)?,
             "report_candidate_issue" => Plan::issue(arguments)?,
-            "release_function" => Plan::release(arguments)?,
+            "release_function" | "release_and_continue" => Plan::release(arguments)?,
             _ => return None,
         };
         let connection = self.connection(&project.db)?;
@@ -125,7 +136,7 @@ impl Writes {
             Plan::Note { text, function } => note(&mut connection, db, &slug, project.id, agent_id, &agent_name, &function, &text)?,
             Plan::Vote { id } => vote(&mut connection, db, project.id, agent_id, id)?,
             Plan::Issue(ask) => issue(&mut connection, db, &slug, project.id, agent_id, &agent_name, &ask)?,
-            Plan::Release(ask) => release(&mut connection, db, &slug, project.id, project.fork, agent_id, &agent_name, &ask, &routes, alone)?,
+            Plan::Release(ask) => release(&mut connection, db, &slug, project.id, project.fork, agent_id, &agent_name, &ask, &routes, alone, continuing.as_ref())?,
         };
         Some((Served { text, agent_id, agent_name, slug }, write))
     }
@@ -961,6 +972,7 @@ fn release(
     ask: &Release,
     routes: &Routes,
     alone: bool,
+    continuing: Option<&Continuing>,
 ) -> Option<(String, Value)> {
     let _gate = crate::deep_records::Gate::hold_within(db_path, GATE).ok()?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).ok()?;
@@ -988,7 +1000,7 @@ fn release(
         .optional()
         .ok()?;
     if let Some(claimed_at) = claimed {
-        return held(tx, slug, project_id, fork, agent_id, agent_name, &name, function_id, claimed_at?, ask, routes, alone);
+        return held(tx, slug, project_id, fork, agent_id, agent_name, &name, function_id, claimed_at?, ask, routes, alone, continuing);
     }
     // (a fork's release with no claim runs the fork engine's own steps: the app answers)
     if fork {
@@ -1074,6 +1086,7 @@ fn held(
     ask: &Release,
     routes: &Routes,
     alone: bool,
+    continuing: Option<&Continuing>,
 ) -> Option<(String, Value)> {
     let entry: &Held = routes.releases.get(&(agent_id, function_id))?;
     // (the helper's other calls running in the app may be compiling this function: the app releases then, in order)
@@ -1181,7 +1194,9 @@ fn held(
     let reply = format!(
         "{said}{}{}",
         if queued { HANDOFF } else { "" },
-        if entry.compiles == 0 {
+        if continuing.is_some() {
+            "" // (automatic_pivot: "the assignment response says what comes after this release")
+        } else if entry.compiles == 0 {
             "\nYou didn't compile it, so this release doesn't count against your session's claims: claim another one."
         } else {
             "\nClaim the next function now, until you've done your session's full count of claims: the functions left are the hard ones, and that's no reason to stop early."
@@ -1201,20 +1216,84 @@ fn held(
         params![project_id, agent_id, "release", name, now()],
     )
     .ok()?;
+    // release_and_continue: automatic_assignment.after_tool's next assignment, claimed here as Network.claim_row claims
+    // (the claim row, its event, a wait that is over) with the receipt the app prepared and the claim's own token
+    let assigned = match continuing {
+        Some(continuing) => Some(assign(&tx, slug, project_id, agent_id, function_id, continuing)?),
+        None => None,
+    };
     // (the receipts of the claim that ended)
     for (((key, request), list), text) in requests.iter().zip(&kept).zip([&reply, &reply, &said]) {
         let value = saved_receipts(list, &token, request, text)?;
         tx.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![key, value]).ok()?;
     }
     let effect = format!("gateway-release:{agent_id}:{function_id}:{token}");
-    let record = json!({
+    let mut record = json!({
         "function": name, "function_id": function_id, "agent_id": agent_id, "agent_name": agent_name, "slug": slug,
         "notes": notes, "claimed_at": claimed_at, "compiles": entry.compiles, "no_better": entry.no_better,
         "after": entry.after, "plateau": entry.plateau, "handoff": entry.compiles > 0, "released_at": now(),
     });
+    let mut answer = reply;
+    if let Some((next, packet)) = &assigned {
+        record["assigned"] = json!(next);
+        answer = format!("{answer}\n\nAutomatic assignment:\n{packet}");
+    }
     tx.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![effect, record.to_string()]).ok()?;
     tx.commit().ok()?;
-    Some((reply, json!({"kind": "release", "held": true, "function": name, "function_id": function_id, "effect": effect, "saved": true})))
+    let mut write = json!({"kind": "release", "held": true, "function": name, "function_id": function_id, "effect": effect, "saved": true});
+    if let Some((next, _)) = &assigned {
+        write["assigned"] = json!(next);
+    }
+    Some((answer, write))
+}
+
+/// The claim of an automatically assigned helper's next function, in the release's transaction: the one the app
+/// prepared (claim_ahead.py), while it is open, unclaimed and not given up often enough for the app's routing record,
+/// and the helper holds nothing else. Its name and receipt, with the token of the claim written.
+fn assign(tx: &Connection, slug: &str, project_id: i64, agent_id: i64, released: i64, continuing: &Continuing) -> Option<(String, String)> {
+    let next = &continuing.next;
+    let at = now();
+    if next.slug != slug || next.function_id == released || at - next.at > PREPARED_KEEP || !next.text.contains(&continuing.pending) {
+        return None;
+    }
+    // (after_tool's handoff follows a release that left the helper holding nothing)
+    let others: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=? AND f.project_id=? AND c.function_id!=?",
+            params![agent_id, project_id, released],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let (name, abandons): (String, i64) = tx
+        .query_row(
+            "SELECT name,abandons FROM functions WHERE id=? AND project_id=? AND status='open' AND gone_mark IS NULL \
+             AND id NOT IN (SELECT function_id FROM claims)",
+            params![next.function_id, project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .ok()??;
+    if others != 0 || name != next.function || abandons >= continuing.escalate {
+        return None;
+    }
+    // Network._open_claim, and claim_row's "a wait that's over has had its turn"
+    tx.execute("INSERT INTO claims VALUES(?,?,?,?)", params![next.function_id, agent_id, at, at + continuing.ttl]).ok()?;
+    tx.execute(
+        "INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
+        params![project_id, agent_id, "claim", name, at],
+    )
+    .ok()?;
+    tx.execute(
+        "DELETE FROM waits WHERE function_id=? AND needs_id IN (SELECT id FROM functions WHERE status='matched')",
+        [next.function_id],
+    )
+    .ok()?;
+    let token = lease_token(tx, next.function_id, project_id, &name, agent_id)?;
+    if token.is_empty() {
+        return None;
+    }
+    let packet = next.text.replacen(&continuing.pending, &format!("claim_token: {token}"), 1);
+    Some((name, packet))
 }
 
 // ----------------------------------------------------------------------------------------------- the gateway
@@ -1224,7 +1303,7 @@ impl Gateway {
     /// and the app answers.
     pub(crate) async fn write_from_here(&self, message: &Value, headers: &HeaderMap, tool: &str, blocked: bool, alone: bool) -> Option<Value> {
         let reply = self.write_inner(message, headers, tool, blocked, alone).await;
-        if tool == "release_function" {
+        if tool == "release_function" || tool == "release_and_continue" {
             let counter = if reply.is_some() { &self.releases_native } else { &self.releases_declined };
             counter.fetch_add(1, Ordering::Relaxed);
         }
