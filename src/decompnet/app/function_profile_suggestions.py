@@ -72,6 +72,21 @@ def public(suggestion):
     return result
 
 
+SCOPE = ('function', 'vram', 'size')
+
+
+def compact(cfg) -> None:
+    """Drop the source and header of suggestions that are no longer open, keeping the function they were about.
+    Only an open suggestion is applied, renamed or merged with a new one (apply, editing's renames,
+    suggest_compiler), so a closed one's bundle is never read again; yet it stayed in the project's settings, which
+    every compile and brief parses: 500 applied suggestions made one game's settings 3.7 MB, 3.2 MB of it their C
+    and headers, and parsing settings was a fifth of the app's CPU while agents worked."""
+    for item in cfg.get('suggestions', ()):
+        bundle = item.get('function_match')
+        if item.get('status') != 'open' and bundle and set(bundle) - set(SCOPE):
+            item['function_match'] = {key: bundle[key] for key in SCOPE if key in bundle}
+
+
 def settle_checks(cfg, fn, settings):
     """Close only same-profile, single-entry checks in the exact bundle transaction."""
     ids=set()

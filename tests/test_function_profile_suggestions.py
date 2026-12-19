@@ -448,3 +448,21 @@ def test_open_suggestions_read_their_functions_together_and_keep_what_actionable
     assert profiles.open_suggestions(net, proj) == expected
     assert [s['id'] for s in expected] == ['open', 'setup', 'range']
     assert len(reads) == 1  # the single-function suggestions' functions, together
+
+
+def test_closed_suggestions_keep_their_function_but_not_its_c(tmp_path):
+    """A closed suggestion's source and header are never read again, and every compile parsed them with the
+    project's settings (3.2 MB of one game's 3.7 MB): a settings change drops them, keeping the function's scope."""
+    from tests.test_agent_workflow_efficiency import game
+    net, *_ = game(tmp_path)
+    bundle = {'function': 'f', 'vram': 4096, 'size': 8, 'source': 'int f(){return 1;}' * 500, 'header': 'int f();' * 500}
+
+    def add(cfg):
+        cfg['suggestions'] = [{'id': 1, 'status': 'applied', 'toolchain': 'gcc', 'function_match': dict(bundle)},
+                              {'id': 2, 'status': 'dismissed', 'toolchain': 'gcc', 'function_match': dict(bundle)},
+                              {'id': 3, 'status': 'open', 'toolchain': 'gcc', 'function_match': dict(bundle)}]
+    cfg = net._update_cfg('game', add)
+    scope = {'function': 'f', 'vram': 4096, 'size': 8}
+    assert [s['function_match'] for s in cfg['suggestions']] == [scope, scope, bundle]
+    assert json.loads(net._project('game')['config'])['suggestions'][2]['function_match'] == bundle
+    assert profiles.public(cfg['suggestions'][0])['function_scope'] == scope

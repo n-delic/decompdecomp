@@ -594,6 +594,8 @@ class Core(Network):
         with self.project_store(proj["id"]).tx() as db:
             cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (proj["id"],)).fetchone()["config"])
             change(cfg)
+            from .. import function_profile_suggestions
+            function_profile_suggestions.compact(cfg)  # (a closed suggestion's C: dead weight every parse pays for)
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
         if synchronize:self.progress.sync(slug, force=True)
         return cfg

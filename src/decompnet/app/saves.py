@@ -538,10 +538,17 @@ def _manifest_revision(manifest: dict) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
-def _stored_revision(cfg: dict) -> int:
-    """The highest revision this database has written for its project's progress folder."""
-    value = cfg.get("progress_revision")
+def _revision_value(value) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _stored_revision(net, proj) -> int:
+    """The highest revision this database has written for its project's progress folder (app/project_counters.py:
+    every save bumped it inside the project's settings, rewriting megabytes of them)."""
+    from . import project_counters
+    # (and the settings' own, which a database restored or written before the move may hold, higher)
+    return max(_revision_value(project_counters.stored(net, proj, project_counters.REVISION)),
+               _revision_value(net.cfg(proj).get(project_counters.REVISION)))
 
 
 def _next_revision(net, proj, folder: Path) -> int:
@@ -549,7 +556,7 @@ def _next_revision(net, proj, folder: Path) -> int:
 
     A revision tells a first sync without `progress_state` (a database restored from backup, a project copied without
     .decomp) whether the folder is an older snapshot than the database's own work (#101 review)."""
-    revision = _stored_revision(net.cfg(proj))
+    revision = _stored_revision(net, proj)
     try:
         previous = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
         revision = max(revision, _manifest_revision(previous))
@@ -560,23 +567,18 @@ def _next_revision(net, proj, folder: Path) -> int:
 
 def _remember_revision(net, slug: str, manifest: dict) -> None:
     """Record the revision of a manifest this project just wrote, for the next first sync without a baseline."""
+    from . import project_counters
     store = net.project_store(slug)
     written = _manifest_revision(manifest)
     if written <= 0:
         return
     # Read before taking the writer: a sync calls this holding the project's lock, and one that had nothing to record
     # still waited for the writer behind other processes, once for 485 seconds with every lookup queued behind it.
-    seen = store.one("SELECT config FROM projects WHERE slug=?", slug)
-    if seen is None or written <= _stored_revision(json.loads(seen["config"])):
+    proj = store.one("SELECT id,config FROM projects WHERE slug=?", slug)
+    if proj is None or written <= _stored_revision(net, proj):
         return
-    with store.tx() as db:
-        row = db.execute("SELECT id,config FROM projects WHERE slug=?", (slug,)).fetchone()
-        if row is None:
-            return
-        config = json.loads(row["config"])
-        if written > _stored_revision(config):
-            config["progress_revision"] = written
-            db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(config), row["id"]))
+    project_counters.update(net, proj, project_counters.REVISION,
+                            lambda stored: max(written, _revision_value(stored)))
 
 
 def _check_progress_folder(folder: Path, *, chosen: bool = False) -> None:

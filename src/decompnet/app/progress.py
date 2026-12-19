@@ -3028,7 +3028,7 @@ class Progress:
             report.progress = progress
             getattr(report, "check_cancel", lambda: None)()
             # Captured before any render: the folder's revision is compared with what the database wrote last.
-            stored_revision = saves._stored_revision(cfg)
+            stored_revision = saves._stored_revision(net, proj)
             # Preserve work on unrelated functions even if a helper finished while a contribution was pulled.
             comparison = None if before is not None else saves._render(net, slug)[0]
             if before is None:
@@ -3219,7 +3219,7 @@ class Progress:
                             f"Install {toolchains.get(toolchain).name} ({toolchain}) in Setup before continuing: "
                             "progress/decompdecomp.json's code has to be judged with it.")
                 stale_revision = (saves._manifest_revision(merged_manifest)
-                                  < saves._stored_revision(cfg))
+                                  < saves._stored_revision(net, proj))
                 if legacy_newer or stale_revision:
                     merged_manifest["saved_at"] = time.time()
                     merged_manifest["revision"] = saves._next_revision(net, proj, folder)

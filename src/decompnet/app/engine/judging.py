@@ -830,15 +830,20 @@ class JudgeMixin:
 
     def add_spend(self, slug: str, usd: float, tokens: int) -> None:
         if usd or tokens:
-            def change(cfg):
-                sp = cfg.setdefault("spend", {"usd": 0.0, "tokens": 0})
-                sp["usd"] = round(sp.get("usd", 0) + usd, 6)
-                sp["tokens"] = sp.get("tokens", 0) + tokens
-            # Usage changes no source files; never queue every agent behind a progress scan.
-            self._update_cfg(slug, change, synchronize=False)
+            from .. import project_counters
 
-    def spend(self, slug: str) -> dict | None:
-        return self.cfg(self._project(slug)).get("spend")
+            def change(sp):
+                sp = dict(sp or {"usd": 0.0, "tokens": 0})
+                return sp | {"usd": round(sp.get("usd", 0) + usd, 6), "tokens": sp.get("tokens", 0) + tokens}
+            # Usage changes no source files; never queue every agent behind a progress scan. Not in the settings: a
+            # usage report from every agent rewrote megabytes of them (app/project_counters.py).
+            with self.progress.view() if hasattr(self, 'progress') else nullcontext():
+                proj = self._project(slug)
+            project_counters.update(self, proj, project_counters.SPEND, change)
+
+    def spend(self, slug: str, proj=None) -> dict | None:
+        from .. import project_counters
+        return project_counters.read(self, proj if proj is not None else self._project(slug), project_counters.SPEND)
 
     @timed_build
     @trial

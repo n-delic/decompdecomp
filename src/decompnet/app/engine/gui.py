@@ -202,7 +202,7 @@ class GuiMixin:
             cfg = self.cfg(proj)
             base = self._overview(slug, proj, room_members=False, quick=True)
             return base | {'overview_pending':True, 'instructions':cfg.get('instructions') or '',
-                           'priority':cfg.get('priority',[]), 'spend':cfg.get('spend'),
+                           'priority':cfg.get('priority',[]), 'spend':self.spend(slug, proj),
                            'save_folder':str(saves.save_folder(self, slug)), 'missing':missing,
                            'suggestions':[], 'boundaries':[], 'proposals':0, 'compiler_ranges':base.get('compiler_ranges') or self._range_rows(cfg),
                            'auto_commit':match_commits.status(self, proj), 'auto_push':auto_push.status(self, proj), 'score_commits':score_commits.status(self, proj),
@@ -235,7 +235,7 @@ class GuiMixin:
                        "auto_commit": match_commits.status(self, proj), "auto_push": auto_push.status(self, proj), "score_commits":score_commits.status(self, proj),
                        "progress_syncing": self.progress.syncing(slug),
                        "progress_sync": self.progress.status(slug),
-                       "spend": cfg.get("spend"), "instructions": cfg.get("instructions") or "",
+                       "spend": self.spend(slug, proj), "instructions": cfg.get("instructions") or "",
                        "claim_order": cfg.get("claim_order") if cfg.get("claim_order") in CLAIM_ORDERS else "",
                        "routing_experiment": routing_experiment.report(self.project_store(proj['id']), proj,
                                                                        cfg.get('routing_experiment')),
