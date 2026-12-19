@@ -75,7 +75,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     from .remote_judge import LocalVerifiers
     net.local_verifiers = LocalVerifiers(home)
     net.permuter = PermuterWorker(net)
-    # Function briefs for agents' tool calls, built in processes of their own (tool_workers.py)
+    # Agents' function briefs and compile_and_diff calls, run in processes of their own (tool_workers.py). After the
+    # gateway's compile-slot broker is attached (cli.py), so their compiles share the app's slots.
     if not getattr(net, "tool_workers", None):
         from . import tool_workers
         net.tool_workers = tool_workers.Pool(net) if tool_workers.size() else None

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import __version__, agents, arch, candidate_quality, claim_stalls, consoles
 from ..network import CLAIM_ORDERS, Agent, Network, NetworkError
 from ..release_receipts import operation as release_operation
-from ..repair_feedback import AGENT_CATEGORIES, submission, track_matches
+from ..repair_feedback import AGENT_CATEGORIES, track_matches
 from . import (
     agent_proposals,
     agent_tokens,
@@ -649,86 +649,90 @@ def _compile(net: RomNetwork, agent: Agent, slug: str, function: str, source: st
                            'compiling, and declare its callees and data inside `source`. Nothing was compiled; '
                            'send it again. (A batch of several claimed functions takes no repair_note; use '
                            'report_repair after it.)')
-    previous_diff = None
-    previous_attempt = None
-    if len(names) == 1:
-        fn = net._function(names[0], slug)
-        previous_attempt = net.project_store(slug).one('SELECT id,source FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1', fn['id'], agent.id)
-        kept = net._last_diffs.get((agent.id, fn['id']))
-        previous_diff = list(kept[0]) if kept else None
+    from . import tool_workers
+    if len(names) == 1:  # in a worker process when one is free (tool_workers.py), which runs _compile_one
+        return tool_workers.compile_tool(net, agent, slug, names[0], source, repair_note, repair_category,
+                                         repair_automation, suggested_category)
+    if not names:
+        return tool_workers.compile_and_diff(net, agent, function, source, slug)
+    return net.attempt_many(agent, [net.resolve_function(agent, slug, n) for n in names], source, slug)
+
+
+def _compile_one(net: RomNetwork, agent: Agent, slug: str, name: str, source: str, repair_note: str = '',
+                 repair_category: str = '', repair_automation: str = '', suggested_category: str = '') -> str:
+    """One function's compile_and_diff and what the helper is told about it. Everything it keeps in memory is per
+    helper and function (tool_workers.AGENT_KEYED, FUNCTION_KEYED), so a worker process can run it whole."""
+    from . import tool_workers
+    names = [name]
+    fn = net._function(name, slug)
+    previous_attempt = net.project_store(slug).one('SELECT id,source FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1', fn['id'], agent.id)
+    kept = net._last_diffs.get((agent.id, fn['id']))
+    previous_diff = list(kept[0]) if kept else None
     saved = []
-    from . import native_compile_and_diff
-    if len(names) == 1 and (repair_category or repair_note or suggested_category):
-        with submission(fn, agent.id, repair_category, repair_note, repair_automation, suggested_category) as saved, \
-                native_compile_and_diff.scope():
-            result = net.compile_and_diff(agent, names[0], source, slug)
-    elif len(names) <= 1:
-        with native_compile_and_diff.scope():
-            result = net.compile_and_diff(agent, names[0] if names else function, source, slug)
+    annotation = ((repair_category, repair_note, repair_automation, suggested_category)
+                  if repair_category or repair_note or suggested_category else None)
+    result = tool_workers.compile_and_diff(net, agent, name, source, slug, annotation, saved)
+    measured = agent_tokens.outcome(net, agent, fn, source, result)
+    from . import agent_evidence, guided_matching
+    saved_function = net._function(names[0], slug)
+    project = net.project_row(slug, sync=False)
+    objective = guided_matching.observe(net, project, saved_function, agent, source, measured) if measured.get('rows') else ''
+    agent_tokens.remember(net, agent, fn, previous_attempt)
+    unchanged_note = None if result.startswith("🔁 REPEAT:") else agent_evidence.track(net,agent,slug,fn)
+    first = not net.project_store(slug).one(
+        'SELECT 1 FROM attempts a JOIN claims c ON c.function_id=a.function_id AND c.agent_id=a.agent_id '
+        'WHERE c.function_id=? AND c.agent_id=? AND a.created_at>=c.claimed_at AND a.compiled=1 '
+        'LIMIT 1 OFFSET 1', fn['id'], agent.id) if (fn['n_insns'] or 0) >= 128 and measured.get('rows') else False
+    result = agent_tokens.feedback(net, agent, slug, names[0], result, previous_diff)
+    if first and not unchanged_note and not result.startswith("🔁 REPEAT:"):
+        from .efficiency_feedback import draft_triage
+        if hint := draft_triage(measured, fn, net.project_row(slug)['arch']):
+            result = result + '\n' + hint
+    if unchanged_note:
+        result += '\n'+unchanged_note
+    if objective:
+        result += '\n'+objective
+    if measured.get('build_failed') or (not unchanged_note and measured.get('score') is not None
+            and saved_function['best_score'] is not None and measured['score'] > saved_function['best_score']):
+        result += '\n'+guided_matching.recovery(measured.get('rows'), [], measured, saved_function['best_score'], project['arch'])
+    _, revision = agent_tokens.candidate(net, agent, slug, names[0])
+    open_function = net._function(names[0],slug)['status']=='open'
+    held = net.project_store(slug).one('SELECT 1 FROM claims WHERE function_id=? AND agent_id=?',fn['id'],agent.id)
+    if focused_agents.scope(net, agent):
+        result += f"\nCandidate revision {revision}."
+    elif open_function and held:
+        state = net.stall_status(fn['id'],agent.id)
+        remaining = max(0,state['after']-state['no_better'])
+        result += f"\nBudget: {remaining}/{state['after']} without improvement remaining; Candidate revision {revision}."
+        limit = net.attempt_limit_note(agent,names[0],slug)
+        if limit:
+            result += limit
+        elif not remaining:
+            from ..release_receipts import instruction
+            result += '\nNext: '+instruction(net,fn['id'],agent.id)+'. Then claim another function.'
+    elif open_function:
+        result += f"\nCandidate revision {revision}. Claim ended; claim another eligible function. Do not release this function again."
     else:
-        result = net.attempt_many(agent, [net.resolve_function(agent, slug, n) for n in names], source, slug)
-    if len(names) == 1:
-        measured = agent_tokens.outcome(net, agent, fn, source, result)
-        from . import agent_evidence, guided_matching
-        saved_function = net._function(names[0], slug)
-        project = net.project_row(slug, sync=False)
-        objective = guided_matching.observe(net, project, saved_function, agent, source, measured) if measured.get('rows') else ''
-        agent_tokens.remember(net, agent, fn, previous_attempt)
-        unchanged_note = None if result.startswith("🔁 REPEAT:") else agent_evidence.track(net,agent,slug,fn)
-        first = not net.project_store(slug).one(
-            'SELECT 1 FROM attempts a JOIN claims c ON c.function_id=a.function_id AND c.agent_id=a.agent_id '
-            'WHERE c.function_id=? AND c.agent_id=? AND a.created_at>=c.claimed_at AND a.compiled=1 '
-            'LIMIT 1 OFFSET 1', fn['id'], agent.id) if (fn['n_insns'] or 0) >= 128 and measured.get('rows') else False
-        result = agent_tokens.feedback(net, agent, slug, names[0], result, previous_diff)
-        if first and not unchanged_note and not result.startswith("🔁 REPEAT:"):
-            from .efficiency_feedback import draft_triage
-            if hint := draft_triage(measured, fn, net.project_row(slug)['arch']):
-                result = result + '\n' + hint
-        if unchanged_note:
-            result += '\n'+unchanged_note
-        if objective:
-            result += '\n'+objective
-        if measured.get('build_failed') or (not unchanged_note and measured.get('score') is not None
-                and saved_function['best_score'] is not None and measured['score'] > saved_function['best_score']):
-            result += '\n'+guided_matching.recovery(measured.get('rows'), [], measured, saved_function['best_score'], project['arch'])
-        _, revision = agent_tokens.candidate(net, agent, slug, names[0])
-        open_function = net._function(names[0],slug)['status']=='open'
-        held = net.project_store(slug).one('SELECT 1 FROM claims WHERE function_id=? AND agent_id=?',fn['id'],agent.id)
-        if focused_agents.scope(net, agent):
-            result += f"\nCandidate revision {revision}."
-        elif open_function and held:
-            state = net.stall_status(fn['id'],agent.id)
-            remaining = max(0,state['after']-state['no_better'])
-            result += f"\nBudget: {remaining}/{state['after']} without improvement remaining; Candidate revision {revision}."
-            limit = net.attempt_limit_note(agent,names[0],slug)
-            if limit:
-                result += limit
-            elif not remaining:
-                from ..release_receipts import instruction
-                result += '\nNext: '+instruction(net,fn['id'],agent.id)+'. Then claim another function.'
-        elif open_function:
-            result += f"\nCandidate revision {revision}. Claim ended; claim another eligible function. Do not release this function again."
-        else:
-            result += f"\nCandidate revision {revision}."
-        # Server conversion cannot recover tokens already sent. Coach once per claim when the exact
-        # submission was a small edit; keep accepting full rewrites without a rejection round trip.
-        if previous_attempt and previous_attempt['source'] and source!=previous_attempt['source']:
-            before = previous_attempt['source']
-            prefix = 0
-            while prefix<min(len(before),len(source)) and before[prefix]==source[prefix]:
-                prefix += 1
-            suffix = 0
-            while suffix<min(len(before),len(source))-prefix and before[-suffix-1]==source[-suffix-1]:
-                suffix += 1
-            changed=max(len(before),len(source))-prefix-suffix
-            claim=net.project_store(slug).one('SELECT claimed_at FROM claims WHERE function_id=? AND agent_id=?',fn['id'],agent.id)
-            stamp=(agent.id,fn['id'],claim['claimed_at'] if claim else None)
-            coached=getattr(net,'_patch_coached',set())
-            if changed<=160 and len(source)>400 and stamp not in coached:
-                if len(coached)>=128:
-                    coached.clear()
-                coached.add(stamp);net._patch_coached=coached
-                result += '\nSmall edit: use compile_patch with revision, old and new next time; avoid resending the full C.'
+        result += f"\nCandidate revision {revision}."
+    # Server conversion cannot recover tokens already sent. Coach once per claim when the exact
+    # submission was a small edit; keep accepting full rewrites without a rejection round trip.
+    if previous_attempt and previous_attempt['source'] and source!=previous_attempt['source']:
+        before = previous_attempt['source']
+        prefix = 0
+        while prefix<min(len(before),len(source)) and before[prefix]==source[prefix]:
+            prefix += 1
+        suffix = 0
+        while suffix<min(len(before),len(source))-prefix and before[-suffix-1]==source[-suffix-1]:
+            suffix += 1
+        changed=max(len(before),len(source))-prefix-suffix
+        claim=net.project_store(slug).one('SELECT claimed_at FROM claims WHERE function_id=? AND agent_id=?',fn['id'],agent.id)
+        stamp=(agent.id,fn['id'],claim['claimed_at'] if claim else None)
+        coached=getattr(net,'_patch_coached',set())
+        if changed<=160 and len(source)>400 and stamp not in coached:
+            if len(coached)>=128:
+                coached.clear()
+            coached.add(stamp);net._patch_coached=coached
+            result += '\nSmall edit: use compile_patch with revision, old and new next time; avoid resending the full C.'
     for case_id in saved:
         detail = ' and your explanation' if repair_note.strip() else ' classification'
         result += f"\nRepair example #{case_id}{detail} saved for review."
