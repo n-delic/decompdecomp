@@ -1,4 +1,5 @@
 """Bounded, per-engine view snapshots; no source code or game bytes are retained here."""
+import contextvars
 import hashlib
 import json
 import logging
@@ -6,11 +7,13 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from ..read_cache import ReadPending
 
 SNAPSHOT_WAIT_SECONDS = 10
+LATEST_WAIT_SECONDS = 0.5  # how long a request waits for a refresh before it takes the last answer
+LATEST_REFRESHERS = 2
 BUSY_LOG_SECONDS = 60
 
 
@@ -51,6 +54,9 @@ class Snapshots:
         self.map_locks = {}
         self.map_owners = {}
         self.busy_logged = {}
+        self.latest_values = OrderedDict()  # key -> (version, expires, value): latest()'s last answers
+        self.refreshing = {}  # key -> the Future of the refresh running for it
+        self._refresher = None
 
     def busy(self, kind, owner):
         """One bounded diagnostic per owner/lane per minute; keep the original timeout."""
@@ -109,6 +115,58 @@ class Snapshots:
         finally:
             with self.lock:
                 self.pending.pop(key, None)
+
+
+    def latest(self, key, version, build, ttl=5, wait=LATEST_WAIT_SECONDS):
+        """The last answer for key, refreshed off the request's thread when version moves or ttl passes.
+
+        The project page's overview pieces (the helper match count, code coverage, cross-game results) are plain
+        reads, but on a busy home they waited 5-15 s for the database while agents wrote, and held the four page
+        workers so the whole window stalled. A request waits up to `wait` for a fresh answer and otherwise gets the
+        last one; only the first request for a key, with nothing to show, waits for its build."""
+        now = time.monotonic()
+        with self.lock:
+            entry = self.latest_values.get(key)
+            if entry is not None:
+                self.latest_values.move_to_end(key)
+                if entry[0] == version and entry[1] > now:
+                    return entry[2]
+            future = self.refreshing.get(key)
+            if future is None:
+                future = self.refreshing[key] = Future()
+                if self._refresher is None:
+                    self._refresher = ThreadPoolExecutor(LATEST_REFRESHERS, thread_name_prefix='overview-refresh')
+                refresher = self._refresher
+            else:
+                refresher = None
+        if refresher is not None:
+            refresher.submit(contextvars.copy_context().run, self._refresh, key, version, build, ttl, future)
+        try:
+            return future.result(timeout=wait if entry is not None else SNAPSHOT_WAIT_SECONDS)
+        except TimeoutError:
+            if entry is not None:
+                return entry[2]
+            raise ReadPending('The project view is still being prepared. Try again shortly.') from None
+        except Exception:
+            if entry is not None:
+                return entry[2]  # keep showing the last answer; the next request tries again
+            raise
+
+    def _refresh(self, key, version, build, ttl, future):
+        try:
+            value = build()
+        except BaseException as error:
+            with self.lock:
+                self.refreshing.pop(key, None)
+            future.set_exception(error)
+            return
+        with self.lock:
+            self.latest_values[key] = (version, time.monotonic() + ttl, value)
+            self.latest_values.move_to_end(key)
+            while len(self.latest_values) > 256:
+                self.latest_values.popitem(last=False)
+            self.refreshing.pop(key, None)
+        future.set_result(value)
 
 
 def cache(net):

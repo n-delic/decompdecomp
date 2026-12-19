@@ -705,6 +705,11 @@ class Network:
                     # Each project's leases are cleared when its database first opens: opening all of them here
                     # kept every project's store, readers and caches in memory from startup on.
                     def clear_leases(selected, identities=frozenset(identities)):
+                        # Read first, write only when there is a lease to clear: opening a project is often a page
+                        # load, and taking the writer there queued it 5-15 s behind busy agents' writes even though
+                        # nothing was left to clear after the first open since the restart.
+                        held = {row['agent_id'] for row in selected.all('SELECT DISTINCT agent_id FROM claims')}
+                        if not held & identities:return
                         with selected.tx() as db:clear(db,agent_ids=identities)
                     self._project_files.on_open.append(clear_leases)
                 else:

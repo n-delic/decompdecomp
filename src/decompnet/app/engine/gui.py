@@ -236,17 +236,21 @@ class GuiMixin:
         def details_now():
             return diagnostics() | {'readable':self.readability.counts(proj)['readable'],
                                     'helper_matches':self._helper_match_count(proj)}
-        details = details_now() if in_tx else cache(self).get(
-            ('overview',slug,revision['map_revision'] if revision else proj['config']),details_now,ttl=5)
+        # The slow reads below are served from their last answer while a fresh one is built off the request's
+        # thread (Snapshots.latest): on a busy home each waited 5-15 s for the database and held a page worker.
+        version = revision['map_revision'] if revision else hash(proj['config'])
+        def latest(piece, build, ttl=5):
+            return build() if in_tx else cache(self).latest((piece, slug), version, build, ttl=ttl)
+        details = latest('overview', details_now)
         twins = self.twins.visible_job(proj["slug"])
         from ..code_coverage import snapshot as coverage_snapshot
         from ..source_preparation import settings as source_settings
-        return details | base | {"code_coverage": coverage_snapshot(self, proj), "last_activity": last, "autopilot": self.autopilot_status(slug),
+        return details | base | {"code_coverage": latest('code-coverage', lambda: coverage_snapshot(self, proj), ttl=10), "last_activity": last, "autopilot": self.autopilot_status(slug),
                        "permuter": self.permuter.status(proj["slug"]), "source_preparation": source_settings(self, proj),
                        "twins": None if twins is None else {
                            k: getattr(twins, k) for k in ("state", "progress", "pairs", "tried", "matched", "asm",
                                                         "cross_candidates", "cross_tried", "cross_matched", "cross_job")},
-                       "cross_game": self.twins.cross_game_results(slug),
+                       "cross_game": latest('cross-game', lambda: self.twins.cross_game_results(slug), ttl=10),
                        "free_search": dict(self.project_store(proj['id']).one('SELECT * FROM reuse_runs WHERE project_id=? ORDER BY id DESC LIMIT 1', proj['id']) or {}),
                        "auto_commit": match_commits.status(self, proj), "auto_push": auto_push.status(self, proj), "score_commits":score_commits.status(self, proj),
                        "progress_syncing": self.progress.syncing(slug),
