@@ -178,3 +178,44 @@ def test_the_hosted_judge_reports_the_match_percentage(monkeypatch):
     net._judge_with = lambda *a, **k: (True, SimpleNamespace(score=0, percent=100.0, rows=None), '')
     reply = hosted_judge.judge(net, request)
     assert (reply['score'], reply['percent']) == (0, 100.0)
+
+
+def test_saves_are_batched_in_order_and_written_before_the_comparison_ends(monkeypatch):
+    from decompnet.app import project_analysis_storage as storage
+    written = []
+    monkeypatch.setattr(storage, '_write_comparisons', lambda net, rows: written.append([(r[1], r[2], r[3]['v']) for r in rows]))
+    net = object()
+    with storage.deferred_saves(net):
+        result = {'v': 1}
+        storage.save_comparison(net, 1, 10, 'd1', result)
+        result['v'] = 2  # edited after the save, as the apply step does
+        storage.save_comparison(net, 1, 10, 'd2', result)
+        assert not written or written[0][0] == (10, 'd1', 1)
+    assert [row for batch in written for row in batch] == [(10, 'd1', 1), (10, 'd2', 2)]
+    storage.save_comparison(net, 1, 11, 'd3', {'v': 3})  # no comparison running: written at once
+    assert written[-1] == [(11, 'd3', 3)]
+
+
+def test_a_save_that_fails_is_reported_when_the_comparison_ends(monkeypatch):
+    from decompnet.app import project_analysis_storage as storage
+
+    def broken(net, rows):
+        raise RuntimeError('disk full')
+    monkeypatch.setattr(storage, '_write_comparisons', broken)
+    net = object()
+    with pytest.raises(RuntimeError, match='disk full'):
+        with storage.deferred_saves(net):
+            storage.save_comparison(net, 1, 10, 'd', {'v': 1})
+    assert id(net) not in storage._savers
+
+
+def test_batched_saves_land_in_the_project_database(tmp_path):
+    from decompnet.app import project_analysis_storage as storage
+    from decompnet.store import Store
+    store = Store(tmp_path / 'p.sqlite3')
+    store.conn.execute('CREATE TABLE IF NOT EXISTS compiler_tests(function_id,input_digest,completed_at,result)')
+    net = SimpleNamespace(project_store=lambda project: store, store=store)
+    with storage.deferred_saves(net):
+        for i in range(5):
+            storage.save_comparison(net, 1, i, 'd', {'best': i})
+    assert sorted(r['function_id'] for r in store.all('SELECT function_id FROM compiler_tests')) == [0, 1, 2, 3, 4]

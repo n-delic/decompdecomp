@@ -414,7 +414,7 @@ class CompilerMixin:
         # An installed-compiler comparison judges its profiles in worker processes while the app lets it (the app's
         # one interpreter judged four at a time and left most of the machine idle).
         with self.progress.view() if hasattr(self,'progress') else nullcontext(), \
-                comparison_pool.lease() if all_installed else nullcontext():
+                comparison_pool.lease() if all_installed else nullcontext(), project_analysis_storage.deferred_saves(self) if all_installed else nullcontext():
             if (auto_apply or apply_matches) and all_installed and not function:
                 from ..compiler_apply_queue import Queue
                 queue = Queue(self, log)
