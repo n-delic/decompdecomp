@@ -61,6 +61,19 @@ class Session:
         files=dict(base)
         files['context.h']=header.encode()
         if len({name.casefold() for name in files})!=len(files):return None
+        if self.work is not None and not self.work.is_dir():
+            # Error reports: the scratch folder went away under a session (systemd's RemoveIPC empties /dev/shm,
+            # where the compiler RAM workspace lives on Linux, when the user's last login ends; a temp cleaner), and
+            # every later compile of that session failed with FileNotFoundError. An attempt worker holds one session
+            # for its whole life, so all of its agents' tools failed until the app restarted. Start a new folder.
+            self.work = self.staged_work = None
+            self.headers = None
+            self.header_check = None if self.header_check is None else self.header_check[:3] + (None,)
+            stale, self.stack = self.stack, ExitStack()
+            try:
+                stale.close()
+            except OSError:
+                pass  # (removing a folder that is already gone)
         if self.work is None:
             self.work = Path(self.stack.enter_context(_workspace('decompnet-session-')))
         work = self.work

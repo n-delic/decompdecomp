@@ -264,3 +264,17 @@ def test_parallel_batches_reuse_staged_headers_and_refresh_changed_inputs(builds
         assert all(result.ok for result in compiler.compile_sources_batch(cfg, '', sources))
         assert headers[2][0] == headers[1][0] and headers[2][2] == b'typedef long T;\n'
     assert not headers[0][0].exists()
+
+
+def test_a_session_whose_scratch_folder_vanished_starts_a_new_one(builds):
+    """Error reports: on Linux the compiler RAM workspace is in /dev/shm, which systemd empties when the user's last
+    login ends; an attempt worker's lifelong session then failed every compile with FileNotFoundError."""
+    import shutil
+    cfg, calls, _ = builds
+    with compile_sessions.session():
+        compiler.compile_source(cfg, 'int x;', 'int entry(){return 1;}')
+        gone = calls[-1][0]
+        shutil.rmtree(gone)
+        result = compiler.compile_source(cfg, 'int x;', 'int entry(){return 2;}')
+        assert result.ok and calls[-1][0] != gone and calls[-1][0].is_dir()
+        assert (calls[-1][0] / 'include' / 'context.h').read_text() == 'int x;'
