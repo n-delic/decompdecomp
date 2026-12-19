@@ -1163,11 +1163,46 @@ def _undisturbed(net: RomNetwork, agent: Agent, slug: str, run: Callable[[], str
             time.sleep(0.05)
 
 
+# A release_and_continue's next assignment, waiting for its call to leave the project's progress lock (_serialized).
+_handoffs = threading.local()
+
+
+def _serialized(net: RomNetwork, agent: Agent, slug: str, name: str, run: Callable[[], str]) -> str:
+    """One tool call in its helper's assignment order. A release holds the project's progress lock (_tool_foreground)
+    for its notes; the next function's claim and brief come after it lets go. Under the lock, eight helpers on a game
+    queued behind each other's next briefs: release_and_continue averaged 33 s, two thirds of it waiting for the lock."""
+    with automatic_assignment.serialize(net, agent, slug, name):
+        previous = getattr(_handoffs, 'later', None)
+        later = _handoffs.later = []
+        try:
+            text = _undisturbed(net, agent, slug, run)
+        except BaseException:
+            for budget, *_ in later:
+                budget.end('')
+            raise
+        finally:
+            _handoffs.later = previous
+        for budget, *_ in later[:-1]:  # (an attempt a saved change made run again)
+            budget.end('')
+        if not later:
+            return text
+        budget, before, handshake = later[-1]
+        result = text
+        progress = getattr(net, 'progress', None)
+        try:
+            # (the same syncing rules as the call itself, _undisturbed; a folder that moves defers the assignment)
+            with (progress.deferring() if progress is not None else nullcontext(),
+                  progress.tolerating() if progress is not None else nullcontext()):
+                result = automatic_assignment.after_tool(net, agent, slug, budget, before, name, handshake, text)
+        finally:
+            budget.end(result or '')
+        return result
+
+
 def _invoke(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str:
     from . import gateway_writes
     gateway_writes.settle(net, agent.id, slug)  # the side effects of a release the gateway made, before this call reads them
-    with automatic_assignment.serialize(net, agent, slug, name):
-        return _undisturbed(net, agent, slug, lambda: _invoke_once(net, agent, slug, name, args))
+    return _serialized(net, agent, slug, name, lambda: _invoke_once(net, agent, slug, name, args))
 
 
 def _judge_preflight(name, args):
@@ -1273,6 +1308,7 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
     if budget:
         budget.begin()
     result=''
+    handed = False
     try:
         if asset_agents.scope(net,agent) and name=='project_info':
             if handshake:pending.discard((agent.id,slug))
@@ -1325,10 +1361,15 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
             limit, used = net.attempt_limit(agent, fn)
             result += f'\nFocused tries used: {used}/{limit}.'
         if automatic:
+            later = getattr(_handoffs, 'later', None)
+            if name == automatic_assignment.RELEASE and later is not None:
+                later.append((budget, before, handshake))  # (_serialized: after the progress lock, and it ends the budget)
+                handed = True
+                return result
             result = automatic_assignment.after_tool(net, agent, slug, budget, before, name, handshake, result)
         return result
     finally:
-        if budget:
+        if budget and not handed:
             budget.end(result or '')
 
 
@@ -1468,8 +1509,7 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                         def once():
                             with _tool_foreground(net, agent, slug, name, args):
                                 return _dispatch(net, agent, slug, name, args)
-                        with automatic_assignment.serialize(net, agent, slug, name):
-                            result = _undisturbed(net, agent, slug, once)
+                        result = _serialized(net, agent, slug, name, once)
                 except Exception as exc:
                     error=exc
                 elapsed=time.monotonic()-dispatch

@@ -116,3 +116,32 @@ def test_finishing_assignment_picks_lowest_scored_small_function_and_then_waits(
     result = tools.call(net, worker, 'game', 'compile_and_diff', {'function': 'first', 'source': 'int first(void) { return 0; }'})
     assert 'No eligible work' in result and budget.waiting
     assert net.selection_counts('game', worker)['available'] == net.selection_remaining('game', worker) == 0
+
+
+def test_the_next_assignment_is_claimed_after_the_release_lets_go_of_the_progress_lock(tmp_path, monkeypatch):
+    """Eight helpers on a game queued behind each other's next briefs while a release held the project's progress
+    lock: release_and_continue averaged 33 s, two thirds of it waiting. The release's notes stay under the lock."""
+    import threading
+
+    from decompnet.app import automatic_assignment
+    net, worker, _, budget = setup(tmp_path, monkeypatch)
+    fn = net.claim_row(worker, 'game', 'first')
+    net._record(fn, worker, 5, 'void first(void) {}', 1)
+    lock = net.progress._project_lock('game')
+    free = []
+    real = automatic_assignment.claim
+
+    def claim(net, agent, slug):
+        taken = []
+        other = threading.Thread(target=lambda: taken.append(lock.acquire(timeout=5) and (lock.release() or True)))
+        other.start()
+        other.join()
+        free.append(taken == [True])
+        return real(net, agent, slug)
+    monkeypatch.setattr(automatic_assignment, 'claim', claim)
+    calls = budget.calls
+    text = tools.call(net, worker, 'game', 'release_and_continue',
+                      {'function': 'first', 'notes': 'Tried the loop both ways', 'move_on': True})
+    assert free == [True]
+    assert 'CLAIMED second' in text and _held(net, worker) == 'second'
+    assert budget.assignments == 1 and budget.active == 0 and budget.calls == calls + 1
