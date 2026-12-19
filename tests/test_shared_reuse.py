@@ -202,3 +202,20 @@ def test_completed_donors_precede_older_small_donors_without_reading_sources(pai
         db.execute("INSERT INTO functions(project_id,name,status,size) VALUES(?,'extra','matched',64)", (pid,))
         db.execute("INSERT INTO functions(project_id,name,status,size) VALUES(?,'extra2','matched',64)", (pid,))
     assert [p['slug'] for p in shared_reuse.compatible(pair,pair.project_row('destination'))] == ['completed','source']
+
+
+def test_donor_rows_leave_out_the_donors_compiler_suggestions(tmp_path):
+    """Nothing reading a donor uses its suggestions, and they were most of a big game's settings (2-3.7 MB), parsed
+    for each of a home's 300 projects by every brief's donor list."""
+    import json
+    import sqlite3
+    db = sqlite3.connect(':memory:');db.row_factory = sqlite3.Row
+    db.executescript("CREATE TABLE projects(id INTEGER PRIMARY KEY, slug TEXT, name TEXT, description TEXT, arch TEXT,"
+                     " big_endian INTEGER, root TEXT, config TEXT);"
+                     "CREATE TABLE project_totals(project_id INTEGER, matched INTEGER);")
+    cfg = {'kind': 'rom', 'compiler': {'toolchain': 'gcc'}, 'suggestions': [{'id': 1, 'function_match': {'source': 'x' * 1000}}]}
+    db.execute("INSERT INTO projects VALUES(1,'donor','Donor','',  'mips',1,'.',?)", (json.dumps(cfg),))
+    db.execute('INSERT INTO project_totals VALUES(1,7)')
+    row = dict(db.execute(shared_reuse.DONOR_ROW, (1,)).fetchone())
+    assert json.loads(row['config']) == {'kind': 'rom', 'compiler': {'toolchain': 'gcc'}}
+    assert row['donor_matched'] == 7 and row['slug'] == 'donor' and row['big_endian'] == 1

@@ -23,6 +23,11 @@ def machine(net, proj):
     return proj['arch'], bool(proj['big_endian'])
 
 
+DONOR_ROW = ("SELECT p.id,p.slug,p.name,p.description,p.arch,p.big_endian,p.root,"
+             "json_remove(p.config,'$.suggestions') AS config,t.matched AS donor_matched FROM projects p "
+             'LEFT JOIN project_totals t ON t.project_id=p.id WHERE p.id=?')
+
+
 def compatible(net, proj, *, active_only=False, donor_slug=None):
     wanted = machine(net, proj)
     candidates = []
@@ -36,8 +41,9 @@ def compatible(net, proj, *, active_only=False, donor_slug=None):
         # project of a home open after a match's cascade. A donor is opened when its functions are read.
         peek = getattr(net, 'peek_project', None)
         if peek is not None:
-            other = peek(catalog['id'], 'SELECT p.*,t.matched AS donor_matched FROM projects p '
-                         'LEFT JOIN project_totals t ON t.project_id=p.id WHERE p.id=?', catalog['id'])
+            # Without the donor's compiler suggestions: nothing reading a donor uses them, and they were most of a big
+            # game's settings (2-3.7 MB), which every brief's donor list then parsed for each of 300 projects.
+            other = peek(catalog['id'], DONOR_ROW, catalog['id'])
         else:
             store = net.project_store(catalog['id'])
             other = store.one('SELECT * FROM projects WHERE id=?', catalog['id'])
