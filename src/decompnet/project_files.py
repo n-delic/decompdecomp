@@ -15,11 +15,20 @@ MAX_HOT_STORES = 8  # most-recently-used project stores that retain warm reader 
 # cross-project scan had opened every project, nothing was trimmed again: a home with 302 projects kept ~600 idle
 # readers and their caches for good.
 TRIM_EVERY_SECONDS = 30.0
-MAX_PEEKED = 4096  # rows peek() remembers: a few per project
+# Rows peek() remembers: a few per project. A home with 299 projects peeked more distinct rows per sidebar refresh
+# than 4,096, and a cyclic scan through more keys than an LRU holds misses every time: each peek then needed a reader.
+MAX_PEEKED = 32768
 # Read-only connections peek() keeps between calls. The sidebar peeks every project every 5 s, and each project an
 # agent was working in had changed since the last time, so each refresh opened (functions registered, pragmas set)
 # and closed a connection per busy game: 0.3-0.5 s each while the app was busy, most of /api/projects' 18 s.
-MAX_PEEK_READERS = 32
+# 32 was too few for a home with 299 projects: a scan through every project with an LRU smaller than the scan finds
+# none of its connections kept, so every peek opened one (the app's thread-cpu report charged a third of its processor
+# time to opening and closing them). Each reader holds 3 descriptors (the app raises its limit to 8,192) and a page
+# cache that only grows to what its peeks read.
+MAX_PEEK_READERS = 512
+# Free readers kept for one project: the sidebar, the rooms check and a twins scan peek the same busy game at once,
+# and with one kept the second thread's connection was closed on return, then opened again on the next peek.
+PEEK_READERS_PER_PROJECT = 2
 # A cold project's database is closed once nobody has asked for it this long, nothing is working in it, and no
 # code still holds its Store. A donor search after each match read every compatible game and left all 302 of a
 # home's projects open until the app quit: only the projects the user opens should stay open.
@@ -46,7 +55,7 @@ class Files:
         self.borrows = {}  # how borrowed() ended: closed, or why the store stayed open
         self._scopes = []  # borrowing(): the projects each scope's work opened
         self._peeked = OrderedDict()  # (project, sql, args) -> (file stamps, row)
-        self._peek_readers = OrderedDict()  # project id -> (path, free _ThreadReader), taken out while in use
+        self._peek_readers = OrderedDict()  # project id -> (path, [free _ThreadReader]), taken out while in use
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
         self.recover()
@@ -198,32 +207,53 @@ class Files:
     def _peek_reader(self, pid, path):
         """A read-only connection to `pid`'s database for one peek, reused from an earlier one when there is one free.
         Outside a transaction each statement sees what is committed, so a kept connection reads current data."""
+        stale = []
         with self.lock:
-            kept = self._peek_readers.pop(pid, None)
-        if kept is not None and kept[0] == path:
-            return kept[1]
-        if kept is not None:
-            kept[1].conn.close()
+            kept = self._peek_readers.get(pid)
+            reader = None
+            if kept is not None and kept[0] != path:
+                stale = self._peek_readers.pop(pid)[1]
+            elif kept is not None:
+                reader = kept[1].pop()
+                if not kept[1]:
+                    del self._peek_readers[pid]
+        for gone in stale:
+            gone.conn.close()
+        if reader is not None:
+            return reader
         from .header_storage import Codec
         from .store import _ThreadReader
         return _ThreadReader(path, Codec(), self.catalog.conn.repair_archive)
 
+    def _peek_reader_count(self):
+        return sum(len(free) for _, free in self._peek_readers.values())
+
     def _return_peek_reader(self, pid, path, reader):
         closing = []
         with self.lock:
-            if pid in self.removed or pid in self._peek_readers:
-                closing.append(reader)  # removed meanwhile, or another thread's peek kept its own
+            kept = self._peek_readers.get(pid)
+            if pid in self.removed or (kept is not None and (kept[0] != path or len(kept[1]) >= PEEK_READERS_PER_PROJECT)):
+                closing.append(reader)  # removed meanwhile, moved, or enough of its readers kept already
             else:
-                self._peek_readers[pid] = (path, reader)
-                while len(self._peek_readers) > MAX_PEEK_READERS:
-                    closing.append(self._peek_readers.popitem(last=False)[1][1])
+                if kept is None:
+                    kept = self._peek_readers[pid] = (path, [])
+                kept[1].append(reader)
+                self._peek_readers.move_to_end(pid)
+                count = self._peek_reader_count()
+                while count > MAX_PEEK_READERS:
+                    oldest = next(iter(self._peek_readers))
+                    free = self._peek_readers[oldest][1]
+                    closing.append(free.pop(0))
+                    count -= 1
+                    if not free:
+                        del self._peek_readers[oldest]
         for gone in closing:
             gone.conn.close()
 
     def close_peek_readers(self, pid=None):
         with self.lock:
             pids = list(self._peek_readers) if pid is None else [pid]
-            gone = [self._peek_readers.pop(each)[1] for each in pids if each in self._peek_readers]
+            gone = [reader for each in pids if each in self._peek_readers for reader in self._peek_readers.pop(each)[1]]
         for reader in gone:
             reader.conn.close()
 

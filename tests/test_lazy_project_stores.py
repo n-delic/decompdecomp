@@ -467,7 +467,7 @@ def test_peeks_keep_their_connection_and_still_see_new_writes(tmp_path, monkeypa
         before = len(made)
         assert net.peek_project(2, sql, 2)['name'] == 'renamed'  # read again, through the kept connection
         assert len(made) == before and 2 not in net._project_files.opened
-        reader = net._project_files._peek_readers[2][1]
+        reader = net._project_files._peek_readers[2][1][0]
         net._project_files.remove({'id': 2})
         assert 2 not in net._project_files._peek_readers
         with pytest.raises(Exception):
@@ -484,6 +484,57 @@ def test_peek_connections_are_bounded(tmp_path, monkeypatch):
         net.peek_project(1, 'SELECT 1 AS one')
         net.peek_project(2, 'SELECT 1 AS one')
         assert list(net._project_files._peek_readers) == [2]
+    finally:
+        close(net)
+
+
+def test_a_scan_of_every_project_keeps_each_ones_connection(tmp_path, monkeypatch):
+    """A home with 299 projects kept 32 peek connections: a scan through every project found none of them kept (an
+    LRU smaller than the scan misses every time), so every peek opened a connection."""
+    from decompnet import store as storage
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        made = []
+        real = storage._ThreadReader
+        monkeypatch.setattr(storage, '_ThreadReader', lambda *a: made.append(1) or real(*a))
+        monkeypatch.setattr(project_files, 'MAX_PEEKED', 0)  # every peek reads, as when the files changed
+        for _ in range(3):
+            for pid in (1, 2):
+                net.peek_project(pid, 'SELECT 1 AS one')
+        assert len(made) == 2
+        assert project_files.MAX_PEEK_READERS >= 300
+    finally:
+        close(net)
+
+
+def test_concurrent_peeks_of_one_project_keep_both_connections(tmp_path, monkeypatch):
+    """Two threads peeking the same busy game: the second one's connection was closed on return and opened again
+    on the next peek."""
+    from decompnet import store as storage
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        made = []
+        real = storage._ThreadReader
+        monkeypatch.setattr(storage, '_ThreadReader', lambda *a: made.append(1) or real(*a))
+        files = net._project_files
+        target = files.path(2, 'project-databases/2.sqlite3')
+        first, second = files._peek_reader(2, target), files._peek_reader(2, target)
+        files._return_peek_reader(2, target, first)
+        files._return_peek_reader(2, target, second)
+        assert len(files._peek_readers[2][1]) == 2
+        third = files._peek_reader(2, target)
+        assert third in (first, second) and len(made) == 2
+        files._return_peek_reader(2, target, third)
+        extra = files._peek_reader(2, target), files._peek_reader(2, target), files._peek_reader(2, target)
+        for reader in extra:
+            files._return_peek_reader(2, target, reader)
+        assert len(files._peek_readers[2][1]) == project_files.PEEK_READERS_PER_PROJECT
+        files.close_peek_readers(2)
+        assert 2 not in files._peek_readers
+        with pytest.raises(Exception):
+            first.conn.execute('SELECT 1')
     finally:
         close(net)
 

@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections import OrderedDict
 from pathlib import Path
 
 from . import kits, linuxvm, toolchains, wsl
@@ -14,9 +15,13 @@ from .compiler import CompilerConfig
 
 # Settings parsed, by their text: a PC game's are about 200 KB, and one request read them 4 to 12 times (a range
 # check after a match, 462 times); a deep search read a MIPS game's 366 KB again for every candidate, about 3 ms
-# each time. A few versions are kept: each change of a project's settings is a new text.
-SETTINGS_KEPT = 16  # (a game with 200 asm functions re-read its 1 MB settings 800 times in one sync; with 8, a few busy projects evicted each other)
-_settings: dict[str, dict] = {}
+# each time. Each change of a project's settings is a new text, so old versions fall out as the least recently used.
+# Sized for every project of a home, not a few: with 16 kept (first in, first out), a home with 299 projects and
+# threads going through all of them parsed settings again on nearly every read, 28% of the app's processor time.
+SETTINGS_KEPT = 1024
+SETTINGS_KEPT_BYTES = 64 * 1024 * 1024  # text kept; the parsed copies are a few times this
+_settings: OrderedDict[str, dict] = OrderedDict()
+_settings_bytes = 0
 _settings_lock = threading.Lock()
 
 _RUST_DRIVERS = {
@@ -61,14 +66,22 @@ def _rust_driver_gateway(driver_rel: str) -> tuple[Path, str] | None:
 def settings(text: str) -> dict:
     """A project's parsed settings, shared by everyone who reads the same version of them: read it, never change it
     (code that edits a copy parses its own, json.loads(proj["config"]))."""
+    global _settings_bytes
     with _settings_lock:
         parsed = _settings.get(text)
-    if parsed is None:
-        parsed = json.loads(text)
-        with _settings_lock:
-            if len(_settings) >= SETTINGS_KEPT:
-                _settings.pop(next(iter(_settings)))  # the oldest version
+        if parsed is not None:
+            _settings.move_to_end(text)
+            return parsed
+    parsed = json.loads(text)
+    with _settings_lock:
+        if not _settings:
+            _settings_bytes = 0  # (tests clear the cache directly)
+        if text not in _settings:
             _settings[text] = parsed
+            _settings_bytes += len(text)
+            while len(_settings) > 1 and (len(_settings) > SETTINGS_KEPT or _settings_bytes > SETTINGS_KEPT_BYTES):
+                gone, _ = _settings.popitem(last=False)  # the least recently read version
+                _settings_bytes -= len(gone)
     return parsed
 
 
