@@ -732,6 +732,8 @@ def test_reimport_runs_as_a_background_project_job(app, tmp_path, monkeypatch):
         return {"slug": slug, "functions": 10, "matched": 4}
 
     monkeypatch.setattr(net, "reimport_rom", reimport)
+    adopted = []
+    monkeypatch.setattr("decompnet.app.public_progress.adopt", lambda n, home, slug, log: adopted.append(slug))
     headers = {"X-Decomp": "1"}
     # no repeated confirmation that it's the user's own copy: the import asked once
     response = client.post("/api/reimport", json={"slug": "reimport-game", "path": str(game)}, headers=headers)
@@ -746,6 +748,7 @@ def test_reimport_runs_as_a_background_project_job(app, tmp_path, monkeypatch):
     assert result["result"] == {"slug": "reimport-game", "functions": 10, "matched": 4}
     assert calls == [("reimport-game", game, True, "game.z64")]
     assert stopped == ["reimport-game"]
+    assert adopted == ["reimport-game"]  # the page's matches for this ROM are judged after a reimport too
     net.rooms["reimport-game"] = object()
     blocked = client.post("/api/reimport", json={
         "slug": "reimport-game", "path": str(game), "confirmed": True,

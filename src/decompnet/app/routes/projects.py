@@ -1193,7 +1193,17 @@ def register(app: App) -> None:
         log.check_cancel()
         if fork:
             return net.forks.reimport(slug, path, log=log)
-        return net.reimport_rom(slug, path, confirmed=True, name=path.name, log=log)
+        result = net.reimport_rom(slug, path, confirmed=True, name=path.name, log=log)
+        # Like a first import: matches others published for this ROM on decompile.wtf, each judged here. Matched
+        # functions are skipped, so it only adds what the replaced split lost or never had. A page that is down or
+        # a function without a verdict never fails a reimport that already succeeded.
+        from .. import public_progress
+        try:
+            log.check_cancel()
+            public_progress.adopt(net, app.home, slug, log)
+        except (NetworkError, toolchains.ToolchainError) as error:
+            log(f"Couldn't apply matches from the page: {error}")
+        return result
 
     compiler_maintenance = {}
     compiler_maintenance_lock = threading.Lock()
