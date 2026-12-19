@@ -17,8 +17,8 @@ async function renderOffload() {
   $("offloadState").textContent = settings.url && settings.has_token ? "Ready" : "Not set up";
   $("offloadSave").onclick = () => saveOffload(slug);
   $("offloadStart").onclick = () => startOffload(slug);
-  $("offloadSetup").textContent = data.target === "run" ? "Update the Cloud Run worker" : "Set up on Cloud Run";
-  $("offloadSetupSpot").textContent = data.target === "spot" ? "Update the spot VM" : "Set up a cheap spot VM";
+  $("offloadSetup").textContent = data.target === "run" ? "Update the Cloud Run worker" : data.target === "spot" ? "Switch to Cloud Run" : "Set up on Cloud Run instead";
+  $("offloadSetupSpot").textContent = data.target === "spot" ? "Update the spot VM" : data.target === "run" ? "Switch to a spot VM (cheaper)" : "Set up a spot VM (cheapest)";
   $("offloadSetup").onclick = () => setupOffload(slug, "run");
   $("offloadSetupSpot").onclick = () => setupOffload(slug, "spot");
   if (data.target) $("offloadState").textContent = data.target === "spot" ? "Ready · spot VM" : "Ready · Cloud Run";

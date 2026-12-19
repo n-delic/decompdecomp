@@ -1736,7 +1736,7 @@ def register(app: App) -> None:
             previous = getattr(net, '_offload_setup', None)
             if previous and jobs.jobs.get(previous, {}).get('state') == 'running':
                 return {'job': previous}
-            net._offload_setup = jobs.start('offload-setup', lambda log: cloud_setup.run(net, log, 'spot' if data.get('target') == 'spot' else 'run'),
+            net._offload_setup = jobs.start('offload-setup', lambda log: cloud_setup.run(net, log, 'run' if data.get('target') == 'run' else 'spot'),
                                             cancel_message='Setup stopped. Run it again to go on; it reuses what it made.')
             return {'job': net._offload_setup}
         if action == 'settings':

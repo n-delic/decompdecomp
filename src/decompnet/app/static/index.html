@@ -1052,9 +1052,9 @@
       <summary class="panel-head"><h2>Deep permuter in the cloud</h2><span class="disclosure-context" id="offloadState" role="status">Not set up</span></summary>
       <div class="pad">
         <p class="small muted">Send part of the Deep permuter's work to rented CPU, so this computer stays free. Every C that comes back is judged again here before it counts.</p>
-        <p class="small muted" id="offloadSetupNote">One click makes a worker on your own Google Cloud account: it signs you in, makes a project, builds the worker and saves it here. You need the Google Cloud CLI and a billing account. <b>Cloud Run</b>: up to 32 cores, about $0.42 an hour per 4 cores, free for about 12 hours a month, nothing while idle. <b>Spot VM</b>: 16 cores for about $0.10–0.25 an hour; the app starts it before each run and it powers off 15 minutes after, but Google may take it back mid-run. Click again later to update.</p>
-        <button id="offloadSetup" type="button" class="primary small-btn">Set up on Cloud Run</button>
-        <button id="offloadSetupSpot" type="button" class="ghost small-btn">Set up a cheap spot VM</button>
+        <p class="small muted" id="offloadSetupNote">One click makes a worker on your own Google Cloud account: it signs you in, makes a project, builds the worker and saves it here. You need the Google Cloud CLI and a billing account. <b>Spot VM</b> (recommended, cheapest): 16 cores for about $0.10–0.25 an hour; the app starts it before each run and it powers off 15 minutes after, but Google may take it back mid-run. <b>Cloud Run</b>: up to 32 cores at about $0.42 an hour per 4 cores, with about 12 free hours a month; use it for short, occasional runs or more cores at once. Click again later to update.</p>
+        <button id="offloadSetupSpot" type="button" class="primary small-btn">Set up a spot VM (cheapest)</button>
+        <button id="offloadSetup" type="button" class="ghost small-btn">Set up on Cloud Run instead</button>
         <button id="offloadSetupStop" type="button" class="ghost small-btn" hidden>Stop setup</button>
         <pre id="offloadSetupLog" class="joblog" hidden></pre>
         <details class="deep-sweep-help"><summary>Use your own worker (address and token)</summary>
