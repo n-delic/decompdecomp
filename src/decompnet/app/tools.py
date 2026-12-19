@@ -634,11 +634,14 @@ def _compile(net: RomNetwork, agent: Agent, slug: str, function: str, source: st
         kept = net._last_diffs.get((agent.id, fn['id']))
         previous_diff = list(kept[0]) if kept else None
     saved = []
+    from . import native_compile_and_diff
     if len(names) == 1 and (repair_category or repair_note or suggested_category):
-        with submission(fn, agent.id, repair_category, repair_note, repair_automation, suggested_category) as saved:
+        with submission(fn, agent.id, repair_category, repair_note, repair_automation, suggested_category) as saved, \
+                native_compile_and_diff.scope():
             result = net.compile_and_diff(agent, names[0], source, slug)
     elif len(names) <= 1:
-        result = net.compile_and_diff(agent, names[0] if names else function, source, slug)
+        with native_compile_and_diff.scope():
+            result = net.compile_and_diff(agent, names[0] if names else function, source, slug)
     else:
         result = net.attempt_many(agent, [net.resolve_function(agent, slug, n) for n in names], source, slug)
     if len(names) == 1:

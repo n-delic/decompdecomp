@@ -2633,6 +2633,11 @@ class Network:
                     db.execute("UPDATE claims SET expires_at=? WHERE function_id=?", (now + self.claim_ttl, fn["id"]))
 
         ctx = self._context(proj["id"], fn["unit"])
+        if not scratch:
+            # An agent's miss that doesn't improve the function: scored by the gateway's native judge, recorded here.
+            from .app import native_compile_and_diff
+            if (native := native_compile_and_diff.attempt(self, agent, fn, proj, ctx, source)) is not None:
+                return native
         result = self._attempt_compilation(proj, ctx["header"], source, fn)
 
         if not result.ok:
