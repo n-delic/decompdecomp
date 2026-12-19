@@ -137,3 +137,49 @@ def test_project_list_summaries_are_kept_between_polls():
     with net.summary_batch() as rows:
         assert rows[0]['name'] == 'A'
     assert peeks == [1, 1]  # a commit is read again
+
+
+def test_latest_first_wait_gives_up_early_and_keeps_building():
+    snapshots = view_snapshots.Snapshots()
+    gate = threading.Event()
+    started = time.monotonic()
+    with pytest.raises(ReadPending):
+        snapshots.latest('k', 1, lambda: gate.wait(5) and 'built', first_wait=0.05)
+    assert time.monotonic() - started < 1
+    gate.set()
+    for _ in range(100):
+        if 'k' not in snapshots.refreshing:
+            break
+        time.sleep(0.01)
+    assert snapshots.latest('k', 1, lambda: 'unused', first_wait=0.05) == 'built'
+
+
+def test_first_overview_answers_without_a_slow_piece_and_fills_it_in_later(tmp_path, monkeypatch):
+    from decompnet.app.engine import RomNetwork, gui
+    from tests.test_loading import tiny_game
+    monkeypatch.setattr(gui, 'FIRST_VIEW_WAIT', 0.05)
+    net = RomNetwork(tmp_path / 'first.db', tmp_path)
+    tiny_game(net)
+    gate = threading.Event()
+    real = net.twins.cross_game_results
+
+    def slow(slug, **kw):
+        gate.wait(5)
+        return real(slug, **kw)
+    monkeypatch.setattr(net.twins, 'cross_game_results', slow)
+    started = time.monotonic()
+    with net.progress.view():
+        first = net.overview('game')
+    assert time.monotonic() - started < 2
+    assert first['overview_pending'] and 'cross_game' not in first
+    assert first['functions'] == 4
+    gate.set()
+    for _ in range(200):
+        with net.progress.view():
+            later = net.overview('game')
+        if not later.get('overview_pending'):
+            break
+        time.sleep(0.02)
+    assert not later.get('overview_pending') and 'cross_game' in later
+    live, _ = net.live_overview('game')
+    assert not live.get('overview_pending')

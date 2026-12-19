@@ -13,7 +13,7 @@ from ..read_cache import ReadPending
 
 SNAPSHOT_WAIT_SECONDS = 10
 LATEST_WAIT_SECONDS = 0.5  # how long a request waits for a refresh before it takes the last answer
-LATEST_REFRESHERS = 2
+LATEST_REFRESHERS = 4  # (2 queued every project's first builds behind each other after a restart)
 BUSY_LOG_SECONDS = 60
 
 
@@ -117,13 +117,14 @@ class Snapshots:
                 self.pending.pop(key, None)
 
 
-    def latest(self, key, version, build, ttl=5, wait=LATEST_WAIT_SECONDS):
+    def latest(self, key, version, build, ttl=5, wait=LATEST_WAIT_SECONDS, first_wait=None):
         """The last answer for key, refreshed off the request's thread when version moves or ttl passes.
 
         The project page's overview pieces (the helper match count, code coverage, cross-game results) are plain
         reads, but on a busy home they waited 5-15 s for the database while agents wrote, and held the four page
         workers so the whole window stalled. A request waits up to `wait` for a fresh answer and otherwise gets the
-        last one; only the first request for a key, with nothing to show, waits for its build."""
+        last one; only the first request for a key, with nothing to show, waits for its build: up to `first_wait`
+        (SNAPSHOT_WAIT_SECONDS by default), then ReadPending while the build goes on."""
         now = time.monotonic()
         with self.lock:
             entry = self.latest_values.get(key)
@@ -142,7 +143,8 @@ class Snapshots:
         if refresher is not None:
             refresher.submit(contextvars.copy_context().run, self._refresh, key, version, build, ttl, future)
         try:
-            return future.result(timeout=wait if entry is not None else SNAPSHOT_WAIT_SECONDS)
+            return future.result(timeout=wait if entry is not None else
+                                 SNAPSHOT_WAIT_SECONDS if first_wait is None else first_wait)
         except TimeoutError:
             if entry is not None:
                 return entry[2]

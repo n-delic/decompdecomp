@@ -39,7 +39,10 @@ EVENT_ROWS = ("SELECT e.id, e.kind, e.detail, e.created_at, a.name AS agent, p.s
               f"WHERE {MATCHER_ACTIVITY} AND e.kind IN ({', '.join(repr(k) for k in NOTIFY_KINDS)})")
 
 
+from ...read_cache import ReadPending
 from ..boundary_repairs import reason as boundary_reason
+
+FIRST_VIEW_WAIT = 1.0  # how long a project's first overview since a restart waits for a piece before it shows without it
 
 
 def _same_source(a: str | None, b: str | None) -> bool:
@@ -239,18 +242,34 @@ class GuiMixin:
         # The slow reads below are served from their last answer while a fresh one is built off the request's
         # thread (Snapshots.latest): on a busy home each waited 5-15 s for the database and held a page worker.
         version = revision['map_revision'] if revision else hash(proj['config'])
+        pending = []
+
         def latest(piece, build, ttl=5):
-            return build() if in_tx else cache(self).latest((piece, slug), version, build, ttl=ttl)
-        details = latest('overview', details_now)
+            # The first view of a project since the restart has nothing to show yet: it waits FIRST_VIEW_WAIT, then
+            # answers without the piece and says the details are still coming (overview_pending, as the quick
+            # overview does) while the build goes on. Waiting the full 10 s held a page worker per project and
+            # piece after a restart, when every view is a first one.
+            if in_tx:
+                return build()
+            try:
+                return cache(self).latest((piece, slug), version, build, ttl=ttl, first_wait=FIRST_VIEW_WAIT)
+            except ReadPending:
+                pending.append(piece)
+                return None
+        details = latest('overview', details_now) or {}
         twins = self.twins.visible_job(proj["slug"])
         from ..code_coverage import snapshot as coverage_snapshot
         from ..source_preparation import settings as source_settings
-        return details | base | {"code_coverage": latest('code-coverage', lambda: coverage_snapshot(self, proj), ttl=10), "last_activity": last, "autopilot": self.autopilot_status(slug),
+        code_coverage = latest('code-coverage', lambda: coverage_snapshot(self, proj), ttl=10)
+        cross_game = latest('cross-game', lambda: self.twins.cross_game_results(slug), ttl=10)
+        late = {'overview_pending': True} if pending else {}
+        late |= {} if 'cross-game' in pending else {"cross_game": cross_game}
+        late |= {} if 'code-coverage' in pending else {"code_coverage": code_coverage}
+        return details | base | late | {"last_activity": last, "autopilot": self.autopilot_status(slug),
                        "permuter": self.permuter.status(proj["slug"]), "source_preparation": source_settings(self, proj),
                        "twins": None if twins is None else {
                            k: getattr(twins, k) for k in ("state", "progress", "pairs", "tried", "matched", "asm",
                                                         "cross_candidates", "cross_tried", "cross_matched", "cross_job")},
-                       "cross_game": latest('cross-game', lambda: self.twins.cross_game_results(slug), ttl=10),
                        "free_search": dict(self.project_store(proj['id']).one('SELECT * FROM reuse_runs WHERE project_id=? ORDER BY id DESC LIMIT 1', proj['id']) or {}),
                        "auto_commit": match_commits.status(self, proj), "auto_push": auto_push.status(self, proj), "score_commits":score_commits.status(self, proj),
                        "progress_syncing": self.progress.syncing(slug),
@@ -330,7 +349,7 @@ class GuiMixin:
                 stable = {k: v for k, v in full.items() if k not in self.LIVE_VOLATILE}
                 digest = hashlib.sha256(json.dumps(stable, separators=(',', ':'), sort_keys=True, default=str).encode()).hexdigest()[:24]
                 item = (key, now + self.LIVE_OVERVIEW_TTL, stable, digest)
-                if key is not None:
+                if key is not None and not full.get('overview_pending'):  # (the next poll fills in the rest)
                     with lock:
                         state[slug] = item
                         for other in [s for s, v in state.items() if v[1] <= now]:
