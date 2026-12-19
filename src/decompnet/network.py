@@ -3079,7 +3079,7 @@ class Network:
     def on_improvement(self, proj, function_id: int) -> None:
         """A better unfinished candidate was saved; subclasses may schedule bounded reuse."""
 
-    def on_match(self, proj, function_id: int, agent: Agent | None = None) -> None:
+    def on_match(self, proj, function_id: int, agent: Agent | None = None, *, after: bool = True) -> None:
         """A function just matched (subclasses try its code on its twins)."""
 
     # -------------------------------------------------------- shared context

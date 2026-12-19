@@ -621,6 +621,15 @@ class Core(Network):
         """Issue credentials for a runner; attribution-only callers must use attribution_agent."""
         name = self._local_identity_name(name)
         row = self.store.one("SELECT id FROM agents WHERE name=?", name)
+        if row is None:
+            try:
+                return self.authenticate(token := self.register_agent(name, "you", trusted=True, origin="local")), token
+            except NetworkError:
+                # Another process made it first: Autopilot workers each start their run with this call, and two on a new
+                # home both found no row (one run ended as "agent name 'autopilot' is taken").
+                row = self.store.one("SELECT id FROM agents WHERE name=?", name)
+                if row is None:
+                    raise
         if row is not None:
             token = "dn_" + secrets.token_urlsafe(24)
             with self.store.tx() as db:

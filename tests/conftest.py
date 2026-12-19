@@ -39,6 +39,7 @@ os.environ["DECOMP_MCP_GATEWAY"] = "0"
 # turns the persistent object cache on for itself)
 os.environ["DECOMP_OBJECT_CACHE_MB"] = "0"
 os.environ["DECOMP_ATTEMPT_WORKERS"] = "0"  # tests can opt into real worker execution
+os.environ["DECOMP_AUTOPILOT_PROCESS"] = "0"  # Autopilot runs in the test's process, except tests/test_autopilot_worker.py
 os.environ["DECOMP_RENDER_WORKERS"] = "0"  # progress renders in this process, except tests/test_render_worker.py
 os.environ["DECOMP_DEEP_LANE_MEMORY_MB"] = "0"  # nor size lanes by this computer's free memory (tests/test_lane_memory.py)
 os.environ["DECOMP_DEEP_LANES"] = "0"  # deep passes judge in this process (patched searches), except tests/test_deep_lanes.py

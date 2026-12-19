@@ -149,8 +149,9 @@ class AutopilotMixin:
         try:
             # while it runs in the foreground, background work in the app yields to it (maintenance.priority)
             with maintenance.foreground(foreground), maintenance.priority(foreground):
-                # stopped while queued: recorded as stopped
-                self._autopilot_work(slug, [] if stopped_queued else ids, state, workers, try_one)
+                if not self._autopilot_in_worker(slug, [] if stopped_queued else ids, state, workers, try_one):
+                    # stopped while queued: recorded as stopped
+                    self._autopilot_work(slug, [] if stopped_queued else ids, state, workers, try_one)
         finally:
             if acquired:
                 _slots.release()
@@ -158,6 +159,21 @@ class AutopilotMixin:
                 state["state"] = "stopped"
             if finished := state.get("_finished"):
                 finished.set()
+
+    def _autopilot_in_worker(self, slug, ids, state, workers, try_one) -> bool:
+        """The run in a process of its own (autopilot_worker), when it can have one: the usual tries only (a caller's
+        own try_one stays here), and not once stopped. False: it runs here."""
+        from .. import autopilot_worker
+        if state["stop"].is_set() or not autopilot_worker.wanted(self, slug):
+            return False
+        if try_one is not None and try_one != self._autopilot_one and try_one != self.forks.autopilot_one:
+            return False
+        try:
+            autopilot_worker.run(self, slug, state, workers, ids=ids)
+        except autopilot_worker.Unavailable as error:
+            logging.getLogger("decompdecomp").warning("Autopilot for %s runs in the app: %s", slug, error)
+            return False
+        return True
 
     def _autopilot_work(self, slug, ids, state, workers, try_one):
         from .. import maintenance
@@ -300,9 +316,10 @@ class AutopilotMixin:
         if proj is not None and not defer(self,proj,function_id,matched=False):
             self.cascades.notify(proj, function_id)
 
-    def on_match(self, proj, function_id: int, agent: Agent | None = None) -> None:
+    def on_match(self, proj, function_id: int, agent: Agent | None = None, *, after: bool = True) -> None:
         """Its twins get its code, at once. (Not for the full twins pass's own matches while it runs: it tries
-        those twins itself.)"""
+        those twins itself.) `after` False: a match an Autopilot worker forwarded while its own twins pass ran
+        (autopilot_worker.forward_effects), which is indexed and passed on but not tried on its twins here."""
         if proj is None:
             return
         from ..restore_effects import defer
@@ -313,7 +330,7 @@ class AutopilotMixin:
         if library := getattr(self, "match_library", None):
             library.capture(proj, function_id)
         self.cascades.notify(proj, function_id)
-        if agent is not None and agent.name == "autopilot" and self.twins._full_running(proj["slug"]):
+        if not after or agent is not None and agent.name == "autopilot" and self.twins._full_running(proj["slug"]):
             return
         self.twins.after_match(proj, function_id)
         if any(c["status"] in ("checking", "waiting") for c in self.cfg(proj).get("range_checks", [])):
