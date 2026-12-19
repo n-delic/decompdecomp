@@ -2,7 +2,9 @@
 import functools
 import logging
 import os
+import sys
 import time
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -16,6 +18,33 @@ def sql_read(seconds, phases=None):
         current['queries'] += 1
         for name, value in (phases or {}).items():
             current['sql_' + name] = current.get('sql_' + name, 0.) + value
+        if 'sites' in current:
+            current['sites'][_site()] += 1
+
+
+def _site() -> str:
+    """Where a read came from: the first caller outside the store (module:function:line). Names only, never SQL."""
+    frame = sys._getframe(2)
+    for _ in range(8):
+        if frame is None:
+            break
+        name = frame.f_code.co_filename
+        if not name.endswith(('store.py', 'request_timing.py')):
+            return f"{os.path.splitext(os.path.basename(name))[0]}:{frame.f_code.co_name}:{frame.f_lineno}"
+        frame = frame.f_back
+    return '?'
+
+
+def count(name: str) -> None:
+    """Add one to a counter of the request being timed (a tool call run again, say)."""
+    current = _current.get()
+    if current is not None:
+        current[name] = current.get(name, 0) + 1
+
+
+def top_sites(metrics, n=5) -> list:
+    """The read sites that read most in a timed request, [[site, reads], ...]."""
+    return [[site, reads] for site, reads in (metrics.get('sites') or Counter()).most_common(n)]
 
 
 def response(work, queued_at, encode, label):
@@ -41,8 +70,11 @@ def response(work, queued_at, encode, label):
 
 
 @contextmanager
-def capture():
+def capture(sites=False):
+    """Time a request's reads. `sites`: also count where they come from (request_timing.top_sites)."""
     metrics={'sql':0.,'queries':0}
+    if sites:
+        metrics['sites'] = Counter()
     token=_current.set(metrics)
     try:
         yield metrics

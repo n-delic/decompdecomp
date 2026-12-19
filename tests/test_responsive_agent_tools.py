@@ -317,6 +317,59 @@ def test_mcp_transcripts_include_accumulated_sql_phases_on_success_and_error(tmp
     assert all(isinstance(v, (float, int)) for v in record['timings'].values())
 
 
+def test_the_slow_call_log_says_where_reads_came_from_and_how_often_a_call_ran(tmp_path, monkeypatch):
+    """A get_function brief made ~1,200 reads in a busy app and ~120 on a copy of its project: the record says which
+    code read most (sql_sites, from SITES_FROM reads) and how many times _undisturbed ran the call (runs)."""
+    from decompnet.app.progress import ProgressMoved
+    from decompnet.request_timing import sql_read
+    net, agent, fn = game(tmp_path)
+    monkeypatch.setattr(Context, 'headers', property(lambda self: {}))
+    monkeypatch.setattr(tools, 'SITES_FROM', 3)
+    monkeypatch.setattr(tools, 'PROGRESS_RETRY_SECONDS', 30)  # (conftest: 0, no retries)
+    runs = []
+
+    def reads_here():
+        sql_read(.001)
+
+    def dispatch(*args, **kwargs):
+        runs.append(1)
+        for _ in range(2):
+            reads_here()
+        if len(runs) < 3:  # (saved progress moved under the call twice: it runs again)
+            raise ProgressMoved('moved')
+        return 'done'
+    monkeypatch.setattr(tools, '_dispatch', dispatch)
+    records = []
+    server = tools.build_mcp(net, lambda ctx: (agent, 'game'), lambda *args: records.append(args[-1]))
+    anyio.run(lambda: server.call_tool('get_function', {'function': fn['name']}))
+    timings = records[-1]['timings']
+    assert timings['runs'] == 3 and timings['sql_reads'] == 6
+    [[site, reads]] = timings['sql_sites']
+    assert site.startswith('test_responsive_agent_tools:reads_here:') and reads == 6
+
+
+def test_a_call_that_ran_once_and_read_little_adds_neither(tmp_path, monkeypatch):
+    net, agent, fn = game(tmp_path)
+    monkeypatch.setattr(Context, 'headers', property(lambda self: {}))
+    monkeypatch.setattr(tools, '_dispatch', lambda *args, **kwargs: 'done')
+    records = []
+    server = tools.build_mcp(net, lambda ctx: (agent, 'game'), lambda *args: records.append(args[-1]))
+    anyio.run(lambda: server.call_tool('get_function', {'function': fn['name']}))
+    assert 'runs' not in records[-1]['timings'] and 'sql_sites' not in records[-1]['timings']
+
+
+def test_the_brief_caches_hold_every_project_a_busy_home_works_at_once():
+    """About ten projects at once: with room for 8, each brief evicted another project's cross-references."""
+    from collections import OrderedDict
+
+    from decompnet.app.engine import core
+    cache = OrderedDict()
+    for project in range(12):
+        core._lru_put(cache, project, {}, core.MAX_XREFS)
+    assert list(cache) == list(range(12))
+    assert min(core.MAX_XREFS, core.MAX_OPS, core.MAX_ASM_NAMES, core.MAX_ROMS, core.MAX_SYMS) >= 12
+
+
 @pytest.mark.parametrize('slug', ['game', 'removed-project'])
 def test_mcp_probe_keeps_authentication_and_project_existence_checks(tmp_path, monkeypatch, slug):
     from mcp.server.mcpserver.exceptions import ToolError

@@ -24,12 +24,16 @@ from ...rom.symbols import Symbol, SymbolTable
 from .common import _ADDRESS
 
 FORK_SLUG_SECONDS = 10.0  # how long fork_slug keeps its answer (a project's kind never changes)
-MAX_ROMS = 4
+# Per-project caches of what briefs read from the whole game. Helpers work about ten projects at once in a busy
+# home: with room for 8 (4 ROMs) each brief evicted another project's cross-references, classes and struct layouts,
+# and the next brief there built them again: 2.75 s of CPU for a 6,000-instruction function's brief instead of 1.1 s
+# (an N64 game of 972 functions), on an interpreter 22 helpers share.
+MAX_ROMS = 16
 MAX_ROM_BYTES = 512 * 1024 * 1024  # 512 MiB across cached ROMs (always keeping at least the active project)
-MAX_SYMS = 16
-MAX_XREFS = 8
-MAX_OPS = 8
-MAX_ASM_NAMES = 8
+MAX_SYMS = 24
+MAX_XREFS = 24
+MAX_OPS = 24
+MAX_ASM_NAMES = 24
 MAX_CMAPS = 16
 MAX_IMAGES = 16
 

@@ -1108,13 +1108,19 @@ def _tool_foreground(net, agent, slug, name, args):
 PROGRESS_RETRY_SECONDS = 90
 
 
+# A call that made at least this many reads says where they came from in the slow-call log (sql_sites).
+SITES_FROM = 200
+
+
 def _undisturbed(net: RomNetwork, agent: Agent, slug: str, run: Callable[[], str]) -> str:
     """One tool call. Saves, pulls and rechecks of the project are the app's business: a call they disturb waits for
     them (holding no lock) and runs again, so the agent never sees them. Every way in (MCP, the built-in agent) uses it."""
     from .progress import ProgressMoved
     deadline = time.monotonic() + PROGRESS_RETRY_SECONDS
     progress = getattr(net, 'progress', None)
+    from ..request_timing import count
     while True:
+        count('runs')
         try:
             # tolerating: a saved folder the sync refuses is the app's to report, not every tool's to fail on
             with (progress.deferring() if progress is not None else nullcontext(),
@@ -1419,7 +1425,7 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                 gateway_writes.settle(net, agent.id, slug)  # a release the gateway made: its side effects, before this call
             result=None
             error=None
-            with capture() as metrics:
+            with capture(sites=True) as metrics:
                 dispatch=time.monotonic()
                 try:
                     if checking:
@@ -1446,6 +1452,14 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                      'write_lock_wait_ms':round(metrics.get('write_lock_wait',0)*1000,2),
                      'candidate_lock_wait_ms':round(metrics.get('candidate_lock_wait',0)*1000,2),
                      'before_dispatch_ms':round((dispatch-started)*1000,2)}
+            # How many times the call ran (_undisturbed runs it again when saved progress moved under it) and which
+            # code made most of its reads: a get_function brief made ~1,200 reads in a busy app and ~120 on a copy
+            # of the same project, and the log could not say why.
+            if metrics.get('runs', 0) > 1:
+                timings['runs'] = metrics['runs']
+            if metrics['queries'] >= SITES_FROM:
+                from ..request_timing import top_sites
+                timings['sql_sites'] = top_sites(metrics)
             timings.update({phase+'_ms':round(metrics.get(phase,0.)*1000,2)
                             for phase in ('sql_connection','sql_lock_wait','sql_execute','sql_fetch',
                                           'progress_project_lock_wait','progress_verification_wait','progress_recheck_wait','progress_sync',
