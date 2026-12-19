@@ -29,8 +29,10 @@ def projects(net):
     rows = net.store.all('SELECT id,slug,name,config FROM projects ORDER BY id DESC')
     result = []
     for row in rows:
-        store = net.project_store(row['id'])
-        selected = row if store is net.store else store.one('SELECT slug,name,config FROM projects WHERE id=?',row['id'])
+        # A peek reads the one row without opening the project's Store: the list is asked on every window load, and
+        # opening a Store per project (schema, views, triggers, under the writer gate) took minutes for 368 projects
+        # while every other request queued behind it.
+        selected = net.peek_project(row['id'], 'SELECT slug,name,config FROM projects WHERE id=?', row['id'])
         if selected is None:
             from ..network import NetworkError
             raise NetworkError('This project is missing from its database. Restore it from backup.')

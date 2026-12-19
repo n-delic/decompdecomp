@@ -1135,3 +1135,20 @@ def test_repair_votes_page_in_rank_order_across_project_stores(scoped):
     assert [row['id'] for row in page['examples'] + remaining['examples']] == [
         case for _, _, case in sorted(expected, reverse=True)]
     assert {row['slug'] for row in net.repair_feedback.listing('second', **opts)['examples']} == {'second'}
+
+
+def test_project_list_reads_titles_without_opening_a_project_store(scoped):
+    """The window's project list asks every project for its title. Opening a Store per project (schema, views and
+    triggers under the writer gate) took minutes for a few hundred projects and queued every other request behind it,
+    so the title comes from a one-row peek and the project's own database stays the source."""
+    from decompnet.app.project_labels import projects
+    net, stores = scoped
+    with stores[1].tx() as db:db.execute("UPDATE projects SET name='Changed locally'")
+    opened = []
+    def refuse(project):
+        opened.append(project)
+        raise AssertionError('listing projects opened a project store')
+    net.project_store = refuse
+    net.peek_project = lambda pid, sql, *args: dict(stores[pid].one(sql, *args))
+    assert projects(net) == [{'slug': 'second', 'name': 'second'}, {'slug': 'first', 'name': 'Changed locally'}]
+    assert opened == []
