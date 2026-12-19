@@ -325,6 +325,12 @@ class GuiMixin:
         every other project's page loading behind it (a 38,694-function project did exactly that). A poll that finds
         a rebuild already running answers with the cheap overview instead, which paints the page and says it is
         still coming.
+
+        A poll whose project only moved (an agent's attempt, a match, an event) shows the overview it built last, at
+        most LIVE_STALE_SECONDS old, while the new one is built off the request's thread, waiting LIVE_REFRESH_WAIT for
+        it. With seven Autopilots at work every poll found the key moved, and each rebuild's ~25 reads took 0.3-0.9 s
+        apiece on a starved machine: the page waited 11-18 s per poll. A changed configuration (the user's own
+        settings) is still rebuilt before it is shown.
         """
         proj = self._project(slug)
         store = self.project_store(proj['id'])
@@ -333,34 +339,80 @@ class GuiMixin:
         lock = self.__dict__.setdefault('_live_overview_lock', threading.Lock())
         transactional = getattr(store._local, 'in_tx', False)  # (uncommitted rows never go into the cache)
         key = None if transactional else self.live_overview_key(proj)
+        config = hash(proj['config'])
         now = time.monotonic()
         with lock:
             item = state.get(slug)
             stale = key is None or item is None or item[0] != key or item[1] <= now
+            usable = (stale and key is not None and item is not None and item[4] == config
+                      and now - item[5] <= self.LIVE_STALE_SECONDS)
             mine = stale and slug not in building
             if mine:
                 building.add(slug)
-        if stale and not mine:
+        if stale and usable:
+            future = self._live_refresh(slug, key, config, state, building, lock) if mine else None
+            if future is not None:
+                try:
+                    fresh = future.result(timeout=self.LIVE_REFRESH_WAIT)
+                except Exception:  # (still building, or failed: the last overview stands; the next poll tries again)
+                    fresh = None
+                if fresh is not None and not fresh[2].get('overview_pending'):
+                    item = fresh
+        elif stale and not mine:
             # Somebody else is already rebuilding this project: don't spend the other lane slot on it too.
             return self.overview(slug, room_members=False, quick=True), 'pending'
-        try:
-            if stale:
-                full = self.overview(slug, room_members=False)
-                stable = {k: v for k, v in full.items() if k not in self.LIVE_VOLATILE}
-                digest = hashlib.sha256(json.dumps(stable, separators=(',', ':'), sort_keys=True, default=str).encode()).hexdigest()[:24]
-                item = (key, now + self.LIVE_OVERVIEW_TTL, stable, digest)
-                if key is not None and not full.get('overview_pending'):  # (the next poll fills in the rest)
-                    with lock:
-                        state[slug] = item
-                        for other in [s for s, v in state.items() if v[1] <= now]:
-                            state.pop(other, None)
-        finally:
-            with lock:
-                building.discard(slug)
+        elif stale:
+            try:
+                item = self._live_build(slug, key, config, state, lock)
+            finally:
+                with lock:
+                    building.discard(slug)
         stable, digest = item[2], item[3]
         volatile = self.live_volatile(slug, stable)
         moving = hashlib.sha256(json.dumps(volatile, separators=(',', ':'), sort_keys=True, default=str).encode()).hexdigest()[:12]
         return stable | volatile, f'{digest}.{moving}'
+
+    # How old an overview the live poll may show while a newer one is built, and how long it waits for that one.
+    LIVE_STALE_SECONDS = 120.0
+    LIVE_REFRESH_WAIT = 0.5
+
+    def _live_build(self, slug, key, config, state, lock):
+        """Build the live overview, keep it unless it is still incomplete, and return its item."""
+        now = time.monotonic()
+        full = self.overview(slug, room_members=False)
+        stable = {k: v for k, v in full.items() if k not in self.LIVE_VOLATILE}
+        digest = hashlib.sha256(json.dumps(stable, separators=(',', ':'), sort_keys=True, default=str).encode()).hexdigest()[:24]
+        item = (key, now + self.LIVE_OVERVIEW_TTL, stable, digest, config, now)
+        if key is not None and not full.get('overview_pending'):  # (the next poll fills in the rest)
+            with lock:
+                state[slug] = item
+                for other in [s for s, v in state.items() if now - v[5] > self.LIVE_STALE_SECONDS]:
+                    state.pop(other, None)
+        return item
+
+    def _live_refresh(self, slug, key, config, state, building, lock):
+        """_live_build on the live overview's own threads (not the overview pieces' refreshers, which it waits on)."""
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+        with lock:
+            pool = self.__dict__.get('_live_refresher')
+            if pool is None:
+                pool = self.__dict__['_live_refresher'] = ThreadPoolExecutor(2, thread_name_prefix='live-overview')
+
+        def work():
+            progress = getattr(self, 'progress', None)
+            try:
+                with progress.view() if progress is not None else nullcontext():
+                    return self._live_build(slug, key, config, state, lock)
+            finally:
+                with lock:
+                    building.discard(slug)
+        try:
+            return pool.submit(contextvars.copy_context().run, work)
+        except RuntimeError:  # (shutting down)
+            with lock:
+                building.discard(slug)
+            return None
 
     def forget_live_overview(self, slug: str | None = None) -> None:
         """Rebuild the next live overview now (settings saved outside the counters' sight)."""
