@@ -31,8 +31,14 @@ def _grams(ops):
 
 
 def _rank_pair(ops, words, donor_ops, donor_words):
-    """Keep the order score and measure operand agreement within the aligned runs."""
+    """Keep the order score and measure operand agreement within the aligned runs.
+
+    A donor whose order score can't reach the lowest bar either list keeps (MIN_ORDER_WITH_OPERANDS) scores (0, 0):
+    difflib's bounds are never below its ratio, and are cheap where the ratio is not. The cross-game job spent most of its
+    processor (67 s of 284 in 47 minutes) on full ratios of donors these bounds already ruled out."""
     matcher = SequenceMatcher(None, ops, donor_ops, autojunk=False)
+    if matcher.real_quick_ratio() < MIN_ORDER_WITH_OPERANDS or matcher.quick_ratio() < MIN_ORDER_WITH_OPERANDS:
+        return 0.0, 0.0
     order = matcher.ratio()
     equal = sum(words[run.a + i] == donor_words[run.b + i]
                 for run in matcher.get_matching_blocks() for i in range(run.size))

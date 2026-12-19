@@ -5,7 +5,10 @@ conditional includes become #error so the destination preprocessor, not a guess,
 """
 import hashlib
 import json
+import os
 import re
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -29,11 +32,34 @@ _INCLUDE_GUARD = re.compile(
     rf'{_LEADING_TRIVIA}#[ \t]*define[ \t]+\1\b)', re.S)
 
 
+# A resolved path, remembered for a while: the cross-game job resolves every include of a donor's closure, against every
+# include folder, for each donor it tries (each trial builds a new reader), and Python's realpath stats every component:
+# 59 s of 284 in 47 minutes on a busy home. A checkout's links don't change between two trials of one run.
+RESOLVED_SECONDS = 30.0
+_RESOLVED_MAX = 65536
+_resolved = {}
+_resolved_lock = threading.Lock()
+
+
+def _resolve(path: Path) -> Path:
+    key = os.fspath(path)
+    now = time.monotonic()
+    hit = _resolved.get(key)
+    if hit is not None and now - hit[1] < RESOLVED_SECONDS:
+        return hit[0]
+    found = path.resolve()
+    with _resolved_lock:
+        if len(_resolved) >= _RESOLVED_MAX:
+            _resolved.clear()
+        _resolved[key] = found, now
+    return found
+
+
 class DonorReader(Reader):
     def flatten(self, path, seen=None, *, original_parent=None, guarded=None):
         seen=set() if seen is None else seen
         guarded=set() if guarded is None else guarded
-        path=path.resolve()
+        path=_resolve(path)
         if path in seen or path in guarded:
             return ''
         if len(seen)>=64:
@@ -48,7 +74,7 @@ class DonorReader(Reader):
                 raise NetworkError('Donor includes must remain within the imported checkout.')
             checkout = self.root
             parents = (path.parent, original_parent) if original_parent is not None else (path.parent,)
-            choices = [(base / name).resolve() for base in (*parents, *self.roots)]
+            choices = [_resolve(base / name) for base in (*parents, *self.roots)]
             found = next((p for p in choices if p.is_relative_to(checkout) and p.is_file()), None)
             if found is None and ('..' in name.parts or any(not p.is_relative_to(checkout) for p in choices)):
                 raise NetworkError('A donor include leaves the selected checkout; keep includes within it.')
