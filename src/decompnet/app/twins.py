@@ -1584,8 +1584,12 @@ class Twins:
         # Peeked: an agent's brief asks this of every compatible game, and opening each kept all of a home's
         # projects open (project_files.close_cold).
         peek = getattr(self.net, 'peek_project_rows', None) or (lambda pid, sql, *a: self.net.project_store(pid).all(sql, *a))
+        # A few small rows from each game, kept until that game's database changes: asked afresh, the 300 projects
+        # of a busy home made each brief ~1,000 reads.
+        rows_of = getattr(self.net, 'peek_project_rows', None)
+        small = ((lambda pid, sql, *a: rows_of(pid, sql, *a, remember=True)) if rows_of is not None else peek)
         for other in projects:
-            found = peek(other['id'],
+            found = small(other['id'],
                 "SELECT i.function_id,f.name FROM cross_game_index i JOIN functions f ON f.id=i.function_id "
                 "AND f.status='matched' WHERE i.project_id=? AND i.fingerprint=? AND i.compiler=? LIMIT ?",
                 other['id'], target.key, compiler, limit)
@@ -1635,7 +1639,7 @@ class Twins:
                     for fid, score in similarity.rank(ops, decoded, top=limit, floor=.8)]
         kinds = ('reuse_index','fingerprints','matched_evidence','project_list')
         def revisions(pid):
-            found = {r['kind']: r['revision'] for r in peek(pid, 'SELECT kind,revision FROM read_revisions WHERE kind IN '
+            found = {r['kind']: r['revision'] for r in small(pid, 'SELECT kind,revision FROM read_revisions WHERE kind IN '
                                                                  "('reuse_index','fingerprints','matched_evidence','project_list')")}
             return tuple(found.get(kind, 0) for kind in kinds)
         version = (self.net.store.read_version('project_list'), tuple((p['id'], *revisions(p['id'])) for p in projects))

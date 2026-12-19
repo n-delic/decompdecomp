@@ -42,7 +42,11 @@ def durable(path):
 
 
 def state(store):
-    row = store.one('SELECT value FROM settings WHERE key=?',KEY)
+    return parse(store.one('SELECT value FROM settings WHERE key=?',KEY))
+
+
+def parse(row):
+    """The journal in its settings row (None: no journal yet)."""
     if row is None:return None
     try:
         value = json.loads(row['value'])

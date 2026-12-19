@@ -6,7 +6,8 @@ from collections import OrderedDict
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .project_migration import save, state
+from .project_migration import KEY as JOURNAL
+from .project_migration import parse, save, state
 from .store import CorruptDatabaseError, Store
 
 PENDING = 'project-registration:'
@@ -54,7 +55,8 @@ class Files:
         self.closed = 0  # cold stores closed so far (/api/debug/memory)
         self.borrows = {}  # how borrowed() ended: closed, or why the store stayed open
         self._scopes = []  # borrowing(): the projects each scope's work opened
-        self._peeked = OrderedDict()  # (project, sql, args) -> (file stamps, row)
+        self._peeked = OrderedDict()  # (project, sql, args, many) -> (file stamps, row or rows)
+        self._journal_kept = None  # (the journal row's text, parsed)
         self._peek_readers = OrderedDict()  # project id -> (path, [free _ThreadReader]), taken out while in use
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
@@ -154,40 +156,90 @@ class Files:
                 why = self._close(pid) or 'closed'
                 with self.lock:self.borrows[why] = self.borrows.get(why, 0) + 1
 
-    def peek(self, pid: int, sql: str, *args, many: bool = False) -> dict | list[dict] | None:
+    def _journal(self):
+        """The catalog's journal of project databases, parsed once per version of its row. Every peek of a closed
+        project asks it: a brief's hints from other games peek each of 300 projects, and each read and parsed it."""
+        row = self.catalog.cached_one('SELECT value FROM settings WHERE key=?', JOURNAL)
+        text = None if row is None else row['value']
+        kept = self._journal_kept
+        if kept is not None and kept[0] == text:
+            return kept[1]
+        value = parse(row)
+        self._journal_kept = (text, value)
+        return value
+
+    @staticmethod
+    def _stamp(path):
+        """A database's files as they are now: any commit changes them."""
+        stamp = []
+        for name in (Path(path), Path(str(path) + '-wal')):
+            try:
+                info = name.stat()
+                stamp.append((info.st_mtime_ns, info.st_size))
+            except FileNotFoundError:
+                stamp.append(None)
+        return stamp
+
+    def _remembered(self, key, stamp):
+        with self.lock:
+            cached = self._peeked.get(key)
+            if cached is not None and cached[0] == stamp:
+                self._peeked.move_to_end(key)
+                return True, cached[1]
+        return False, None
+
+    def _remember(self, key, stamp, value):
+        with self.lock:
+            self._peeked[key] = (stamp, value)
+            while len(self._peeked) > MAX_PEEKED:
+                self._peeked.popitem(last=False)
+
+    def peek(self, pid: int, sql: str, *args, many: bool = False,
+             remember: bool | None = None) -> dict | list[dict] | None:
         """One row from a project's database without opening its Store: an open project answers from its own,
         any other through a short-lived read-only connection, remembered until its files change.
 
         The sidebar's summaries and the rooms check at startup read one row of every project: with a Store each,
-        a home with 302 projects kept all 302 open, with their readers and caches, from the first minute on."""
+        a home with 302 projects kept all 302 open, with their readers and caches, from the first minute on.
+
+        `many`: every row, remembered only with `remember` (a few small rows: never code). A brief's hints from
+        other games ask each of 300 projects for a few rows, open or not; read afresh, that was ~1,000 reads a
+        get_function in a busy home."""
+        remember = not many if remember is None else remember
         with self.lock:
             store = None if pid in self.removed else self.opened.get(pid)
         if store is not None:
-            if many:return [dict(row) for row in store.all(sql, *args)]
-            row = store.cached_one(sql, *args)
-            return None if row is None else dict(row)
-        journal = state(self.catalog)
+            # An open project's rows are kept by its files' stamp too: its Store's cached_one keeps one row per reader,
+            # so the sidebar's and a brief's rounds of several queries over every project never found theirs.
+            stamp = self._stamp(store.path) if remember else [None]
+            key = (pid, sql, args, many)
+            if stamp[0] is not None:
+                hit, value = self._remembered(key, stamp)
+                if hit:
+                    return [dict(row) for row in value] if many else value
+            if many:
+                value = [dict(row) for row in store.all(sql, *args)]
+            else:
+                row = store.one(sql, *args) if stamp[0] is not None else store.cached_one(sql, *args)
+                value = None if row is None else dict(row)
+            if stamp[0] is not None:
+                self._remember(key, stamp, value)
+            return [dict(row) for row in value] if many else value
+        journal = self._journal()
         relative = journal['projects'].get(str(pid)) if journal and journal['phase'] == 'ready' else None
         if relative is None:
             if many:return [dict(row) for row in self.get(pid).all(sql, *args)]
             row = self.get(pid).cached_one(sql, *args)  # not published yet: get() says what is wrong
             return None if row is None else dict(row)
         path = self.path(pid, relative)
-        stamp = []
-        for name in (path, Path(str(path) + '-wal')):
-            try:
-                info = name.stat()
-                stamp.append((info.st_mtime_ns, info.st_size))
-            except FileNotFoundError:
-                stamp.append(None)
+        stamp = self._stamp(path)
         if stamp[0] is None:
             raise ValueError('The project database is missing: ' + str(path) + '. Restore it from a consistent backup.')
         key = (pid, sql, args, many)
-        with self.lock:
-            cached = self._peeked.get(key)
-            if cached is not None and cached[0] == stamp:
-                self._peeked.move_to_end(key)
-                return cached[1]
+        if remember:
+            hit, value = self._remembered(key, stamp)
+            if hit:
+                return [dict(row) for row in value] if many else value
         reader = self._peek_reader(pid, path)
         try:
             cursor = reader.conn.execute(sql, args)
@@ -196,13 +248,11 @@ class Files:
             reader.conn.close()
             raise
         self._return_peek_reader(pid, path, reader)
-        if many:return value  # not remembered: these can carry code blobs
-        value = None if value is None else dict(value)
-        with self.lock:
-            self._peeked[key] = (stamp, value)
-            while len(self._peeked) > MAX_PEEKED:
-                self._peeked.popitem(last=False)
-        return value
+        if not many:
+            value = None if value is None else dict(value)
+        if remember:  # (many rows only when asked: those can carry code blobs)
+            self._remember(key, stamp, value)
+        return [dict(row) for row in value] if many else value
 
     def _peek_reader(self, pid, path):
         """A read-only connection to `pid`'s database for one peek, reused from an earlier one when there is one free.

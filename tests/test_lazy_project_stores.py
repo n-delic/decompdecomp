@@ -341,6 +341,75 @@ def test_peeked_rows_come_from_closed_projects_without_opening_them(tmp_path):
         close(net)
 
 
+@pytest.mark.parametrize('opened', [False, True], ids=['closed', 'open'])
+def test_remembered_rows_are_read_once_until_the_project_changes(tmp_path, opened):
+    """A brief's hints from other games ask each of a home's 300 projects for a few small rows, on every get_function:
+    read afresh, ~1,000 reads a call. Remembered rows are read again only once the project's database changes, open
+    or closed, and by another connection too."""
+    from decompnet.request_timing import capture
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        if opened:
+            net.project_store('second')
+        sql = 'SELECT id,name FROM projects WHERE id=?'
+        first = net.peek_project_rows(2, sql, 2, remember=True)
+        assert first == [{'id': 2, 'name': 'second'}]
+        first[0]['name'] = 'changed by a caller'  # (callers get their own copies)
+        files = net._project_files
+        readers = []
+        real_reader = files._peek_reader
+        files._peek_reader = lambda *a: readers.append(1) or real_reader(*a)
+
+        def reads():  # (an open project's reads are counted by its Store, a closed one's by its peek readers)
+            return metrics['queries'] + len(readers)
+        with capture() as metrics:
+            for _ in range(5):
+                assert net.peek_project_rows(2, sql, 2, remember=True) == [{'id': 2, 'name': 'second'}]
+                assert net.peek_project(2, sql, 2) == {'id': 2, 'name': 'second'}
+            assert reads() == 1  # (the single row's first read)
+        writer = Network(path, project_databases=True)
+        try:
+            with writer.project_store('second').tx() as db:
+                db.execute("UPDATE projects SET name='renamed' WHERE id=2")
+        finally:
+            close(writer)
+        assert net.peek_project_rows(2, sql, 2, remember=True) == [{'id': 2, 'name': 'renamed'}]
+        assert net.peek_project(2, sql, 2) == {'id': 2, 'name': 'renamed'}
+        if opened:
+            with net.project_store('second').tx() as db:
+                db.execute("UPDATE projects SET name='again' WHERE id=2")
+            assert net.peek_project_rows(2, sql, 2, remember=True) == [{'id': 2, 'name': 'again'}]
+        # Rows not asked to be remembered (they can carry code) are read every time.
+        readers.clear()
+        with capture() as metrics:
+            net.peek_project_rows(2, sql, 2)
+            net.peek_project_rows(2, sql, 2)
+            assert reads() == 2
+    finally:
+        close(net)
+
+
+def test_peeks_read_the_catalogs_journal_once_per_version(tmp_path):
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        files = net._project_files
+        parsed = []
+        import decompnet.project_files as project_files
+        real = project_files.parse
+        project_files.parse = lambda row: parsed.append(1) or real(row)
+        try:
+            for _ in range(4):
+                net.peek_project(1, 'SELECT slug FROM projects WHERE id=?', 1)
+                net.peek_project(2, 'SELECT slug FROM projects WHERE id=?', 2)
+        finally:
+            project_files.parse = real
+        assert len(parsed) <= 1 and not files.opened
+    finally:
+        close(net)
+
+
 def test_a_borrowed_project_closes_again_unless_it_was_open_or_is_held(tmp_path):
     """The donor search after each match borrows every compatible game and gives it back closed."""
     path = upgraded(tmp_path)
