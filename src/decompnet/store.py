@@ -841,6 +841,13 @@ class Store:
             self.conn.execute(f"CREATE TRIGGER IF NOT EXISTS read_lease_identities_agents_{event.lower()} AFTER {clause} ON agents {when} "
                               "BEGIN INSERT INTO read_revisions VALUES('lease_identities',1) "
                               "ON CONFLICT(kind) DO UPDATE SET revision=revision+1; END")
+        # An edit of a row's name or owner, apart from rows coming and going: the permuter registers an agent for each run
+        # (about one a second) and old ones are removed, so `lease_identities` moves all the time; the identities are
+        # then kept up to date row by row, and only an edit has every row read again (Network._nonexclusive_agent_ids).
+        self.conn.execute("CREATE TRIGGER IF NOT EXISTS read_lease_identity_edits_agents AFTER UPDATE OF id,name,owner ON agents "
+                          "WHEN OLD.id IS NOT NEW.id OR OLD.name IS NOT NEW.name OR OLD.owner IS NOT NEW.owner "
+                          "BEGIN INSERT INTO read_revisions VALUES('lease_identity_edits',1) "
+                          "ON CONFLICT(kind) DO UPDATE SET revision=revision+1; END")
         self._track_reads('projects', 'project_list', 'slug,name,root,config,arch,big_endian')
         self._track_reads('projects', 'project_rows')  # any column: Network._project caches whole rows
         self.project_rows_tracked = True

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -413,6 +414,7 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+@functools.lru_cache(maxsize=16384)  # (a name never changes: each claim asked it of all ~6,000 agents, 12 of its 15 ms)
 def model_family(agent_name: str) -> str:
     """Who made an agent's model ("claude-opus-1": claude, "opencode-deepseek-v4.1-flash-2": deepseek); an agent
     whose name says no model is a family of its own."""
@@ -1094,21 +1096,29 @@ class Network:
         # instead of full-table-scanning and allocating 45k SimpleNamespace objects every time.
         state = getattr(self, '_nonexclusive_scan', None)
         if state is None:
-            state = self._nonexclusive_scan = {'max_id': 0, 'count': 0, 'ids': frozenset()}
+            state = self._nonexclusive_scan = {'max_id': 0, 'count': 0, 'ids': frozenset(), 'edits': None}
 
         def load():
             prev_max, prev_count = state['max_id'], state['count']
             stats = self.store.one("SELECT COALESCE(MAX(id), 0) AS m, COUNT(*) AS c FROM agents")
             cur_max = stats['m'] if stats else 0
             cur_count = stats['c'] if stats else 0
-            # Fast incremental path for pure append-only inserts (the common case when permuter workers register).
-            # Any in-place UPDATE or DELETE falls back to a full rescan so external edits invalidate immediately.
-            if prev_max and cur_max > prev_max and (cur_count - prev_count) == (cur_max - prev_max):
+            edits = self.store.read_version('lease_identity_edits')
+            # Rows added and removed are followed one by one: the permuter registers an agent for each run and old
+            # ones are removed (about one a second each), and every removal read all ~1,000 permuter rows again.
+            # An edit of a name or owner, or fewer rows than were seen (a rollback), reads them all again.
+            if prev_max and cur_max >= prev_max and edits == state['edits']:
                 rows = self.store.all(
                     "SELECT id,name,owner FROM agents WHERE id > ? AND name LIKE '%permuter%'", prev_max)
                 added = frozenset(row['id'] for row in rows
                                   if nonexclusive(SimpleNamespace(name=row['name'], owner=row['owner'])))
                 base = state['ids'] | added if added else state['ids']
+                new = self.store.one("SELECT COUNT(*) AS n FROM agents WHERE id > ?", prev_max)['n']
+                if prev_count + new != cur_count and state['ids']:  # (some were removed: keep the ones still there)
+                    kept = {row['id'] for row in self.store.all(
+                        "SELECT id FROM agents WHERE id IN (SELECT value FROM json_each(?))",
+                        json.dumps(sorted(state['ids'])))}
+                    base = frozenset(kept) | added
             else:
                 rows = self.store.all("SELECT id,name,owner FROM agents WHERE name LIKE '%permuter%'")
                 base = frozenset(row['id'] for row in rows
@@ -1116,6 +1126,7 @@ class Network:
             state['max_id'] = cur_max
             state['count'] = cur_count
             state['ids'] = base
+            state['edits'] = edits
             return base
         # Cache only derived IDs, never authentication, with transactional invalidation.
         return set(self.store.read_cache.get('nonexclusive-agent-ids',

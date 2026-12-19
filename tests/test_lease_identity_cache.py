@@ -58,3 +58,29 @@ def test_rollback_does_not_publish_speculative_identity_cache(tmp_path):
         assert net.store.read_version('lease_identities')>before
         assert net._nonexclusive_agent_ids()=={aid}
     finally:close(net)
+
+
+def test_permuter_rows_coming_and_going_are_followed_without_reading_them_all(tmp_path,monkeypatch):
+    """The permuter registers an agent for each run and old ones are removed (about one a second each in a busy home):
+    each removal read every permuter row again. Rows added and removed are followed one by one; an edit still reads all."""
+    net=Network(tmp_path/'catalog.db')
+    try:
+        with net.store.tx() as db:
+            db.executemany('INSERT INTO agents(name,token_hash) VALUES(?,?)',[(f'permuter-{i}',str(i)) for i in range(500)])
+        assert len(net._nonexclusive_agent_ids())==500
+        full=[];select=net.store.all
+        def rows(sql,*args):
+            if sql.startswith('SELECT id,name,owner FROM agents WHERE name LIKE'):full.append(1)
+            return select(sql,*args)
+        monkeypatch.setattr(net.store,'all',rows)
+        for step in range(5):
+            with net.store.tx() as db:
+                db.execute("DELETE FROM agents WHERE id=(SELECT MIN(id) FROM agents)")
+                db.execute("INSERT INTO agents(name,token_hash) VALUES(?,?)",(f'permuter-{1000+step}',f'n{step}'))
+            ids=net._nonexclusive_agent_ids()
+            expected={r['id'] for r in select("SELECT id FROM agents WHERE name LIKE 'permuter%'")}
+            assert ids==expected
+        assert full==[]
+        with net.store.tx() as db:db.execute("UPDATE agents SET name='ordinary' WHERE id=(SELECT MAX(id) FROM agents)")
+        assert len(net._nonexclusive_agent_ids())==499 and full==[1]
+    finally:close(net)
