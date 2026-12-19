@@ -2555,7 +2555,8 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     source file whose code held its address, so agents' C stays where it is; code no file held gets files of its own
     (in its program's folder). A program not in `found` keeps its functions. The real names and each file's compiler
     stay; the library functions Ghidra's Function ID knows get names where they have none, and are set aside again
-    (name_library_functions), on a project whose functions didn't change too. Returns what changed, as a sentence;
+    (name_library_functions), on a project whose functions didn't change too; a new source file gets /Oy- as its
+    functions keep a frame (set_frame_flags), as the import's files do. Returns what changed, as a sentence;
     None: nothing did."""
     path, info, pes, old = _project_functions(root, version)
     # matched functions, and those of a program not analysed again, stay as they are, in their files
@@ -2625,12 +2626,17 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     mark_exception_stubs(root, version)
     name_import_thunks(root, version, keep)
     library = name_library_functions(root, version, rows)
+    # (a file made here built as the project does, though its functions keep a frame: the import reads its files'
+    # frames (create), and the start's step that reads them again passes a project at the newest analysis level by)
+    framed = (set_frame_flags(root, version, only={_source(root, u) for u in added}) or 0) if added else 0
     before = {(f.addr, f.size): f.relocs for f in old}
     changed = sum((f.addr, f.size) not in before for f in new)
     relocated = sum(before.get((f.addr, f.size), f.relocs) != f.relocs for f in new)
     return (f"{len(new):,} functions (it had {len(old):,}), {changed:,} of them new or with another extent"
             + (f", {relocated:,} with other relocations" if relocated else "")
             + (f", {len(added)} new source files" if added else "")
+            + (f", {framed} of them built with {FRAME_FLAG} now, as their functions keep an ebp frame"
+               if framed else "")
             + f"; its {sum(f.name in keep for f in kept)} matched functions kept"
             + (f"; {library_said(*library)}" if library[1] else ""))
 
@@ -2701,8 +2707,8 @@ def split_flags(root: Path, info: dict, unit: str, moved: list[dict], flags: lis
     can't match them either. Where nothing says, the source's flags: a matched function among `moved` (`keep`: it
     matches with them), the program not in the project, functions that don't say (all small, or with handlers), a
     64-bit program (x64 has no /Oy)."""
-    # (files split off before split_flags got no flags at all, and keep none: ROADMAP.md, "Files split off before
-    # split_file kept their flags", until an analysis step repairs them)
+    # (files split off before split_flags got no flags at all: WindowsPC.on_start's step 9 gives them /Oy- when their
+    # functions or their source keep a frame)
     # shortcut: one file has one set of flags, so a tail holding a matched function keeps the source's though its
     # open functions keep no frame (another original file's, after the matched one); split_file again before them
     # gives them their own, and search_flags tries one without /Oy-. Choosing per function needs per-function flags
@@ -2858,37 +2864,126 @@ def keeps_frames(pe: PE, functions: list[Function]) -> bool | None:
 
 
 def frame_flags(pe: PE, groups: dict[str, list[Function]], skip: set[int] = frozenset(),
-                source=lambda unit: f"src/auto/{unit}.cpp") -> dict[str, list[str]]:
+                source=lambda unit: f"src/auto/{unit}.cpp",
+                evidence: dict[str, bool] | None = None) -> dict[str, list[str]]:
     """{source file: [/Oy-]} for the units whose functions keep an ebp frame (keeps_frames); a unit whose own
-    functions don't say follows the whole program's. `skip`: functions no C makes (exception-handling stubs). None
-    for a 64-bit program: x64's compiler has no /Oy (its functions keep no frame pointer unless they need one)."""
+    functions don't say follows `evidence` (the file it was split off: _source_evidence) when it's there, else the
+    whole program's.
+    `skip`: functions no C makes (exception-handling stubs). None for a 64-bit program: x64's compiler has no /Oy
+    (its functions keep no frame pointer unless they need one)."""
     if pe.x64:
         return {}
     every = keeps_frames(pe, [f for fns in groups.values() for f in fns if f.addr not in skip])
     out = {}
     for unit, fns in groups.items():
+        file = source(unit)
         own = keeps_frames(pe, [f for f in fns if f.addr not in skip])
+        if own is None and evidence and file in evidence:
+            own = evidence[file]
         if own or own is None and every:
-            out[source(unit)] = [FRAME_FLAG]
+            out[file] = [FRAME_FLAG]
     return out
 
 
-def set_frame_flags(root: Path, version: str, keep: set[str] = frozenset()) -> int | None:
-    """A project made before decompdecomp read frames gets /Oy- for the files that keep them (frame_flags), except
-    `keep`'s (files with matched code: their C matches with the flags they have). Returns how many files got it;
-    None without the user's copies of the programs. Each of the game's DLLs is read by itself: it was built apart."""
+def _subjects(root: Path) -> list[str]:
+    """The project's commit subjects, newest first ([] outside a git checkout)."""
+    ok, log = ForkProject(root).git("log", "--format=%s")
+    return log.splitlines() if ok else []
+
+
+def _split_parents(subjects: list[str], sources: set[str]) -> dict[str, str]:
+    """{source file: the file it was split off}, from the project's Split commits ("Split <file> at <function>:
+    <new file>"): a file split off before #346 got no flags, so the file it came from says whether it built with
+    /Oy-. Two current files of one name can't be told apart, so neither is paired."""
+    by_name: dict[str, str | None] = {}
+    for s in sorted(sources):
+        name = Path(s).name
+        by_name[name] = s if name not in by_name else None
+    out = {}
+    for line in subjects:
+        if not line.startswith("Split "):
+            continue
+        old, sep, rest = line[len("Split "):].partition(" at ")
+        where, sep2, new = rest.rpartition(": ")
+        if not (sep and sep2 and old and where and new):
+            continue
+        old_src, new_src = by_name.get(old), by_name.get(new)
+        if old_src and new_src and old_src != new_src:
+            out.setdefault(new_src, old_src)
+    return out
+
+
+def _flags_chosen(subjects: list[str], sources: set[str]) -> set[str]:
+    """The source files search_flags gave flags a match chose ("Build <file> with <flags>": /flags, or "(the
+    project's flags only)", which leaves no entry). They keep them though the match was lost since (a tools update
+    can take one back): a file without /Oy- that matched without it doesn't get it again. try_compiler's "Build
+    <file> with <compiler>" names no flags."""
+    out = set()
+    for line in subjects:
+        if not line.startswith("Build "):
+            continue
+        file, sep, flags = line[len("Build "):].partition(" with ")
+        if sep and file in sources and flags.startswith(("/", "(")):
+            out.add(file)
+    return out
+
+
+def _source_evidence(parents: dict[str, str], found: dict[str, list[str]], decided: set[str],
+                     own: dict[str, bool | None]) -> dict[str, bool]:
+    """{source file: whether the file it was split off was built with /Oy-}, for the files a Split commit says were
+    split off another. The nearest file up the chain of splits that says decides: its entry in file_flags.json, a
+    match that decided its flags (`decided`: matched code, or flags search_flags chose; with no entry, the project's
+    flags, so no /Oy-), or its own functions (`own`: keeps_frames, what this run gives it). A chain where none says
+    gives nothing: the file follows the whole program's answer."""
+    out = {}
+    for s in parents:
+        seen, at = {s}, parents[s]
+        while at is not None and at not in seen:
+            if at in found:
+                out[s] = FRAME_FLAG in found[at]
+                break
+            if at in decided:
+                out[s] = False
+                break
+            if own.get(at) is not None:
+                out[s] = own[at]
+                break
+            seen.add(at)
+            at = parents.get(at)
+    return out
+
+
+def set_frame_flags(root: Path, version: str, keep: set[str] = frozenset(),
+                    only: set[str] | None = None) -> int | None:
+    """A project made before decompdecomp read frames, or whose files were split off before split_flags gave flags
+    (WindowsPC.on_start's steps 6 and 9), gets /Oy- for the files that keep them (frame_flags), except `keep`'s
+    (files with matched code: their C matches with the flags they have), the files that have an entry already and
+    the files search_flags chose flags for (_flags_chosen). A file whose functions don't say follows the nearest file
+    up its chain of splits that does, when the project's Split commits name them (_source_evidence). `only`: the
+    files that may get flags (the source files a Reimport made: reanalyse_program); every other file stays as it is,
+    and is read to say for them as a source. Returns how many files got it; None without the user's copies of the
+    programs. Each of the game's DLLs is read by itself: it was built apart."""
     if missing(root, version):
         return None
     _, info, pes, functions = _project_functions(root, version)
     stubs = {fn["addr"] for fns in info["units"].values() for fn in fns if fn.get("generated")}
     found = file_flags(root, version)
+    sources = {_source(root, u) for u in info["units"]}
+    subjects = _subjects(root)
+    groups: dict[str, dict[str, list[Function]]] = {}  # {program: {unit: its functions}}
+    for f in functions:
+        groups.setdefault(unit_module(f.unit), {}).setdefault(f.unit, []).append(f)
+    own = {_source(root, unit): keeps_frames(pe, [f for f in fns if f.addr not in stubs])
+           for name, pe in pes.items() if not pe.x64 for unit, fns in groups.get(name, {}).items()}
+    decided = set(keep) | _flags_chosen(subjects, sources)  # (a match decided their flags)
+    evidence = _source_evidence(_split_parents(subjects, sources), found, decided, own)
+    left = decided | set(found)
     wanted = {}
     for name, pe in pes.items():
-        groups: dict[str, list[Function]] = {}
-        for f in (f for f in functions if unit_module(f.unit) == name):
-            groups.setdefault(f.unit, []).append(f)
-        wanted.update({s: v for s, v in frame_flags(pe, groups, stubs, lambda unit: _source(root, unit)).items()
-                       if s not in keep and s not in found})
+        wanted.update({s: v for s, v in frame_flags(pe, groups.get(name, {}), stubs, lambda unit: _source(root, unit),
+                                                    evidence).items() if s not in left})
+    if only is not None:
+        wanted = {s: v for s, v in wanted.items() if s in only}
     if wanted:  # (none: no file of it, which a step that changed nothing would leave behind)
         _write_compilers(flags_file(root, version), {**found, **wanted})
     return len(wanted)
