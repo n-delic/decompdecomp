@@ -41,6 +41,7 @@ WATCHED = ("read_cache.py", "metadata_rows.py", "function_rows.py", "candidate_s
            "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py", "app/library_sweep.py", "app/rust_permuter.py")
 POLL_SECONDS = 1
 STOP_SECONDS = 5
+STATUS_WAIT = 0.25  # how long a status read waits for the lock before it answers with the last status
 IDLE_PROCESS_SECONDS = 30
 
 
@@ -83,6 +84,7 @@ class PermuterWorker:
         self._promoting: set[str] = set()
         self._idle_since: float | None = None
         self._lock = threading.RLock()
+        self._last_status = {}  # slug -> the last status read under the lock (status() without it)
         self._stopped_cond = threading.Condition(self._lock)
         self._update_mutex = threading.Lock()
         self._paused = False
@@ -137,21 +139,37 @@ class PermuterWorker:
         return 1 if self._process is not None else total
 
     def status(self, slug: str) -> dict | None:
-        with self._lock:
-            if slug in self._local_slugs and self._local is not None:
-                st = self._local.status(slug)
-                if st is not None:
-                    if self._paused and slug in self._running:
-                        return dict(st) | {"state": "update_wait"}
-                    return st
-            if slug in self._statuses:
-                return dict(self._statuses[slug])
-            if slug in self.jobs:
-                state = self.jobs[slug]
-                return {name: getattr(state, name) for name in (
-                    "state", "tried", "variants", "improved", "matched", "current", "started_at", "repairs"
-                )} | {"threads": workers.WORKERS}
-            return None
+        """The project's permuter status. The project page asks on every refresh; while start, stop or a handoff holds
+        the lock (spawning or messaging the worker), the last status answers instead of the page's request workers
+        waiting: they waited 10-47 s, behind which every page of the app queued."""
+        if not self._lock.acquire(timeout=STATUS_WAIT):
+            last = self._last_status.get(slug)
+            return None if last is None else dict(last)
+        try:
+            status = self._status(slug)
+        finally:
+            self._lock.release()
+        if status is None:
+            self._last_status.pop(slug, None)
+        else:
+            self._last_status[slug] = dict(status)
+        return status
+
+    def _status(self, slug: str) -> dict | None:
+        if slug in self._local_slugs and self._local is not None:
+            st = self._local.status(slug)
+            if st is not None:
+                if self._paused and slug in self._running:
+                    return dict(st) | {"state": "update_wait"}
+                return st
+        if slug in self._statuses:
+            return dict(self._statuses[slug])
+        if slug in self.jobs:
+            state = self.jobs[slug]
+            return {name: getattr(state, name) for name in (
+                "state", "tried", "variants", "improved", "matched", "current", "started_at", "repairs"
+            )} | {"threads": workers.WORKERS}
+        return None
 
     def start(self, slug: str, *, automatic=False):
         if slug in self.net.links:

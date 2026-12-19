@@ -515,9 +515,9 @@ def known_function_identity(console, cfg, fn):
     return known_identity(console, cfg, code, has_relocs=bool(_linked_relocs(relocs)), relocs=relocs)
 
 
-def known_proof(console, proj, fn):
+def known_proof(console, proj, fn, cfg=None):
     """Bind a curated SDK identity to the current function and its analysis image."""
-    cfg = settings(proj['config'])  # (shared parse: called per asm function under the project lock)
+    cfg = settings(proj['config']) if cfg is None else cfg  # (shared parse: called per asm function under the project lock)
     found = known_function_identity(console, cfg, fn)
     if not found:
         return None
@@ -533,7 +533,7 @@ def known_proof(console, proj, fn):
     else:
         evidence = 'Exact complete bytes of a verified self-contained handwritten SDK routine; no C coverage.'
     return {**found, 'verified': True, 'kind': 'sdk', 'verification_method': 'builtin-sdk-digest',
-            'alias_schema': 1, 'fingerprint': fingerprint(proj, fn), 'evidence': evidence, 'at': time.time()}
+            'alias_schema': 1, 'fingerprint': fingerprint(proj, fn, cfg), 'evidence': evidence, 'at': time.time()}
 
 
 def classify_recovered(console, proj, fn, status, meta):

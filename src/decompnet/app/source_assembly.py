@@ -16,20 +16,22 @@ from ..project import compiler_config, compiler_for, settings
 SUFFIXES={'.s','.asm'}
 
 
-def fingerprint(proj, fn):
-    cfg=settings(proj['config']);profile=compiler_for(cfg,fn['vram'], fn)  # (shared parse: this ran per function under the project lock, 4 ms each on a 1 MB config)
+def fingerprint(proj, fn, cfg=None):
+    cfg=settings(proj['config']) if cfg is None else cfg;profile=compiler_for(cfg,fn['vram'], fn)  # (shared parse: this ran per function under the project lock, 4 ms each on a 1 MB config)
     return hashlib.sha256(repr((cfg.get('rom',{}).get('sha1'),fn['vram'],fn['size'],
                                bytes(fn['target'] or b''),dict(fn).get('relocs'),cfg.get('gp'),cfg.get('big_endian'),profile)).encode()).hexdigest()
 
 
-def verified(proj, fn):
+def verified(proj, fn, cfg=None):
+    """`cfg`: the project's parsed settings, when the caller checks many functions (a map of 271 asm functions
+    asked settings() three times each, every time through its shared lock, and held a request worker 142 s)."""
+    cfg = settings(proj['config']) if cfg is None else cfg
     proof=json.loads(fn['meta'] or '{}').get('verified_assembly',{})
     if not isinstance(proof,dict):return False
     if proof.get('verification_method')=='fork-sdk-digest':
         from .. import consoles
         from ..forks.sdk_evidence import reverify
         try:
-            cfg = settings(proj['config'])
             symbol = json.loads(fn['meta'] or '{}').get('symbol')
             return (fn['status'] == 'asm' and proof.get('verified') is True and isinstance(symbol, str)
                     and reverify(consoles.of(cfg), Path(proj['root']), fn['unit'], symbol, int(fn['size']), proof))
@@ -38,7 +40,7 @@ def verified(proj, fn):
     if proof.get('verification_method')=='builtin-sdk-digest':
         from .. import consoles
         from .sdk_assembly import known_proof
-        current=known_proof(consoles.of(settings(proj['config'])),proj,fn)
+        current=known_proof(consoles.of(cfg),proj,fn,cfg)
         if not current or current['target_sha256']!=proof.get('target_sha256') or current['names']!=proof.get('names'):return False
     elif proof.get('verification_method') in ('sdk-signature','user-confirmed'):
         pass  # library detection's evidence: the target fingerprint below still has to be the one it saw
@@ -47,15 +49,15 @@ def verified(proj, fn):
             stat=Path(proof['source_file']).stat()
             if proof.get('source_stamp')!=[stat.st_mtime_ns,stat.st_size]:return False
         except (OSError,KeyError,TypeError):return False
-    return (fn['status']=='asm' and proof.get('verified') is True and proof.get('fingerprint')==fingerprint(proj,fn))
+    return (fn['status']=='asm' and proof.get('verified') is True and proof.get('fingerprint')==fingerprint(proj,fn,cfg))
 
 
 def breakdown(net, proj):
     with getattr(net.project_store(proj['id']),'lock',nullcontext()):
         counts=net.project_store(proj['id']).one(f"SELECT SUM(status='matched') c,SUM(status='asm') a,SUM(status='open') o,SUM(size) bytes,SUM(CASE WHEN status='matched' THEN size ELSE 0 END) cbytes FROM functions WHERE project_id=? AND {IN_BUILD}",proj['id'])
-        checked=0;sdk=0
+        checked=0;sdk=0;cfg=settings(proj['config'])
         for row in net.project_store(proj['id']).all(f"SELECT name,unit,vram,size,target,relocs,meta,status FROM functions WHERE project_id=? AND {IN_BUILD} AND status='asm' AND json_type(meta,'$.verified_assembly')='object'",proj['id']):
-            current=verified(proj,row);checked+=int(current)
+            current=verified(proj,row,cfg);checked+=int(current)
             sdk+=int(current and json.loads(row['meta'] or '{}').get('verified_assembly',{}).get('kind')=='sdk')
     return {'exact_c':counts['c'] or 0,'verified_source_assembly':checked-sdk,'verified_sdk_assembly':sdk,
             'other_assembly':(counts['a'] or 0)-checked,'open':counts['o'] or 0,
@@ -160,6 +162,6 @@ def run(net, proj, cfg, log, stop=lambda:False, budget=8, only=None, agent=None,
     return report
 
 
-def detail(proj, fn):
+def detail(proj, fn, cfg=None):
     proof=json.loads(fn['meta'] or '{}').get('verified_assembly')
-    return {**proof,'verified':verified(proj,fn)} if isinstance(proof,dict) else None
+    return {**proof,'verified':verified(proj,fn,cfg)} if isinstance(proof,dict) else None

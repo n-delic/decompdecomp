@@ -67,6 +67,7 @@ def settings(text: str) -> dict:
     """A project's parsed settings, shared by everyone who reads the same version of them: read it, never change it
     (code that edits a copy parses its own, json.loads(proj["config"]))."""
     global _settings_bytes
+    hash(text)  # hashed before the lock, once per string (a config is up to megabytes): the lock only finds it
     with _settings_lock:
         parsed = _settings.get(text)
         if parsed is not None:

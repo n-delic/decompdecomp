@@ -500,8 +500,10 @@ class GuiMixin:
         incomplete = {r["function"]: r["reason"] for r in ([] if quick else boundaries(self, proj)) if not r.get("override")}
         from ..sdk_identity import display_name, identify
         sdk = {} if quick else identify(self,proj,self.sdk_functions(proj),include_asm=True)
+        from ...project import settings as parsed_settings
         from ..source_assembly import detail as assembly_detail
-        proofs={r['id']:assembly_detail(proj,self._function(r['name'],slug)) for r in rows if r['status']=='asm' and 'verified_assembly' in (r['meta'] or '')}
+        proof_cfg=parsed_settings(proj['config'])  # once for the map, not three times per asm function
+        proofs={r['id']:assembly_detail(proj,self._function(r['name'],slug),proof_cfg) for r in rows if r['status']=='asm' and 'verified_assembly' in (r['meta'] or '')}
         return [{"id": r["id"], "cross_project": r["id"] in cross_project, **name_state(r), **{k: recency.get(r["id"], {}).get(k) for k in ("last_checked", "last_improved")}, "sdk": sdk.get(r["id"]), "display_name": display_name(sdk.get(r["id"]),r["name"]), "assembly_verification":proofs.get(r["id"]), "name": r["name"], "vram": r["vram"], "size": r["size"], "insns": r["n_insns"], "unit": r["unit"],
                  # the folder its C is exported to (app/source_folders.py): the list shows it where a fork shows its file
                  # Always present: the map's columns are the first row's keys (view_snapshots), so a game whose first

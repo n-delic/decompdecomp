@@ -1528,9 +1528,13 @@ class Twins:
                     project = catalog.get(pid)
                     source = None
                     if project:
-                        owner = self.net.project_store(pid)
-                        project = owner.one('SELECT name,slug FROM projects WHERE id=?', pid)
-                        source = owner.one('SELECT name FROM functions WHERE id=? AND project_id=?', fid, pid)
+                        # A peek, not project_store: opening each donor's database (14 games on one N64 project's page,
+                        # 10-70 s each after a restart) held the page's four request workers for minutes. The game's
+                        # name and slug are the catalog's.
+                        try:
+                            source = self.net.peek_project(pid, 'SELECT name FROM functions WHERE id=? AND project_id=?', fid, pid)
+                        except (OSError, ValueError, sqlite3.Error):
+                            source = None
                     donors[pid, fid] = {'source':source['name'] if source else 'Removed function',
                                        'game':project['name'] if project else 'Removed project',
                                        'source_slug':project['slug'] if project else ''}

@@ -5,6 +5,7 @@ Each is fn(slug, request, data) wrapped by with_project, which checks the reques
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import shutil
@@ -27,6 +28,47 @@ from ..engine import parse_ranges
 from ..live_sections import changed, message
 from . import App
 
+SHARED_READS = frozenset({'/api/project'})  # GET reads whose identical requests share one answer (shared_read)
+
+
+def shared_reads():
+    """`shared_read(key, start)`: the answer of `start()`, shared by identical requests while one is in flight."""
+    reading = {}
+
+    # A page that asks again while its last request still waits for a worker gets that request's answer: 20 copies of
+    # one project's /api/project queued at once after a restart, each to be built in turn by the four request workers.
+
+    async def shared_read(key, start):
+        if (pending := reading.get(key)) is not None:
+            try:
+                shared = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                if not pending.cancelled():
+                    raise  # this request was cancelled itself
+                shared = None  # the request it waited for was: ask for itself
+            if hasattr(shared, 'body'):
+                return Response(content=shared.body, status_code=shared.status_code, headers=dict(shared.headers))
+        future = reading[key] = asyncio.get_running_loop().create_future()
+        try:
+            result = await start()
+        except asyncio.CancelledError:
+            future.cancel()
+            raise
+        except BaseException as error:
+            future.set_exception(error)
+            future.exception()  # (retrieved: no warning when nobody else was waiting)
+            raise
+        else:
+            future.set_result(result)
+            return result
+        finally:
+            if reading.get(key) is future:
+                del reading[key]
+
+    return shared_read
+
+
+
 STREAM_CHECK_SECONDS = 0.5  # how often /api/stream compares the live feed's change counters
 STREAM_PING_SECONDS = 15
 STREAM_SECONDS = 300  # a stream's longest life; EventSource reconnects on its own
@@ -46,6 +88,8 @@ def register(app: App) -> None:
             job = jobs.jobs.get(compiler_comparisons.get(slug))
             return ({'id':job['id'], 'state':job['state'], 'scope':job['scope'],
                      'progress':{key:value for key,value in job['progress'].items() if key != 'results'}} if job else None)
+
+    shared_read = shared_reads()
 
     def with_project(fn):
         async def handler(request: Request) -> Response:
@@ -114,6 +158,9 @@ def register(app: App) -> None:
                     execute=app.control
                 if request.url.path=='/api/rom-explorer/discovery' and (request.query_params.get('view')=='activity' or data.get('action')=='stop'):
                     execute=app.control  # Discovery admission/cancellation must not queue behind builds.
+                if request.method == 'GET' and request.url.path in SHARED_READS:
+                    return await shared_read((request.url.path, tuple(sorted(request.query_params.multi_items()))),
+                                             lambda: execute(respond))
                 return await execute(respond)
             except (NetworkError, ValueError, toolchains.ToolchainError, OSError) as e:
                 return fail(e)
