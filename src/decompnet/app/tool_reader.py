@@ -48,8 +48,9 @@ READER_TOOLS = frozenset({
     "standins_for",
 })
 # get_function's sections that read only the databases (not the agent's selected candidate, compile evidence or
-# warnings the app keeps in memory, and no machine draft written as a side effect).
-FUNCTION_SECTIONS = frozenset({"summary", "draft", "matched", "history", "quality"})
+# warnings the app keeps in memory, and no machine draft written as a side effect). "brief" only of a function the
+# helper doesn't hold, and only when the app keeps nothing in memory for it (tool_reader_worker.brief_check).
+FUNCTION_SECTIONS = frozenset({"summary", "draft", "matched", "history", "quality", "brief"})
 SNAPSHOT_SECONDS = 1.0
 STALE_SECONDS = 5.0  # routes older than this: the app may have stalled with a change unsent, so decline
 START_SECONDS = 60.0
@@ -419,6 +420,8 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
         # (agent, function) with a kept compile diff: get_assembly's default view starts at its first mismatch, which
         # only the app knows.
         "diffs": sorted({(agent, function) for agent, function in list(getattr(net, "_last_diffs", {}))}),
+        # Functions with search evidence the app keeps in memory (search_evidence.py): their brief is the app's.
+        "searched": sorted({key[0] for key in list(getattr(net, "_search_evidence", {})) if isinstance(key, tuple)}),
         # The app's guard refuses every page while it prepares a runtime update (server.build guard).
         "preparing": bool(getattr(jobs, "source_update_preparing", False)),
         # Each helper's next claim, for the gateway to hand over at once (app/claim_ahead.py).

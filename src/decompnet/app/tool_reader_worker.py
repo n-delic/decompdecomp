@@ -55,6 +55,32 @@ class Service:
             raise Declined("the app is rechecking, importing or sharing this project")
         return slug
 
+    def brief_check(self, agent, slug: str, function: str) -> None:
+        """get_function(section="brief") is answered here only when it reads the databases alone and writes nothing:
+        - not of a function this helper holds: that brief carries its selected candidate and baseline evidence, and
+          may run a declaration-recovery build (agent_tokens.brief, _function_view);
+        - not of a fork (its brief reads the build tree the fork engine keeps);
+        - not of a function with a compile diff or search evidence the app keeps in memory (routes `diffs`,
+          `searched`: repair_ranking.evidence, search_evidence.brief);
+        - not of an open ROM function whose machine draft would be made again (engine _seed_for writes it).
+        Compiler warnings (compiler_preflight) are compiled here, as the app compiles them: the same output."""
+        from decompnet import seeds
+        net = self.net
+        if net.fork_slug(slug):
+            raise Declined("a fork's brief: the app answers")
+        fn = net._function(function, slug)
+        store = net.project_store(fn["project_id"])
+        if store.one("SELECT 1 FROM claims WHERE function_id=? AND agent_id=?", fn["id"], agent.id):
+            raise Declined("the helper holds it: its brief is the app's")
+        routes = self.routes
+        if fn["id"] in set(routes.get("searched", ())) or any(int(pair[1]) == fn["id"] for pair in routes.get("diffs", ())):
+            raise Declined("the app keeps evidence for it in memory")
+        if fn["status"] == "open" and net.is_rom(net._project(slug)) and not fn["best_source"] and seeds.available():
+            proj = net._project(slug)
+            key, _, _ = net._draft_plan(fn, proj)
+            if fn["seed"] is None or fn["seed_key"] != key:
+                raise Declined("its machine draft would be made again: the app writes it")
+
     def fresh(self, slug: str) -> None:
         drop_stale_caches(self.net, slug, self.revisions, self.revisions_lock)
 
@@ -122,6 +148,8 @@ class Service:
             if name not in visible(self.net, slug, list(tools.HANDLERS), agent):
                 raise Declined("disabled for this helper: the app explains")
             named = tools._named(self.net, agent, slug, args, name)
+            if name == "get_function" and named.get("section") == "brief":
+                self.brief_check(agent, slug, named["function"])
             result = tools.HANDLERS[name](self.net, agent, slug, **named)
             if name == "get_function" and args.get("function") != named.get("function"):
                 result = (f"Resolved read {str(args.get('function'))[:200]!r} to {named['function']}. This does not "

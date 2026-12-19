@@ -303,7 +303,7 @@ on another copy (receipts, notes and events identical): median 5.7 ms.
 
 `src/decompnet/app/tool_reader.py` supervises `tool_reader_worker.py`, a small Python process (about 90 MB) that opens the same databases
 and answers a few read-only tools with the app's own handlers (`READER_TOOLS`: get_claims, list_functions,
-project_info, get_function's database sections, ...). It has its own interpreter lock, so these calls don't wait
+project_info, get_function's database sections, ...), and `get_function(section="brief")` of a function the helper doesn't hold (`tool_reader_worker.brief_check`). It has its own interpreter lock, so these calls don't wait
 for the app's saves, sweeps and other helpers' compiles, and they answer while the app is stalled. On a copy of a
 real project, with the app's process kept busy, get_function / get_claims / list_functions took 17 ms (median)
 from the reader and 357 ms in the app, and its answers to 155 real calls were identical to the app's.

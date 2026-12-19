@@ -7,6 +7,7 @@ import pytest
 
 from decompnet.app import tool_reader, tool_reader_worker, tools
 from tests.test_agent_workflow_efficiency import game
+from tests.test_deep_judge_plan import demo  # noqa: F401  (the fixture)
 
 HEADERS = {"Accept": "application/json, text/event-stream"}
 
@@ -192,3 +193,68 @@ def test_the_app_stops_its_reader_when_it_quits():
     source = Path(cli.__file__).read_text(encoding="utf-8")
     serving = source[source.index("    if headless:\n        try:\n            return _serve("):]
     assert serving.count("reader.stop()") == 2  # the headless server's exit and the window app's
+
+
+def test_the_brief_of_a_function_the_helper_does_not_hold_is_the_apps(demo_reader):
+    """get_function(section="brief") is most of what the gateway sent the app from get_function; for a function the
+    helper doesn't hold it reads the databases alone, so this process answers it, off the app's interpreter: on the
+    N64 demo, every function's brief (open, drafted, with saved C, matched) as the app gives it."""
+    net, slug, agent, token, reader = demo_reader
+    names = [r["name"] for r in net.project_store(slug).all("SELECT name FROM functions ORDER BY id LIMIT 12")]
+    fn = net._function(names[0], slug)
+    net._record(fn, agent, 7, f"int {fn['name']}(void) {{ return 0; }}", 1)  # (saved C: compiler warnings compiled)
+    answered = 0
+    for name in names:
+        arguments = {"function": name, "section": "brief"}
+        app = tools.call(net, agent, slug, "get_function", arguments)  # (makes a draft first, when one is due)
+        text, error = call(reader, token, "get_function", arguments)
+        if tool_reader.DECLINED in text:
+            continue
+        assert not error and text == app, name
+        answered += 1
+    assert answered >= len(names) - 1, answered
+    other, _ = net.local_agent("other-helper")
+    net.claim_row(other, slug, names[1])  # (held by someone else: still the reader's)
+    arguments = {"function": names[1], "section": "brief"}
+    assert call(reader, token, "get_function", arguments)[0] == tools.call(net, agent, slug, "get_function", arguments)
+
+
+@pytest.fixture
+def demo_reader(demo, tmp_path):  # noqa: F811
+    net, slug, _ = demo
+    agent, token = net.local_agent("reader-helper")
+    routes = {"assignments": {str(agent.id): slug}, "manual": {}, "app_only": [], "tasks": {}, "busy": []}
+    reader = tool_reader.Reader(net, tmp_path / "internal")
+    reader.start()
+    reader.attach(lambda: routes | {"at": time.time()}, lambda report: None)
+    deadline = time.time() + 90
+    while reader.process is None and time.time() < deadline:
+        time.sleep(0.1)
+    reader.changed()
+    time.sleep(0.3)
+    yield net, slug, agent, token, reader
+    reader.stop()
+
+
+@pytest.mark.parametrize("case", ["held", "diff", "searched"])
+def test_a_brief_that_needs_the_app_is_the_apps(served, case):
+    net, agent, token, routes, reports, reader = served
+    fid = net._function("f", "game")["id"]
+    if case == "held":
+        net.claim_row(agent, "game", "f")
+    elif case == "diff":
+        routes["diffs"] = [[agent.id + 100, fid]]
+    else:
+        routes["searched"] = [fid]
+    reader.changed()
+    time.sleep(0.3)
+    text, error = call(reader, token, "get_function", {"function": "f", "section": "brief"})
+    assert error and tool_reader.DECLINED in text
+
+
+def test_routes_name_functions_with_search_evidence(tmp_path):
+    from types import SimpleNamespace
+    net, *_ = game(tmp_path)
+    net._search_evidence = {(7, "scope"): {}}
+    routes = tool_reader.routes(net, SimpleNamespace(assignments={}), SimpleNamespace(data={}))
+    assert routes["searched"] == [7]
