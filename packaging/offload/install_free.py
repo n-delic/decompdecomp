@@ -16,7 +16,7 @@ from pathlib import Path
 SKIP = {"mupenre", "n64recomp", "torch"}
 # Bump when this installer or toolchains.install changes how a pack is installed: the image's compiler layer is keyed
 # on the manifest below, not on toolchains.py, so an unrelated edit there no longer reinstalls and re-uploads gigabytes.
-INSTALLER_VERSION = 1  # also names the compilers image (cloudbuild.yaml): bump it to rebuild that
+INSTALLER_VERSION = 2  # also names the compilers image (cloudbuild.yaml): bump it to rebuild that
 from decompnet import toolchains
 
 accepted = {name.strip() for name in os.environ.get("ACCEPT_PROPRIETARY", "").split(",") if name.strip()}
@@ -69,3 +69,6 @@ for tid, proprietary in chosen():
         failed.append(tid)
         print(f"  ! {tid}: {e}", flush=True)
 print(f"skipped after errors: {', '.join(failed) or 'none'}")
+# The compilers image is kept until the compiler list changes, so a pack missing from it stays missing: fail its build.
+if failed and os.environ.get("STRICT"):
+    sys.exit(f"could not install: {', '.join(failed)}")

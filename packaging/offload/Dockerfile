@@ -58,8 +58,7 @@ FROM --platform=linux/amd64 python:3.12-slim AS compilers-manifest
 ARG ACCEPT_PROPRIETARY=""
 COPY src/ /build/src/
 COPY packaging/offload/install_free.py /build/
-RUN ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/src python /build/install_free.py --manifest /manifest.json /installer \
-    && cp /build/install_free.py /installer/
+RUN ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/src python /build/install_free.py --manifest /manifest.json
 
 FROM --platform=linux/amd64 debian:bookworm-slim AS compilers-install
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zstd xz-utils g++ make zlib1g-dev \
@@ -69,11 +68,14 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 # the app's own Python, which the worker image may update without them
 ENV HOME=/data DECOMPNET_TOOLCHAINS=/opt/toolchains UV_PYTHON_INSTALL_DIR=/opt/toolchains/.python UV_LINK_MODE=copy
 ARG ACCEPT_PROPRIETARY=""
+# All of the source: an install may load any module (ido-6.0-tables4 builds through linuxvm_worker). This image is
+# built only when its fingerprint is new, so what it copies doesn't decide how often it is rebuilt.
 COPY pyproject.toml uv.lock /build/
-COPY --from=compilers-manifest /installer/ /build/installer/
+COPY src/ /build/src/
+COPY packaging/offload/install_free.py /build/
 RUN mkdir -p /data && uv venv --quiet --python 3.12 /build/venv \
     && uv export --quiet --frozen --no-dev --no-hashes --no-emit-project --project /build | uv pip install --quiet --python /build/venv/bin/python -r - \
-    && ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/installer /build/venv/bin/python /build/installer/install_free.py
+    && STRICT=1 ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/src /build/venv/bin/python /build/install_free.py
 
 FROM scratch AS compilers-image
 COPY --from=compilers-install /opt/toolchains /opt/toolchains
