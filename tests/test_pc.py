@@ -401,6 +401,27 @@ def _template_tool(name: str):
     return module
 
 
+def test_a_compiler_without_sdk_headers_can_build_from_the_project_header(tmp_path, monkeypatch):
+    """A copy with no SDK Include folders gives configure.py no --include for its files: compile.py still compiles
+    them against the project's own include/, then renames the object's symbols."""
+    compile_py = _template_tool("compile")
+    (tmp_path / "sample.c").write_text("int sample(void) { return 0; }\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["compile.py", "--compiler", "cl.exe", "--config", "functions.json",
+                                      "--source", "sample.c", "--output", "sample.obj", "--", "/c"])
+    calls: list[list[str]] = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(compile_py.subprocess, "run", run)
+    assert compile_py.main() == 0
+    assert len(calls) == 2
+    assert calls[0] == ["cl.exe", "/c", "/Iinclude", "/Fosample.obj", "sample.c"]
+    assert calls[1][1:] == [str(Path(compile_py.__file__).with_name("names.py")), "functions.json", "sample.obj"]
+
+
 def test_a_real_name_stands_for_its_address_however_c_or_cpp_spells_it():
     names = _template_tool("names")
     real = names.real_names({"names": {"func_00401000": "UpdateTown", "D_00405000": "g_town"}})
@@ -2064,6 +2085,27 @@ def test_a_game_whose_visual_cpp_is_not_installed_says_which_pack_to_install(tmp
     monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
     monkeypatch.setattr(wine, "needed", lambda: False)  # Windows: its compilers run themselves, nothing is set
     assert consoles.get("pc").build_env() == {}
+
+
+def test_own_compilers_alone_need_no_downloaded_pack(tmp_path, monkeypatch):
+    """A user with only their own Visual C++ copy builds a game of its build: configure.py gets the copy's compiler
+    and no --msvc (there is no pack to name), while no pack and no copy still asks for the pack."""
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
+    monkeypatch.setattr(toolchains, "get", lambda tid: type("T", (), {"supported": False})() if tid == "wibo"
+                        else toolchains.registry()[tid])
+    copy = make_vc(tmp_path, "19.44.35229.0", "VC/bin/Hostx64/x64")
+    toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
+    [own] = kits.compilers(("visualcpp",))
+    args = scratch_pe.tool_args(("visualcpp",))
+    assert "--msvc" not in args
+    assert scratch_pe.own_versions(args) == {own.version} == {"own-19.44.35229-x64"}
+    assert args == scratch_pe.own_compiler_args([own])
+    assert args[0] == "--own" and args[1].startswith("own-19.44.35229-x64=wine,")
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "none"))
+    with pytest.raises(ForkError) as e:
+        scratch_pe.tool_args(("visualcpp",))
+    assert str(e.value) == ("PC games are built with Microsoft Visual C++, which is proprietary: install it in Setup "
+                            "(Visual C++) if you accept that, then try again")
 
 
 def test_the_demos_2017_build_uses_a_checkouts_own_wine_prefix(tmp_path, monkeypatch):
@@ -5371,20 +5413,22 @@ def test_configure_names_each_of_two_own_copies_compilers_in_the_ninja_build(tmp
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({"exe": "orig/test.exe", "units": {"one": {}, "two": {}}}))
     (root / "include").mkdir()
-    pack = tmp_path / "pack"
-    (pack / "6.0" / "Bin").mkdir(parents=True)
-    (pack / "6.0" / "Bin" / "CL.EXE").write_bytes(b"")
-    (pack / "6.0" / "Include").mkdir()
     a, b = make_vc(tmp_path / "a", "15.0.30411.1"), make_vc(tmp_path / "b", "16.0.30319.1")
     compilers = [c for copy in (a, b) for c in kits.get("visualcpp").compilers(copy)]
     config.with_name("file_compilers.json").write_text(json.dumps({"src/auto/one.cpp": compilers[0].version,
                                                                         "src/auto/two.cpp": compilers[1].version}))
-    subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", "--msvc", str(pack),
+    subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST",
                     *scratch_pe.own_compiler_args([replace(c, runner="none") for c in compilers])],
                    check=True, capture_output=True, timeout=30, cwd=root)
     ninja = (root / "build.ninja").read_text(encoding="utf-8")
     for c in compilers:
         assert str(c.exe) in ninja and str(c.includes[0]) in ninja
+    # a version neither --own nor --msvc names says so without an empty "isn't in" list
+    missing = subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST",
+                              *scratch_pe.own_compiler_args([replace(compilers[0], runner="none")])],
+                             capture_output=True, text=True, timeout=30, cwd=root)
+    assert missing.returncode and (f"Visual C++ {compilers[1].version} isn't in any --msvc folder (none was given)"
+                                   in missing.stderr)
 
 
 @pytest.mark.parametrize("build, version", [

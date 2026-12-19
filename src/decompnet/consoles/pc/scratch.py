@@ -2995,18 +2995,19 @@ def write_tools(root: Path, version: str) -> list[str]:
 def tool_args(kit_ids=()) -> list[str]:
     """configure.py arguments pointing at decompdecomp's pinned tools: every installed compiler pack, 6.0-7.1's
     last, as an older project's configure.py keeps only the last --msvc (its projects build with 6.0 to 7.1), and
-    the compilers in the user's copies of the kits `kit_ids` (the console's Console.kits: --own).
-    Nothing about wine: a 2017 file finds it when it builds (WindowsPC.build_env), so no configure.py, older or
-    new, is given an argument it doesn't know."""
+    the compilers in the user's copies of the kits `kit_ids` (the console's Console.kits: --own). A user with no pack
+    installed still builds with those copies alone. Nothing about wine: a 2017 file finds it when it builds
+    (WindowsPC.build_env), so no configure.py, older or new, is given an argument it doesn't know."""
+    own = kits.compilers(kit_ids)
     packs = [p for p in reversed(MSVC_PACKS) if toolchains.installed(p) is not None]
-    if not packs:
+    if not packs and not own:
         raise ForkError("PC games are built with Microsoft Visual C++, which is proprietary: install it in Setup "
                         "(Visual C++) if you accept that, then try again")
     args = [arg for p in packs for arg in ("--msvc", str(toolchains.path(p)))]
     if toolchains.get("wibo").supported and sys.platform != "win32":
         toolchains.ensure("wibo", log=lambda *_: None)
         args += ["--wibo", str(toolchains.binary("wibo"))]
-    return [*args, *own_compiler_args(kits.compilers(kit_ids))]
+    return [*args, *own_compiler_args(own)]
 
 
 def own_compiler_args(compilers) -> list[str]:
@@ -3597,7 +3598,8 @@ Started from scratch with [decompdecomp](https://github.com/n-delic/decompdecomp
 copy of its program and compared with what `src/` compiles to, function by function, with objdiff.
 
 1. {game_step or f"Put your own copy of the game's program here as `orig/{version}.exe`"} (never commit it).
-2. `python tools/configure.py {version} --msvc <Visual C++ folder> [--wibo <wibo>]`, then `ninja`. A file built with
+2. `python tools/configure.py {version} --msvc <Visual C++ folder> [--wibo <wibo>]` (or the arguments recorded in
+   `.decomp.wtf.json`'s `setup`, when the project builds with your own Visual C++), then `ninja`. A file built with
    Visual C++ 2017 on Linux or macOS runs it through wine: set `DECOMPNET_WINE` (or have wine on the PATH) and
    `DECOMPNET_WINE_PREFIX` (a wine prefix of its own) first.
 3. Decompiled code goes in `src/`; `objdiff.json` shows each function's progress in [objdiff](https://github.com/encounter/objdiff).
