@@ -12,6 +12,8 @@ the compiler is in, as the products lay it out:
 - 2017 and newer: VC/Tools/MSVC/<version> (bin/Hostx86/x86/cl.exe, ...), which the user may also give as the Visual
   Studio folder, Tools/MSVC or the version's folder.
 Both x86 and x64 targets are read, including copies with only an x64 compiler.
+A folder whose c2.dll has no version resource (a broken or partly copied install) is passed over for a whole one
+beside it; only a copy with no whole folder takes it.
 Its build is its code generator's, c2.dll's file version ("15.0.30729.1" for 2008), the number a game's Rich header
 gives for the compiler (consoles/pc/scratch.py). Which Visual C++ a build is, as people name it, is decided here
 once: VISUAL_STUDIO and RELEASES name a product by the version and build number its tools give a game's Rich header
@@ -68,12 +70,19 @@ def _children(folder: Path | None) -> list[Path]:
 
 
 def _bin(base: Path, folders: tuple[str, ...] = BIN) -> Path | None:
-    """The folder of a copy's compiler: cl.exe and its code generator c2.dll."""
+    """The folder of a copy's compiler: cl.exe and its code generator c2.dll. A folder whose c2.dll has no version
+    resource (a broken or partly copied install) is passed over for a later folder in the list that has one; when
+    none has, the first one is taken, so the copy is still found and Setup can say what is wrong with it."""
+    first = None
     for sub in folders:
         at = find(base, sub, dirs=True)
-        if at is not None and find(at, "cl.exe") and (find(at, "c2.dll") or find(at, "c2.exe")):
+        if at is None or not find(at, "cl.exe") or not (find(at, "c2.dll") or find(at, "c2.exe")):
+            continue
+        if _build(at) is not None:
             return at
-    return None
+        if first is None:
+            first = at
+    return first
 
 
 def _build(bin_: Path | None) -> str | None:
@@ -84,7 +93,7 @@ def _build(bin_: Path | None) -> str | None:
 def _x64_bin(base: Path) -> Path | None:
     """The folder of a copy's x64 compiler. A 2005-2013 copy with both bin/amd64 and bin/x86_amd64 takes the cross
     compiler: a 32-bit cl.exe, which wibo runs, where bin/amd64's is 64-bit and needs wine. 2015 and newer run
-    through wine either way, so they keep the first of X64_BIN."""
+    through wine either way, so they keep the first of X64_BIN that has a version."""
     bin_ = _bin(base, X64_BIN)
     if bin_ is not None and _host_is_64bit(bin_) and (cross := _bin(base, (X64_CROSS,))) is not None and \
             (build := _build(cross)) and int(build.split(".")[0]) < WINE_FROM:
@@ -147,18 +156,25 @@ class VisualCpp(Kit):
     def locate(self, folder: Path) -> Path | None:
         # Prefer a folder with an x86 compiler: a 32-bit game needs it, and the newest version (sorted first) may be
         # x64-only (2017+ drops Hostx64/x86 for some toolsets). Fall back to an x64-only copy only if no folder has x86.
+        # A copy whose only compiler has no version resource (a broken or partly copied install) is taken after any
+        # copy with a whole one, so a Visual Studio's newest toolset never hides the whole toolset beside it.
         msvc = [find(folder, p, dirs=True) for p in ("Tools/MSVC", "VC/Tools/MSVC")]
-        x64_only = None
+        whole = whole_x64 = versionless = x64_only = None
         for base in (folder, *_children(folder), *(c for m in msvc for c in _children(m))):
-            if _bin(base) is not None:
-                return base.resolve()
-            if x64_only is None and _bin(base, X64_BIN) is not None:
-                x64_only = base
-        return x64_only.resolve() if x64_only is not None else None
+            if (bin_ := _bin(base)) is not None:
+                if _build(bin_) is not None:
+                    whole = whole or base
+                else:
+                    versionless = versionless or base
+            if _bin(base, X64_BIN) is not None:
+                x64_only = x64_only or base
+                if _build(_x64_bin(base)) is not None:
+                    whole_x64 = whole_x64 or base
+        return next((b.resolve() for b in (whole, whole_x64, versionless, x64_only) if b is not None), None)
 
     def build(self, folder: Path) -> str | None:
         """c2.dll's file version, "15.0.30729.1" (2008's): cl's version, then the build number."""
-        return _build(_bin(folder) or _x64_bin(folder))  # (the x64 folder compilers() reads, for an x64-only copy)
+        return _build(_bin(folder)) or _build(_x64_bin(folder))  # (an x64-only copy has only that folder)
 
     def sdk(self, folder: Path, build: str) -> list[Path]:
         """The Windows SDK header folders beside the copy that its Visual C++ needs (none to look for: 2010 and

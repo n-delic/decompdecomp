@@ -627,6 +627,107 @@ def test_a_2005_to_2013_copy_with_both_x64_compilers_takes_the_cross_one_wibo_ru
         assert kits.get("visualcpp").verify(copy).startswith("Visual C++ 2008 SP1 (15.0.30729.1)")
 
 
+@pytest.mark.parametrize("blank,kept,x86,build,product", [
+    # (2015 and 2017, each with its 32-bit compiler or as an x64-only copy: the whole one beside the version-less one
+    # is the copy's compiler, and Setup gives the copy's build)
+    ("VC/bin/amd64", "VC/bin/x86_amd64", "VC/bin", "19.0.24215.1", "Visual C++ 2015 Update 3.1"),
+    ("VC/Tools/MSVC/14.16.27023/bin/Hostx64/x64", "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x64",
+     "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86", "19.16.27023.0", "Visual C++ 2017")])
+@pytest.mark.parametrize("x86_compiler", [True, False])
+def test_a_copy_passes_over_a_version_less_compiler_for_a_whole_one_beside_it(tmp_path, blank, kept, x86, build,
+                                                                             product, x86_compiler):
+    """#349's note says a c2.dll with no version resource is a broken or partly copied install. When the copy has a
+    whole compiler beside it, that is the one used: the copy gives its target, and Setup gives its build, where before
+    it offered nothing for the target and told the user to install the copy again."""
+    top = tmp_path / "vs"
+    if x86_compiler:  # (a copy with its 32-bit compiler too, or an x64-only one; its folder first: VC/bin holds both)
+        make_vc(top, build, x86)
+    copy = make_vc(top, build, kept)
+    make_vc(top, build, blank)
+    (top / blank / "c2.dll").write_bytes(b"")
+    kit = kits.get("visualcpp")
+    x64 = [c for c in kit.compilers(copy) if c.version.endswith("-x64")]
+    assert [c.exe for c in x64] == [top / kept / "cl.exe"] and all(c.runner == "wine" for c in x64)
+    if x86_compiler:
+        assert [c.exe for c in kit.compilers(copy) if not c.version.endswith("-x64")] == [top / x86 / "cl.exe"]
+    assert kit.build(copy) == build
+    said = kit.verify(copy)
+    assert said.startswith(f"{product} ({build})") and "no version resource" not in said
+
+
+def test_a_2017_copy_with_a_version_less_x86_compiler_uses_the_other_x86_one(tmp_path):
+    """The same where both folders are 32-bit ones (Hostx86/x86 version-less, Hostx64/x86 whole): the copy still gives
+    a 32-bit compiler, and Setup gives its build."""
+    top = tmp_path / "vs"
+    copy = make_vc(top, "19.16.27023.0", "VC/Tools/MSVC/14.16.27023/bin/Hostx64/x86")
+    make_vc(top, "19.16.27023.0", "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86")
+    (top / "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86/c2.dll").write_bytes(b"")
+    kit = kits.get("visualcpp")
+    [own] = kit.compilers(copy)
+    assert own.exe == top / "VC/Tools/MSVC/14.16.27023/bin/Hostx64/x86/cl.exe" and own.runner == "wine"
+    assert kit.build(copy) == "19.16.27023.0" and "no version resource" not in kit.verify(copy)
+
+
+def test_a_copy_whose_x86_compiler_has_no_version_names_its_build_from_the_x64_one(tmp_path):
+    """A 2017 copy whose 32-bit compiler is the version-less one still names its build from the 64-bit one: 64-bit
+    games can use it, and Setup says which build the copy is."""
+    top = tmp_path / "vs"
+    copy = make_vc(top, "19.16.27023.0", "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86")
+    make_vc(top, "19.16.27023.0", "VC/Tools/MSVC/14.16.27023/bin/Hostx64/x64")
+    (top / "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86/c2.dll").write_bytes(b"")
+    kit = kits.get("visualcpp")
+    assert kit.build(copy) == "19.16.27023.0"
+    assert all(c.version.endswith("-x64") for c in kit.compilers(copy))
+    said = kit.verify(copy)
+    assert said.startswith("Visual C++ 2017 (19.16.27023.0)") and "no version resource" not in said
+
+
+def test_a_copy_whose_only_x64_compilers_have_no_version_names_the_first_folder(tmp_path):
+    """With no whole folder anywhere the copy is still found and added, gives no 64-bit compiler, and Setup names the
+    first folder, as #349 left it."""
+    top = tmp_path / "vs"
+    copy = make_vc(top, "19.0.24215.1", "VC/bin")
+    for layout in ("VC/bin/amd64", "VC/bin/x86_amd64"):
+        make_vc(top, "19.0.24215.1", layout)
+        (top / layout / "c2.dll").write_bytes(b"")
+    kit = kits.get("visualcpp")
+    assert not any(c.version.endswith("-x64") for c in kit.compilers(copy))
+    said = kit.verify(copy)
+    assert said.startswith("Visual C++ 2015 Update 3.1 (19.0.24215.1)")
+    assert "its 64-bit compiler (bin/amd64) has a c2.dll with no version resource" in said
+
+
+def test_an_x64_only_copy_whose_compilers_have_no_version_says_it_cant_tell(tmp_path):
+    """An x64-only copy has no 32-bit build to name it by: with nothing whole to read, Setup says it can't tell which
+    build the copy is, as #349 left it."""
+    top = tmp_path / "vs"
+    copy = make_vc(top, "19.16.27023.0", "VC/bin/amd64")
+    make_vc(top, "19.16.27023.0", "VC/bin/x86_amd64")
+    for layout in ("VC/bin/amd64", "VC/bin/x86_amd64"):
+        (top / layout / "c2.dll").write_bytes(b"")
+    kit = kits.get("visualcpp")
+    assert kit.compilers(copy) == [] and kit.build(copy) is None
+    assert kit.verify(copy) == "its c2.dll has no version resource: decompdecomp can't tell which build it is"
+
+
+def test_locate_takes_a_toolset_with_a_whole_compiler_over_a_version_less_one(tmp_path):
+    """locate takes a Visual Studio's newest toolset, but one whose only compiler has no version resource gives a copy
+    with nothing to read: a whole toolset beside it is taken instead, and Setup names the newest one to add."""
+    vs = tmp_path / "vs"
+    versionless = make_vc(vs, "19.29.30133.0", "VC/Tools/MSVC/14.29.30133/bin/Hostx86/x86")
+    whole = make_vc(vs, "19.16.27023.0", "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86")
+    (vs / "VC/Tools/MSVC/14.29.30133/bin/Hostx86/x86/c2.dll").write_bytes(b"")
+    kit = kits.get("visualcpp")
+    assert kit.locate(vs) == whole.resolve() and kit.locate(versionless) == versionless.resolve()
+    # (an x64-only newest toolset is passed over too, for one whose x64 compiler is whole: build() and compilers() read
+    # that one, where the version-less one would give the copy nothing)
+    only = tmp_path / "x64"
+    make_vc(only, "19.16.27023.0", "VC/Tools/MSVC/14.16.27023/bin/Hostx64/x64")
+    make_vc(only, "19.29.30133.0", "VC/Tools/MSVC/14.29.30133/bin/Hostx64/x64")
+    (only / "VC/Tools/MSVC/14.29.30133/bin/Hostx64/x64/c2.dll").write_bytes(b"")
+    assert kit.locate(only).name == "14.16.27023"
+
+
 def test_setup_names_the_other_toolsets_of_a_visual_studio(tmp_path, monkeypatch):
     """locate takes a Visual Studio's newest toolset: one with 14.16 (v141) beside 14.29 gives 14.29 alone, so Setup
     says how to add the other, and stops saying it once that one is a copy too."""
