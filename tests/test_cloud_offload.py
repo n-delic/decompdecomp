@@ -5,6 +5,7 @@ crosses the wire, who is let in, and that the app judges whatever comes back aga
 """
 import json
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 import httpx
@@ -483,3 +484,48 @@ def test_cloud_cost_prices_each_worker_its_own_way(tmp_path):
     assert cloud_cost.summary(Net, now + 40 * 86400)["hours"] == 0  # a new month starts at nothing
     # Past the free allowance's 12.5 hours, only those hours are covered.
     assert abs(cloud_cost.free_allowance(20 * 3600) - 45_000 * 0.000116) < 1e-9
+
+
+def test_a_run_a_restart_cut_short_goes_on_without_resending_what_it_searched(tmp_path, monkeypatch):
+    """A restart cancels the run's job; the record on disk keeps it, and startup goes on with the rest."""
+    net = _scored(tmp_path, "http://127.0.0.1:1")
+    sent = []
+
+    class Client:
+        def ensure_pack(self, sha, path):
+            return False
+
+        def search(self, sha, path, request):
+            sent.append(request["function"])
+            if len(sent) == 2 and getattr(net, "shutting_down", None) is None:
+                net.shutting_down = True  # the app restarts during the second search, which never answers
+                raise RuntimeError("cut off")
+            return {"best_score": 9, "tested": 1}
+
+    plan = {"percent": 100, "minutes": 5, "variants": 30, "options": {}, "hours": 2}
+    cloud_offload._update_run(net, "game", lambda r: r.__setitem__("game", plan))
+    with pytest.raises(RuntimeError):
+        cloud_offload.run(net, "game", 100, 5, 30, _Log(), client=Client(), hours=2, plan=plan)
+    kept = cloud_offload.runs(net)["game"]
+    assert kept["until"] > time.time() + 3600 and kept["finished"] == sent[:1]  # kept: the shutdown ended it
+    net.shutting_down = False
+    first = list(sent)
+    cloud_offload.run(net, "game", 100, 5, 30, _Log(), client=Client(), hours=2, plan=kept)
+    assert sent[len(first):] == first[1:]  # only the one cut off is sent again
+    assert "game" not in cloud_offload.runs(net)  # finished: forgotten
+
+
+def test_resume_starts_each_recorded_run_and_drops_expired_ones(tmp_path):
+    net = _scored(tmp_path, "http://127.0.0.1:1")
+    cloud_offload._update_run(net, "game", lambda r: r.update(
+        game={"percent": 100, "minutes": 5, "variants": 30, "until": time.time() + 600},
+        old={"percent": 100, "minutes": 5, "variants": 30, "until": time.time() - 1}))
+    started = []
+
+    class Jobs:
+        def start(self, kind, fn, **kw):
+            started.append(kw["project"])
+            return "j1"
+
+    assert cloud_offload.resume(net, Jobs()) == ["j1"] and started == ["game"]
+    assert set(cloud_offload.runs(net)) == {"game"}

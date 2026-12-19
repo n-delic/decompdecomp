@@ -1804,9 +1804,8 @@ def register(app: App) -> None:
         previous = active.get(slug)
         if previous and jobs.jobs.get(previous, {}).get('state') == 'running':
             return {'job': previous}
-        active[slug] = jobs.start('offload', lambda log: offload.run(net, slug, percent, minutes, variants, log, options=options, hours=hours), project=slug,
-                                  cancel_message='Cloud run stopped. Results already judged here are saved.')
-        return {'job': active[slug]}
+        return {'job': offload.launch(net, jobs, slug, {'percent': percent, 'minutes': minutes, 'variants': variants,
+                                                         'options': options, 'hours': hours})}
 
     def p_reconcile_matches(slug, request, data):
         from .. import match_reconciliation

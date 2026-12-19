@@ -150,6 +150,59 @@ class Client:
 
 
 MAX_HOURS = 72
+RUNS = "offload-runs.json"  # runs a restart interrupted, so the app picks them up when it is back
+_runs_lock = threading.Lock()
+
+
+def _runs_path(net) -> Path:
+    return Path(net.workspace) / ".decomp" / RUNS
+
+
+def runs(net) -> dict:
+    try:
+        return json.loads(_runs_path(net).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _update_run(net, slug: str, change) -> None:
+    with _runs_lock:
+        current = runs(net)
+        change(current)
+        path = _runs_path(net)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(current, indent=1))
+        os.replace(tmp, path)
+
+
+def launch(net, jobs, slug: str, plan: dict) -> str:
+    """Start (or go on with) a cloud run as a job, recorded on disk until it ends: a restart cancels the job, and
+    `resume` starts it again from where it was, so a short restart costs at most the searches it cut off."""
+    _update_run(net, slug, lambda runs_: runs_.__setitem__(slug, plan))
+    active = net.__dict__.setdefault("_offload_jobs", {})
+    active[slug] = jobs.start("offload", lambda log: run(net, slug, plan["percent"], plan["minutes"], plan["variants"], log,
+                                                         options=plan.get("options") or {}, hours=plan.get("hours"), plan=plan),
+                              project=slug, cancel_message="Cloud run stopped. Results already judged here are saved.")
+    return active[slug]
+
+
+def resume(net, jobs, log=None) -> list[str]:
+    """At startup: go on with every cloud run a restart (or quit) interrupted, unless its time limit has passed."""
+    started = []
+    for slug, plan in runs(net).items():
+        if plan.get("until") and plan["until"] <= time.time():
+            _update_run(net, slug, lambda runs_, slug=slug: runs_.pop(slug, None))
+            continue
+        if log:
+            log(f"Going on with the cloud run for {slug} ({len(plan.get('finished') or [])} functions already searched)")
+        try:
+            started.append(launch(net, jobs, slug, plan))
+        except Exception as error:  # a project gone since: nothing to go on with
+            if log:
+                log(f"Could not go on with the cloud run for {slug}: {error}")
+            _update_run(net, slug, lambda runs_, slug=slug: runs_.pop(slug, None))
+    return started
 
 
 def validate(net, slug: str, percent, minutes, variants, hours=None) -> None:
@@ -167,14 +220,37 @@ def validate(net, slug: str, percent, minutes, variants, hours=None) -> None:
         raise NetworkError("Cloud runs take ROM projects (N64, PS1, PS2, PSP) for now; this project builds from its own source tree.")
 
 
-def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=None, options=None, hours=None) -> dict:
+def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=None, options=None, hours=None,
+        plan=None) -> dict:
     """Offload `percent` of the project's eligible functions; every returned C is judged here before it counts.
 
     `options` are the Deep Permuter card's own (all repairs, profiles, threads...), passed to each search as they are.
     `hours` bounds the whole run: no search starts after it, and each one is given only the time left, so the
-    worker is idle (and a scale-to-zero host shuts its instances down) by then."""
+    worker is idle (and a scale-to-zero host shuts its instances down) by then.
+
+    `plan` is the run's record on disk (`launch`): its time limit is a wall-clock one, functions it already searched
+    are not sent again, and it is forgotten when the run ends, unless the app's own shutdown ended it."""
     validate(net, slug, percent, minutes, variants, hours)
-    deadline = time.monotonic() + hours * 3600 if hours else None
+    if plan is not None and hours and not plan.get("until"):
+        plan["until"] = time.time() + hours * 3600  # wall-clock, so a restart doesn't give it the full time again
+        _update_run(net, slug, lambda runs_: runs_.__setitem__(slug, plan) if slug in runs_ else None)
+    deadline = (time.monotonic() + (plan["until"] - time.time()) if plan and plan.get("until")
+                else time.monotonic() + hours * 3600 if hours else None)
+    finished_before = set((plan or {}).get("finished") or [])
+
+    def note_finished(name):
+        if plan is not None:
+            plan.setdefault("finished", []).append(name)
+            _update_run(net, slug, lambda runs_: runs_.__setitem__(slug, plan) if slug in runs_ else None)
+
+    try:
+        return _run(net, slug, percent, minutes, variants, log, client, options, deadline, finished_before, note_finished)
+    finally:
+        if plan is not None and not getattr(net, "shutting_down", False):
+            _update_run(net, slug, lambda runs_: runs_.pop(slug, None))  # ended, or the user stopped it
+
+
+def _run(net, slug, percent, minutes, variants, log, client, options, deadline, finished_before, note_finished) -> dict:
     if client is None:
         from . import cloud_setup
         cloud_setup.prepare(net, log)  # a spot VM: start it and open its tunnel
@@ -189,7 +265,9 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
     proj = net.project_row(slug, sync=False)
     rows = [dict(r) for r in net.project_store(proj["id"]).all(
         "SELECT name,status,best_source,best_score,n_insns,asm FROM functions WHERE project_id=? AND gone_mark IS NULL", proj["id"])]
-    chosen = choose(rows, percent)
+    chosen = [row for row in choose(rows, percent) if row["name"] not in finished_before]
+    if finished_before:
+        log(f"Going on from before the restart: {len(finished_before)} functions already searched")
     if not chosen:
         return {"sent": 0, "improved": 0, "matched": 0, "reason": "No open function has saved, scored C to start from."}
     log(f"Preparing the project for the worker ({len(chosen)} functions to send)")
@@ -269,6 +347,7 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
                     done["sent"] += 1
                     try:
                         outcome = future.result()
+                        note_finished(row["name"])  # searched: a restart doesn't send it again
                     except NetworkError as error:
                         done["failed"] += 1
                         outcome = {"function": row["name"], "error": str(error)}
