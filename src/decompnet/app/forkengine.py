@@ -361,7 +361,7 @@ _INCLUDE_LINE = re.compile(r'^#\s*include\s*"[^"]+"\s*$')
 _ASM_KEYS = ("asm_twin", "asm_code")  # meta saying a function is hand-written assembly (kept by sync)
 # kept by sync too: the agents' verdicts that no C makes it (red in the map), and the user giving it back to them
 # (or the next check would set it aside again)
-_KEPT_KEYS = (*_ASM_KEYS, "not_c", "reopened")
+_KEPT_KEYS = (*_ASM_KEYS, "not_c", "reopened", "given_back")
 _ASM_DEF = re.compile(r"\s*(?:(?:static|inline|extern)\s+)*asm\b")
 _MSVC_C = re.compile(r"[_@]([A-Za-z_]\w*?)(?:@\d+)?")  # how MSVC decorates a C function's name (PC, Xbox)
 _OLD_SYMBOL = re.compile(r"@?[A-Za-z_]\w*(?:@\d+)?")  # rename_symbol's old name (a PC report's @f@8 too)
@@ -1349,13 +1349,18 @@ class ForkEngine:
                         fuzzy = None if fuzzy is None else min(fuzzy, 99.99)
                 if old is not None:  # its code grew (pieces joined to it): why it was set aside was about a piece
                     was = self._meta(old)
-                    kept = _KEPT_KEYS if old["size"] == size else ("reopened",)
+                    kept = _KEPT_KEYS if old["size"] == size else ("reopened", "given_back")
                     meta.update({k: v for k, v in was.items() if k in kept
                                  and not (k == "asm_code" and was.get("set_aside"))})  # (set aside: decided below)
+                    if was.get("reopened") and "given_back" not in was:
+                        # given back by an older decompdecomp, when any give-back outlasted set_aside.json: as one the
+                        # list set aside (open while the list names it, whatever the scope), or the update would undo it
+                        meta["given_back"] = sym in listed
                 if sym in generated and not meta.get("reopened"):  # set aside as assembly is, whatever the scope
                     meta["asm_code"] = generated[sym]
-                # code the project says isn't the game's own (library code, middleware), unless the user gave it back
-                if sym in aside and meta.get("reopened"):
+                # code the project says isn't the game's own (library code, middleware), unless the user gave that
+                # code back (network.reopen: a give-back for another reason, agents' verdicts, doesn't count)
+                if sym in aside and meta.get("given_back"):
                     given_back.add(sym)
                 elif sym in aside:
                     meta["asm_code"] = aside[sym]

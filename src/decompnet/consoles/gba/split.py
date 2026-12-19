@@ -332,6 +332,8 @@ def function_at(rom: bytes, addr: int, limit: int, name: str, exact: bool = Fals
         return None
     literals = candidates.literal_words(rom, [addr])
     body = next(candidates.bodies(rom, [addr], literals), None)
+    if body is not None and not body[2]:
+        body = None  # (nothing decodes at `addr`: bodies gives an empty body that ends where it starts)
     if candidates.plausible_function(rom, off):
         end = _return_end(rom, off, min(limit - BASE, len(rom))) or (body[1] if body else None)
     else:

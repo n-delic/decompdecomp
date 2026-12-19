@@ -153,6 +153,56 @@ def test_previews_alone_reach_the_claims_compile_limit(rig):
     assert result.startswith('Not compiled') and rig.state.builds == builds
 
 
+def test_a_patch_waits_for_the_autopilots_draft_without_holding_the_unit(rig):
+    """#392's review: the autopilot's draft builds under the unit's lock. A patch that waited for the draft while
+    holding that lock (the judge's _yield_autopilot) kept the draft from building until the wait ran out (20 s)."""
+    import threading
+
+    autopilot, _ = rig.net.local_agent('autopilot')
+    with rig.net.store.tx() as db:
+        db.execute('INSERT INTO claims VALUES(1, ?, ?, ?)', (autopilot.id, time.time(), time.time() + 300))
+    drafted, results = threading.Event(), []
+
+    def draft():  # the autopilot's draft: it builds under the unit's lock, then lets go of the function
+        time.sleep(0.3)
+        with rig.engine._unit_lock(rig.proj, 'unit'):
+            drafted.set()
+        with rig.net.store.tx() as db:
+            db.execute('DELETE FROM claims WHERE agent_id=?', (autopilot.id,))
+
+    autopilot_thread = threading.Thread(target=draft)
+    patcher = threading.Thread(target=lambda: results.append(compile_tools.compile_patch(
+        rig.net, rig.agent, 'test', 'work', revision(rig), recipes()[0]['edits'])))
+    patcher.start()
+    autopilot_thread.start()
+    try:
+        assert drafted.wait(3), "the patch held the unit's lock while it waited for the autopilot"
+    finally:
+        autopilot_thread.join(25)
+        patcher.join(25)
+    assert len(results) == 1 and 'ordinary keeping judge' in results[0]
+
+
+def test_a_patch_holding_the_unit_doesnt_wait_for_a_draft_that_needs_it(rig, monkeypatch):
+    """#392's review: the autopilot claims a function before it takes the unit's lock. Its claim made after the patch
+    had checked and taken the lock still made the judge wait for a draft that couldn't build until the patch let go
+    (20 s): holding the lock, the judge doesn't wait for the autopilot."""
+    autopilot, _ = rig.net.local_agent('autopilot')
+    current = revision(rig)
+    real = compile_tools.snapshot
+
+    def snapshot(*args):  # the autopilot claims the function while the patch holds its unit
+        if not rig.net.store.one('SELECT 1 FROM claims WHERE agent_id=?', autopilot.id):
+            with rig.net.store.tx() as db:
+                db.execute('INSERT INTO claims VALUES(1, ?, ?, ?)', (autopilot.id, time.time(), time.time() + 300))
+        return real(*args)
+
+    monkeypatch.setattr(compile_tools, 'snapshot', snapshot)
+    started = time.monotonic()
+    result = compile_tools.compile_patch(rig.net, rig.agent, 'test', 'work', current, recipes()[0]['edits'])
+    assert 'ordinary keeping judge' in result and time.monotonic() - started < 10
+
+
 def test_an_applied_recipe_counts_once_as_the_judges_own_compile(rig):
     compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
     assert rig.net.store.one("SELECT COUNT(*) n FROM attempts WHERE via='try_recipes'")['n'] == 0

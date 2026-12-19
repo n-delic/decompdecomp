@@ -210,7 +210,9 @@ class RoomMixin:
         added = extended = 0
         for f in sorted(functions, key=lambda f: f["vram"]):
             at = by_vram.get(f["vram"], [])
-            if from_bytes and len(at) == 1 and f["size"] > at[0]["size"]:
+            # (a size may be NULL, the column allows it (a room's host hands its layout on as it is): such a function
+            # is left as it is. Not read as 0: _extend_to_saved would go on to add row["vram"] + row["size"] there)
+            if from_bytes and len(at) == 1 and None not in (f["size"], at[0]["size"]) and f["size"] > at[0]["size"]:
                 extended += self._extend_to_saved(proj, console, f, at[0], local, by_vram, log)
                 at = by_vram[f["vram"]]
             if any(row["name"] == f["name"] for row in at):
@@ -218,7 +220,7 @@ class RoomMixin:
             if at:
                 # The address belongs to another overlay's function (or a renamed one): never guess which to split.
                 continue
-            owners = [r for r in local.values() if r["vram"] < f["vram"] < r["vram"] + r["size"]]
+            owners = [r for r in local.values() if r["size"] and r["vram"] < f["vram"] < r["vram"] + r["size"]]
             if not owners and from_bytes:
                 added += self._add_saved(proj, console, f, local, by_vram, free_name, log)
                 continue
@@ -280,9 +282,9 @@ class RoomMixin:
     def _add_saved(self, proj, console, f: dict, local: dict, by_vram: dict, free_name, log) -> bool:
         """A saved function where this import found none (one an agent added, say): read from the game's bytes over
         its saved extent, which no function here may hold any of. Returns whether it was put back."""
+        if f["size"] is None or f["size"] <= 0:
+            return False  # (#297: a function with no bytes has nothing to judge; nor one whose size here is NULL)
         start, end = f["vram"], f["vram"] + f["size"]
-        if f["size"] <= 0:
-            return False  # (#297: a function with no bytes has nothing to judge)
         held = [r for r in local.values() if r["size"] and r["vram"] < end and start < r["vram"] + r["size"]]
         if held:
             log(f"left out the saved function {f['name']} at 0x{start:08X}: {held[0]['name']} holds some of its bytes")

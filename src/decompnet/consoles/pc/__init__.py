@@ -53,12 +53,12 @@ MSVC_VERSIONS = ["MSVC/6.0", "MSVC/7.0", "MSVC/7.1",  # the `msvc` pack
                  "MSVC/8.0", "MSVC/8.0SP1", "MSVC/9.0", "MSVC/9.0SP1", "MSVC/10.0", "MSVC/10.0SP1",  # `msvc2005`
                  "MSVC/14.16", "MSVC/14.16-x64"]  # `msvc2015`: its 32-bit compiler and its 64-bit one
 # what the app calls a version whose number alone doesn't say it: 2017's (Visual Studio's year, and its target)
+MSVC_NAMES = {"14.16": "Visual C++ 14.16 (2017)", "14.16-x64": "Visual C++ 14.16 (2017, 64-bit)"}
+X64_SUFFIX = "-x64"  # a 64-bit compiler's version: the rest are 32-bit x86's (Compiler.target)
 # what a project made before Function ID's names were kept is told, once (on_start, ANALYSIS 8)
 REIMPORT_FOR_LIBRARY = ("Reimport to name and set aside library code (Settings, Reimport): decompdecomp now names the "
                         "Visual C++ runtime, MFC and ATL functions Ghidra's Function ID knows in a game, and leaves them "
                         "out of agents' work and the game's progress")
-MSVC_NAMES = {"14.16": "Visual C++ 14.16 (2017)", "14.16-x64": "Visual C++ 14.16 (2017, 64-bit)"}
-X64_SUFFIX = "-x64"  # a 64-bit compiler's version: the rest are 32-bit x86's (Compiler.target)
 
 
 PE_HEAD_BYTES, X64_MACHINE = 4096, (0x8664).to_bytes(2, "little")  # where a program's headers are; AMD64's machine
