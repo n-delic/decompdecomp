@@ -232,6 +232,11 @@ def forward_effects(net, emit) -> None:
     restore_effects._queue = queue
     progress = getattr(net, "progress", None)
     if progress is not None:
+        # The saved folders are the app's, as for the deep lanes' engines: a child that also synced them on every
+        # project lookup checked a folder the app's autosave was writing, and a run over a 1,500-function game ended
+        # at its first lookup with "decompdecomp.json changed during saved verification". What the child writes is
+        # marked for the app's next sync (progress_dirty).
+        progress.passive = True
         judging = progress.judging
 
         def quiet(slug, *, synchronize=True, publish=True):

@@ -248,3 +248,25 @@ def test_a_fork_projects_autopilot_in_a_worker_ends_as_it_does_in_the_app(tmp_pa
         runs.append(_fork_run(make_fork.__wrapped__(work), monkeypatch, process))
     assert runs[0] == runs[1], runs
     assert runs[1][0]["state"] == "done"
+
+
+def test_a_child_leaves_saved_folders_to_the_app(tmp_path):
+    """A child's project lookups synced the saved folder too, while the app's autosave wrote it: a run ended at its
+    first lookup with "decompdecomp.json changed during saved verification"."""
+    import json as _json
+
+    from decompnet.app.engine import RomNetwork
+    from decompnet.network import NetworkError
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    with net.store.tx() as db:
+        db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                   ("game", "Game", "", "mips", 1, str(tmp_path), _json.dumps({"kind": "rom"})))
+
+    def racing(*_, **__):
+        raise NetworkError("decompdecomp.json changed during saved verification. Check saved progress again.")
+
+    net.progress._sync_once = racing
+    with pytest.raises(NetworkError):  # (the race, as the app's own engine meets it)
+        net._project("game")
+    autopilot_worker.forward_effects(net, lambda message: None)
+    assert net._project("game")["slug"] == "game"
