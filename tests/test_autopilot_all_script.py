@@ -59,3 +59,80 @@ def test_lines_within_a_phase_are_throttled(monkeypatch, capsys):
     batch.run_project(App(), 'game', interval=0)
     lines = capsys.readouterr().out.splitlines()
     assert lines == ['  drafts: 0/9 tried, 0 matched', '  finished: 0 matched, 9 drafts tried']
+
+
+def test_parallel_runs_at_most_n_projects_and_saves_each_as_it_finishes(tmp_path, monkeypatch):
+    import json
+    import threading
+    import time
+    path = tmp_path / 'batch.json'
+    state = {'selection': [], 'remaining': ['a', 'b', 'c', 'd', 'e']}
+    lock, live, most, started = threading.Lock(), set(), [0], []
+
+    class App:
+        def __init__(self):
+            self.slug, self.polls = None, 0
+
+        def request(self, path, body=None):
+            if body is not None:
+                self.slug = body['slug']
+                with lock:
+                    started.append(self.slug)
+                    live.add(self.slug)
+                    most[0] = max(most[0], len(live))
+                return {'autopilot': {'state': 'running', 'started_at': 1}}
+            if self.slug is None:
+                return {'autopilot': None}
+            self.polls += 1
+            time.sleep(0.01)
+            if self.polls < 3:
+                return {'autopilot': {'state': 'running', 'phase': 'drafts'}}
+            with lock:
+                live.discard(self.slug)
+            return {'autopilot': {'state': 'done', 'matched': 1}}
+
+    failures = batch.run_parallel(tmp_path, path, state, 2, make_app=App, interval=0)
+    assert failures == []
+    assert sorted(started) == ['a', 'b', 'c', 'd', 'e'] and started[0] in 'ab'
+    assert most[0] == 2
+    assert json.loads(path.read_text())['remaining'] == []
+
+
+def test_parallel_failure_starts_no_more_and_keeps_the_project(tmp_path):
+    path = tmp_path / 'batch.json'
+    state = {'selection': [], 'remaining': ['bad', 'b', 'c']}
+
+    class App:
+        slug = None
+
+        def request(self, path, body=None):
+            if body is not None:
+                self.slug = body['slug']
+                return {'autopilot': {'state': 'running', 'started_at': 1}}
+            if self.slug is None:
+                return {'autopilot': None}
+            return {'autopilot': {'state': 'stopped' if self.slug == 'bad' else 'done'}}
+
+    failures = batch.run_parallel(tmp_path, path, state, 1, make_app=App, interval=0)
+    assert [slug for slug, _ in failures] == ['bad']
+    assert state['remaining'] == ['bad', 'b', 'c']
+
+
+def test_a_stop_from_another_thread_stops_the_autopilot_this_started():
+    import threading
+    calls = []
+    stop = threading.Event()
+
+    class App:
+        def request(self, path, body=None):
+            calls.append(body)
+            if body is None and len(calls) > 1:
+                stop.set()
+            return {'autopilot': {'state': 'running', 'started_at': len(calls)} if body or len(calls) > 1 else None}
+
+    try:
+        batch.run_project(App(), 'game', 0, label='game:', stop=stop)
+        raise AssertionError('the stop was not heard')
+    except KeyboardInterrupt:
+        pass
+    assert calls[-1] == {'slug': 'game', 'action': 'stop'}

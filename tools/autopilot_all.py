@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Run Autopilot one project at a time, resuming after app restarts.
+"""Run Autopilot one project at a time (or --parallel N at once), resuming after app restarts.
 
 Progress is stored in HOME/.decomp/autopilot-batch.json. A completed run starts
 again next time. Use --progress-file for independent project selections.
-Ctrl-C requests cancellation of an Autopilot started by this script.
+Ctrl-C requests cancellation of every Autopilot started by this script.
+
+--parallel runs that many projects at once. They share the one app process (its
+Python interpreter lock, its compile slots), so two projects finish sooner than
+one after the other only while each leaves the processor idle part of the time:
+waiting for compilers or builds rather than computing in the app.
 """
 import argparse
 import sys
+import threading
 import time
 from pathlib import Path
 
 from cross_game_all import project_path
-from project_batch import App, Reconnected, default_home, finish_project, queue
+from project_batch import App, Reconnected, default_home, finish_project, queue, save
 
 PRINT_EVERY = 30  # seconds between lines within one phase, so a long run over hundreds of projects stays readable
 
@@ -68,7 +74,9 @@ def finished(status):
     return ', '.join(parts)
 
 
-def run_project(app, slug, interval=5):
+def run_project(app, slug, interval=5, *, label='', stop=None):
+    """Run (or follow) Autopilot on one project until it finishes. With `stop` (another thread's Ctrl-C) set, the
+    Autopilot this started is stopped, as Ctrl-C does in the main thread. `label` begins each line it prints."""
     owned = False
     try:
         while True:
@@ -87,16 +95,19 @@ def run_project(app, slug, interval=5):
                     if state != 'running' and not status.get('paused_for_search'):
                         if state != 'done':
                             raise RuntimeError(f'Autopilot ended with state {state or "unknown"}.')
-                        print(f'  finished: {finished(status)}', flush=True)
+                        print(f'{label}  finished: {finished(status)}', flush=True)
                         if status.get('no_drafts'):
-                            print(f'  Drafts unavailable: {status["no_drafts"]}', flush=True)
+                            print(f'{label}  Drafts unavailable: {status["no_drafts"]}', flush=True)
                         return
                     line = describe(status, twins)
                     phase_changed = last is None or line.split(':')[0] != last.split(':')[0]
                     if line != last and (phase_changed or time.monotonic() - printed >= PRINT_EVERY):
-                        print(f'  {line}', flush=True)
+                        print(f'{label}  {line}', flush=True)
                         last, printed = line, time.monotonic()
-                    time.sleep(interval)
+                    if stop is None:
+                        time.sleep(interval)
+                    elif stop.wait(interval):
+                        raise KeyboardInterrupt
                     status, twins = read_status(app, slug)
             except Reconnected:
                 # A restarted app retains the last finished status, but not its in-flight Autopilot.
@@ -105,9 +116,59 @@ def run_project(app, slug, interval=5):
         if owned:
             try:
                 app.request('/api/autopilot', {'slug': slug, 'action': 'stop'})
-                print('\nStopping Autopilot; completed work is saved.', file=sys.stderr)
+                print(f'\n{label or slug + ":"} stopping Autopilot; completed work is saved.', file=sys.stderr)
             except (OSError, RuntimeError, Reconnected):
-                print('\nCould not confirm cancellation; stop Autopilot in the app.', file=sys.stderr)
+                print(f'\n{label or slug + ":"} could not confirm cancellation; stop Autopilot in the app.', file=sys.stderr)
+        raise
+
+
+def run_parallel(home, path, state, count, *, make_app=None, interval=5):
+    """Up to `count` projects at once, each with its own connection (each notices an app restart for itself). A
+    project is taken off the saved list only when its Autopilot finishes. A project that fails starts no more;
+    the others finish first. Returns the failures, [(slug, error)]."""
+    make_app = make_app or (lambda: App(home))
+    lock, stop, failures = threading.Lock(), threading.Event(), []
+    running = []
+
+    def work(slug):
+        try:
+            run_project(make_app(), slug, interval, label=f'{slug}:', stop=stop)
+        except KeyboardInterrupt:
+            return
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            with lock:
+                failures.append((slug, error))
+            print(f'{slug}: stopped: {error}', file=sys.stderr, flush=True)
+            return
+        with lock:
+            state['remaining'].remove(slug)
+            save(path, state)
+            left = len(state['remaining'])
+        print(f'{slug}: done; {left} projects remaining', flush=True)
+
+    try:
+        while True:
+            running = [t for t in running if t.is_alive()]
+            with lock:
+                busy = {t.name for t in running}
+                waiting = [slug for slug in state['remaining'] if slug not in busy]
+            if failures:
+                waiting = []
+            while waiting and len(running) < count:
+                slug = waiting.pop(0)
+                with lock:
+                    left = len(state['remaining'])
+                print(f'{slug}: starting; {left} projects remaining', flush=True)
+                thread = threading.Thread(target=work, args=(slug,), name=slug, daemon=True)
+                thread.start()
+                running.append(thread)
+            if not running:
+                return failures
+            running[0].join(0.5)
+    except KeyboardInterrupt:
+        stop.set()
+        for thread in running:
+            thread.join()
         raise
 
 
@@ -116,13 +177,23 @@ def main():
     parser.add_argument('--home', type=Path, help='the app\'s data home (default: DECOMP_HOME, else the running app\'s)')
     parser.add_argument('--project', action='append', metavar='SLUG')
     parser.add_argument('--progress-file', type=Path)
+    parser.add_argument('--parallel', type=int, default=1, metavar='N',
+                        help='projects to run at once (default 1; they share the app, see above)')
     args = parser.parse_args()
+    if args.parallel < 1:
+        parser.error('--parallel needs at least 1')
     args.home = args.home or default_home()
     app = App(args.home)
     path = args.progress_file or app.home / '.decomp' / 'autopilot-batch.json'
     try:
         projects = app.read('/api/projects?brief=1')
         state = queue(path, projects, args.project)
+        if args.parallel > 1:
+            failures = run_parallel(app.home, path, state, args.parallel)
+            if failures:
+                names = ', '.join(slug for slug, _ in failures)
+                print(f'Autopilot batch stopped: {names} failed. Progress is saved in {path}.', file=sys.stderr)
+                return 1
         while state['remaining']:
             slug = state['remaining'][0]
             print(f'{slug}: {len(state["remaining"])} projects remaining', flush=True)
