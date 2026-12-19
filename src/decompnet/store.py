@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from time import thread_time
 
+from .app import maintenance
 from .read_cache import ReadCache
 
 
@@ -1195,6 +1196,10 @@ class Store:
                     self.lock.release()
 
     def _read(self, sql: str, args: tuple, single: bool, *, consume=None):
+        if maintenance._priority and not getattr(self._local, 'in_tx', False):
+            # Background work waits its share here while a foreground Autopilot runs (maintenance.yield_to_priority),
+            # never inside a write transaction, whose lock the run would then wait for.
+            maintenance.yield_to_priority()
         started = time.monotonic()
         # Two CPU clock reads per query; finer per-phase clocks materially tax fast reads.
         started_cpu = thread_time()

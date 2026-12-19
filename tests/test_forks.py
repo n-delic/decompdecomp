@@ -2251,3 +2251,51 @@ def test_the_stale_file_watch_opens_only_fork_projects_in_use(tmp_path, monkeypa
         net.forks.check_stale_projects()
     assert checked == ["busy-fork", "removed-fork"]
     assert "stale file check failed" not in caplog.text
+
+
+def test_unit_builds_put_a_priority_runs_builds_ahead_of_background_work():
+    """While a foreground Autopilot runs, its builds go in the next run of a project's builds before background
+    work's; with none running, the order they were asked in stays."""
+    import threading
+    import time
+
+    from decompnet import compiler
+    from decompnet.app import maintenance
+    from decompnet.app.forkengine import BATCH_UNITS, _UnitBuilds
+
+    def queued_order(priority_set):
+        builds, runs = _UnitBuilds(), []
+        first, release = threading.Event(), threading.Event()
+
+        def run(units):
+            runs.append(list(units))
+            if units == ["hold"]:
+                first.set()
+                assert release.wait(10)
+            return [(True, "") for _ in units]
+
+        def ask(unit, background):
+            with compiler.scheduled_as(background):
+                builds.build(unit, run)
+
+        event = threading.Event()
+        if priority_set:
+            event.set()
+        with maintenance.priority(event):
+            threads = [threading.Thread(target=ask, args=("hold", False))]
+            threads[0].start()
+            assert first.wait(10)
+            asks = [(f"bg{i}", True) for i in range(BATCH_UNITS)] + [("autopilot", False)]
+            for unit, background in asks:
+                threads.append(threading.Thread(target=ask, args=(unit, background)))
+                threads[-1].start()
+                deadline = time.monotonic() + 10
+                while len(builds._queue) < len(threads) - 1 and time.monotonic() < deadline:
+                    time.sleep(0.005)
+            release.set()
+            for t in threads:
+                t.join(10)
+        return runs[1]
+
+    assert queued_order(True)[0] == "autopilot"
+    assert "autopilot" not in queued_order(False)  # the 17th ask waits for the run after

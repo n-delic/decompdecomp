@@ -78,7 +78,7 @@ from ..rom import RomError
 from ..scoring import percent_text
 from ..textedit import replace_once
 from ..writer_gate import WriterGate
-from . import profile_attempts, trial_journal
+from . import maintenance, profile_attempts, trial_journal
 
 _REPO = re.compile(r"^(https://(github\.com|gitlab\.com|codeberg\.org|git\.[\w.-]+)/[\w.-]+/[\w.-]+?)(\.git)?/?$")
 # A match has to come from C/C++: no inline assembly, asm functions, asm includes or embedded binaries.
@@ -443,6 +443,7 @@ class _UnitBuilds:
         result: tuple[bool, str] | None = None
         error: BaseException | None = None
         shared: bool = False  # the error is the whole run's, raised in each of its threads
+        late: bool = False  # background work's build, which waits behind a priority run's (maintenance.priority)
 
     def __init__(self):
         self._cond = threading.Condition()
@@ -451,7 +452,7 @@ class _UnitBuilds:
 
     def build(self, unit, run) -> tuple[bool, str]:
         """`unit` built in the next run of `run` (units -> one (ok, log) each, in order)."""
-        ask = self._Ask(unit)
+        ask = self._Ask(unit, late=bool(maintenance._priority) and maintenance.background_work())
         with self._cond:
             self._queue.append(ask)
         while True:
@@ -461,6 +462,9 @@ class _UnitBuilds:
                 if ask.result is not None or ask.error is not None:
                     break
                 self._running = True
+                if any(a.late for a in self._queue) and maintenance.priority_active():
+                    # a foreground Autopilot's builds go in the next run ahead of background work's
+                    self._queue.sort(key=lambda a: a.late)
                 batch, self._queue = self._queue[:BATCH_UNITS], self._queue[BATCH_UNITS:]
             try:
                 results = run([a.unit for a in batch])

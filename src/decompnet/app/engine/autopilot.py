@@ -147,7 +147,8 @@ class AutopilotMixin:
                 break
         stopped_queued = state["stop"].is_set()
         try:
-            with maintenance.foreground(foreground):
+            # while it runs in the foreground, background work in the app yields to it (maintenance.priority)
+            with maintenance.foreground(foreground), maintenance.priority(foreground):
                 # stopped while queued: recorded as stopped
                 self._autopilot_work(slug, [] if stopped_queued else ids, state, workers, try_one)
         finally:

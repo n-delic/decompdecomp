@@ -416,3 +416,67 @@ def test_unchanged_twin_priorities_need_no_database_writer(tmp_path, monkeypatch
 
     monkeypatch.setattr(store, "tx", unexpected_write)
     assert net.twins.update_boosts(proj, pending=True) == 1
+
+
+def test_background_work_yields_to_a_foreground_autopilot(monkeypatch):
+    """While a priority run's event is set, a background thread gets PRIORITY_CPU_PERCENT of a core: each pause is
+    bounded and what it owes carries over. Foreground threads, and every thread when no run is going, never wait."""
+    from decompnet import compiler
+    wall, cpu, sleeps = [100.0], [0.0], []
+    monkeypatch.setattr(maintenance.time, 'monotonic', lambda: wall[0])
+    monkeypatch.setattr(maintenance.time, 'thread_time', lambda: cpu[0])
+    monkeypatch.setattr(maintenance._local, 'priority_sample', None, raising=False)
+    def sleep(seconds):
+        sleeps.append(seconds)
+        wall[0] += seconds
+    monkeypatch.setattr(maintenance.time, 'sleep', sleep)
+    def busy(seconds):
+        cpu[0] += seconds
+        wall[0] += seconds
+        maintenance.yield_to_priority()
+    run = threading.Event()
+    with compiler.scheduled_as(True):
+        busy(0)
+        busy(1)
+        assert not sleeps  # no run takes priority
+        with maintenance.priority(run):
+            busy(0)
+            busy(1)
+            assert not sleeps  # a run still queued, not yet promoted to the foreground
+            run.set()
+            busy(0)
+            busy(.01)
+            # 10 ms of CPU is owed 90 ms of wall time
+            assert .089 <= sum(sleeps) <= .091
+            sleeps.clear()
+            busy(1)  # owes 9 s: paid PRIORITY_PAUSE at a time
+            assert sum(sleeps) == pytest.approx(maintenance.PRIORITY_PAUSE)
+            sleeps.clear()
+            for _ in range(5):
+                maintenance.yield_to_priority()
+            assert sum(sleeps) == pytest.approx(5 * maintenance.PRIORITY_PAUSE)
+            sleeps.clear()
+            with maintenance.foreground(run):
+                busy(1)
+            assert not sleeps  # the run's own threads never wait
+            with compiler.scheduled_as(False):
+                busy(1)
+            assert not sleeps  # nor do threads that aren't background work (agents' requests)
+        assert not maintenance._priority
+        busy(1)
+        assert not sleeps
+
+
+def test_background_reads_wait_but_never_inside_a_write_transaction(tmp_path, monkeypatch):
+    from decompnet.store import Store
+    store = Store(tmp_path / 'p.db')
+    calls = []
+    monkeypatch.setattr(maintenance, 'yield_to_priority', lambda: calls.append(1))
+    store.all('SELECT 1')
+    assert not calls  # nothing to yield to: not even the call
+    with maintenance.priority(threading.Event()):
+        store.all('SELECT 1')
+        assert calls == [1]
+        with store.tx():
+            store.all('SELECT 1')
+        assert calls == [1]
