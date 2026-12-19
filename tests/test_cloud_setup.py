@@ -190,3 +190,17 @@ def test_build_narrator_reads_lines_of_a_build_with_several_steps():
     narrate("Step #1: #12 [repair 2/4] RUN cd /repair && cargo chef cook --release")
     text = "\n".join(lines)
     assert "Reused the compilers image" in text and "Compiling the repair library (Rust)" in text
+
+
+def test_proprietary_families_follow_what_is_installed(monkeypatch):
+    """A game built with SN Systems' compiler needs it in the private image, as IDO games need IDO."""
+    from decompnet import hosted_judge, toolchains
+    from decompnet.app import cloud_setup
+    monkeypatch.setattr(toolchains, "registry", lambda: {"ido-7.1": 0, "sn-n64-281": 0, "gcc-2.7.2": 0})
+    installed = {"sn-n64-281"}
+    monkeypatch.setattr(hosted_judge, "_installed", lambda _t, tid: tid in installed)
+    assert cloud_setup._proprietary() == "sn"
+    installed.add("ido-7.1")
+    assert cloud_setup._proprietary() == "ido,sn"
+    installed.clear()
+    assert cloud_setup._proprietary() == ""

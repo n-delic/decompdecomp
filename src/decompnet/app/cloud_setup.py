@@ -269,11 +269,16 @@ def _source(log) -> tuple[Path, Path | None, str | None]:
     return folder, temp, commit
 
 
+FAMILIES = {"ido": "IDO", "sn": "SN Systems"}  # proprietary families install_free.py takes by name
+
+
 def _proprietary() -> str:
-    """IDO goes in the (private) image only when the user already accepted and installed it here."""
+    """IDO and SN Systems' compilers go in the (private) image only when the user already accepted and installed
+    them here: one installed compiler of a family brings the whole family, so every game built with it can run."""
     from .. import toolchains
     from ..hosted_judge import _installed
-    return "ido" if any(t.startswith("ido") and _installed(toolchains, t) for t in toolchains.registry()) else ""
+    have = [t for t in toolchains.registry() if _installed(toolchains, t)]
+    return ",".join(f for f in FAMILIES if any(t.startswith(f + "-") for t in have))
 
 
 def target(net) -> str | None:
@@ -393,11 +398,12 @@ def run(net, log, target: str = "run") -> dict:
             log(f"The image already holds this code ({commit[:12]}): no build needed")
         else:
             if ido:
-                log("Including the IDO compilers you accepted here; the image stays private to your project")
+                names = " and ".join(FAMILIES[f] for f in ido.split(","))
+                log(f"Including the {names} compilers you accepted here; the image stays private to your project")
             log("Building the worker in Cloud Build: about 20 minutes the first time, a few after; each step is listed below")
             _run(log, ["builds", "submit", str(source), f"--project={project}",
                        "--config", str(source / "packaging" / "offload" / "cloudbuild.yaml"),
-                       f"--substitutions=_IMAGE={image},_ACCEPT_PROPRIETARY={ido}"], "build the worker", narrate=BuildNarrator(log))
+                       f"--substitutions=^~^_IMAGE={image}~_ACCEPT_PROPRIETARY={ido}"], "build the worker", narrate=BuildNarrator(log))
             _write_state(net, built=built)
             log("Built the worker's image")
         log.progress({"phase": "Deploying", "done": 4, "total": 6})

@@ -1,7 +1,7 @@
 # Google Cloud Build for the offload worker's image, with a registry layer cache so a rebuild reuses the Rust stages
 # and the compiler layer until their inputs change (docs/PERMUTER_OFFLOAD.md, "Cloud Run"):
 #   gcloud builds submit --config packaging/offload/cloudbuild.yaml --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT/REPO/offload-worker .
-# A private image of your own with IDO: add ,_ACCEPT_PROPRIETARY=ido
+# A private image of your own with IDO and SN: --substitutions=^~^_IMAGE=...~_ACCEPT_PROPRIETARY=ido,sn
 steps:
 # The compilers image's name: a fingerprint of the compiler list (install_free.py --manifest).
 - name: python:3.12-slim

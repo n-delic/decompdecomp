@@ -4,7 +4,7 @@
 all of them up front (a new Cloud Run instance must start ready). Proprietary packs are left out unless named below, and
 the wine packs are skipped: the image has no wine. So are the emulator and porting tools, which a search never runs.
 
-ACCEPT_PROPRIETARY (a build argument, comma-separated toolchain ids or `ido` for every IDO) installs those
+ACCEPT_PROPRIETARY (a build argument, comma-separated toolchain ids, `ido` for every IDO, `sn` for every SN Systems N64 compiler) installs those
 proprietary packs too, for a worker image the user builds and keeps private for their own games: they accept the
 licence by naming them, as they do in Setup. Such an image must not be pushed anywhere public.
 """
@@ -23,7 +23,8 @@ accepted = {name.strip() for name in os.environ.get("ACCEPT_PROPRIETARY", "").sp
 
 
 def wanted_proprietary(tid: str) -> bool:
-    return tid in accepted or ("ido" in accepted and tid.startswith("ido-"))
+    # a family by name: `ido` for every IDO, `sn` for every SN Systems N64 compiler
+    return tid in accepted or any(f in accepted and tid.startswith(f + "-") for f in ("ido", "sn"))
 
 
 def chosen() -> list[tuple[str, bool]]:

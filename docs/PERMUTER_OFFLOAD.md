@@ -40,14 +40,14 @@ and its candidate cache) and the pinned decomp-repair library in stages of their
 pin changes, and installs the compilers before the app's code goes in, so a code-only rebuild takes minutes, with no
 rustc. `packaging/offload/cloudbuild.yaml` keeps that layer cache in your registry between Cloud Build runs. It has every free compiler. Proprietary ones (IDO and
 others) go in only when you name them, as you would accept them in Setup, for an image you keep private for your
-own games: `--build-arg ACCEPT_PROPRIETARY=ido` (every IDO) or a comma-separated list of toolchain ids. Never push
+own games: `--build-arg ACCEPT_PROPRIETARY=ido,sn` (every IDO, every SN Systems N64 compiler) or a comma-separated list of toolchain ids. Never push
 such an image to a public registry. Without one, a function that needs it fails on the worker saying so.
 
 ## Providers
 
 **One click (Google Cloud).** The card's **Set up on Google Cloud** does the Cloud Run steps below for you with your
 own Google Cloud CLI: it signs you in, makes a project on your first open billing account, builds the image (with
-IDO only if you accepted it in this app), deploys it and saves its address and token. Click it again to update the
+IDO and SN Systems' compilers only if you accepted them in this app), deploys it and saves its address and token. Click it again to update the
 worker. `app/cloud_setup.py`.
 
 Any host that runs a container and gives it an HTTPS address works. Use one with **per-second billing that scales to
