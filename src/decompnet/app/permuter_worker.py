@@ -627,25 +627,33 @@ class PermuterWorker:
             self._update_mutex.release()
 
     def _watch(self) -> None:
-        last_links = None
+        state = {"links": None}
         while not self._closed.wait(POLL_SECONDS):
-            if edition.DEV:
-                current = revision()
-                if current != self._revision:
-                    log.info("permuter code changed; replacing only its worker")
-                    self._restart()
-                    self._revision = revision()
-            links = tuple(sorted(self.net.links))
-            if links != last_links:
-                last_links = links
-                with self._lock:
-                    if self._process is not None:
-                        try:
-                            self._send("links", slugs=links)
-                        except NetworkError:
-                            pass
-            self._promote_eligible()
-            self._maybe_stop_idle()
+            try:
+                self._watch_once(state)
+            except Exception:  # noqa: BLE001 - one bad pass must not end the watch
+                # An error report: one pass raised (a SystemError from CPython building a tuple) and the thread
+                # ended, so the worker stopped getting links, promotions and its idle stop until the app restarted.
+                log.exception("permuter watch pass failed; trying again on the next poll")
+
+    def _watch_once(self, state: dict) -> None:
+        if edition.DEV:
+            current = revision()
+            if current != self._revision:
+                log.info("permuter code changed; replacing only its worker")
+                self._restart()
+                self._revision = revision()
+        links = tuple(sorted(self.net.links))
+        if links != state["links"]:
+            state["links"] = links
+            with self._lock:
+                if self._process is not None:
+                    try:
+                        self._send("links", slugs=links)
+                    except NetworkError:
+                        pass
+        self._promote_eligible()
+        self._maybe_stop_idle()
 
     def close(self) -> None:
         self._closed.set()

@@ -726,3 +726,29 @@ def test_release_repairs_handoff_skips_python_worker_when_rust_eligible(tmp_path
         assert worker._process is None
     finally:
         worker.close()
+
+
+def test_a_failed_watch_pass_does_not_end_the_watch(tmp_path, monkeypatch):
+    """An error report: one pass of the watch thread raised and the thread ended, so the worker stopped getting
+    links, promotions and its idle stop. A failed pass is logged and the next poll runs."""
+    internal = tmp_path / ".decomp"
+    internal.mkdir(exist_ok=True)
+    net = RomNetwork(internal / "decomp.db", tmp_path)
+    tiny_game(net, functions=0)
+    monkeypatch.setattr(permuter_worker, "POLL_SECONDS", 0.02)
+    worker = PermuterWorker(net)
+    passes = []
+
+    def watch_once(state):
+        passes.append(1)
+        if len(passes) == 1:
+            raise SystemError("Objects/tupleobject.c:909: bad argument to internal function")
+    monkeypatch.setattr(worker, "_watch_once", watch_once)
+    watcher = threading.Thread(target=worker._watch, daemon=True)
+    watcher.start()
+    try:
+        wait_for(lambda: len(passes) >= 3)
+    finally:
+        worker._closed.set()
+        watcher.join(5)
+        worker.close()

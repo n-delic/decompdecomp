@@ -38,7 +38,9 @@ LOADED = {package: _installed(package) for package in PACKAGES}
 
 
 def installed_versions(installed=_installed):
-    return tuple((package, installed(package)) for package in PACKAGES)
+    # A list first: tuple() of a generator resizes the tuple it builds, which CPython can refuse with "SystemError:
+    # bad argument to internal function" when something else reaches the half-built tuple (bpo-15108; an error report).
+    return tuple([(package, installed(package)) for package in PACKAGES])
 
 
 def changed(loaded=None, installed=_installed):
