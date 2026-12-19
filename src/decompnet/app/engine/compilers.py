@@ -57,9 +57,12 @@ FLAG_LEVELS = {"gcc": ("-O1", "-O2", "-O3", "-Os"), "ee": ("-O1", "-O2", "-O3", 
 # stayed at 100 with every spelling.)
 # (-fno-cse-follow-jumps with -fno-cse-skip-blocks: an N64 dispatcher passing one global's address to two calls kept
 # it in a saved register at -O2; the target built it before each call. Both off matched plain C, one alone did not.)
+# (-fno-delayed-branch: an N64 game's one-store setters, `lui $v0; sw $a0, lo($v0); jr $ra; nop`, left the store before
+# the jump and a nop in its slot. SN GCC 2.8.1 built that from a plain `extern` write only with the flag on; with it
+# off the store filled the slot, and no other flag or spelling gave the unfilled slot.)
 FLAG_EXTRAS = {"gcc": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-schedule-insns2",
                        "-fno-expensive-optimizations", "-fno-schedule-insns -fno-schedule-insns2",
-                       "-fno-cse-follow-jumps -fno-cse-skip-blocks"),
+                       "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fno-delayed-branch"),
                "ee": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-common"),
                "ido": (), "mwcps2": (), "snc": ("-Xsched=0",),  # SNC's instruction scheduling off
                # agbcc (GCC 2.95 for the GBA) refuses the usual scheduling switches; -fprologue-bugfix is its own
@@ -76,7 +79,7 @@ SMALL_DATA_SIZES = (0, 8)
 # The cap is the longest list a family can make (KMC GCC with other -G, -g and scheduling flags of its own; a usual
 # project's list is shorter): below that the last entries were dropped without a word, so a KMC -O1 function never
 # tried the CSE pair (tests/test_search_flags.py checks nothing is cut).
-MAX_FLAG_VARIANTS = 17
+MAX_FLAG_VARIANTS = 18
 FLAGS_SHOWN = 6
 
 

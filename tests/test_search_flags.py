@@ -363,3 +363,12 @@ def test_a_rom_projects_agent_names_the_flags_to_try(built, tmp_path):  # noqa: 
     with pytest.raises(NetworkError, match="builds with -O1 already"):
         net.search_flags(agent, slug, "func_800007D0", source=CLAMP, flags="-O1")
     assert json.loads(net._project(slug)["config"])["compiler"]["flags"][-1] == "-O1"
+
+
+@pytest.mark.parametrize("toolchain,base", [
+    ("sn-n64-281", ["-G0", "-mips3", "-O2", "-mgas", "-meb", "-mcpu=VR4300", "-mhard-float", "-mfp64"]),
+    ("gcc-2.7.2-kmc", ["-G0", "-mips3", "-mgp32", "-mfp32", "-O2"])])
+def test_gcc_search_tries_leaving_branch_delay_slots_unfilled(toolchain, base):
+    """One-store setters built with the slot unfilled (a nop after the jump) matched only with the flag on."""
+    variants = RomNetwork(":memory:", ".").flag_variants(toolchain, base)
+    assert [*base, "-fno-delayed-branch"] in variants
