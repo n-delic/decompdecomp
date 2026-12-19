@@ -836,6 +836,25 @@ def compiled_before(net,fn,source,scope=None):
                          fn['id'],scope,hashlib.sha256(source.encode()).hexdigest()) is not None
 
 
+class Tried:
+    """target_tried and compiled_before for many candidates from one read of the function's records in the given
+    scopes. A local-repair pass asked both for every candidate, one read each: ~1,280 reads a try_local_repairs call
+    in a busy home. A snapshot: what the pass itself records afterwards is not in it."""
+
+    def __init__(self, net, fn, scopes):
+        scopes = list(dict.fromkeys(scopes))
+        self.rows = {(r['scope'], r['family'], r['target_hash']) for r in net.project_store(fn['project_id']).all(
+            'SELECT scope,family,target_hash FROM agent_family_targets WHERE function_id=? '
+            'AND scope IN (SELECT value FROM json_each(?))', fn['id'], json.dumps(scopes))}
+
+    def target_tried(self, family, old, scope):
+        return (scope, family, hashlib.sha256(old.encode()).hexdigest()) in self.rows
+
+    def compiled_before(self, source, scope):
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        return (scope, 'compiled-miss', digest) in self.rows or (scope, 'compiled-error', digest) in self.rows
+
+
 def available_target(net,fn,source,revision,family,old):
     if target_tried(net,fn,revision,family,old):
         return False

@@ -224,16 +224,17 @@ def available(net, agent, slug, fn, source, revision, requested, *, deadline=Non
     durable_scope=agent_tokens.target_scope(net,fn,'')
     revision_scope=agent_tokens.target_scope(net,fn,revision)
     from decomprepair.repair_preflight import invalid_call
+    tried=agent_tokens.Tried(net,fn,(durable_scope,revision_scope))  # (one read for every candidate of the pass)
     def unjudged(candidate):
         return not judged or hashlib.sha256(candidate.encode()).hexdigest() not in judged
 
     def eligible(family, candidate):
         return (candidate != source and unjudged(candidate) and not invalid_call(candidate, fn['name'])
-                and not agent_tokens.compiled_before(net, fn, candidate, durable_scope)
-                and not agent_tokens.target_tried(net, fn, revision, 'local:' + family, candidate, revision_scope))
+                and not tried.compiled_before(candidate, durable_scope)
+                and not tried.target_tried('local:' + family, candidate, revision_scope))
 
     with repair_generation.session(net, scope, deadline, requested, accept=eligible, goal=desired) as state:
-        result = Pools(_available(net, agent, slug, fn, source, revision, requested))
+        result = Pools(_available(net, agent, slug, fn, source, revision, requested, tried))
         if judged:
             for family, candidates in result.items():
                 result[family] = [candidate for candidate in candidates if unjudged(candidate)]
@@ -242,9 +243,12 @@ def available(net, agent, slug, fn, source, revision, requested, *, deadline=Non
         return result
 
 
-def _available(net, agent, slug, fn, source, revision, requested):
+def _available(net, agent, slug, fn, source, revision, requested, tried=None):
     # Every proposal in this pass belongs to the same source/input snapshot.
     revision_scope=agent_tokens.target_scope(net,fn,revision)
+    durable_scope=agent_tokens.target_scope(net,fn,'')
+    if tried is None:
+        tried=agent_tokens.Tried(net,fn,(durable_scope,revision_scope))
     proj=net._project(slug);cfg=json.loads(proj['config'])
     flags=compiler_for(cfg,fn['vram'], fn).get('flags',[]) if not net.fork_slug(slug) else []
     debug=any(re.fullmatch(r'-g[1-3]?',flag) for flag in flags)
@@ -281,7 +285,7 @@ def _available(net, agent, slug, fn, source, revision, requested):
         if family not in pools:
             continue
         for target in agent_targets.valid_targets(source,family):
-            if agent_tokens.target_tried(net,fn,revision,family,target['old'],revision_scope):
+            if tried.target_tried(family,target['old'],revision_scope):
                 continue
             for patch in agent_tokens.family_patches(family,target['old']):
                 edited=agent_targets.replace_anchor(source,patch['old'],patch['new'])
@@ -402,7 +406,6 @@ def _available(net, agent, slug, fn, source, revision, requested):
     from decomprepair.repair_preflight import invalid_call
 
     from .repair_generation import ACTIVE
-    durable_scope=agent_tokens.target_scope(net,fn,'')
     # Reuse the pass fingerprint instead of repeating header/rule reads per proposal.
     state=ACTIVE.get()
     validation_deadline=time.monotonic()+1 if state and state.deadline is not None else None
@@ -413,8 +416,8 @@ def _available(net, agent, slug, fn, source, revision, requested):
                 state.incomplete=True
                 break
             if (candidate!=source and not invalid_call(candidate,fn['name'])
-                and not agent_tokens.compiled_before(net,fn,candidate,durable_scope)
-                and not agent_tokens.target_tried(net,fn,revision,'local:'+family,candidate,revision_scope)):
+                and not tried.compiled_before(candidate,durable_scope)
+                and not tried.target_tried('local:'+family,candidate,revision_scope)):
                 filtered[family].append(candidate)
     pools=filtered
     ranked = repair_ranking.order(pools,repair_ranking.evidence(net,fn['id'],agent.id),arch=proj['arch'])

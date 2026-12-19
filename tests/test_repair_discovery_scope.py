@@ -62,3 +62,31 @@ def test_generation_eligibility_reuses_scope_but_reads_fresh_trial_records(tmp_p
     pools=local_experiments.available(net,agent,'game',fn,source,'rev',['branch_orientation'])
     assert set(pools['branch_orientation'])==set(proposals[2:])
     assert len(calls)==3
+
+
+def test_a_pass_reads_what_was_tried_once_for_all_its_candidates(tmp_path,monkeypatch):
+    """Asked per candidate, the tried and compiled checks made ~1,280 reads a try_local_repairs call in a busy home."""
+    net,pid,agent,fn=setup(tmp_path);source='int f(){return 200;}'
+    proposals=[f'int f(){{return {i};}}' for i in range(100)]
+    remember(net,fn,'rev','local:branch_orientation',proposals[0])  # tried in this revision
+    remember(net,fn,'','compiled-miss',proposals[1])  # compiled before, in any revision
+    remember(net,fn,'','compiled-error',proposals[2])
+    remember(net,fn,'other','local:branch_orientation',proposals[3])  # another revision: open again
+    monkeypatch.setattr(local_experiments,'_generated',lambda function,*a,**kw:
+                        [('branch_orientation',p) for p in proposals] if function is local_experiments.pattern_repairs.variants else [])
+    store=net.project_store('game');reads=[];original=store.all;one=store.one
+    def all_(sql,*args):
+        if 'agent_family_targets' in sql and 'GROUP BY' not in sql:reads.append(sql)  # (not the ranking's one)
+        return original(sql,*args)
+    def one_(sql,*args):
+        if 'agent_family_targets' in sql and 'GROUP BY' not in sql:reads.append(sql)
+        return one(sql,*args)
+    monkeypatch.setattr(store,'all',all_);monkeypatch.setattr(store,'one',one_)
+    pools=local_experiments._available(net,agent,'game',fn,source,'rev',['branch_orientation'])
+    assert set(pools['branch_orientation'])==set(proposals[3:])
+    assert len(reads)==1
+    tried=agent_tokens.Tried(net,fn,(agent_tokens.target_scope(net,fn,''),agent_tokens.target_scope(net,fn,'rev')))
+    for candidate in proposals[:5]:  # the same answers as the one-read-each checks
+        assert tried.compiled_before(candidate,agent_tokens.target_scope(net,fn,''))==agent_tokens.compiled_before(net,fn,candidate)
+        assert (tried.target_tried('local:branch_orientation',candidate,agent_tokens.target_scope(net,fn,'rev'))
+                ==agent_tokens.target_tried(net,fn,'rev','local:branch_orientation',candidate))
