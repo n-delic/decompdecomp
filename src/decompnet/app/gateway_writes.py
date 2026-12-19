@@ -120,7 +120,7 @@ def applied(net, slug: str, name: str, write) -> None:
     transcript, session budget and usage every reported call gets."""
     if not isinstance(write, dict):
         return
-    if name in RELEASES and write.get("effect"):
+    if (name in RELEASES or name == "compile_and_diff") and write.get("effect"):
         # the held function's side effects: now, off the thread that reads the gateway's reports (the helper's next call
         # settles them first if they are not done by then)
         threading.Thread(target=apply, args=(net, slug, str(write["effect"])), daemon=True, name="gateway-release-applied").start()
@@ -263,6 +263,8 @@ def apply(net, slug: str, key: str) -> bool:
 
     from ..network import Agent
     store = net.project_store(slug)
+    if key.startswith(PREFIX) and ":" + COMPILE_KEY in key[len(PREFIX):]:
+        return _apply_compile(net, slug, key)
     effect = None
     try:
         with store.tx() as db:
@@ -305,6 +307,34 @@ def apply(net, slug: str, key: str) -> bool:
             release_repairs.handoff(net, slug, fn, plateau=bool(effect.get("plateau")))
     except Exception:
         log.exception("The background part of a release the MCP gateway made failed (%s)", key)
+    return True
+
+
+COMPILE_KEY = "!compile:"  # gateway_compiles.KEY
+_compile_lock = threading.Lock()
+
+
+def _apply_compile(net, slug: str, key: str) -> bool:
+    """A compile_and_diff miss the gateway answered (gateway_compiles.apply), once. Not inside the writer's transaction:
+    recording an attempt may compile (its steering evidence). One applier at a time in this process, and the record is
+    deleted after the attempt is recorded, so a failure leaves it for the next try (three, then it is dropped)."""
+    import json
+    store = net.project_store(slug)
+    with _compile_lock:
+        row = store.one("SELECT value FROM settings WHERE key=?", key)
+        if row is None:
+            return False
+        try:
+            from . import gateway_compiles
+            gateway_compiles.apply(net, slug, json.loads(row["value"]))
+        except Exception:
+            log.exception("A compile the MCP gateway answered could not be recorded (%s)", key)
+            _failures[key] = _failures.get(key, 0) + 1
+            if _failures[key] < 3:
+                return False
+            _failures.pop(key, None)
+        with store.tx() as db:
+            db.execute("DELETE FROM settings WHERE key=?", (key,))
     return True
 
 

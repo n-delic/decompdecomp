@@ -299,6 +299,34 @@ On copies of two real ROM projects' databases (the larger 2 GB), 51 of 51 and 17
 held, with and without findings, answered exactly as the app's real receipts decorator and `agent_notes.save` did
 on another copy (receipts, notes and events identical): median 5.7 ms.
 
+### compile_and_diff misses
+
+A helper's compile of a function it holds waited, on a busy app, a median 14 s for the app's interpreter, although
+the native judge scores it in milliseconds. The gateway now answers the commonest result itself: a **plain miss**, a
+candidate that compiles and links cleanly and scores worse than the saved best and the claim's best
+(`gateway/src/compiles.rs`, `app/gateway_compiles.py`).
+
+- The app keeps a judge plan for each function a writer helper holds (`deep_judge_plan.prepare`, the plan its own
+  native screening uses) on a thread of its own, with a stamp of what it was made from: the read revisions of the
+  headers, names, targets and compiler rows, the project's config and the function's row. It publishes them in the
+  routes as `compiles`. A helper with a try limit (`max_tries`) or a project the native judge can't take gets none.
+- The gateway re-reads the claim, the function, the stamp and the claim's compiles, compiles and scores the candidate
+  with the plan, then, behind the app's writer admission in one transaction: extends the claim as the app does, and
+  writes the attempt as a pending effect (`gateway-release:<agent>:!compile:<function>:<time>` in `settings`). It
+  reports the call, and the app records the attempt from it (`net._record` with the diff rows, `keep_diff`, the
+  candidate revision) and deletes the effect (`gateway_writes._apply_compile`). An effect the report missed is applied
+  by the same sweep as a release's.
+- The reply is shorter than the app's: the continuation state, score and percent, the saved best, the first 12 rows
+  that differ, the move-on count (the app's `stall_note`, which the record then agrees with) and the revision. It says
+  that compiler warnings, each difference's C line and repair hints are left out (`last_diff`, `try_local_repairs`).
+
+**What it declines** (left to the app, nothing written): an improvement or a tie with the best (only the app can tell
+a new diff from an old one), an exact match, a compile error, a link problem, a source already compiled for the
+function (also one that differs only in indentation), a near-match (best at most 50), the move-on point, the hand-off
+clock, a stamp, claim or count that moved since the routes, a source holding the function's old name, a NUL or a line
+break other than `\n`, a repair note or category, a list of functions, and any database error. `/health` counts the
+declines by reason (`compiles_declined`).
+
 ## Read-only tools in their own process
 
 `src/decompnet/app/tool_reader.py` supervises `tool_reader_worker.py`, a small Python process (about 90 MB) that opens the same databases

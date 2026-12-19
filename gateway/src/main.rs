@@ -66,6 +66,7 @@ mod window_db;
 mod window_static;
 mod write_queue;
 mod writes;
+mod compiles;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -723,6 +724,8 @@ impl Gateway {
                                 None
                             } else if tool == "claim_function" {
                                 gateway.claim_from_here(&message, &headers).await
+                            } else if tool == "compile_and_diff" {
+                                gateway.compile_from_here(&message, &headers, blocked).await
                             } else if writes::TOOLS.contains(&tool.as_str()) {
                                 gateway.write_from_here(&message, &headers, &tool, blocked, alone).await
                             } else {
@@ -1135,6 +1138,8 @@ async fn health(State(gateway): State<Arc<Gateway>>) -> Response {
         "answered_by_gateway": gateway.answered.load(Ordering::Relaxed),
         "accepted_in_background": gateway.acknowledged.load(Ordering::Relaxed),
         "prepared_claims_given": gateway.claims_given.load(Ordering::Relaxed),
+        // compile_and_diff calls left to the app, by reason (compiles.rs); the ones answered count in "writes"
+        "compiles_declined": compiles::declines(),
         "releases": {"by_gateway": gateway.releases_native.load(Ordering::Relaxed),
                      "left_to_app": gateway.releases_declined.load(Ordering::Relaxed)},
         "tools": gateway.latency.lock().unwrap().iter().map(|(tool, l)| (tool.clone(), json!({

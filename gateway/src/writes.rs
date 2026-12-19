@@ -64,6 +64,13 @@ impl Writes {
         Writes { native, connections: Mutex::new(HashMap::new()) }
     }
 
+    /// A compile_and_diff miss answered here (compiles.rs). Blocking.
+    pub fn compile(&self, state: &AtomicU8, auth: &str, arguments: &Value) -> Option<(Served, Value)> {
+        crate::compiles::attempt(&self.native, &|path| self.connection(path), state, auth, arguments)
+            .map_err(crate::compiles::declined)
+            .ok()
+    }
+
     fn connection(&self, path: &str) -> Option<Arc<Mutex<Connection>>> {
         let mut connections = self.connections.lock().unwrap();
         if let Some(found) = connections.get(path) {
@@ -1340,8 +1347,39 @@ impl Gateway {
             "isError": false}}))
     }
 
+    /// A compile_and_diff miss compiled, scored and recorded here (compiles.rs), or None: the app answers.
+    pub(crate) async fn compile_from_here(&self, message: &Value, headers: &HeaderMap, blocked: bool) -> Option<Value> {
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
+        let auth = bearer(headers);
+        if blocked {
+            return None; // (a call still running in the app: the app answers after it, in order)
+        }
+        let started = Instant::now();
+        let state = Arc::new(AtomicU8::new(PENDING));
+        let (writes, held, asked) = (self.writes.clone(), state.clone(), arguments.clone());
+        let mut work = tokio::task::spawn_blocking(move || writes.compile(&held, &auth, &asked));
+        // (the compile itself takes most of this: a plan's timeout is the app's compiler limit)
+        let outcome = match tokio::time::timeout(START * 6, &mut work).await {
+            Ok(joined) => joined.ok()?,
+            Err(_) => {
+                if state.compare_exchange(PENDING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    return None;
+                }
+                work.await.ok()?
+            }
+        };
+        let (served, write) = outcome?;
+        self.answered.fetch_add(1, Ordering::Relaxed);
+        self.report_write(&served, "compile_and_diff", &arguments, started, write);
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": {
+            "content": [{"type": "text", "text": served.text}],
+            "structuredContent": {"result": served.text},
+            "isError": false}}))
+    }
+
     /// `Gateway::report`, with what the app has to do for the write (app/gateway_writes.py).
-    fn report_write(&self, served: &Served, tool: &str, arguments: &Value, started: Instant, write: Value) {
+    pub(crate) fn report_write(&self, served: &Served, tool: &str, arguments: &Value, started: Instant, write: Value) {
         use std::io::Write;
         let call_id = format!("gw{:x}{:x}", std::process::id(), self.reports.fetch_add(1, Ordering::Relaxed));
         let report = json!({"call": {

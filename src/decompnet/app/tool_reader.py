@@ -392,6 +392,7 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
     writers = gateway_writes.writers(net, helpers)
     ahead = getattr(net, "_claims_ahead", None)
     prepared = ahead.routes() if ahead is not None else {}
+    releases = {agent: held for agent, held in parts["releases"].items()}
     continuing = {}
     for agent in gateway_writes.continuing(net, helpers):
         if (entry := prepared.get(str(agent))) and entry.get("automatic"):
@@ -415,8 +416,11 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
         # The helpers whose plain add_note and upvote_repair_example the gateway may write itself (app/gateway_writes.py).
         "writers": writers,
         # What it needs to release a function a helper holds (app/gateway_writes.py releases).
-        "releases": {agent: held for agent, held in parts["releases"].items()
-                     if int(agent) in writers or agent in continuing},
+        "releases": (releases := {agent: held for agent, held in releases.items()
+                                  if int(agent) in writers or agent in continuing}),
+        # The judge plans of the functions those helpers hold: the gateway answers a plain compile_and_diff miss with
+        # them (app/gateway_compiles.py; gateway/src/compiles.rs).
+        "compiles": _compiles(net, helpers, releases),
         # (agent, function) with a kept compile diff: get_assembly's default view starts at its first mismatch, which
         # only the app knows.
         "diffs": sorted({(agent, function) for agent, function in list(getattr(net, "_last_diffs", {}))}),
@@ -432,10 +436,20 @@ def routes(net, manager, settings, jobs=None, *, cached=False) -> dict:
     }
 
 
+def _compiles(net, helpers: dict, releases: dict) -> dict:
+    from . import gateway_compiles
+    try:
+        return gateway_compiles.routes(net, helpers, releases)
+    except Exception:  # (the app answers every compile)
+        log.exception("The gateway's compile plans could not be listed")
+        return {}
+
+
 # The tools the gateway answers itself (gateway/src/native.rs TOOLS).
 GATEWAY_TOOLS = ("get_claims", "list_functions", "project_info", "get_assembly", "get_context", "guide", "claim_function",
                  "search_notes", "resolve_addresses", "get_function", "read_data", "add_note", "upvote_repair_example",
-                 "report_candidate_issue", "release_function", "release_and_continue", "read_file", "search_code")
+                 "report_candidate_issue", "release_function", "release_and_continue", "read_file", "search_code",
+                 "compile_and_diff")
 
 
 def _hidden(net, helpers: dict) -> dict:

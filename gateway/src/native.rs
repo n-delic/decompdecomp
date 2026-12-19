@@ -110,6 +110,8 @@ pub struct Routes {
     pub writers: HashSet<i64>,
     /// (helper, function) -> the claim's progress as the release rules judge it (app/gateway_writes.py releases).
     pub releases: HashMap<(i64, i64), Held>,
+    /// (helper, function name) -> the judge plan of a function it holds (app/gateway_compiles.py; compiles.rs).
+    pub compiles: HashMap<(i64, String), crate::compiles::Compile>,
     /// compiler -> its optimisation levels (app/opt_levels.py levels), for get_function's neighbours' level line.
     pub levels: HashMap<String, Vec<String>>,
 }
@@ -313,6 +315,7 @@ impl Routes {
                     found
                 })
                 .unwrap_or_default(),
+            compiles: crate::compiles::parse(value.get("compiles")),
             continuing: value
                 .get("continuing")
                 .and_then(Value::as_object)
