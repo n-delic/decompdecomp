@@ -13,17 +13,22 @@ A worker that fails or answers without a percentage hands the profile back to th
 lost to a worker that died.
 
 Off until the app turns it on (`enable`): tests and scripts that call the engine keep judging in-process.
-`DECOMP_COMPARISON_WORKERS` sets the number of processes (0: off); the default is two thirds of the cores, at most 12
+`DECOMP_COMPARISON_WORKERS` sets the number of processes (0: off) and `DECOMP_COMPARISON_AHEAD` how many following functions
+are queued while the current one finishes (default 2); the default is two thirds of the cores, at most 12
 (measured on 24 functions of a busy 18-core machine: 2 workers 64 s, 4 workers 33 s, 8 workers 29 s, 14 workers 17 s, against
-48 s for the four in-app threads; the profiles' rankings were identical).
+48 s for the four in-app threads; the profiles' rankings were identical). Queuing the next functions' profiles behind the
+current one's (`ahead`) took 60 functions of 18 profiles each from 11 s to 6 s, against 17 s in the app.
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import contextvars
+import hashlib
 import os
 import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from . import edition, judge_pool
@@ -41,6 +46,14 @@ def enable(home=None) -> None:
     """The app calls this once it runs: comparisons from now on may use worker processes."""
     global _enabled, _home
     _enabled, _home = True, home
+
+
+def lookahead() -> int:
+    """How many functions' profiles are queued behind the current one (DECOMP_COMPARISON_AHEAD; 0: none)."""
+    try:
+        return max(0, min(int(os.environ.get('DECOMP_COMPARISON_AHEAD', '')), 16))
+    except ValueError:
+        return 2
 
 
 def size() -> int:
@@ -69,7 +82,10 @@ def answer(reply):
 
 
 class Pool:
-    """`size` judge-worker processes; `judge` is one profile of one function."""
+    """`size` judge-worker processes; `submit` queues one profile of one function and returns its future.
+
+    The queue is first in, first out, so a function's profiles queued before the next function's are judged first; the
+    next ones fill the workers a function's last few profiles would leave idle (`prefetch`)."""
 
     def __init__(self, count, home=None):
         env = dict(os.environ, DECOMP_HOME=str(home or edition.home_dir()), DECOMP_WINDOW='0', DECOMP_TRAY='0')
@@ -78,8 +94,12 @@ class Pool:
         self.idle = queue.Queue()
         for worker in self.all:
             self.idle.put(worker)
+        self.executor = ThreadPoolExecutor(max_workers=count, thread_name_prefix='comparison-judge')
+        self.queued = {}
+        self.lock = threading.Lock()
 
     def judge(self, slug, fn, toolchain, flags, source):
+        """One profile, judged now by an idle worker: (matched, diff-like, log) or None (see `answer`)."""
         request = {'op': 'judge', 'slug': slug,
                    'function': {'name': fn['name'], 'vram': fn['vram'], 'target': bytes(fn['target'] or b'').hex()},
                    'compiler': {'toolchain': toolchain, 'flags': list(flags)}, 'source': source}
@@ -89,9 +109,56 @@ class Pool:
         finally:
             self.idle.put(worker)
 
+    def submit(self, slug, fn, toolchain, flags, source):
+        """The future of `judge`, shared with a `prefetch` of the same profile (the same function, compiler, flags and C)."""
+        key = (slug, fn['name'], fn['vram'], toolchain, tuple(flags), hashlib.sha1(source.encode()).hexdigest())
+        with self.lock:
+            future = self.queued.get(key)
+            if future is None or future.cancelled():
+                future = self.queued[key] = self.executor.submit(self.judge, slug, fn, toolchain, list(flags), source)
+                future.comparison_key = key
+        return future
+
+    def prefetch(self, slug, fn, candidates, source):
+        """Queue every profile of a function that is not being judged yet; `check_profiles` finds them when its turn comes."""
+        for toolchain, flags in candidates:
+            self.submit(slug, fn, toolchain, flags, source)
+
+    def release(self, future):
+        """Done with a future: forget it, and stop it when it has not started."""
+        future.cancel()
+        with self.lock:
+            if self.queued.get(getattr(future, 'comparison_key', None)) is future:
+                del self.queued[future.comparison_key]
+
     def close(self):
+        self.executor.shutdown(wait=False, cancel_futures=True)
         for worker in self.all:
             worker.close()
+
+
+def ahead(rows, start, depth=None):
+    """`rows` as they come, with `start(row)` called on each of the `depth` rows after the one the loop is working on
+    (a start that fails only costs the head start)."""
+    depth = lookahead() if depth is None else depth
+    buffered = collections.deque()
+    iterator = iter(rows)
+
+    def fill():
+        while len(buffered) <= depth:
+            row = next(iterator, None)
+            if row is None:
+                return
+            try:
+                start(row)
+            except Exception:
+                pass
+            buffered.append(row)
+
+    fill()
+    while buffered:
+        yield buffered.popleft()
+        fill()
 
 
 @contextlib.contextmanager

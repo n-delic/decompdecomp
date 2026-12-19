@@ -1,5 +1,6 @@
 """The compiler comparison judges its profiles in worker processes while the app allows it (app/comparison_pool.py)."""
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -58,19 +59,29 @@ def test_without_the_app_enabling_it_there_is_no_pool(monkeypatch):
 
 
 class FakePool:
-    size = 3
+    """What check_profiles asks of a pool: submit() returns a future, release() forgets it."""
 
-    def __init__(self, answers):
-        self.answers, self.calls, self.lock = answers, [], threading.Lock()
+    def __init__(self, size, answers, gate=None):
+        self.size, self.answers, self.gate = size, answers, gate
+        self.calls, self.released, self.lock = [], [], threading.Lock()
+        self.executor = ThreadPoolExecutor(max_workers=size)
 
-    def judge(self, slug, fn, toolchain, flags, source):
-        with self.lock:
-            self.calls.append((slug, fn['name'], toolchain, tuple(flags), source))
-        return self.answers.get(flags[0])
+    def submit(self, slug, fn, toolchain, flags, source):
+        def run():
+            with self.lock:
+                self.calls.append((slug, fn['name'], toolchain, tuple(flags), source))
+            if self.gate:
+                self.gate()
+            return self.answers.get(flags[0])
+        return self.executor.submit(run)
+
+    def release(self, future):
+        future.cancel()
+        self.released.append(future)
 
 
 def test_profiles_go_to_the_pool_in_order_and_a_missed_one_is_judged_in_the_app():
-    pool = FakePool({'0': (False, SimpleNamespace(percent=50.0), ''), '1': (True, SimpleNamespace(percent=100.0), ''), '2': None})
+    pool = FakePool(3, {'0': (False, SimpleNamespace(percent=50.0), ''), '1': (True, SimpleNamespace(percent=100.0), ''), '2': None})
     net = SimpleNamespace(_judge_with=lambda proj, fn, tc, flags, source: (False, SimpleNamespace(percent=1.0), 'in-app'))
     profiles = [('cc', (str(i),)) for i in range(5)]
     results = list(check_profiles(net, {'slug': 's'}, {'name': 'f'}, profiles, 'C', lambda: None, pool=pool))
@@ -79,19 +90,78 @@ def test_profiles_go_to_the_pool_in_order_and_a_missed_one_is_judged_in_the_app(
     assert results[2][1][2] == 'in-app'  # the pool had no answer for it
     assert sorted(call[3] for call in pool.calls) == [(str(i),) for i in range(5)]
     assert all(call[:3] == ('s', 'f', 'cc') and call[4] == 'C' for call in pool.calls)
+    assert len(pool.released) == 5
 
 
-def test_the_pool_keeps_as_many_profiles_in_flight_as_it_has_workers():
-    pool = FakePool({})
+def test_every_profile_is_queued_at_once_and_as_many_as_workers_run_together():
     barrier = threading.Barrier(3)
-
-    def judge(self, slug, fn, toolchain, flags, source):
-        barrier.wait(timeout=5)  # three in flight at once, or this times out
-        return False, SimpleNamespace(percent=1.0), ''
-
-    pool.judge = judge.__get__(pool)
+    pool = FakePool(3, {}, gate=lambda: barrier.wait(timeout=5))  # three at a time, or this times out
     profiles = [('cc', (str(i),)) for i in range(3)]
-    assert len(list(check_profiles(SimpleNamespace(), {'slug': 's'}, {'name': 'f'}, profiles, 'C', lambda: None, pool=pool))) == 3
+    net = SimpleNamespace(_judge_with=lambda *a: (False, SimpleNamespace(percent=1.0), 'in-app'))
+    assert len(list(check_profiles(net, {'slug': 's'}, {'name': 'f'}, profiles, 'C', lambda: None, pool=pool))) == 3
+
+
+def test_an_abandoned_function_stops_the_profiles_that_have_not_started():
+    release = threading.Event()
+    count = []
+
+    def gate():
+        count.append(1)
+        if len(count) > 1:
+            release.wait(5)  # the first profile answers; the second holds the only worker
+    pool = FakePool(1, {}, gate=gate)
+    net = SimpleNamespace(_judge_with=lambda *a: (False, None, ''))
+    checks = check_profiles(net, {'slug': 's'}, {'name': 'f'}, [('cc', (str(i),)) for i in range(20)], 'C', lambda: None, pool=pool)
+    next(checks)
+    checks.close()
+    release.set()
+    pool.executor.shutdown(wait=True)
+    assert len(pool.calls) <= 3
+
+
+class Worker:
+    asked = []
+
+    def __init__(self, env):
+        pass
+
+    def ask(self, request):
+        Worker.asked.append(request['compiler']['flags'])
+        return {'score': 0 if request['compiler']['flags'] == ['-O2'] else 7, 'percent': 100.0 if request['compiler']['flags'] == ['-O2'] else 90.0}
+
+    def close(self):
+        pass
+
+
+def test_a_profile_prefetched_is_judged_once_and_found_again(monkeypatch):
+    monkeypatch.setattr(comparison_pool.judge_pool, 'Worker', Worker)
+    Worker.asked = []
+    pool = comparison_pool.Pool(2, home='/nowhere')
+    fn = {'name': 'f', 'vram': 4096, 'target': b'\x00'}
+    try:
+        pool.prefetch('s', fn, [('cc', ('-O2',)), ('cc', ('-O1',))], 'C')
+        first = pool.submit('s', fn, 'cc', ['-O2'], 'C')
+        assert first.result(5)[0] is True and pool.submit('s', fn, 'cc', ('-O1',), 'C').result(5)[1].percent == 90.0
+        assert sorted(map(tuple, Worker.asked)) == [('-O1',), ('-O2',)]
+        pool.release(first)
+        assert pool.submit('s', fn, 'cc', ['-O2'], 'C') is not first  # a released one is judged afresh
+    finally:
+        pool.close()
+
+
+def test_rows_are_started_a_few_ahead_of_the_loop_that_reads_them():
+    started = []
+    seen = []
+    for row in comparison_pool.ahead(iter(range(6)), started.append, depth=2):
+        seen.append((row, list(started)))
+    assert [row for row, _ in seen] == list(range(6))
+    assert seen[0] == (0, [0, 1, 2]) and seen[3] == (3, [0, 1, 2, 3, 4, 5]) and started == list(range(6))
+
+
+def test_a_start_that_fails_does_not_stop_the_rows():
+    def start(row):
+        raise RuntimeError(row)
+    assert list(comparison_pool.ahead(iter(range(4)), start, depth=1)) == [0, 1, 2, 3]
 
 
 def test_the_hosted_judge_reports_the_match_percentage(monkeypatch):

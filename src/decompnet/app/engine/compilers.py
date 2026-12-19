@@ -553,6 +553,16 @@ class CompilerMixin:
                     yield from pending
                 total=eligible if limit is None else min(limit,eligible);deferred=max(0,eligible-total)
             rows=eligible_rows()
+            from .. import comparison_pool
+            if (pool:=comparison_pool.current()) is not None and not function:
+                def prefetch(row):
+                    # The workers take the next functions' profiles while this one's last few finish.
+                    source=self._comparison_source(row)
+                    if not source:return
+                    own=compiler_for(cfg,row['vram'],row)
+                    options=[p for p in available_candidates if p[0]==own['toolchain']] if flags_only else available_candidates
+                    pool.prefetch(slug,row,options,source)
+                rows=comparison_pool.ahead(rows,prefetch)
         for fn in rows:
             check_cancel()
             if limit is not None and n >= limit:
