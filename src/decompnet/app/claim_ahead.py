@@ -10,8 +10,14 @@ the claim with every check it makes (gateway/src/main.rs). Two helpers are never
 app refuses the recorded claim (someone took the function meanwhile), the helper hears so at the top of its next
 reply, with the function the app gave it instead.
 
-Left to the app, which picks then: a helper working on a focus, a function named, a batch (count > 1), a strategy
-the helper chose, a fork or room project, a function only a retry grant opens.
+A batch (claim_function(count=N), what helpers are told to ask for) is prepared too: the first function and the
+small neighbours Network.claim_many would add, read one at a time with the same query, for each count up to four
+(MAX_BATCH).
+The gateway records it as claim_function(function="first, second, ..."), which claims the first by name and picks
+its neighbours as any batch does; a neighbour taken meanwhile makes the app's answer differ, and the helper hears.
+
+Left to the app, which picks then: a helper working on a focus, a function named, a strategy the helper chose, a
+fork or room project, a function only a retry grant opens, a function a routing comparison measures alone.
 """
 from __future__ import annotations
 
@@ -23,6 +29,8 @@ import time
 
 from ..network import NetworkError
 from ..read_cache import ReadPending
+from .agent_tokens import queued
+from .engine.common import BATCH_INSNS
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +79,8 @@ class Ahead:
             if entry and entry["slug"] == slug and time.time() - entry["at"] < KEEP_SECONDS and self._free(entry):
                 continue
             with self.lock:
-                taken = {e["function_id"] for a, e in self.prepared.items() if a != agent_id and e["slug"] == slug}
+                taken = {fid for a, e in self.prepared.items() if a != agent_id and e["slug"] == slug
+                         for fid in (e["function_id"], *map(int, e.get("members", {})))}
             try:
                 fresh = prepare(self.net, agent_id, slug, taken)
             except NetworkError as error:
@@ -93,11 +102,14 @@ class Ahead:
                     self.prepared[agent_id] = fresh
 
     def _free(self, entry) -> bool:
-        """Still open, free and as it was when its receipt was written (no new attempt or best C since)."""
+        """Still open, free and as it was when its receipt was written (no new attempt or best C since), and so is
+        each function its batches add."""
         store = self.net.project_store(entry["slug"])
-        row = store.one("SELECT attempts,best_score FROM functions WHERE id=? AND status='open' AND id NOT IN "
-                        "(SELECT function_id FROM claims WHERE expires_at>?)", entry["function_id"], time.time())
-        return row is not None and [row["attempts"], row["best_score"]] == entry["stamp"]
+        stamps = {str(entry["function_id"]): entry["stamp"], **entry.get("members", {})}
+        rows = store.all("SELECT id,attempts,best_score FROM functions WHERE id IN (SELECT value FROM json_each(?)) "
+                         "AND status='open' AND id NOT IN (SELECT function_id FROM claims WHERE expires_at>?)",
+                         json.dumps([int(f) for f in stamps]), time.time())
+        return {str(r["id"]): [r["attempts"], r["best_score"]] for r in rows} == stamps
 
 
 def prepare(net, agent_id: int, slug: str, taken=()) -> dict | None:
@@ -106,7 +118,7 @@ def prepare(net, agent_id: int, slug: str, taken=()) -> dict | None:
     from .. import claim_stalls
     from ..network import Agent
     from . import automatic_assignment
-    from .claim_state import brief
+    from .agent_proposals import pending_boundary
     from .data_regions import blocked as data_blocked
     if agent_id in getattr(net, "_agent_focus", {}) or net.fork_slug(slug) or net._link(slug) is not None:
         return None
@@ -120,15 +132,76 @@ def prepare(net, agent_id: int, slug: str, taken=()) -> dict | None:
     order = json.loads(proj["config"] or "{}").get("claim_order") or ""
     from ..network import CLAIM_ORDERS
     strategy = order if order in CLAIM_ORDERS else "easiest"
-    blocked = sorted(set(claim_stalls.blocked(net, proj, agent)) | set(data_blocked(net, proj)) | set(taken))
+    # (Network.claim_row's: stalls, data regions and boundary changes waiting for the user)
+    blocked = sorted(set(claim_stalls.blocked(net, proj, agent)) | set(data_blocked(net, proj))
+                     | set(pending_boundary(net, proj)) | set(taken))
     grants = claim_stalls.grants(net, proj, agent)
     store = net.project_store(proj["id"])
     now = time.time()
     plan = net._claim_plan(store, proj, agent, strategy, now, blocked=blocked, retry_grants=grants,
                            sdk=net.sdk_functions(proj), batch_from=None)
-    fn = net._claim_pick(lambda sql, args: store._read(sql, args, single=True), *plan)
+    read = lambda sql, args: store._read(sql, args, single=True)  # noqa: E731
+    fn = net._claim_pick(read, *plan)
     if fn is None or fn["id"] in grants or fn["id"] in blocked:
         return None
-    text = re.sub(r"(?m)^claim_token: .*$", PENDING_TOKEN, brief(net, fn, agent, "CLAIMED"), count=1)
-    return {"slug": slug, "function_id": fn["id"], "function": fn["name"], "text": text, "at": now,
-            "stamp": [fn["attempts"], fn["best_score"]]}
+    text = receipt(net, fn, agent)
+    entry = {"slug": slug, "function_id": fn["id"], "function": fn["name"], "text": text, "at": now,
+             "stamp": [fn["attempts"], fn["best_score"]], "batches": {}, "members": {}}
+    from ..routing_experiment import exclusive
+    if exclusive(net, proj, fn["id"], agent.id):
+        return entry  # (one function measured alone: a batch is the app's)
+    more = neighbours(net, store, proj, agent, strategy, fn, blocked, grants, MAX_BATCH - 1, read)
+    if more is None:
+        return entry
+    for count in range(2, MAX_BATCH + 1):
+        rows = [fn, *more[:count - 1]]
+        if fn["n_insns"] > BATCH_INSNS or len(rows) == 1:
+            reason = (f"it exceeds the {BATCH_INSNS}-instruction batch limit" if fn["n_insns"] > BATCH_INSNS
+                      else "no other eligible small functions in this file passed the queue filters")
+            said = (f"Requested {count} functions; returned 1 because {reason}. Work on the held function before "
+                    "claiming again.\n\n" + text)
+        else:
+            # (Network.claim_many's batch, then claim_packet's queue, as the helper would get them)
+            names = [row["name"] for row in rows]
+            head = (f"## CLAIMED {len(rows)} small functions: {', '.join(names)}\n"
+                    f"Write all of them, then judge them in one call: compile_and_diff(function=\"{', '.join(names)}\", "
+                    f"source=<all {len(rows)} definitions>). Each is judged on its own and saved as soon as it matches; "
+                    "then fix what's left (one at a time is fine). release_function any you can't do.")
+            said = queued("\n\n---\n\n".join([head, text, *(receipt(net, row, agent) for row in rows[1:])]))
+        entry["batches"][str(count)] = {"functions": [row["name"] for row in rows], "text": said}
+    entry["members"] = {str(row["id"]): [row["attempts"], row["best_score"]] for row in more}
+    return entry
+
+
+# The largest batch prepared: helpers are told to ask for claim_function(count=4). Up to 6 (Network.claim_many)
+# would hold two more neighbours away from the other helpers' prepared claims; larger counts are the app's.
+MAX_BATCH = 4
+
+
+def receipt(net, fn, agent) -> str:
+    from .claim_state import brief
+    return re.sub(r"(?m)^claim_token: .*$", PENDING_TOKEN, brief(net, fn, agent, "CLAIMED"), count=1)
+
+
+def neighbours(net, store, proj, agent, strategy, first, blocked, grants, n, read) -> list | None:
+    """The small functions a batch from `first` would add, in order, as Network._batch_more picks them (the same
+    query, one at a time), without claiming them: those already picked are left out as the claims would leave them.
+    None when one is a function only a retry grant opens (the app's)."""
+    if first["n_insns"] > BATCH_INSNS:
+        return []
+    sdk = net.sdk_functions(proj)
+    deferred = list(sdk) if first["id"] not in sdk else []
+    picked = []
+    for _ in range(n):
+        left_out = sorted(set(blocked) | {first["id"]} | {row["id"] for row in picked})
+        plan = net._claim_plan(store, proj, agent, strategy, time.time(), blocked=left_out, retry_grants=grants,
+                               sdk=sdk, batch_from={"unit": first["unit"] or "", "limit": BATCH_INSNS,
+                                                    "deferred": deferred})
+        row = net._claim_pick(read, *plan)
+        if row is None or row["id"] in deferred:
+            break
+        if row["id"] in grants:
+            return None
+        deferred.append(row["id"])
+        picked.append(row)
+    return picked

@@ -880,7 +880,8 @@ impl Gateway {
     /// Send `message` to the app in the background for its helper, who has already been answered: kept in the
     /// journal until the app answers, the helper's later calls to the app wait for it, and the app's answer comes at
     /// the top of the helper's next reply, unless it is the claim the gateway handed over (`quiet`: a reply whose
-    /// first line ends with "/<quiet>", the claim recorded as given).
+    /// first line ends with "/<quiet>", the claim recorded as given, or with ": <quiet>", the batch recorded as given:
+    /// "## CLAIMED 3 small functions: a, b, c").
     fn behind_app(self: &Arc<Self>, message: Value, headers: HeaderMap, quiet: Option<String>, journaled: Option<String>) {
         let auth = bearer(&headers);
         let (sender, receiver) = watch::channel(None);
@@ -907,7 +908,10 @@ impl Gateway {
             let error = reply.get("error").is_some()
                 || reply.pointer("/result/isError").and_then(Value::as_bool).unwrap_or(false);
             let given = quiet.as_ref().is_some_and(|name| {
-                !error && text.lines().next().is_some_and(|first| first.trim_end().ends_with(&format!("/{name}")))
+                !error && text.lines().next().is_some_and(|first| {
+                    let first = first.trim_end();
+                    first.ends_with(&format!("/{name}")) || name.contains(", ") && first.ends_with(&format!(": {name}"))
+                })
             });
             if !given {
                 gateway.notice(&auth, format!("decompdecomp has now finished your earlier {tool} call ({}): {text}",
@@ -930,7 +934,10 @@ impl Gateway {
         let started = Instant::now();
         let asked = arguments.clone();
         let work = tokio::task::spawn_blocking(move || native.claim(&auth, &asked));
-        let (served, function) = tokio::time::timeout(Duration::from_secs(10), work).await.ok()?.ok()??;
+        let (served, functions) = tokio::time::timeout(Duration::from_secs(10), work).await.ok()?.ok()??;
+        // A batch is recorded as claim_function(function="first, second, ..."): the first by name, its neighbours
+        // picked as for any batch (tools.py _named_batch).
+        let function = functions.join(", ");
         let mut record = message.clone();
         if let Some(params) = record.get_mut("params") {
             params["arguments"] = json!({"function": function});

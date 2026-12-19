@@ -363,10 +363,13 @@ class JudgeMixin:
         return ("⚠️ The room's host can't be reached, so this is an open function from your local copy, skipping the "
                 "ones the host last showed as claimed. Matches are saved and sent to the host when it is back.\n\n" + text)
 
-    def claim_many(self, agent: Agent, project: str | None, count: int, strategy: str = "easiest") -> str:
+    def claim_many(self, agent: Agent, project: str | None, count: int, strategy: str = "easiest", *,
+                   first: str | None = None) -> str:
         """Several small functions at once (count 2-6): the next one by `strategy` and, when it's small, its
         neighbours in the same file. Most small functions match on the first try, so an agent writes them all and
-        judges them in one compile_and_diff: a fraction of the turns. Big functions come alone."""
+        judges them in one compile_and_diff: a fraction of the turns. Big functions come alone. `first` names the
+        first function (a batch the gateway handed over, recorded here: app/claim_ahead.py); the neighbours are
+        picked as for any batch."""
         if agent.id in getattr(self,'_agent_focus',{}):return self.claim(agent,project,None,strategy)
         count = max(1, min(int(count or 1), 6))
         if count == 1 or self._link(project) is not None:
@@ -377,7 +380,7 @@ class JudgeMixin:
         held = self.project_store(proj['id']).all("SELECT f.* FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=? "
                               "AND f.project_id=? ORDER BY f.vram, f.id", agent.id, proj["id"])
         if not held:
-            text = self.claim(agent, project, None, strategy)  # the first, the usual way (with its "nothing left")
+            text = self.claim(agent, project, first, strategy)  # the first, the usual way (with its "nothing left")
             held = self.project_store(proj['id']).all("SELECT f.* FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=? "
                                   "AND f.project_id=?", agent.id, proj["id"])
             if not held:

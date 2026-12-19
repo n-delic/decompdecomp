@@ -589,6 +589,17 @@ def _claim_capped(net, agent, slug, function, strategy, count, fallback):
     strategy = strategy or ("finish" if net.fork_slug(slug) else "easiest")
     if not function and int(count or 1) > 1:
         return packet(agent_tokens.claim_packet(net, agent, slug, net.claim_many(agent, slug, int(count), strategy)))
+    if batch := _named_batch(net, slug, function):
+        # The gateway handed this helper a batch prepared ahead (claim_ahead.py) and records it here: its first
+        # function by name, its neighbours picked as for any batch. A name only splits at commas when the whole
+        # string names no function (a C++ template's name has commas).
+        try:
+            return packet(agent_tokens.claim_packet(net, agent, slug, net.claim_many(
+                agent, slug, len(batch), strategy, first=batch[0])))
+        except NetworkError as e:
+            if not fallback or not re.search(r"already matched|is set aside|is claimed by|outside this agent|Max tries reached", str(e)):
+                raise
+            return packet(str(e) + '\n\n' + agent_tokens.brief(net, net.claim(agent, slug, None, strategy), slug, agent))
     try:
         return packet(agent_tokens.claim_packet(net, agent, slug, net.claim(agent, slug, function or None, strategy)))
     except NetworkError as e:
@@ -596,6 +607,18 @@ def _claim_capped(net, agent, slug, function, strategy, count, fallback):
                 or not re.search(r"already matched|is set aside|is claimed by|outside this agent|Max tries reached", str(e))):
             raise
         return packet(str(e) + '\n\n' + agent_tokens.brief(net, net.claim(agent, slug, None, strategy), slug, agent))
+
+
+def _named_batch(net, slug, function):
+    """The names of "a, b, c" when that names a batch rather than one function, else None."""
+    names = [name.strip() for name in (function or '').split(',') if name.strip()]
+    if len(names) < 2 or len(names) > 6:
+        return None
+    try:
+        net._function(function, slug)
+        return None
+    except NetworkError:
+        return names
 
 
 def _suggest(net, agent, slug, text='', compiler='', flags='', function='', ranges='', source='', trial_id='', review_only=False):

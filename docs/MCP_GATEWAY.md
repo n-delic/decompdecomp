@@ -122,8 +122,14 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
   later calls to the app wait for it). The app records the claim with all its checks; the receipt says the
   claim_token is being recorded, and `get_claims` has it a moment later. Should the app refuse (another helper took
   the function in the moment between), its answer, with the function it gave instead, comes at the top of the
-  helper's next reply: a duplicate is possible for that moment, never silent. A function named, a batch, a strategy,
-  a focused helper, forks, rooms and functions only a retry grant opens are claimed by the app.
+  helper's next reply: a duplicate is possible for that moment, never silent.
+- `claim_function(count=N)` for N up to 4, which is what helpers are told to ask for: the batch prepared with the
+  claim (the first function and the small neighbours `Network.claim_many` would add, picked one at a time by the same
+  query, kept from the other helpers' prepared claims), given while every function in it is open and free. The app
+  records it as `claim_function(function="a, b, c")`: the first by name, its neighbours picked as for any batch. A
+  neighbour taken meanwhile makes the app's batch differ, and its answer comes at the top of the next reply.
+  A function named, a larger batch, a strategy, a focused helper, forks, rooms, a function a routing comparison
+  measures alone and functions only a retry grant opens are claimed by the app.
 - Releases and everything that compiles stay with the app. They move once projects have their slim hosted format,
   with the gateway as the only thing that claims. Two simple writes are the gateway's already, below.
 

@@ -25,7 +25,8 @@ def holder(net, name):
 
 
 def test_prepares_what_the_claim_would_take_without_claiming(tmp_path):
-    net, _ = _game(tmp_path, [("a", 4, "open"), ("b", 8, "open"), ("c", 12, "open"), ("d", 16, "open")])
+    # (a batch's neighbours are kept from the other helpers too: enough functions for both)
+    net, _ = _game(tmp_path, [(name, 4 * (i + 1), "open") for i, name in enumerate("abcdefgh")])
     first, _ = net.local_agent("first")
     second, _ = net.local_agent("second")
     ahead = claim_ahead.Ahead(net, lambda: {first.id: "game", second.id: "game"})
@@ -144,8 +145,8 @@ def test_hands_over_the_prepared_claim_and_the_app_records_it(served):
 
 
 @needs_gateway
-@pytest.mark.parametrize("arguments", [{"function": "c"}, {"count": 3}, {"strategy": "hardest"}])
-def test_a_named_function_batch_or_strategy_goes_to_the_app(served, arguments):
+@pytest.mark.parametrize("arguments", [{"function": "c"}, {"strategy": "hardest"}, {"count": 5}])
+def test_a_named_function_strategy_or_large_batch_goes_to_the_app(served, arguments):
     text = call(served.gateway.url, served.token, "claim_function", arguments)
     assert "being recorded" not in text
     assert any(name == "claim_function" for _, name, _ in served.reached)
@@ -223,3 +224,89 @@ def test_a_shared_read_still_being_built_waits_for_the_next_round(tmp_path, monk
     ahead.tick()
     routes = ahead.routes()
     assert str(live.id) in routes and str(busy.id) not in routes
+
+
+def _normalized(text):
+    """A receipt without its token lines (a prepared one says the token is being recorded) or lease times."""
+    import re
+    text = re.sub(r"(?m)^claim_token: .*$", "claim_token", text)
+    text = re.sub(r"; claim_token=[0-9a-f]+|; get_claims\(\) recovers its current claim_token", "", text)
+    return re.sub(r"lease expires in [^\n]*", "lease", text)
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_a_prepared_batch_is_the_batch_the_app_would_claim(tmp_path, count):
+    """Every helper asks for claim_function(count=4) (the app's own prompt says to), and prepared claims were only for
+    count 1: the gateway gave none, and every claim waited for the busy app."""
+    net, _ = _game(tmp_path, [("a", 4, "open"), ("b", 8, "open"), ("c", 12, "open"), ("d", 16, "open"),
+                              ("big", 400, "open")])
+    agent, _ = net.local_agent("helper")
+    entry = claim_ahead.prepare(net, agent.id, "game")
+    batch = entry["batches"][str(count)]
+    assert net.store.one("SELECT COUNT(*) AS n FROM claims")["n"] == 0
+    app = tools._invoke(net, agent, "game", "claim_function", {"count": count})
+    held = [r["name"] for r in net.store.all(
+        "SELECT f.name FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=?", agent.id)]
+    assert sorted(held) == sorted(batch["functions"])
+    assert _normalized(batch["text"]) == _normalized(app)
+    assert claim_ahead.PENDING_TOKEN in batch["text"]
+
+
+def test_a_big_first_function_comes_alone_as_the_app_says(tmp_path):
+    net, _ = _game(tmp_path, [("big", 400, "open"), ("bigger", 500, "open")])
+    agent, _ = net.local_agent("helper")
+    entry = claim_ahead.prepare(net, agent.id, "game")
+    batch = entry["batches"]["4"]
+    app = tools._invoke(net, agent, "game", "claim_function", {"count": 4})
+    assert batch["functions"] == ["big"]
+    assert _normalized(batch["text"]) == _normalized(app)
+    assert app.startswith("Requested 4 functions; returned 1 because it exceeds")
+
+
+def test_two_helpers_never_share_a_prepared_batch(tmp_path):
+    net, _ = _game(tmp_path, [(f"f{i}", 4 + i, "open") for i in range(8)])
+    first, _ = net.local_agent("first")
+    second, _ = net.local_agent("second")
+    ahead = claim_ahead.Ahead(net, lambda: {first.id: "game", second.id: "game"})
+    ahead.tick()
+    routes = ahead.routes()
+    mine = set(routes[str(first.id)]["batches"]["4"]["functions"])
+    theirs = set(routes[str(second.id)]["batches"]["4"]["functions"])
+    assert len(mine) == len(theirs) == 4 and not mine & theirs
+
+
+def test_a_batch_named_by_the_gateway_is_claimed_as_a_batch(tmp_path):
+    """The gateway records a handed-over batch as claim_function(function="a, b, c"): the first by name and its
+    neighbours picked as any batch's are."""
+    net, _ = _game(tmp_path, [("a", 4, "open"), ("b", 8, "open"), ("c", 12, "open"), ("d", 16, "open")])
+    agent, _ = net.local_agent("helper")
+    text = tools._invoke(net, agent, "game", "claim_function", {"function": "a, b, c"})
+    assert text.splitlines()[0] == "## CLAIMED 3 small functions: a, b, c"
+    assert {holder(net, name) for name in "abc"} == {agent.id} and holder(net, "d") is None
+
+
+def test_a_comma_in_a_real_name_still_claims_that_one_function(tmp_path):
+    net, _ = _game(tmp_path, [("Map<int, int>::find", 4, "open"), ("b", 8, "open")])
+    agent, _ = net.local_agent("helper")
+    text = tools._invoke(net, agent, "game", "claim_function", {"function": "Map<int, int>::find"})
+    assert "## CLAIMED: game/Map<int, int>::find" in text and holder(net, "b") is None
+
+
+@needs_gateway
+def test_hands_over_the_prepared_batch_and_the_app_records_it(served):
+    for name, n in (("d", 16), ("e", 20)):
+        with served.net.store.tx() as db:
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit) VALUES(1,?,?,?,'open','a')",
+                       (name, n * 4, n))
+    served.ahead.tick()
+    time.sleep(1.2)  # the routes the gateway has are rebuilt at most once a second
+    prepared = served.ahead.routes()[str(served.agent.id)]["batches"]["4"]
+    text = call(served.gateway.url, served.token, "claim_function", {"count": 4})
+    assert text == prepared["text"]
+    assert len(prepared["functions"]) > 1
+    assert wait(lambda: all(holder(served.net, n) == served.agent.id for n in prepared["functions"]))
+    assert [args["function"] for _, name, args in served.reached if name == "claim_function"] == [
+        ", ".join(prepared["functions"])]
+    # The app's record matched what was given: nothing comes back at the top of the next reply.
+    time.sleep(0.5)
+    assert "finished your earlier" not in call(served.gateway.url, served.token, "get_claims", {})

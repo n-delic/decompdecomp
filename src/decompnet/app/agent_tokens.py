@@ -386,8 +386,9 @@ def brief(net, text, slug=None, agent=None):
     return text
 
 
-def claim_packet(net, agent, slug, text):
-    """Normal claiming/renewal already happened; suppress only a packet this agent received unchanged."""
+def queued(text):
+    """A batch's receipts as the helper gets them: the first in full, the rest a compact queue with their tokens.
+    Only rewrites text, so a batch prepared ahead (claim_ahead.py) reads as the claim would."""
     # Claim all requested leases, but hydrate just the first task. The rest are a
     # compact queue; get_function(section="brief") loads any queued task on demand.
     blocks = list(re.finditer(r'^## CLAIMED: (.+?)(?:  \([^\n]*\))?$',text,re.M))
@@ -402,6 +403,13 @@ def claim_packet(net, agent, slug, text):
                       text[:blocks[1].start()])+'\nQueued claims (leases retained; details on demand):\n'+'\n'.join(
             '- '+name for name in queue)+'\nUse each function\'s own claim_token when releasing it; never reuse another function\'s token. '
         text += 'Use get_function(function, section="brief") when starting each queued function.\n'
+    return text
+
+
+def claim_packet(net, agent, slug, text):
+    """Normal claiming/renewal already happened; suppress only a packet this agent received unchanged."""
+    blocks = list(re.finditer(r'^## CLAIMED: (.+?)(?:  \([^\n]*\))?$',text,re.M))
+    text = queued(text)
     from .claim_state import fast
     rendered = text if fast() else brief(net, text, slug, agent)
     if not re.search(r'^## CLAIMED', rendered, re.M):

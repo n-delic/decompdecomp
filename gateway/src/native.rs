@@ -138,6 +138,8 @@ pub struct Prepared {
     pub function: String,
     pub text: String,
     pub at: f64,
+    /// count (2-6) -> the batch claim_function(count) would get: its functions, first first, and its receipt.
+    pub batches: HashMap<i64, (Vec<String>, String)>,
 }
 
 /// How long a prepared claim may be handed over (claim_ahead.KEEP_SECONDS).
@@ -280,6 +282,21 @@ impl Routes {
                                 function: p.get("function")?.as_str()?.to_string(),
                                 text: p.get("text")?.as_str()?.to_string(),
                                 at: p.get("at")?.as_f64()?,
+                                batches: p
+                                    .get("batches")
+                                    .and_then(Value::as_object)
+                                    .map(|batches| {
+                                        batches
+                                            .iter()
+                                            .filter_map(|(count, batch)| {
+                                                let functions = batch.get("functions")?.as_array()?;
+                                                let functions: Option<Vec<String>> =
+                                                    functions.iter().map(|f| f.as_str().map(String::from)).collect();
+                                                Some((count.parse().ok()?, (functions?, batch.get("text")?.as_str()?.to_string())))
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
                             }))
                         })
                         .collect()
@@ -395,17 +412,26 @@ impl Native {
         routes.project_of(agent_id).cloned()
     }
 
-    /// A plain claim_function(): the helper's prepared claim (app/claim_ahead.py) while it holds no claim and the
-    /// function is still open and free, with the function's name for the app to record the claim; None leaves the
-    /// claim to the app. Each prepared claim is given once. Blocking: run off the runtime.
-    pub fn claim(&self, auth: &str, arguments: &Value) -> Option<(Served, String)> {
+    /// A plain claim_function() or claim_function(count=N): the helper's prepared claim or batch (app/claim_ahead.py)
+    /// while it holds no claim and every function in it is still open and free, with the functions' names for the
+    /// app to record the claim; None leaves the claim to the app. Each prepared claim is given once. Blocking: run
+    /// off the runtime.
+    pub fn claim(&self, auth: &str, arguments: &Value) -> Option<(Served, Vec<String>)> {
         let plain = |key: &str| match arguments.get(key) {
             None | Some(Value::Null) => true,
             Some(Value::String(s)) => s.trim().is_empty(),
-            Some(Value::Number(n)) => key == "count" && n.as_f64().is_some_and(|c| c <= 1.0),
             _ => false,
         };
-        if !(plain("function") && plain("strategy") && plain("count")) {
+        // (tools.py _claim_capped: int(count or 1), and claim_many takes at most six)
+        let count = match arguments.get("count") {
+            None | Some(Value::Null) => 1,
+            Some(Value::Number(n)) => {
+                let count = n.as_f64()?.trunc();
+                if count <= 1.0 { 1 } else { count.min(6.0) as i64 }
+            }
+            _ => return None,
+        };
+        if !(plain("function") && plain("strategy")) {
             return None;
         }
         let (routes, agent_id, agent_name, slug) = self.helper(auth, "claim_function")?;
@@ -414,6 +440,11 @@ impl Native {
         if prepared.slug != slug || project.fork || now() - prepared.at > PREPARED_KEEP {
             return None;
         }
+        let (functions, text) = if count == 1 {
+            (vec![prepared.function.clone()], prepared.text.clone())
+        } else {
+            prepared.batches.get(&count)?.clone()
+        };
         let key = (agent_id, prepared.function_id, prepared.at.to_bits());
         if self.given.lock().unwrap().contains(&key) {
             return None;
@@ -430,16 +461,16 @@ impl Native {
             )
             .optional()
             .ok()?;
-        let free: Option<i64> = db
+        let names = serde_json::to_string(&functions).ok()?;
+        let free: i64 = db
             .query_row(
-                "SELECT 1 FROM functions WHERE id=? AND status='open' AND id NOT IN \
-                 (SELECT function_id FROM claims WHERE expires_at>?)",
-                rusqlite::params![prepared.function_id, at],
+                "SELECT COUNT(*) FROM functions WHERE project_id=? AND name IN (SELECT value FROM json_each(?)) \
+                 AND status='open' AND id NOT IN (SELECT function_id FROM claims WHERE expires_at>?)",
+                rusqlite::params![project.id, names, at],
                 |r| r.get(0),
             )
-            .optional()
             .ok()?;
-        if holds.is_some() || free.is_none() {
+        if holds.is_some() || free != functions.len() as i64 {
             return None;
         }
         let mut given = self.given.lock().unwrap();
@@ -450,7 +481,7 @@ impl Native {
             given.clear();
             given.insert(key);
         }
-        Some((Served { text: prepared.text, agent_id, agent_name, slug }, prepared.function))
+        Some((Served { text, agent_id, agent_name, slug }, functions))
     }
 
     /// The routes, if fresh, and the helper behind `auth` with its project, when the gateway may answer `tool` for
