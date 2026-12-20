@@ -223,6 +223,26 @@ def test_without_evidence_the_nearest_neighbour_goes_to_an_agent_and_giving_up_m
     assert check["status"] == "confirmed" and net.priority == []
 
 
+def test_range_check_never_stars_huge_neighbour_and_tries_other_side():
+    """#418: a range check must not auto-star a giant function just because it sits next to the origin."""
+    rows = functions(9)
+    rows[3]["n_insns"] = 1200  # f3 on the left is huge
+    rows[5]["n_insns"] = 40  # f5 on the right is reasonable
+    net = FakeNet(rows, {"f4": {CW[0]}})
+    _, check = start(net)
+    assert check["status"] == "waiting" and net.priority == ["f5"]
+    assert any(fn == "f5" for fn, _ in net.notes) and not any(fn == "f3" for fn, _ in net.notes)
+
+
+def test_range_check_waits_without_starring_when_both_neighbours_are_too_large():
+    rows = functions(9)
+    rows[3]["n_insns"] = 1200
+    rows[5]["n_insns"] = 900
+    net = FakeNet(rows, {"f4": {CW[0]}})
+    _, check = start(net)
+    assert check["status"] == "waiting" and net.priority == [] and "too large" in check["said"]
+
+
 def test_a_rom_check_waiting_for_an_agent_answers_not_checking(tmp_path):
     """#260: a check whose neighbour went to an agent waits for it; the Settings panel must not say "checking…"
     while no run is weighing it."""

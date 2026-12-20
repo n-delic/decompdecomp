@@ -4796,6 +4796,29 @@ def test_a_neighbouring_file_nobody_can_tell_yet_goes_to_an_agent(tmp_path, monk
     assert net.cfg(net.project_row("p"))["priority"] == []
 
 
+def test_file_range_check_picks_smallest_function_and_skips_huge_ones(tmp_path, monkeypatch):
+    """#418: a file range check stars the smallest open function within MAX_TASK_INSNS rather than an arbitrary huge
+    one, and falls back to the other side when the nearest file only has huge open functions."""
+    net, root, switched = _file_compiler_project(tmp_path, monkeypatch, _only_with("00401020"))
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=1200 WHERE name='_func_00401010'")
+        db.execute("UPDATE functions SET n_insns=30 WHERE name='_func_00401030'")
+    agent = net.local_agent("claude-sonnet-5-5-1")[0]
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == ["_func_00401030"]
+    assert "_func_00401030" in check["said"]
+
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=1200 WHERE name='_func_00401030'")
+    net.set_priority("p", "_func_00401030", False)
+    net._update_cfg("p", lambda cfg: cfg.update(file_checks=[], suggestions=[]))
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == []
+    assert "too large" in check["said"]
+
+
 def test_a_file_check_left_checking_does_not_spin_after_a_restart(tmp_path, monkeypatch):
     """#260: a PC project's check saved as "checking" by an older version kept the Settings panel saying "checking…"
     after a restart. A fresh network over the same database answers that it isn't checking, and saves it as waiting

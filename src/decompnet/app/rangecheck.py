@@ -40,6 +40,7 @@ from ..network import NetworkError
 from ..project import compiler_for
 
 MIN_INSNS = 12  # a shorter function comes out the same from several compilers: it can't confirm or refute anything
+MAX_TASK_INSNS = 256  # never star a bigger function just to test a compiler range (#418; matches STALL_BUDGET's cap)
 REACH = 3  # testable neighbours looked at on each side, beyond the suggested ranges
 MAX_TASKS = 4  # neighbours given to agents before a check waits for the user
 OPEN = ("checking", "waiting")  # a check's states while it can still change
@@ -353,6 +354,19 @@ class RangeChecks:
             end = min([end] + [s.vram for s in right if s.verdict == "refuted"])
         if status != "checking":
             return self._finish(proj, c, rows, status, start, end, evidence)
+        if nxt is not None and (rows[at[nxt.vram]]["n_insns"] or 0) > MAX_TASK_INSNS:
+            choices = [
+                (i, n, step, rows[at[step.vram]]["n_insns"] or 0)
+                for n, side in enumerate((left, right))
+                for i, step in enumerate(side)
+                if step.verdict == "unknown" and (rows[at[step.vram]]["n_insns"] or 0) <= MAX_TASK_INSNS
+            ]
+            nxt = min(choices, key=lambda x: (x[0], x[3], x[1]))[2] if choices else None
+            if nxt is None:
+                c["status"] = "waiting"
+                self._save(proj, c, "waiting: the nearest unknown neighbours are too large to star for a check; "
+                                    "the user decides, or agents' next matches do")
+                return
         self._task(proj, c, nxt, rows, at)
 
     # ------------------------------------------------------------------ verdicts and tasks
@@ -368,7 +382,7 @@ class RangeChecks:
             fn = rows[at[nxt.vram]]
             self._wait(proj, c, f"waiting: {fn['name']} is next (first in line for an agent)")  # its answer moves it on
             return
-        if nxt is not None and len(given) < MAX_TASKS:
+        if nxt is not None and len(given) < MAX_TASKS and (rows[at[nxt.vram]]["n_insns"] or 0) <= MAX_TASK_INSNS:
             fn = rows[at[nxt.vram]]
             c["tasks"] = c["tasks"] + [nxt.vram]
             self.net.set_priority(proj["slug"], fn["name"], True)

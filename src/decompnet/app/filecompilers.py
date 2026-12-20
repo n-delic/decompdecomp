@@ -31,7 +31,7 @@ from collections import Counter
 from .. import compilermap, consoles
 from ..network import NetworkError
 from .engine.common import parse_ranges
-from .rangecheck import MAX_TASKS, PROCESS_STARTED, REACH, Step, evaluate
+from .rangecheck import MAX_TASK_INSNS, MAX_TASKS, PROCESS_STARTED, REACH, Step, evaluate
 
 log = logging.getLogger("decompdecomp")
 SURVEY_FILES = 60  # files a survey run builds (each once per compiler it tries)
@@ -75,7 +75,7 @@ class FileCompilers:
     def _rows_by_file(self, proj) -> dict[str, list]:
         """The project's functions by their source file."""
         out: dict[str, list] = {}
-        for r in self.net.store.all("SELECT id, name, vram, status, meta, best_source FROM functions "
+        for r in self.net.store.all("SELECT id, name, vram, n_insns, status, meta, best_source FROM functions "
                                     "WHERE project_id=?", proj["id"]):
             if (source := self.net.forks._meta(r).get("source")):
                 out.setdefault(source, []).append(r)
@@ -537,9 +537,25 @@ class FileCompilers:
         if status == "quirk":
             return self._finish(slug, c, "quirk", start, end)
         if nxt is not None:
-            source = next(s for s0, _, s, _ in files if s0 == nxt.vram)
-            fn = next((f for f in self._rows_by_file(self.net.project_row(slug)).get(source, ())
-                       if f["status"] == "open"), None)
+            by_file = self._rows_by_file(self.net.project_row(slug))
+            source_of = {s0: s for s0, _, s, _ in files}
+
+            def pick(step: Step):
+                open_in = [f for f in by_file.get(source_of[step.vram], ()) if f["status"] == "open"]
+                fit = [f for f in open_in if (f["n_insns"] or 0) <= MAX_TASK_INSNS]
+                return open_in, (min(fit, key=lambda f: (f["n_insns"] or 0, f["id"])) if fit else None)
+
+            open_in, fn = pick(nxt)
+            if fn is None and nxt.vram not in c["tasks"]:
+                choices = [
+                    (i, n, step, cand)
+                    for n, side in enumerate((left, right))
+                    for i, step in enumerate(side)
+                    if step.verdict == "unknown" and (cand := pick(step)[1]) is not None
+                ]
+                if choices:
+                    _, _, nxt, fn = min(choices, key=lambda x: (x[0], x[3]["n_insns"] or 0, x[1]))
+            source = source_of[nxt.vram]
             if nxt.vram in c["tasks"]:
                 said = (f"waiting: {fn['name']} in {source} is next (first in line for an agent)" if fn is not None else
                         "waiting: an agent has the next file's task; its answer moves the check on")
@@ -550,6 +566,9 @@ class FileCompilers:
                 self.net.add_note(self.net.local_agent("autopilot")[0], slug, self.task_text(c, fn["name"], source),
                                   fn["name"])
                 return self._wait(slug, c, f"waiting: {fn['name']} in {source} is next (first in line for an agent)")
+            if open_in and fn is None:
+                return self._wait(slug, c, f"waiting: {source}'s open functions are too large to star for a check; "
+                                           "the user decides, or an agent's try_compiler does")
         c["status"] = "waiting"
         self._save(slug, c, "waiting: no neighbouring file settled it yet; the user decides, or an agent's "
                             "try_compiler does")
