@@ -36,7 +36,7 @@ function renderCompilerProgress(progress, result, box = $("compilerProgress")) {
     set('queue', `Checking eligibility: ${checked.toLocaleString()} / ${total.toLocaleString()} · ${percent}%`);
     const bar = box.querySelector('[data-queue-bar]'); bar.max = total || 1; bar.value = checked;
     set('current', 'Preparing comparison');
-    set('tested', `${progress.eligible || 0} eligible · ${progress.skipped || 0} unchanged or unavailable`);
+    set('tested', `${progress.eligible || 0} eligible${compilerSkipText(progress, ' · ')}`);
     set('profile', 'Checking saved C, headers and compiler profiles against previous comparisons. No compilation yet.');
     return;
   }
@@ -58,7 +58,7 @@ function renderCompilerProgress(progress, result, box = $("compilerProgress")) {
   if (result) {
     box.dataset.improved = "false";
     set("current", "Comparison finished");
-    set("tested", `${result.tried} tested · ${result.skipped || 0} unchanged comparisons skipped`);
+    set("tested", `${result.tried} tested${compilerSkipText(result, ' · ')}`);
     set("completed", result.tried); set("improved", (result.improvements || []).length);
     set("exact", result.confirmed || 0);
     set("before", "—"); set("best", "—");
@@ -76,6 +76,21 @@ function renderCompilerProgress(progress, result, box = $("compilerProgress")) {
   box.dataset.improved = progress.best != null && (progress.before == null || progress.best > progress.before + .001) ? "true" : "false";
   set("profile", progress.profile ? `Best settings: ${progress.profile[0]} ${progress.profile[1].join(" ")} · ${progress.applied ? "applied and rechecked" : progress.auto_apply ? "auto-apply after this function finishes" : progress.apply_matches ? "applied only if it matches" : "not applied"}` : "Comparing the saved C. Compiler settings stay unchanged.");
   const bar = box.querySelector("[data-bar]"); bar.max = progress.combinations || 1; bar.value = progress.tested;
+}
+
+/* Why functions were left out of a run, one reason each, so "55 tested" out of thousands explains itself. Older
+   servers send only `skipped`, which was always unchanged inputs or no usable compiler. */
+function compilerSkipText(tally, lead = '') {
+  const reasons = tally?.skip_reasons, n = (value) => Number(value || 0).toLocaleString();
+  const parts = [];
+  if (!reasons) {
+    if (tally?.skipped) parts.push(`${n(tally.skipped)} skipped: unchanged since their last comparison or no usable compiler`);
+  } else {
+    if (reasons.unchanged) parts.push(`${n(reasons.unchanged)} skipped: same C, headers and compiler profiles as their last comparison${tally.retest === false ? ' (tick Retest completed functions to test them again)' : ''}`);
+    if (reasons.no_compiler) parts.push(`${n(reasons.no_compiler)} skipped: their compiler is not among the tested profiles`);
+    if (reasons.no_source) parts.push(`${n(reasons.no_source)} skipped: no C attempt yet`);
+  }
+  return parts.length ? lead + parts.join(' · ') : '';
 }
 
 /* Both scopes share the template, meter and result styling; function scope has no project queue/actions. */

@@ -61,6 +61,12 @@ assert.equal(fields.get("[data-current]").textContent, "Comparison finished");
 assert.equal(box.dataset.finished, "true");
 assert.equal(fields.get("[data-completed]").textContent, 4);
 assert.ok(fields.get("[data-profile]").textContent.includes("Nothing has been applied"));
+assert.equal(fields.get("[data-tested]").textContent, "4 tested · 2 skipped: unchanged since their last comparison or no usable compiler");
+ctx.renderCompilerProgress(null, { tried: 55, skipped: 2527, retest: false, improvements: [], confirmed: 0,
+  skip_reasons: {unchanged: 2527, no_compiler: 0, no_source: 25} });
+assert.equal(fields.get("[data-tested]").textContent, "55 tested · 2,527 skipped: same C, headers and compiler profiles as their last comparison (tick Retest completed functions to test them again) · 25 skipped: no C attempt yet");
+ctx.renderCompilerProgress({phase:'eligibility',checked:10,scan_total:20,eligible:3,skipped:7,skip_reasons:{unchanged:6,no_compiler:1,no_source:0}});
+assert.equal(fields.get("[data-tested]").textContent, "3 eligible · 6 skipped: same C, headers and compiler profiles as their last comparison · 1 skipped: their compiler is not among the tested profiles");
 ctx.renderCompilerProgress(null);
 assert.equal(box.dataset.improved, "false");
 assert.ok(counts.every((button) => button.disabled));

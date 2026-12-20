@@ -493,6 +493,10 @@ class CompilerMixin:
         improvements = []
         results = []
         n = found = skipped = applied_count = 0
+        # Why functions were left out, so the panel can say it (a finished run said only "2527 unchanged comparisons
+        # skipped" and left the user asking why 55 of ~2,600 unmatched functions were tested). `skipped` stays the
+        # sum of the first two; functions with no C attempt were never counted as skipped.
+        skip_reasons = {"unchanged": 0, "no_compiler": 0, "no_source": 0}
         available_candidates = candidates
         if used_profiles_only:
             log("Only exact compiler profiles currently assigned to project functions; no generated flag variations.")
@@ -517,7 +521,7 @@ class CompilerMixin:
                 scanned=eligible=0
                 def preparing():
                     report({'phase':'eligibility','checked':scanned,'scan_total':len(metadata),
-                            'eligible':eligible,'skipped':skipped,'completed':n})
+                            'eligible':eligible,'skipped':skipped,'skip_reasons':dict(skip_reasons),'completed':n})
                 preparing()
                 for offset in range(0,len(metadata),25):
                     check_cancel()
@@ -536,14 +540,15 @@ class CompilerMixin:
                         scanned+=1
                         if not function and fn['status'] in ('matched','asm'):continue
                         source=self._comparison_source(fn)
-                        if not source:continue
+                        if not source:
+                            skip_reasons['no_source']+=1;continue
                         own=compiler_for(cfg,fn['vram'],fn)
                         options=([p for p in available_candidates if p[0]==own['toolchain']] if flags_only else available_candidates)
                         if not options:
-                            skipped+=1;continue
+                            skipped+=1;skip_reasons['no_compiler']+=1;continue
                         digest=self._comparison_digest(proj,fn,source,options,shared)
                         if untested_only and previous_tests.get(fn['id'])==digest:
-                            skipped+=1;continue
+                            skipped+=1;skip_reasons['unchanged']+=1;continue
                         planned_digests[fn['id']]=digest
                         pending.append(fn);eligible+=1
                     scanned=min(offset+len(batch),len(metadata))
@@ -582,6 +587,7 @@ class CompilerMixin:
                           if flags_only else available_candidates)
             if not candidates:
                 skipped += 1
+                skip_reasons["no_compiler"] += 1
                 continue
             input_digest = planned_digests.get(fn["id"])
             if all_installed and any(fn[key] != discovered[key] for key in discovered.keys()):
@@ -604,7 +610,7 @@ class CompilerMixin:
                             "before": baseline, "best": best, "profile": best_profile, "exact_matches_current": 0,
                             "total": total, "remaining": total - (n - 1) if total is not None else None, "deferred": deferred,
                             "completed": n - 1, "improved": len(improvements), "exact": found,
-                            "skipped": skipped, "results": list(results), "auto_apply": auto_apply, "apply_matches": apply_matches,
+                            "skipped": skipped, "skip_reasons": dict(skip_reasons), "results": list(results), "auto_apply": auto_apply, "apply_matches": apply_matches,
                             "applied_count": applied_count}
                 report(progress)
                 if n==1:log(f'Compiler preparation · first compile ready: {time.monotonic()-started:.3f}s')
@@ -708,7 +714,7 @@ class CompilerMixin:
                 report({"function": fn["name"], "tested": len(candidates), "combinations": len(candidates), "exact_matches_current": len(matches),
                         "before": baseline, "best": best, "profile": best_profile,
                         "total": total, "remaining": total - n if total is not None else None, "deferred": deferred,
-                        "completed": n, "improved": len(improvements), "exact": found, "skipped": skipped,
+                        "completed": n, "improved": len(improvements), "exact": found, "skipped": skipped, "skip_reasons": dict(skip_reasons),
                         "results": list(results), "auto_apply": auto_apply, "apply_matches": apply_matches,
                         "applied": applied, "applied_count": applied_count})
                 state.update(tried=n, confirmed=found)
@@ -736,7 +742,7 @@ class CompilerMixin:
             if not n:
                 log("All eligible saved attempts already have up-to-date comparisons." if skipped else
                     "No eligible unmatched C attempts yet. Run the free matching pass or agents first.")
-            return {"tried": n, "skipped": skipped, "total": total, "remaining": max(0, total - n),
+            return {"tried": n, "skipped": skipped, "skip_reasons": skip_reasons, "retest": not untested_only, "total": total, "remaining": max(0, total - n),
                     "deferred": deferred, "confirmed": found, "matches": confirmed, "comparison": comparison,
                     "improvements": sorted(improvements, key=lambda r: -r["best"]), "results": results,
                     "auto_apply": auto_apply, "apply_matches": apply_matches, "applied_count": applied_count}

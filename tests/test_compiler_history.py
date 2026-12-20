@@ -44,6 +44,7 @@ def test_bulk_persists_short_functions_and_resumes_after_restart(comparison, mon
     assert set(calls) == {'f0', 'f1'}
     third = reopened.survey_compilers('demo', all_installed=True, untested_only=True)
     assert third['tried'] == 0 and third['skipped'] == 2
+    assert third['skip_reasons'] == {'unchanged': 2, 'no_compiler': 0, 'no_source': 0} and third['retest'] is False
     fn = reopened._function('f0', 'demo')
     history = reopened.compiler_test_result(reopened.project_row('demo'), fn)
     assert history['completed_at'] and not history['stale']
@@ -631,3 +632,14 @@ def test_bulk_comparison_continues_while_previous_apply_waits(comparison, monkey
     result=net.run_compiler_comparison('demo',auto_apply=True)
     assert result['applied_count']==2
     assert all(row['applied'] for row in result['results'])
+
+
+def test_skip_reasons_count_functions_without_c(comparison):
+    """The panel says why each function was left out; one with no C attempt was never counted at all."""
+    net, _, _, _ = comparison
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=NULL, matched_source=NULL WHERE name='f1'")
+    result = net.survey_compilers('demo', all_installed=True, untested_only=True)
+    assert result['tried'] == 1
+    assert result['skip_reasons'] == {'unchanged': 0, 'no_compiler': 0, 'no_source': 1}
+    assert result['skipped'] == 0  # unchanged and no-compiler skips only, as before
