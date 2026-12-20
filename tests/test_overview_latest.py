@@ -211,3 +211,36 @@ def test_peek_cache_hits_and_open_lookups_do_not_wait_for_the_files_lock(tmp_pat
     finally:
         release.set()
         holder.join(2)
+
+
+def test_the_first_maps_twin_check_gives_up_after_a_second_and_keeps_building(monkeypatch):
+    """After a restart the first /api/map held a page worker 10 s for the peer revision and the twin check; it now
+    answers "still being prepared" quickly (the route's 503 + Retry-After) while the build goes on."""
+    from types import SimpleNamespace
+
+    from decompnet.app import view_snapshots as vs
+    from decompnet.read_cache import ReadPending
+    gate = threading.Event()
+
+    def slow_peer_revision(net):
+        gate.wait(5)
+        return ('rev', 1)
+    monkeypatch.setattr(vs, 'peer_revision', slow_peer_revision)
+    monkeypatch.setattr(vs, 'FIRST_MAP_WAIT', 0.05)
+    net = SimpleNamespace(_project_files=object(), store=SimpleNamespace(_local=SimpleNamespace()))
+    started = time.monotonic()
+    try:
+        vs.current_peer_revision(net)
+        raise AssertionError('the first ask should not wait for the whole peek')
+    except ReadPending:
+        pass
+    assert time.monotonic() - started < 2
+    gate.set()
+    for _ in range(200):
+        try:
+            assert vs.current_peer_revision(net) == ('rev', 1)
+            break
+        except ReadPending:
+            time.sleep(.01)
+    else:
+        raise AssertionError('the background build never finished')

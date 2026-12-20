@@ -129,13 +129,15 @@ def register(app: App) -> None:
                             net.progress.foreground_changed(slug, str(data.get("function") or data.get("name") or ""))
                             net.progress.sync(slug, force=True)
                             return result
+                    # Starting or stopping Autopilot changes no saved file, and its judging runs with synchronize=False:
+                    # the forced sync after it held the click for 43 s on a busy home. The autosave keeps files current.
                     # A scheduled comparison must return its job ID before any saved-file
                     # synchronization, so the UI can follow progress and offer Stop immediately.
                     comparison_started = request.url.path == "/api/compilermap" and data.get("all_installed")
                     # The per-function publisher uses current DB inputs with exact/revision
                     # guards. Let autosave export it rather than blocking the response on a full import.
                     function_profile = request.url.path == '/api/compiler' and data.get('function')
-                    if request.method == "POST" and not function_profile and request.url.path not in ("/api/verification", "/api/compiler/test-default", "/api/compiler/compare", "/api/agent-review", "/api/data-regions", "/api/rom-explorer", "/api/rom-explorer/annotation", "/api/rom-explorer/preview", "/api/rom-explorer/loaders", "/api/rom-explorer/inspect", "/api/rom-explorer/discovery", "/api/knowledge/verify") and not comparison_started and not (request.url.path == "/api/suggestion" and data.get("background") and data.get("action") in ("apply", "apply-all")) and (project := net.store.one("SELECT * FROM projects WHERE slug=?", slug)) \
+                    if request.method == "POST" and not function_profile and request.url.path not in ("/api/autopilot", "/api/verification", "/api/compiler/test-default", "/api/compiler/compare", "/api/agent-review", "/api/data-regions", "/api/rom-explorer", "/api/rom-explorer/annotation", "/api/rom-explorer/preview", "/api/rom-explorer/loaders", "/api/rom-explorer/inspect", "/api/rom-explorer/discovery", "/api/knowledge/verify") and not comparison_started and not (request.url.path == "/api/suggestion" and data.get("background") and data.get("action") in ("apply", "apply-all")) and (project := net.store.one("SELECT * FROM projects WHERE slug=?", slug)) \
                             and not net.project_missing(project):
                         net.progress.sync(slug, force=True)
                     return result

@@ -4708,3 +4708,37 @@ def test_compiler_ramdisk_setting_persists_without_mounting_live(app, monkeypatc
     assert Settings(manager.home / 'settings.json').public()['compiler_ramdisk']
     response = client.post('/api/settings', json={'compiler_ramdisk': False}, headers={'X-Decomp': '1'})
     assert response.status_code == 200 and not response.json()['compiler_ramdisk']
+
+
+def test_autopilot_clicks_skip_the_forced_sync_and_are_watched_in_a_lane(app, monkeypatch):
+    """A start or stop of Autopilot took 43 s on a busy home: the click waited for a forced saved-file sync it doesn't
+    need (Autopilot judges with synchronize=False), and as a POST it ran outside every watched lane, so no stack was
+    kept. It skips the sync now, and the generic call lane records it while it runs."""
+    import gc
+
+    from decompnet.lane_watch import Watch
+    client, net, *_ = app
+    with net.store.tx() as db:
+        db.execute('INSERT INTO projects(slug,name,arch,root,config) VALUES(?,?,?,?,?)',
+                   ('autopilot-click', 'Click', 'mips', '/unused', '{}'))
+    syncs, seen = [], []
+    monkeypatch.setattr(net.progress, 'sync', lambda *a, **kw: syncs.append(a))
+    monkeypatch.setattr(net, 'project_missing', lambda project: None)
+    monkeypatch.setattr(net, 'overview', lambda slug: {'slug': slug})
+    monkeypatch.setattr(net, 'stop_autopilot', lambda slug: None)
+
+    def start(slug, foreground=False):
+        seen.extend(entry for watch in gc.get_objects() if isinstance(watch, Watch)
+                    for entry in watch.requests.copy().values()
+                    if entry['lane'] == 'call' and entry['thread'] is not None)
+    monkeypatch.setattr(net, 'start_autopilot', start)
+    try:
+        for action in ('start', 'stop'):
+            response = client.post('/api/autopilot', json={'slug': 'autopilot-click', 'action': action},
+                                   headers={'X-Decomp': '1'})
+            assert response.status_code == 200, response.text
+        assert syncs == []
+        assert len(seen) == 1  # recorded while it ran (the app's diagnostics middleware names it /api/autopilot)
+    finally:
+        with net.store.tx() as db:
+            db.execute("DELETE FROM projects WHERE slug='autopilot-click'")

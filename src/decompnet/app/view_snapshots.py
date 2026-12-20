@@ -194,6 +194,12 @@ def peer_revision(net):
 PEER_REVISION_SECONDS = 10
 
 
+# The first map after a restart waited the full SNAPSHOT_WAIT_SECONDS (10 s) for the twin check and held a page worker
+# meanwhile. It now gives up after a second: /api/map answers 503 + Retry-After (the window keeps its quick map) while
+# the check goes on in the background, and a later ask gets it.
+FIRST_MAP_WAIT = 1.0
+
+
 def current_peer_revision(net):
     """peer_revision, read at most every PEER_REVISION_SECONDS and off the request's thread (Snapshots.latest).
 
@@ -201,7 +207,8 @@ def current_peer_revision(net):
     held a page worker for 10 s. Another game's new functions reach the map's twin marks a few seconds later."""
     if getattr(net, '_project_files', None) is None or getattr(net.store._local, 'in_tx', False):
         return peer_revision(net)
-    return cache(net).latest(('peer-revision',), 0, lambda: peer_revision(net), ttl=PEER_REVISION_SECONDS)
+    return cache(net).latest(('peer-revision',), 0, lambda: peer_revision(net), ttl=PEER_REVISION_SECONDS,
+                             first_wait=FIRST_MAP_WAIT)
 
 
 def cross_project_ids(net, proj):
@@ -221,7 +228,7 @@ def cross_project_ids(net, proj):
         # When another game changed, the peers are hashed again (10 s on a busy home): the map keeps its last
         # twin marks meanwhile instead of holding a page worker.
         return cache(net).latest(('map-peers-of', proj['id']), revision,
-                                 lambda: home.read_cache.get(key, revision, saved), ttl=3600)
+                                 lambda: home.read_cache.get(key, revision, saved), ttl=3600, first_wait=FIRST_MAP_WAIT)
     def build():
         rows = net.store.all('SELECT f.id,f.project_id,f.target FROM functions f JOIN projects p ON p.id=f.project_id '
                              'WHERE p.arch=? AND p.big_endian=? AND f.gone_mark IS NULL AND length(f.target)>0',

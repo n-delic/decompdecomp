@@ -482,7 +482,14 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     control_call = laned('control', control_limiter, view=False)
 
     async def call(fn, *args):
-        return await anyio.to_thread.run_sync(fn, *args)
+        # Unbounded like before, but watched: a click (POST /api/autopilot) that took 43 s on a busy home left no stack,
+        # because only the bounded lanes were recorded.
+        lanes.start()
+        with lanes.queued('call', current_route.get() or getattr(fn, '__qualname__', '')) as key:
+            def work():
+                lanes.running(key)
+                return fn(*args)
+            return await anyio.to_thread.run_sync(work)
 
     def fail(e: Exception, code: int = 400) -> JSONResponse:
         if isinstance(e, ReadPending):
