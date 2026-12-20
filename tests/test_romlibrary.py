@@ -158,3 +158,17 @@ def test_games_already_imported_are_left_out(tmp_path):
     assert [g['name'] for g in result['games']] == ['c.z64']
     assert result['hidden'] == 2 and '2 already have projects' in result['message']
     assert [g['name'] for g in romlibrary.games(str(lib), _Log())['games']] == ['a.z64', 'b.z64', 'c.z64']
+
+
+def test_games_show_their_progress_on_the_progress_page(tmp_path):
+    """A game the progress page has (by any form of its SHA-1, a v64 copy too) gets its progress there."""
+    lib = tmp_path / 'roms'
+    lib.mkdir()
+    game = b'\x80\x37\x12\x40' + bytes([3]) * 0x40000
+    (lib / 'a.v64').write_bytes(b''.join(game[i:i + 2][::-1] for i in range(0, len(game), 2)))
+    (lib / 'b.z64').write_bytes(b'\x80\x37\x12\x40' + bytes([4]) * 0x40000)
+    sha1 = hashlib.sha1(game).hexdigest()
+    published = {sha1: {'title': 'A', 'console': 'N64', 'percent': 41.0, 'matched': 2, 'functions': 5, 'page': 'p'}}
+    listed = {g['name']: g for g in romlibrary.games(str(lib), _Log(), frozenset(), published)['games']}
+    assert listed['a.v64']['progress'] == published[sha1] | {'sha1': sha1}
+    assert 'progress' not in listed['b.z64']

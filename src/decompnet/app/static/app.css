@@ -217,6 +217,8 @@ a.ghost, a.primary { text-decoration: none; }
 .drop-idle { text-align: center; cursor: pointer; display: grid; justify-items: center; gap: 4px; }
 .drop-idle .link-btn { margin-top: 10px; }
 .drop-idle .library-pick { margin-top: 12px; }
+.rl-batch { display: grid; gap: 8px; margin: 10px 0 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.rl-batch ul { margin: 0; padding-left: 18px; }
 .plat-row { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
 .plat-row > span { font: 600 10.5px/1 var(--mono); letter-spacing: .04em; color: var(--muted); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 5px 7px; background: var(--raise); }
 .plat-row > span.rec { color: var(--ink); border-color: var(--match); }

@@ -46,6 +46,7 @@ def register(app: App) -> None:
         (romlibrary.games), as a job with progress and Stop. No folder set: no job, and the page offers to set one."""
         if (bad := guard(request, write=True)):
             return bad
+        from .. import public_progress
         from ..romlibrary import games, imported_sha1s
 
         folder = str(settings.data.get("rom_library") or "")
@@ -53,7 +54,17 @@ def register(app: App) -> None:
             return JSONResponse({"job": None, "folder": ""})
 
         def work(log):
-            return games(folder, log, imported_sha1s(net, log))
+            known = imported_sha1s(net, log)
+            log.progress({'phase': 'Asking decompile.wtf how far each game is'})
+            try:  # each game's progress there: the list is still useful without it
+                published = public_progress.published_games(public_progress.settings(app.home)["url"])
+                note = ""
+            except NetworkError as error:
+                published, note = {}, f" decompile.wtf couldn't be reached, so its progress isn't shown ({error})."
+            found = games(folder, log, known, published)
+            found["message"] += note
+            found["progress_page"] = public_progress.settings(app.home)["url"]
+            return found
         job = await app.control(lambda: jobs.start("rom-library-games", work,
                                                    cancel_message="Stopped looking through the ROM library."))
         return JSONResponse({"job": job, "folder": folder})

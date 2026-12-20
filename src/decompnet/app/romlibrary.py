@@ -250,24 +250,34 @@ def _identity(path: str, size: int, mtime: int, ctime: int, platform: str, step:
     return None
 
 
-def imported(path: Path, platform: str, known: set[str] | frozenset[str]) -> bool:
-    """Whether a project already has this game: the cheapest form first (one read of a cartridge), the rest only
-    when it doesn't settle it."""
+def identity_in(path: Path, platform: str, known) -> str | None:
+    """The form of this game's identity that `known` has (a set of SHA-1s, or a dict by them), or None: the cheapest
+    form first (one read of a cartridge), the rest only when it doesn't settle it."""
     try:
         stat = path.stat()
     except OSError:
-        return False
+        return None
     reader = _identity if CACHE_HASHES else _identity.__wrapped__
     key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, platform)
-    return any((value := reader(*key, step)) and value.lower() in known for step in _STEPS)
+    for step in _STEPS:
+        value = reader(*key, step)
+        if value and value.lower() in known:
+            return value.lower()
+    return None
 
 
-def games(folder: str, log, known: set[str] | frozenset[str] = frozenset()) -> dict:
+def imported(path: Path, platform: str, known: set[str] | frozenset[str]) -> bool:
+    """Whether a project already has this game."""
+    return identity_in(path, platform, known) is not None
+
+
+def games(folder: str, log, known: set[str] | frozenset[str] = frozenset(), published: dict | None = None) -> dict:
     """The game files in the ROM library that a console can start a project from, for the home screen's picker.
 
     Only the first HEAD_BYTES of each file are read (a disc image is gigabytes), so unlike the hash searches above
     there is no byte budget, only the file and time limits. Archives and links are skipped as everywhere here.
-    A game whose identity is in `known` (imported_sha1s) already has a project, and is left out of the list."""
+    A game whose identity is in `known` (imported_sha1s) already has a project, and is left out of the list. A game
+    in `published` (public_progress.published_games: the progress page's games by SHA-1) gets its `progress` there."""
     if not folder:
         return {'folder': '', 'games': [], 'message': 'No ROM library folder is set.'}
     root = Path(folder).expanduser()
@@ -312,9 +322,12 @@ def games(folder: str, log, known: set[str] | frozenset[str] = frozenset()) -> d
             except Exception:  # noqa: BLE001 - one unreadable or odd file must not end the listing
                 incomplete = True
                 continue
-            found.append({'path': str(path), 'name': name, 'folder': str(path.parent.relative_to(root)),
-                          'size': size, 'platform': console.id, 'platform_name': console.name,
-                          'platform_short': console.short or console.name})
+            entry = {'path': str(path), 'name': name, 'folder': str(path.parent.relative_to(root)),
+                     'size': size, 'platform': console.id, 'platform_name': console.name,
+                     'platform_short': console.short or console.name}
+            if published and (sha1 := identity_in(path, console.id, published)):
+                entry['progress'] = published[sha1] | {'sha1': sha1}
+            found.append(entry)
         if limited:
             break
     count = f"{len(found)} game{'' if len(found) == 1 else 's'}" + (

@@ -718,7 +718,8 @@ function askPath(why = "", path = "") {
 /* The ROM library (Settings) on the home screen: pick a game from the folder the user keeps their games in, or set that
    folder up right here when there's none yet. Listing reads only each file's first bytes (romlibrary.games), as a job
    with progress and Stop; the list is kept per folder, so opening the panel again is instant. */
-const romLib = { job: null, folder: "", games: null, message: "", filter: "", sort: { key: "name", descending: false }, error: "" };
+const romLib = { job: null, folder: "", games: null, message: "", filter: "", sort: { key: "name", descending: false }, error: "",
+  selected: new Set(), batch: { job: null, stopping: false, result: null, error: "" } };
 function syncLibraryPick() {
   const folder = S.st?.settings?.rom_library || "";
   $("libraryPick").textContent = folder ? "Choose from your ROM library" : "Set up a ROM library to pick games from";
@@ -732,15 +733,26 @@ $("libraryPick").onclick = async (e) => {
 function openRomLibrary() {
   const folder = S.st?.settings?.rom_library || "";
   if (!folder) return romLibrarySetup();
-  const body = dialog("Your ROM library", `<p class="muted">Pick one of your games to start decompiling it. Games that already have a project aren't listed. decompdecomp reads the game where it is, without copying it.</p>
+  const body = dialog("Your ROM library", `<p class="muted">Start one of your games, or tick several and import them together. Games that already have a project aren't listed. decompdecomp reads each game where it is, without copying it, and starts from what others published for it on decompile.wtf: its function names and its matches.</p>
     <p class="small"><span class="muted">Folder:</span> <span class="mono">${esc(folder)}</span> · <button class="link-btn" type="button" id="rlChange">Change folder</button></p>
     <div class="row"><input id="rlFilter" class="grow" type="search" placeholder="Filter games" aria-label="Filter games" value="${esc(romLib.filter)}">
       <button class="ghost" type="button" id="rlRun">Look again</button></div>
     <pre class="joblog" id="rlLog" hidden></pre>
+    <div class="rl-batch" id="rlBatch" hidden>
+      <label class="check"><input type="checkbox" id="rlOwn"><span>These are my own copies of these games, obtained legally. The results stay with me for my own use.</span></label>
+      <div class="row"><button class="primary" type="button" id="rlImport" disabled>Import selected</button><span class="muted small" id="rlPicked"></span></div>
+      <pre class="joblog" id="rlBatchLog" hidden></pre>
+      <div id="rlBatchResult"></div>
+    </div>
     <div id="rlList"></div>`, "rom-library");
   body.querySelector("#rlChange").onclick = () => romLibrarySetup(folder);
   body.querySelector("#rlFilter").oninput = (ev) => { romLib.filter = ev.target.value; renderRomLibrary(); };
   body.querySelector("#rlRun").onclick = () => romLib.job ? stopRomLibrary() : listRomLibrary();
+  body.querySelector("#rlOwn").onchange = () => renderRomBatch();
+  body.querySelector("#rlImport").onclick = () => romLib.batch.job ? stopRomBatch() : importRomLibrary();
+  // A batch import started earlier (in this window or another) is found again and followed here.
+  if (romLib.batch.job) followRomBatch(romLib.batch.job);
+  else api("/api/rom-library/import").then(({ job }) => { if (job && !romLib.batch.job) { romLib.batch.job = job; followRomBatch(job); } }).catch(() => {});
   if (romLib.job) followRomLibrary(romLib.job);
   else if (romLib.folder !== folder || !romLib.games) listRomLibrary();
   else { renderRomLibrary(); romLibraryStatus(romLib.message); }
@@ -821,6 +833,8 @@ async function followRomLibrary(job) {
     if (romLib.job !== job) return;  // the folder changed while it ran: its list is someone else's now
     romLib.games = result.games;
     romLib.hidden = result.hidden || 0;
+    const listed = new Set(result.games.map((g) => g.path));  // a ticked game that's gone (imported, moved) isn't
+    romLib.selected = new Set([...romLib.selected].filter((path) => listed.has(path)));
     message = romLib.message = result.message;
   } catch (e) {
     failed = romLib.error = e.message;
@@ -854,13 +868,15 @@ async function stopRomLibrary() {
 function renderRomLibrary() {
   const box = $("rlList");
   if (!box || S.dialogKind !== "rom-library") return;
-  if (!romLib.games) { box.innerHTML = ""; return; }
+  if (!romLib.games) { box.innerHTML = ""; renderRomBatch(); return; }
   if (!romLib.games.length && romLib.hidden) {
+    renderRomBatch();
     box.innerHTML = `<p class="muted">Every game here already has a project. Add more games to the folder, or <button class="link-btn" type="button" id="rlChange2">choose another folder</button>.</p>`;
     box.querySelector("#rlChange2").onclick = () => romLibrarySetup(romLib.folder);
     return;
   }
   if (!romLib.games.length) {
+    renderRomBatch();
     box.innerHTML = `<p class="muted">No game files decompdecomp can start from were found here. Games inside .zip or .7z archives need unpacking first, or <button class="link-btn" type="button" id="rlChange2">choose another folder</button>.</p>`;
     box.querySelector("#rlChange2").onclick = () => romLibrarySetup(romLib.folder);
     return;
@@ -871,14 +887,35 @@ function renderRomLibrary() {
     return words.every((w) => hay.includes(w));
   });
   const { key, descending } = romLib.sort;
-  const value = (g) => key === "size" ? g.size : key === "platform" ? g.platform_name.toLowerCase() : key === "folder" ? g.folder.toLowerCase() : g.name.toLowerCase();
-  rows.sort((a, b) => { const x = value(a), y = value(b); return (x < y ? -1 : x > y ? 1 : a.i - b.i) * (descending ? -1 : 1); });
-  const cols = [["name", "Game file"], ["platform", "Console"], ["folder", "Folder"], ["size", "Size"]];
-  const head = cols.map(([k, label]) => `<th scope="col" aria-sort="${key === k ? descending ? "descending" : "ascending" : "none"}"><button type="button" class="table-sort" data-rl-sort="${k}">${label}<span aria-hidden="true">${key === k ? descending ? " ↓" : " ↑" : " ↕"}</span></button></th>`).join("");
+  const value = (g) => key === "size" ? g.size : key === "progress" ? g.progress?.percent : key === "platform" ? g.platform_name.toLowerCase() : key === "folder" ? g.folder.toLowerCase() : g.name.toLowerCase();
+  rows.sort((a, b) => {
+    const x = value(a), y = value(b);
+    if ((x == null) !== (y == null)) return x == null ? 1 : -1;  // a game decompile.wtf doesn't have: last either way
+    return (x < y ? -1 : x > y ? 1 : 0) * (descending ? -1 : 1) || a.i - b.i;
+  });
+  const cols = [["name", "Game file"], ["platform", "Console"], ["progress", "decompile.wtf"], ["folder", "Folder"], ["size", "Size"]];
+  const head = cols.map(([k, label]) => `<th scope="col" aria-sort="${key === k ? descending ? "descending" : "ascending" : "none"}"><button type="button" class="table-sort" data-rl-sort="${k}"${k === "progress" ? ` title="How much of the game's code others have matched, on decompile.wtf"` : ""}>${label}<span aria-hidden="true">${key === k ? descending ? " ↓" : " ↑" : " ↕"}</span></button></th>`).join("");
+  const busy = Boolean(romLib.batch.job);
+  const shown = rows.filter((g) => romLib.selected.has(g.path)).length;
+  const progress = (p) => p ? `<a class="link" href="${esc(p.page)}" target="_blank" rel="noopener" title="${p.matched.toLocaleString()} of ${p.functions.toLocaleString()} functions matched on decompile.wtf">${p.percent}%</a>` : `<span class="muted" title="Nobody has published this game on decompile.wtf">—</span>`;
   box.innerHTML = `<p class="muted small">${rows.length === romLib.games.length ? `${romLib.games.length.toLocaleString()} games` : `${rows.length.toLocaleString()} of ${romLib.games.length.toLocaleString()} games`}</p>
-    <div class="compiler-table"><table><thead><tr>${head}<th scope="col"><span class="sr-only">Start</span></th></tr></thead><tbody>${rows.map((g) =>
-      `<tr><td>${esc(g.name)}</td><td>${esc(g.platform_short)}</td><td class="mono small">${esc(g.folder === "." ? "" : g.folder)}</td><td>${MB(g.size)}</td>
-       <td><button class="primary small-btn" type="button" data-rl-start="${g.i}">Start</button></td></tr>`).join("")}</tbody></table></div>`;
+    <div class="compiler-table"><table><thead><tr><th scope="col"><input type="checkbox" id="rlAll" aria-label="Select every game shown" ${rows.length && shown === rows.length ? "checked" : ""} ${busy || !rows.length ? "disabled" : ""}></th>${head}<th scope="col"><span class="sr-only">Start</span></th></tr></thead><tbody>${rows.map((g) =>
+      `<tr><td><input type="checkbox" data-rl-pick="${g.i}" aria-label="Import ${esc(g.name)}" ${romLib.selected.has(g.path) ? "checked" : ""} ${busy ? "disabled" : ""}></td><td>${esc(g.name)}</td><td>${esc(g.platform_short)}</td><td>${progress(g.progress)}</td><td class="mono small">${esc(g.folder === "." ? "" : g.folder)}</td><td>${MB(g.size)}</td>
+       <td><button class="primary small-btn" type="button" data-rl-start="${g.i}" ${busy ? "disabled" : ""}>Start</button></td></tr>`).join("")}</tbody></table></div>`;
+  const all = box.querySelector("#rlAll");
+  if (all) all.indeterminate = shown > 0 && shown < rows.length;
+  if (all) all.onchange = () => {
+    for (const g of rows) all.checked ? romLib.selected.add(g.path) : romLib.selected.delete(g.path);
+    renderRomLibrary();
+  };
+  box.querySelectorAll("[data-rl-pick]").forEach((c) => {
+    c.onchange = () => {
+      const path = romLib.games[Number(c.dataset.rlPick)].path;
+      c.checked ? romLib.selected.add(path) : romLib.selected.delete(path);
+      renderRomLibrary();
+    };
+  });
+  renderRomBatch();
   box.querySelectorAll("[data-rl-sort]").forEach((b) => {
     b.onclick = () => {
       const k = b.dataset.rlSort;
@@ -893,6 +930,97 @@ function renderRomLibrary() {
       askPath("", path);
     };
   });
+}
+/* Import every ticked game, one after another, in one job (POST /api/rom-library/import): the bar shows which game
+   it is on, Stop ends it after the current game's step, and the drawer finds it again when reopened. */
+function renderRomBatch() {
+  const bar = $("rlBatch");
+  if (!bar || S.dialogKind !== "rom-library") return;
+  const b = romLib.batch, n = romLib.selected.size, button = $("rlImport"), own = $("rlOwn");
+  bar.hidden = !(b.job || b.result || b.error || n || romLib.games?.length);
+  own.disabled = Boolean(b.job);
+  $("rlPicked").textContent = b.job ? "" : n ? (own.checked ? "" : "Tick the box above to import them.") : "Tick the games to import together.";
+  if (b.job) { button.textContent = b.stopping ? "Stopping…" : "Stop importing"; button.disabled = b.stopping; }
+  else { button.textContent = n ? `Import ${n.toLocaleString()} game${n === 1 ? "" : "s"}` : "Import selected"; button.disabled = !n || !own.checked; }
+  const result = $("rlBatchResult");
+  if (b.job || !b.result) { result.innerHTML = ""; return; }
+  const { imported = [], failed = [] } = b.result;
+  result.innerHTML = `<p class="small">Imported ${imported.length.toLocaleString()} of ${(imported.length + failed.length).toLocaleString()} games${failed.length ? "; these weren't:" : "."}</p>`
+    + (failed.length ? `<ul class="small">${failed.map((f) => `<li><b>${esc(f.name)}</b>: ${esc(f.error)}</li>`).join("")}</ul>` : "")
+    + (imported.length ? `<p class="small">${imported.map((g) => `<a class="link" href="#/p/${encodeURIComponent(g.slug)}">${esc(g.name)}</a>`).join(" · ")}</p>` : "");
+}
+async function importRomLibrary() {
+  if (romLib.batch.job) return;
+  const paths = [...romLib.selected], button = $("rlImport");
+  if (!paths.length || !$("rlOwn")?.checked) return;
+  button.disabled = true;  // before the request: no second start
+  button.textContent = "Starting…";
+  Object.assign(romLib.batch, { result: null, error: "" });
+  const log = $("rlBatchLog");
+  if (log._errorBox) log._errorBox.hidden = true;
+  try {
+    const { job } = await api("/api/rom-library/import", { method: "POST", body: { paths, confirmed: true } });
+    romLib.batch.job = job;
+    await followRomBatch(job);
+  } catch (e) {
+    if (romLibraryOpen()) { showJobError($("rlBatchLog"), e.message); renderRomBatch(); }
+  }
+}
+let romBatchFollowing = null;
+function romBatchRunning() {
+  if (!romLibraryOpen()) return null;
+  const log = $("rlBatchLog");
+  if (!log._batchFinish) log._batchFinish = beginWork(log, "Importing the games you chose", [], "Games imported.");
+  log.hidden = false;
+  renderRomBatch();
+  return log;
+}
+async function followRomBatch(job) {
+  romBatchRunning();
+  renderRomLibrary();
+  if (romBatchFollowing === job) return;
+  romBatchFollowing = job;
+  let result = null, failed = "";
+  try {
+    result = await followJob(job, null, (lines, j) => {
+      if (romLib.batch.job !== job) return;
+      const log = romBatchRunning();
+      if (!log) return;
+      updateWorkProgress(log, j.progress);
+      log.textContent = (lines || []).slice(-200).join("\n");
+      log.scrollTop = log.scrollHeight;
+    });
+  } catch (e) {
+    failed = e.message;
+  } finally {
+    if (romBatchFollowing === job) romBatchFollowing = null;
+    if (romLib.batch.job === job) {
+      Object.assign(romLib.batch, { job: null, stopping: false, result, error: failed });
+      romLib.selected.clear();
+      romLib.games = null;  // the games imported have projects now: the next look leaves them out
+      loadNav();
+      if (romLibraryOpen()) {
+        const log = $("rlBatchLog");
+        log._batchFinish?.();
+        log._batchFinish = null;
+        if (failed) showJobError(log, failed);
+        else if (log._workStatus) { log._workStatus.textContent = "Batch import finished."; log._workStatus.dataset.state = "done"; }
+        renderRomBatch();
+        listRomLibrary();
+      }
+    }
+  }
+}
+async function stopRomBatch() {
+  const job = romLib.batch.job;
+  if (!job || romLib.batch.stopping) return;
+  romLib.batch.stopping = true;
+  renderRomBatch();
+  try { await api("/api/job/cancel", { method: "POST", body: { id: job } }); }
+  catch (e) {
+    romLib.batch.stopping = false;
+    if (romLibraryOpen()) { showJobError($("rlBatchLog"), e.message); renderRomBatch(); }
+  }
 }
 $("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…");
 

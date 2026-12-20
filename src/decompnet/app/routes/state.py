@@ -28,9 +28,11 @@ from ..app_repair import KIND as APP_REPAIR_KIND
 from ..app_repair import available as repair_available
 from ..app_repair import desktop, recent_repairs
 from ..engine import COMPILERS, TOOLS
+from ..engine.importing import names_from
 from ..support import MAX_DISC, job_error, static_file
 from . import App
 
+MAX_BATCH_IMPORT = 500  # games in one batch import from the ROM library
 DEBUG_SUFFIXES = (".pdb", ".map", ".functions.jsonl")  # sidecars read by the PC and PS4 importers
 
 
@@ -484,6 +486,94 @@ def register(app: App) -> None:
                 (game.parent / name).write_bytes(f.read(n))
             f.truncate(size - sum(n for _, n in wanted))
 
+    def published_names(sha1: str) -> list[str]:
+        """The names decompile.wtf's map of this game has, for a new project's split (engine.importing.names_from)."""
+        from .. import public_progress
+        return public_progress.published_names(public_progress.settings(home)["url"], sha1)
+
+    def after_import(slug: str, new_rom: bool, log) -> dict:
+        """What every import the user starts does once the game is in: its repository, the matches others published
+        for it on decompile.wtf (judged here, in the background), and Autopilot."""
+        result = {"slug": slug}
+        if new_rom and consoles.EXPORT in net.console(net.project_row(slug, sync=False)).features:
+            try:
+                repository_setup.run(net, slug, "init", "", log)
+            except (NetworkError, ExportError, OSError, subprocess.SubprocessError, toolchains.ToolchainError) as e:
+                warning = (f"Imported the game, but repository setup failed. {job_error(e)} "
+                           "Retry from Settings → Save your progress.")
+                log(warning)
+                result["repository_warning"] = warning
+        settings.data["last_project"] = slug
+        settings.save()
+        if new_rom:
+            from .. import public_progress
+            jobs.start("public-progress", lambda log: public_progress.adopt(net, home, slug, log), project=slug,
+                       cancel_message="Stopped. What matched so far stays.")
+        autopilot(slug)
+        return result
+
+    library_batch: dict = {"job": None}  # the ROM library's batch import, found again when its drawer reopens
+
+    def batch_running() -> str | None:
+        job = library_batch["job"]
+        return job if job and (jobs.jobs.get(job) or {}).get("state") == "running" else None
+
+    @mcp.custom_route("/api/rom-library/import", methods=["GET", "POST"])
+    async def api_rom_library_import(request: Request) -> Response:
+        """GET: the batch import running now, if any. POST {paths, confirmed}: import each chosen game in turn,
+        as the home screen's single import does with its defaults; one that fails is reported and the rest go on."""
+        if request.method == "GET":
+            if (bad := guard(request)):
+                return bad
+            return JSONResponse({"job": batch_running()})
+        if (bad := guard(request, write=True)):
+            return bad
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return fail(ValueError("send the games to import as JSON"))
+        if body.get("confirmed") is not True:
+            return fail(ValueError("confirm that these are your own legally obtained copies of the games"))
+        paths = list(dict.fromkeys(p for p in body.get("paths") or [] if isinstance(p, str) and p))
+        if not paths:
+            return fail(ValueError("Choose at least one game to import."))
+        if len(paths) > MAX_BATCH_IMPORT:
+            return fail(ValueError(f"Choose at most {MAX_BATCH_IMPORT} games at a time."))
+        if (running := batch_running()):  # a second click joins the import that is running
+            return JSONResponse({"job": running, "already": True})
+
+        def work(log):
+            imported, failed = [], []
+            for i, raw in enumerate(paths):
+                path = hostenv.local_path(raw)
+                log.progress({"phase": f"Importing {path.name}", "done": i, "total": len(paths)})
+                log(f"[{i + 1}/{len(paths)}] {path.name}")
+                new_roms = []
+                try:
+                    if not path.exists():
+                        raise ValueError(f"no file at {path}: it was moved or renamed since the list was made")
+                    with names_from(published_names):
+                        slug = net.import_rom(path, confirmed=True, name=path.name, log=log,
+                                              on_new_rom=new_roms.append)
+                except Exception as e:  # noqa: BLE001 - one game that won't import doesn't stop the others
+                    log.check_cancel()  # (a Stop is the one exception that ends the batch)
+                    failed.append({"path": raw, "name": path.name, "error": job_error(e)})
+                    log(f"{path.name} wasn't imported: {job_error(e)}")
+                    continue
+                result = after_import(slug, bool(new_roms), log)
+                imported.append({"path": raw, "name": path.name, "slug": slug,
+                                 "new": bool(new_roms), "warning": result.get("repository_warning", "")})
+            log.progress({"phase": "Imported", "done": len(paths), "total": len(paths)})
+            log(f"Imported {len(imported)} of {len(paths)} games" + (f"; {len(failed)} failed." if failed else "."))
+            return {"imported": imported, "failed": failed}
+
+        job = await app.control(lambda: jobs.start(
+            "rom-library-import", work, cancel_message="Stopped importing. The games imported so far stay."))
+        library_batch["job"] = job
+        return JSONResponse({"job": job})
+
     @mcp.custom_route("/api/import", methods=["POST"])
     async def api_import(request: Request) -> Response:
         """A game the user owns: the demo, an upload streamed to disk (discs are gigabytes), or a local path."""
@@ -547,31 +637,15 @@ def register(app: App) -> None:
         def work(log):
             new_roms = []
             try:
-                slug = net.import_rom(game, toolchain=toolchain, confirmed=True, name=name, log=log, scope=scope,
-                                     options=options, project_layout=project_layout, on_new_rom=new_roms.append)
+                with names_from(published_names):
+                    slug = net.import_rom(game, toolchain=toolchain, confirmed=True, name=name, log=log, scope=scope,
+                                         options=options, project_layout=project_layout, on_new_rom=new_roms.append)
             finally:
                 if uploaded:
                     shutil.rmtree(game.parent, ignore_errors=True)
             if all_compilers:
                 net.install_compilers(slug, accept, retest=toolchain is None, log=log)
-            result = {"slug": slug}
-            if new_roms and consoles.EXPORT in net.console(net.project_row(slug, sync=False)).features:
-                try:
-                    repository_setup.run(net, slug, "init", "", log)
-                except (NetworkError, ExportError, OSError, subprocess.SubprocessError, toolchains.ToolchainError) as e:
-                    warning = (f"Imported the game, but repository setup failed. {job_error(e)} "
-                               "Retry from Settings → Save your progress.")
-                    log(warning)
-                    result["repository_warning"] = warning
-            settings.data["last_project"] = slug
-            settings.save()
-            if new_roms:
-                # Matches others published for this ROM on decompile.wtf: judged here, in the background.
-                from .. import public_progress
-                jobs.start("public-progress", lambda log: public_progress.adopt(net, home, slug, log), project=slug,
-                           cancel_message="Stopped. What matched so far stays.")
-            autopilot(slug)
-            return result
+            return after_import(slug, bool(new_roms), log)
         try:
             return JSONResponse({"job": await app.control(lambda: jobs.start("import", work))})
         except ValueError as e:

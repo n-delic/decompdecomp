@@ -631,6 +631,65 @@ def linked_matches(url: str, sha1: str, *, get=_get) -> str:
             f"Continue a community decomp, and enter {repo}.")
 
 
+GAMES_KEPT_SECONDS = 300  # the page itself refreshes its list every five minutes
+_GAME_ROW = re.compile(r'<tr><td><a href="/g/([0-9a-f]{40})">(.*?)</a></td><td>(.*?)</td><td>([\d.]+)%</td>'
+                       r'<td>(\d+) of (\d+)</td>')
+_games_kept: dict = {"at": 0.0, "url": "", "games": {}}
+
+
+def _get_text(url: str) -> str:
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "decompdecomp"}),
+                                    timeout=20, context=ssl_context()) as response:
+            return response.read().decode("utf-8", "replace")
+    except (OSError, ValueError) as error:
+        raise NetworkError(f"Could not reach the progress page: {error}") from error
+
+
+def published_games(url: str, *, fetch=_get_text, now=time.monotonic) -> dict[str, dict]:
+    """Every game on the progress page by its ROM's SHA-1 (the page's id for a game): its title there, how much of
+    its code is matched (percent of bytes, as the page shows it), functions matched of all, and its page. The page
+    lists its games as a table and has no JSON list of them, so the table is read; a page that changed its table
+    gives no games rather than wrong ones. Kept a few minutes: the ROM library asks each time it lists."""
+    if _games_kept["url"] == url and now() - _games_kept["at"] < GAMES_KEPT_SECONDS:
+        return _games_kept["games"]
+    import html
+
+    found = {}
+    for sha1, title, console, percent, matched, functions in _GAME_ROW.findall(fetch(url + "/")):
+        found[sha1] = {"title": html.unescape(title), "console": html.unescape(console), "percent": float(percent),
+                       "matched": int(matched), "functions": int(functions), "page": f"{url}/g/{sha1}"}
+    _games_kept.update(at=now(), url=url, games=found)
+    return found
+
+
+_C_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,119}")
+_PLACEHOLDER = re.compile(r"(?:func|FUN|fn|sub|D|L)_(?:[0-9A-Fa-f]{6,8})(?:_[0-9A-Fa-f]+)?")
+
+
+def published_names(url: str, sha1: str, *, get=_get) -> list[str]:
+    """splat's symbol_addrs.txt lines for the functions the page's function map names in this game (its `functions`
+    data: state, address, instructions, name, ...), so a new project of the same ROM starts with them. Only a name a
+    C file can carry, at an address, that isn't a placeholder (`func_80001234`); an address or name the map lists
+    twice is left out (two overlays at one address: which one a name belongs to isn't in the map). No size: an
+    instruction count is bytes only where every instruction is four, and splat finds where each function ends."""
+    rows = (get(f"{url}/g/{sha1}/data/functions") or {}).get("rows") or []
+    named = [(r[1], r[3]) for r in rows if isinstance(r, list) and len(r) > 3 and isinstance(r[1], int)
+             and not isinstance(r[1], bool) and 0 < r[1] <= 0xFFFFFFFF and isinstance(r[3], str)
+             and _C_NAME.fullmatch(r[3]) and not _PLACEHOLDER.fullmatch(r[3])]
+    addresses = _once([r[1] for r in rows if isinstance(r, list) and len(r) > 1 and isinstance(r[1], int)])
+    names = _once([n for _, n in named])
+    return [f"{name} = 0x{address:08X}; // type:func" for address, name in sorted(named)
+            if address in addresses and name in names]
+
+
+def _once(values: list) -> set:
+    seen, twice = set(), set()
+    for value in values:
+        (twice if value in seen else seen).add(value)
+    return seen - twice
+
+
 def adopt(net, home: Path, slug: str, log, *, get=_get) -> dict:
     """Start a project from the matches others published for the same ROM. Every function is judged here, like
     an agent's attempt: only C that compiles to this game's exact bytes counts, so nothing on the page is trusted.

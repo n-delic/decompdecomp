@@ -790,6 +790,42 @@ def test_import_demo_and_follow_it_live(app):
     assert "glabel" in detail["asm"]
 
 
+
+def test_the_rom_library_imports_ticked_games_one_after_another(app, tmp_path, monkeypatch):
+    """The ROM library's batch import: only for games confirmed as the user's own; each game is imported with
+    decompile.wtf's names on hand, one that fails is reported and the rest go on, and the drawer can find it again."""
+    from decompnet.app.engine import importing
+    from decompnet.network import NetworkError
+
+    client, net, _ = app
+    h = {"X-Decomp": "1"}
+    for name in ("a.z64", "b.z64"):
+        (tmp_path / name).write_bytes(b"game")
+    seen = []
+
+    def import_rom(path, **options):
+        seen.append((path.name, importing._published_names.get() is not None, options["confirmed"]))
+        if path.name == "b.z64":
+            raise NetworkError("this isn't a game decompdecomp can read")
+        return f"batch-{path.stem}"
+    monkeypatch.setattr(net, "import_rom", import_rom)
+    paths = [str(tmp_path / "a.z64"), str(tmp_path / "b.z64"), str(tmp_path / "gone.z64")]
+    unconfirmed = client.post("/api/rom-library/import", json={"paths": paths}, headers=h)
+    assert unconfirmed.status_code == 400 and "legally obtained" in unconfirmed.json()["error"]
+    assert client.post("/api/rom-library/import", json={"paths": [], "confirmed": True}, headers=h).status_code == 400
+    job = client.post("/api/rom-library/import", json={"paths": paths, "confirmed": True}, headers=h).json()["job"]
+    for _ in range(200):
+        j = client.get(f"/api/job?id={job}").json()
+        if j["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["state"] == "done", j
+    assert seen == [("a.z64", True, True), ("b.z64", True, True)]
+    assert [g["slug"] for g in j["result"]["imported"]] == ["batch-a"]
+    assert [(f["name"], "can read" in f["error"] or "moved" in f["error"]) for f in j["result"]["failed"]] == [
+        ("b.z64", True), ("gone.z64", True)]
+    assert client.get("/api/rom-library/import").json() == {"job": None}
+
 def test_the_home_page_waits_for_no_agent_and_no_projects_files(tmp_path, monkeypatch):
     """The first /api/state ran every agent's --version and `agy models` (3.7 s before the home page showed), and the
     project list built every project's whole overview every 5 s, a fork's files included (2.5-3.7 s with agents at

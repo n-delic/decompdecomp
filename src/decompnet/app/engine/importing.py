@@ -14,6 +14,7 @@ import threading
 import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from ... import consoles, scoring, seeds, toolchains
@@ -220,6 +221,21 @@ def _recreated_matches(net, pid, gone, compatible_analysis):
     return result
 
 
+# Names for a new ROM project's functions from another source, by the game's SHA-1: `lookup(sha1)` gives splat's
+# symbol_addrs.txt lines (the app's routes look on decompile.wtf: public_progress.published_names). Set only around
+# an import the user started, so a test, a reimport or a restored save never asks the network.
+_published_names: ContextVar = ContextVar("published_names", default=None)
+
+
+@contextmanager
+def names_from(lookup):
+    token = _published_names.set(lookup)
+    try:
+        yield
+    finally:
+        _published_names.reset(token)
+
+
 class ImportMixin:
     def import_rom(self, data: bytes | Path, *, toolchain: str | None = None, flags: list[str] | None = None,
                    confirmed: bool = False, name: str = "", log=print, scope: str | None = None,
@@ -323,17 +339,28 @@ class ImportMixin:
             debug = more if debug is None else debug.merge(more) if more is not None else debug
         if debug is not None:
             log(debug.summary())
+        symbols = debug.symbol_addrs() if debug is not None and debug.named else []
+        lookup = _published_names.get() if reimport is None else None
+        if lookup is not None:
+            try:
+                published = list(lookup(info["sha1"]) or [])
+            except Exception as e:  # noqa: BLE001 - the page down or odd: the import goes on without its names
+                log(f"Couldn't read this game's map on decompile.wtf: {e}")
+                published = []
+            if published:
+                # after the game's own names: split._add_symbols keeps the first name an address or name has
+                log(f"decompile.wtf's map of this game names {len(published)} functions: splitting with those names")
+                symbols += published
         try:
-            res = console.split_game(workdir, picked, log=log,
-                                     symbols=debug.symbol_addrs() if debug is not None and debug.named else None)
+            res = console.split_game(workdir, picked, log=log, symbols=symbols or None)
         except DisassemblyTimeout:
             # Removing names cannot fix an operational deadline; it repeated the whole timed-out split.
             raise
         except RomError:
-            if debug is None or not debug.named:
+            if not symbols:
                 raise
-            # the game's own names are a help, never the reason an import fails: split as if it had none
-            log("splat refused the game's own names: splitting without them")
+            # names are a help, never the reason an import fails: split as if it had none
+            log("splat refused the names it was given: splitting without them")
             shutil.rmtree(workdir / "asm", ignore_errors=True)
             res = console.split_game(workdir, picked, log=log)
         empty = [fn for fn in res.functions if fn.size <= 0]
