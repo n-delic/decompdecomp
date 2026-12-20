@@ -91,6 +91,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   array spelled `D + k` several times:** the array was a `register T *base = D;` local and the temp was the global
   read back (`G = load; ... G + k`); each alone worse, together 145 -> 5 -> 0 (decomp-repair
   `ido_register_base_global_forward`, docs/learnings/function/ido-o1-register-base-global-readback.md).
+- **IDO `-O1`, every instruction right but the frame 8 bytes too large, and m2c scalars (`f32 sp90;`) whose offsets fall
+  inside a frame struct (`Mtx sp60` covers 0x60..0x9F):** they are its members; write them as named members of a flat
+  view (`sp60.m30`; `sp60.m[3][0]` is addressed through a register at -O1), lay a one-line body out one statement per
+  line first (as1 orders by line), then declarations in descending `spXX` order (119 -> 59 -> 53 -> 0; decomp-repair
+  `packed_body_layout`, `frame_scalar_aggregate_member`, docs/learnings/function/ido-o1-matrix-translation-row-named-members.md).
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
   the object; put the function's matched contiguous predecessors' C in front (up to three, the first at 0 mod 32), their
   prototypes reconciled; the judge accepts the unit (`predecessor_context`). The Deep Permuter's `predecessor_units` lane
