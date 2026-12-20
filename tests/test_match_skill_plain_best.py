@@ -108,3 +108,12 @@ def test_a_much_closer_optimisation_level_is_told_and_the_compiler_is_put_back()
     lines.clear()
     plain_best.level_report("C", compiler, 45, score, write=lines.append)  # 40 against 45 is not far closer
     assert len(lines) == 1
+
+
+def test_idos_debug_level_is_named_without_an_o_flag():
+    plain_best = load("plain_best")
+    compiler = {"toolchain": "ido-5.3", "flags": ["-O1", "-mips1", "-G", "0"]}
+    lines = []
+    found = plain_best.level_report("C", compiler, 145, lambda source: 150, write=lines.append)
+    assert "-g -mips1 -G 0" in found and compiler["flags"] == ["-O1", "-mips1", "-G", "0"]
+    assert lines[0].startswith("levels ") and "-g 150" in lines[0] and "-O2 150" in lines[0]

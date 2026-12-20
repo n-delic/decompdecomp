@@ -87,6 +87,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   saved best whose `if (A && B) { ... }` is the whole body:** the source had guard clauses, `if (!A) return; if (!B)
   return;` (the label after each `return` makes ugen reload), with a plain parameter and no copy (each alone worse,
   together 100 -> 0; decomp-repair `ido_guard_return_split`, docs/learnings/function/ido-o1-guard-returns-reload-parameter.md).
+- **IDO `-O1`, register rows only, m2c's `register` temp stored to one global and then read as `temp + k`, and a global
+  array spelled `D + k` several times:** the array was a `register T *base = D;` local and the temp was the global
+  read back (`G = load; ... G + k`); each alone worse, together 145 -> 5 -> 0 (decomp-repair
+  `ido_register_base_global_forward`, docs/learnings/function/ido-o1-register-base-global-readback.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy

@@ -33,3 +33,9 @@ The alignment rule is controlled (one function, many offsets). That the original
 is inferred from the two targets agreeing. Such a function matches only with its real, matched predecessors as
 compiler context (`app/predecessor_context.py`); never invent padding or dummy functions for it. Note the function
 as a placement blocker and move on.
+
+Seen again under `ido-5.3 -O1 -mips1 -G 0` (2026-12-18): a 501-instruction graphics-thread loop judged 100 standalone
+with one missing nop before the dead epilogue (target epilogue at a multiple of 0x20; the function starts at 28 mod
+32). The same snippet test (a predecessor of growing size) moved the nops the same way at -O1. Its immediate
+predecessor is unmatched and the 32-aligned start of its file is ten functions back, beyond `predecessor_context`'s
+four, so it stays a placement blocker.

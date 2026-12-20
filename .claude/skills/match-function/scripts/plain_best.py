@@ -104,7 +104,10 @@ def level_report(source, compiler, own, score, write=print):
     scored = {flags: value for flags, value in found.items() if value is not None}
     if not scored:
         return found
-    level = {flags: next(f for f in flags.split() if opt_levels.LEVEL.fullmatch(f)) for flags in scored}
+    # IDO's list has `-g`, which stands where the level did and is no -O flag: name a level by the flag it changed
+    # (an IDO -O1 function's report raised StopIteration here instead of printing).
+    level = {flags: next((f for f in flags.split() if opt_levels.LEVEL.fullmatch(f)), None)
+             or next((f for f in flags.split() if f not in mine), flags) for flags in scored}
     write("levels       " + ", ".join(f"{level[flags]} {value}" for flags, value in scored.items()) + f"   (own {own})")
     closest = min(scored, key=scored.get)
     if own is not None and scored[closest] <= own * CLOSER:
