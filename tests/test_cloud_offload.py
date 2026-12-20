@@ -442,6 +442,19 @@ def test_worker_stops_when_idle_and_not_while_searching():
     assert stopped.is_set()
 
 
+def test_a_worker_with_a_search_stuck_past_its_time_exits_so_its_vm_powers_off():
+    """A frozen search never ends: counted as working, it kept a spot VM on for eleven idle hours."""
+    from decompnet.offload_worker import HUNG_GRACE, Idle, stop_when_idle
+    idle = Idle()
+    key = idle.begin(600)
+    assert not idle.hung()
+    idle.searches[key] -= 600 + HUNG_GRACE + 1
+    assert idle.hung() and idle.idle_for() == 0.0
+    exits = []
+    stop_when_idle(object(), idle, 15, every=0.01, exit=exits.append)
+    assert exits == [3]
+
+
 def test_a_cloud_run_records_its_worker_time_and_prices_it(tmp_path, monkeypatch):
     """Google has no live spending API, so the card estimates from the time searches ran (cloud_cost.py)."""
     from decompnet.app import cloud_cost, cloud_setup

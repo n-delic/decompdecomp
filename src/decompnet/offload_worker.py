@@ -214,37 +214,63 @@ class _Log:
             raise RuntimeError("Cancelled")
 
 
+HUNG_GRACE = 15 * 60  # past a search's own time limit: judging and handing back its history never take this long
+
+
 class Idle:
     """When the worker last had something to do: a worker on a rented machine (a spot VM) exits once it has been
-    idle this long, and the machine's start script then powers it off, so a run's end stops the bill."""
+    idle this long, and the machine's start script then powers it off, so a run's end stops the bill.
+
+    A search that outlives its time limit by HUNG_GRACE is hung, not working: one froze a worker mid-run with three
+    searches open, and since they never ended it never counted as idle and its VM billed for eleven hours."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.searching = 0
+        self.searches: dict[int, float] = {}  # each running search's latest expected end
         self.last = time.monotonic()
+
+    @property
+    def searching(self) -> int:
+        return len(self.searches)
 
     def touch(self) -> None:
         with self.lock:
             self.last = time.monotonic()
 
-    def begin(self) -> None:
+    def begin(self, seconds: float = 3600) -> int:
         with self.lock:
-            self.searching += 1
+            self.last = time.monotonic()
+            key = id(object()) ^ int(self.last * 1e6)
+            self.searches[key] = self.last + seconds + HUNG_GRACE
+            return key
+
+    def end(self, key: int | None = None) -> None:
+        with self.lock:
+            if key in self.searches:
+                del self.searches[key]
+            elif key is None and self.searches:
+                self.searches.pop(next(iter(self.searches)))
             self.last = time.monotonic()
 
-    def end(self) -> None:
+    def hung(self) -> bool:
         with self.lock:
-            self.searching -= 1
-            self.last = time.monotonic()
+            now = time.monotonic()
+            return any(now > due for due in self.searches.values())
 
     def idle_for(self) -> float:
         with self.lock:
-            return 0.0 if self.searching else time.monotonic() - self.last
+            return 0.0 if self.searches else time.monotonic() - self.last
 
 
-def stop_when_idle(server, idle: Idle, minutes: float, every: float = 10.0) -> None:
+def stop_when_idle(server, idle: Idle, minutes: float, every: float = 10.0, exit=os._exit) -> None:
     while True:
         time.sleep(every)
+        if idle.hung():
+            # Its threads never return, so a clean shutdown would wait on them forever: leave now, and the start
+            # script powers the machine off.
+            log.error("A search ran %s minutes past its time limit: the worker is stuck, stopping", HUNG_GRACE // 60)
+            exit(3)
+            return
         if idle.idle_for() >= minutes * 60:
             log.info("Idle for %s minutes: stopping", minutes)
             server.shutdown()
@@ -329,11 +355,12 @@ def handler(worker: Worker, idle: Idle | None = None):
         def _search(self, request: dict):
             cancel, done = threading.Event(), threading.Event()
             threading.Thread(target=watch_caller, args=(self.connection, cancel, done), daemon=True).start()
-            idle.begin()
+            minutes = min(int(request.get("minutes") or 10), MAX_MINUTES) if str(request.get("minutes") or "").isdigit() else MAX_MINUTES
+            key = idle.begin(minutes * 60)
             try:
                 return worker.search(request, cancel)
             finally:
-                idle.end()
+                idle.end(key)
                 done.set()
 
         def do_POST(self):
