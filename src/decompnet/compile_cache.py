@@ -45,6 +45,10 @@ SWEEP_FRACTION = 16
 # store (708,000 entries, 1 GB) was scanned again every ~100 MB written, 44 s of the app's processor in 11 minutes.
 KEEP_FRACTION = 0.6
 STALE_SECONDS = 3600  # temporary files a killed writer left, and a sweep lock a killed sweeper left
+# A hit marks its entry used only when it was last marked this long ago. Touching it on every hit made a deep search's
+# reuses thousands of file changes a minute, each one macOS's fseventsd has to process (~440 a second in one search);
+# the sweep only needs to tell entries used in the last few minutes from those left for hours.
+TOUCH_SECONDS = 300
 SWEEP_LOCK = '.sweep.lock'
 # What the last sweep measured, for every process: one that starts (a tool worker, an autopilot worker, the permuter's)
 # counts from it instead of scanning the whole store on its first store. Trusted for this long.
@@ -260,7 +264,8 @@ def _load(entry, *, declaration_error=False):
             pass  # (Windows: another process still reads it; a later miss removes it)
         return None
     try:
-        os.utime(path)  # most recently used: what the sweep keeps
+        if time.time() - path.stat().st_mtime > TOUCH_SECONDS:
+            os.utime(path)  # most recently used: what the sweep keeps
     except OSError:
         pass
     obj, log, language = result

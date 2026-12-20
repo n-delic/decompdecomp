@@ -116,6 +116,22 @@ def test_the_store_stays_within_its_limit_keeping_the_most_recently_used(builds)
     assert compile_cache.load(keys[1]) is None
 
 
+def test_a_hit_marks_its_entry_used_only_when_it_was_last_marked_a_while_ago(builds):
+    """Touching an entry on every hit made each reuse a file change macOS's fseventsd processes: a deep search
+    reusing objects made thousands a minute. A hit within TOUCH_SECONDS of the last mark leaves the file alone."""
+    key = bytes([7]) * 32
+    compile_cache.store(key, compiler.CompileResult(True, b'object', ''))
+    path = compile_cache._path(key)
+    recent = time.time_ns() - (compile_cache.TOUCH_SECONDS // 2) * 10**9
+    os.utime(path, ns=(recent, recent))
+    assert compile_cache.load(key) is not None
+    assert path.stat().st_mtime_ns == recent
+    old = time.time_ns() - (compile_cache.TOUCH_SECONDS * 2) * 10**9
+    os.utime(path, ns=(old, old))
+    assert compile_cache.load(key) is not None
+    assert path.stat().st_mtime_ns > recent
+
+
 def test_storing_past_a_fraction_of_the_limit_sweeps_in_the_background(builds, monkeypatch):
     monkeypatch.setenv('DECOMP_OBJECT_CACHE_MB', '1')
     for index in range(40):
