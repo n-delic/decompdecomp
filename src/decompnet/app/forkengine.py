@@ -5661,7 +5661,7 @@ class ForkEngine:
 
     # ------------------------------------------------------------------ for the GUI
 
-    def overview(self, slug: str, *, room_members=True, quick=False) -> dict:
+    def overview(self, slug: str, *, room_members=True, quick=False, libultra=True) -> dict:
         from .libultra import report as libultra_report
 
         proj = self.net._project(slug)
@@ -5705,7 +5705,10 @@ class ForkEngine:
             "compiler_name": cfg.get("compiler"),
             "compiler_label": self._compiler_label(cfg, facts),
             "project_compiler": None if quick else compiler_info.describe(fp, cfg.get("version")),
-            "libultra": None if quick else libultra_report(self.net, proj),
+            # libultra=False: the project page (engine/gui.py overview) takes the report from its cached diagnostics.
+            # Built here, it parsed the splat config and read every twin fingerprint at each page load, up to 10.8 s
+            # of a page worker on a busy home, and its copy replaced the cached one.
+            **({"libultra": None if quick else libultra_report(self.net, proj)} if libultra else {}),
             "versions": [cfg.get("version")] if quick and cfg.get("ready") else fp.versions(), "ready": bool(cfg.get("ready")), "needs": need,
             "rom": {"game_code": cfg.get("version") or "", "region": consoles.name(cfg.get("platform")),
                     "title": proj["name"]},

@@ -216,7 +216,8 @@ class GuiMixin:
         cfg = self.cfg(proj)
         from ..view_snapshots import cache
         revision = self.project_store(proj['id']).one('SELECT map_revision FROM project_totals WHERE project_id=?', proj['id'])
-        base = self._overview(slug, proj, room_members=room_members)
+        # (the libultra report comes from diagnostics() below, cached; not built again at every page load)
+        base = self._overview(slug, proj, room_members=room_members, libultra=False)
         in_tx = getattr(self.project_store(proj['id'])._local, 'in_tx', False)
 
         def assembly():
@@ -434,9 +435,9 @@ class GuiMixin:
             "SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched' "
             "AND matched_agent_id IN (SELECT value FROM json_each(?))", proj['id'], ids_json)['n']
 
-    def _overview(self, slug: str, proj, *, room_members=True, quick=False) -> dict:
+    def _overview(self, slug: str, proj, *, room_members=True, quick=False, libultra=True) -> dict:
         if (fork := self.fork_slug(slug)):
-            return self.forks.overview(fork, room_members=room_members, quick=quick)
+            return self.forks.overview(fork, room_members=room_members, quick=quick, libultra=libultra)
         from ..globals_view import globals_count
         cfg = self.cfg(proj)
         agg = self.project_store(proj['id']).one("SELECT * FROM project_totals WHERE project_id=?", proj["id"]) or dict.fromkeys(

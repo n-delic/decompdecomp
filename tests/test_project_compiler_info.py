@@ -148,3 +148,28 @@ def test_libultra_summary_says_what_the_header_declares_and_what_no_archive_cove
     wide = summary('2.0I', [{'version': 'x', 'fingerprints': 1}][:0] or [{'version': '2.0I', 'fingerprints': 5}, {'version': '2.0J', 'fingerprints': 5}],
                    {'2.0H', '2.0I', '2.0J'})
     assert wide.startswith('ROM header declares 2.0I; code matches the 2.0I and 2.0J archives')
+
+
+def test_the_project_page_takes_a_forks_libultra_report_from_its_cached_diagnostics(tmp_path, monkeypatch):
+    # Built inside the fork's overview, the report parsed the splat config and read every twin fingerprint at each
+    # page load (10.8 s of a page worker on a busy home), and its copy replaced the cached one.
+    from decompnet.app import libultra
+    from decompnet.app.twins import Print
+    root = tmp_path/'checkout'; root.mkdir(); fixture(root)
+    (root/'decompressed.pal.yaml').write_text(
+        'options:\n  platform: n64\n  compiler: IDO\n  target_path: baserom.pal.z64\nsegments: []\n')
+    (root/'baserom.pal.z64').write_bytes(bytes.fromhex('80371240') + bytes(8) + bytes.fromhex('00001446'))
+    net = RomNetwork(tmp_path/'app.db', tmp_path/'workspace')
+    net.forks._register('demo', 'Demo', '', root,
+                        {'kind': 'fork', 'platform': 'n64', 'ready': False}, 'test')
+    monkeypatch.setattr(net.twins, 'prints', lambda proj: {1: Print('sdk-key', [], 64)})
+    calls, real = [], libultra.report
+    monkeypatch.setattr(libultra, 'report', lambda *a: calls.append(1) or real(*a))
+    assert 'libultra' not in net.forks.overview('demo', libultra=False) and not calls
+    seen = []
+    for _ in range(3):
+        page = net.overview('demo')
+        if 'libultra' in page:
+            seen.append(page['libultra'])
+    assert seen and seen[-1]['header_version'] == '2.0F'
+    assert len(calls) == 1  # once, by the cached diagnostics: never at the later loads
