@@ -157,6 +157,44 @@ def replace(text: str, name: str, code: str) -> str:
     return text[:span[0]] + code + text[span[1]:]
 
 
+_PRAGMA = re.compile(r"^#\s*pragma\b")
+
+
+def pragmas_around(text: str, lo: int, hi: int) -> tuple[int, int]:
+    """Widen a definition's span over the #pragma lines right above and below it (its wrapper), and the comment
+    between them and the definition (a polish puts one there: stopping at it left the file's #pragma push behind, never
+    popped, when the next rewrite came without the comment)."""
+    start = above = comment_above(text, lo)
+    while start > 0:
+        prev = text.rfind("\n", 0, start - 1) + 1
+        line = text[prev:start].strip()
+        if not _PRAGMA.match(line):
+            break
+        start = prev
+    start = start if start < above else lo
+    end = hi
+    while end < len(text):
+        nl = text.find("\n", end)
+        nl = len(text) if nl < 0 else nl
+        line = text[end:nl].strip()
+        if line and not _PRAGMA.match(line):
+            break
+        if not line and end != hi:
+            break
+        end = nl + 1 if nl < len(text) else nl
+    return start, end
+
+
+def without(text: str, names) -> str:
+    """`text` with the file-scope definitions of `names` (and any #pragma lines wrapping them) removed."""
+    for name in names:
+        span = find(text, name)
+        if span and at_file_scope(text, span[0]):
+            lo, hi = pragmas_around(text, *span)
+            text = text[:lo] + text[hi:]
+    return text
+
+
 # ---- which `#if` branch the build leaves out
 # An x86 game's agents kept drafts inside `#if defined(SOME_FLAG)` blocks no build defines: the brief showed them as
 # the function's current source, every compile replaced them there, and the judge scored other code.

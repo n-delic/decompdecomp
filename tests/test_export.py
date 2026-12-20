@@ -182,3 +182,167 @@ def test_an_agents_own_include_of_context_h_names_the_exports_header():
     text = exported_source("", "common_ovl.h", '#include "context.h"\n\nint f(void) { return 1; }')
     assert text == '#include "common_ovl.h"\n\n#include "common_ovl.h"\n\nint f(void) { return 1; }\n'
     assert "context.h" not in exported_source("", "common.h", '  # include "context.h"\nint g;')
+
+
+def test_csource_without_removes_other_definitions_only():
+    """#420: removing other functions from a batched source keeps declarations, pragma wrappers of the kept function,
+    and calls/blocks inside the kept function's body."""
+    source = (
+        "int other(int x);\n"
+        "#pragma optimization_level 0\n"
+        "int other(int x) {\n"
+        "    return x + 1;\n"
+        "}\n"
+        "#pragma optimization_level reset\n"
+        "int target(int x) {\n"
+        "    while (other(x)) {\n"
+        "        x--;\n"
+        "    }\n"
+        "    return x;\n"
+        "}\n"
+        "int third(void) { return 0; }\n"
+    )
+    cleaned = csource.without(source, ["other", "third"])
+    assert "int other(int x);" in cleaned
+    assert "return x + 1;" not in cleaned
+    assert "optimization_level" not in cleaned
+    assert "int third(void)" not in cleaned
+    assert "int target(int x)" in cleaned
+    assert "while (other(x))" in cleaned
+
+
+def test_rom_attempt_many_strips_other_definitions(tmp_path, monkeypatch):
+    """#420: batch compile_and_diff on a ROM project must judge and save each function with only its own definition,
+    not the entire multi-function batch."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(DEMOS["n64"][0], confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("batcher")
+    names = ["func_8000825C", "func_80008278", "func_80008298"]
+    source = "\n".join(f"int {n}(void) {{ return {i}; }}" for i, n in enumerate(names))
+    seen: list[tuple[str, str]] = []
+
+    def fake_attempt(agent_, function, src, project=None):
+        seen.append((function, src))
+        return {"text": f"✅ MATCH! {function}", "score": 0, "matched": True}
+
+    monkeypatch.setattr(net, "attempt", fake_attempt)
+    out = net.attempt_many(agent, names, source, slug)
+    assert out.startswith("3 of 3 matched.")
+    assert [name for name, _ in seen] == names
+    for name, src in seen:
+        assert f"int {name}(void)" in src
+        for other in names:
+            if other != name:
+                assert f"int {other}(void)" not in src
+
+
+def _synthetic_rom_obj(funcs: list[tuple[str, bytes]]) -> bytes:
+    """A big-endian MIPS ELF with one .text section defining `funcs` in order (no compiler needed)."""
+    from .test_rom_jump_table import (
+        SHF_ALLOC,
+        SHF_EXECINSTR,
+        SHT_PROGBITS,
+        SHT_STRTAB,
+        SHT_SYMTAB,
+        STB_GLOBAL,
+        STT_FUNC,
+        _elf,
+        _symbols,
+    )
+
+    code = bytearray()
+    entries = []
+    for name, body in funcs:
+        entries.append((name, len(code), len(body), STB_GLOBAL, STT_FUNC, 1))
+        code += body
+    symtab, strtab = _symbols(">", entries)
+    return _elf(">", [
+        (".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, bytes(code), 0, 0),
+        (".symtab", SHT_SYMTAB, 0, 0, symtab, 3, 1),
+        (".strtab", SHT_STRTAB, 0, 0, strtab, 0, 0),
+    ])
+
+
+def test_export_rom_strips_extra_functions_from_matched_source(tmp_path, monkeypatch):
+    """#420: a ROM project already matched with multi-function sources exports each matched function on its own (and
+    doesn't leak auto-named symbols from stripped definitions into build.json)."""
+    from types import SimpleNamespace
+
+    from decompnet.rom import export, match
+    from decompnet.rom.link import LinkResult
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(DEMOS["n64"][0], confirmed=True, log=lambda *_: None)
+    pid = net.project_row(slug)["id"]
+    a = net._function("func_8000825C", slug)
+    b = net._function("func_80008278", slug)
+    batched_a = "int func_8000825C(void) { return 1; }\nint func_80008278(void) { extern int D_80099990; return D_80099990; }\n"
+    batched_b = "int func_8000825C(void) { return 1; }\nint func_80008278(void) { return 2; }\n"
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched', matched_source=? WHERE id=?", (batched_a, a["id"]))
+        db.execute("UPDATE functions SET status='matched', matched_source=? WHERE id=?", (batched_b, b["id"]))
+
+    def fake_compile(proj, header, source, row):
+        defs = []
+        for fn in (a, b):
+            if f"int {fn['name']}(void)" in source:
+                defs.append((fn["name"], fn["target"]))
+        return SimpleNamespace(ok=bool(defs), obj=_synthetic_rom_obj(defs), language="c", log="")
+
+    monkeypatch.setattr(net, "_compile", fake_compile)
+    monkeypatch.setattr(match, "link", lambda obj, name, target, syms, read: LinkResult(object(), True, [], {}))
+    real_run = subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if len(argv) >= 2 and argv[1] == "build.py":
+            return SimpleNamespace(returncode=0, stdout="identical\n", stderr="")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(export.subprocess, "run", fake_run)
+    out = net.export_rom(slug, log=lambda *_: None)
+    assert out["identical"] and out["matched"] == 2 and not out["fallback"], out
+    tree = Path(out["path"])
+    src_a = (tree / "src" / "main" / "func_8000825C.c").read_text(encoding="utf-8")
+    src_b = (tree / "src" / "main" / "func_80008278.c").read_text(encoding="utf-8")
+    assert "func_8000825C" in src_a and "func_80008278" not in src_a
+    assert "func_80008278" in src_b and "func_8000825C" not in src_b
+    build_json = json.loads((tree / "build.json").read_text(encoding="utf-8"))
+    assert "D_80099990" not in build_json["symbols"]
+    assert pid is not None
+
+
+def test_export_rom_falls_back_when_extra_functions_remain(tmp_path, monkeypatch):
+    """#420: if a matched function's object still defines another function after stripping (e.g. a non-inlined
+    helper), export keeps it as assembly instead of writing a multi-function .c that breaks the link."""
+    from types import SimpleNamespace
+
+    from decompnet.rom import export, match
+    from decompnet.rom.link import LinkResult
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(DEMOS["n64"][0], confirmed=True, log=lambda *_: None)
+    a = net._function("func_8000825C", slug)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched', matched_source=? WHERE id=?",
+                   ("static int helper(void) { return 1; }\nint func_8000825C(void) { return helper(); }\n", a["id"]))
+
+    def fake_compile(proj, header, source, row):
+        if "static int helper" not in source:
+            return SimpleNamespace(ok=False, obj=b"", language="c", log="undefined helper")
+        return SimpleNamespace(ok=True, obj=_synthetic_rom_obj([("helper", b"\x03\xe0\x00\x08\x00\x00\x00\x00"),
+                                                                (a["name"], a["target"])]), language="c", log="")
+
+    monkeypatch.setattr(net, "_compile", fake_compile)
+    monkeypatch.setattr(match, "link", lambda obj, name, target, syms, read: LinkResult(object(), True, [], {}))
+    real_run = subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if len(argv) >= 2 and argv[1] == "build.py":
+            return SimpleNamespace(returncode=0, stdout="identical\n", stderr="")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(export.subprocess, "run", fake_run)
+    out = net.export_rom(slug, log=lambda *_: None)
+    assert out["matched"] == 0
+    assert out["fallback"] == [("func_8000825C", "defines other functions too")]
+    assert not (Path(out["path"]) / "src" / "main" / "func_8000825C.c").exists()
