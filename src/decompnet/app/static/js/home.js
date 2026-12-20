@@ -22,7 +22,8 @@ function renderBridgesNotice() {
 async function showHome() {
   show("home");
   resetDrop();
-  loadState().catch(() => {});  // the version and the compiler lists: the projects don't wait for them
+  syncLibraryPick();
+  loadState().then(syncLibraryPick).catch(() => {});  // the version and the compiler lists: the projects don't wait for them
   let projects;
   try { projects = S.projects = await api("/api/projects"); } catch { projects = S.projects || []; }
   renderNav();
@@ -694,7 +695,7 @@ $("analyse").onclick = async () => {
   runImport(`confirmed=1${tc ? `&toolchain=${encodeURIComponent(tc)}` : ""}${scope ? `&scope=${scope}` : ""}${options}${layout}${all}${extras}`, body, title, picked.name);
 };
 $("pathPick").onclick = (e) => { e.stopPropagation(); askPath(); };
-function askPath(why = "") {
+function askPath(why = "", path = "") {
   // the game isn't known yet: the scope question shows when any platform's import recognises library code
   const asks = (S.st?.consoles || []).some((c) => c.sets_aside);
   const body = dialog("Use a file or folder on this computer", `${why ? `<p>${esc(why)}</p>` : ""}<p class="muted">For big disc images, and for a Windows game with DLLs of its own: decompdecomp reads the game where it is instead of copying it through the browser. A Windows game's folder, or its .exe, brings the game's own DLLs along (the import says which it found, and which it left out).</p>
@@ -704,6 +705,7 @@ function askPath(why = "") {
       <option value="program">The whole program: every function is decompiled and counted</option></select></label>` : ""}
     <label class="check"><input type="checkbox" id="ppOwn"><span>This is my own copy of this game, obtained legally. The results stay with me for my own use.</span></label>
     <div class="row"><button class="primary" id="ppGo" type="button" disabled>Start decompiling</button><button class="ghost" data-close type="button">Cancel</button></div>`);
+  if (path) body.querySelector("#ppPath").value = path;
   body.querySelector("#ppOwn").onchange = () => { $("ppGo").disabled = !$("ppOwn").checked; };
   body.querySelector("#ppGo").onclick = () => {
     const path = $("ppPath").value.trim();
@@ -712,6 +714,175 @@ function askPath(why = "") {
     closeDialog();
     runImport(`confirmed=1&path=${encodeURIComponent(path)}${scope ? `&scope=${scope}` : ""}`, undefined, "Analysing your game…");
   };
+}
+/* The ROM library (Settings) on the home screen: pick a game from the folder the user keeps their games in, or set that
+   folder up right here when there's none yet. Listing reads only each file's first bytes (romlibrary.games), as a job
+   with progress and Stop; the list is kept per folder, so opening the panel again is instant. */
+const romLib = { job: null, folder: "", games: null, message: "", filter: "", sort: { key: "name", descending: false }, error: "" };
+function syncLibraryPick() {
+  const folder = S.st?.settings?.rom_library || "";
+  $("libraryPick").textContent = folder ? "Choose from your ROM library" : "Set up a ROM library to pick games from";
+  $("libraryPick").title = folder || "Keep your games in one folder and pick them from a list here";
+}
+$("libraryPick").onclick = async (e) => {
+  e.stopPropagation();
+  if (!S.st) await loadState().catch(() => {});
+  openRomLibrary();
+};
+function openRomLibrary() {
+  const folder = S.st?.settings?.rom_library || "";
+  if (!folder) return romLibrarySetup();
+  const body = dialog("Your ROM library", `<p class="muted">Pick one of your games to start decompiling it. decompdecomp reads it where it is, without copying it.</p>
+    <p class="small"><span class="muted">Folder:</span> <span class="mono">${esc(folder)}</span> · <button class="link-btn" type="button" id="rlChange">Change folder</button></p>
+    <div class="row"><input id="rlFilter" class="grow" type="search" placeholder="Filter games" aria-label="Filter games" value="${esc(romLib.filter)}">
+      <button class="ghost" type="button" id="rlRun">Look again</button></div>
+    <pre class="joblog" id="rlLog" hidden></pre>
+    <div id="rlList"></div>`, "rom-library");
+  body.querySelector("#rlChange").onclick = () => romLibrarySetup(folder);
+  body.querySelector("#rlFilter").oninput = (ev) => { romLib.filter = ev.target.value; renderRomLibrary(); };
+  body.querySelector("#rlRun").onclick = () => romLib.job ? stopRomLibrary() : listRomLibrary();
+  if (romLib.job) followRomLibrary(romLib.job);
+  else if (romLib.folder !== folder || !romLib.games) listRomLibrary();
+  else { renderRomLibrary(); romLibraryStatus(romLib.message); }
+}
+function romLibrarySetup(current = "") {
+  const body = dialog(current ? "Change the ROM library folder" : "Set up your ROM library", `<p>Keep your own copies of your games in one folder (subfolders are fine), and pick them from a list here instead of finding each file. decompdecomp only reads the folder: it never moves, copies or uploads your games.</p>
+    <p class="muted small">The same folder finds the game a community decomp needs when you set one up.</p>
+    <label class="field"><span>ROM library folder</span><span class="pick-row"><input id="rlFolder" class="mono" placeholder="/Volumes/Data/ROMs" value="${esc(current)}"><button class="ghost small-btn" type="button" data-pick="folder" data-for="rlFolder" data-title="ROM library folder">Folder…</button></span></label>
+    <p class="err-msg" id="rlSetupErr" role="alert" hidden></p>
+    <div class="row"><button class="primary" id="rlSave" type="button" ${current ? "" : "disabled"}>Save and show my games</button><button class="ghost" data-close type="button">Cancel</button></div>`, "rom-library");
+  const input = body.querySelector("#rlFolder"), save = body.querySelector("#rlSave"), err = body.querySelector("#rlSetupErr");
+  input.oninput = () => { save.disabled = !input.value.trim(); };
+  save.onclick = async () => {
+    const folder = input.value.trim();
+    if (!folder) return;
+    save.disabled = true;
+    save.textContent = "Saving…";
+    err.hidden = true;
+    try {
+      S.st.settings = await api("/api/settings", { method: "POST", body: { rom_library: folder } });
+      if (romLib.job) api("/api/job/cancel", { method: "POST", body: { id: romLib.job } }).catch(() => {});
+      romLib.job = null;
+      romLib.games = null;
+      syncLibraryPick();
+      toast("ROM library saved.");
+      openRomLibrary();
+    } catch (e) {
+      err.textContent = e.message;
+      err.hidden = false;
+      save.disabled = false;
+      save.textContent = "Save and show my games";
+    }
+  };
+  input.focus();
+}
+const romLibraryOpen = () => S.dialogKind === "rom-library" && $("rlLog");
+function romLibraryStatus(text, state = "done") {
+  const log = $("rlLog");
+  if (!log || !text) return;
+  if (!log._workStatus) beginWork(log, text)();
+  log._workStatus.textContent = text;
+  log._workStatus.dataset.state = state;
+}
+async function listRomLibrary() {
+  if (romLib.job) return;
+  const button = $("rlRun");
+  if (button) button.disabled = true;  // before the request: no second start
+  romLib.error = "";
+  try {
+    const { job, folder } = await api("/api/rom-library/games", { method: "POST" });
+    if (!job) { syncLibraryPick(); return romLibrarySetup(); }
+    romLib.job = job;
+    romLib.folder = folder;
+    romLib.games = null;
+    await followRomLibrary(job);
+  } catch (e) {
+    if (romLibraryOpen()) { showJobError($("rlLog"), e.message); $("rlRun").disabled = false; }
+  }
+}
+/* One follower per job: the drawer can be closed and opened again (or replaced by another panel) while it runs, so
+   every update looks up the drawer that is showing now and gives it the bar and Stop. */
+let romLibFollowing = null;
+function romLibraryRunning() {
+  if (!romLibraryOpen()) return null;
+  const log = $("rlLog"), button = $("rlRun");
+  if (!log._romFinish) log._romFinish = beginWork(log, "Looking for games in your ROM library", [], "ROM library listed.");
+  if (!button.dataset.stopping) { button.textContent = "Stop"; button.disabled = false; }
+  return log;
+}
+async function followRomLibrary(job) {
+  romLibraryRunning();
+  renderRomLibrary();
+  if (romLibFollowing === job) return;
+  romLibFollowing = job;
+  let message = "", failed = "";
+  try {
+    const result = await followJob(job, null, (_, j) => { if (romLib.job !== job) return; const log = romLibraryRunning(); if (log) updateWorkProgress(log, j.progress); });
+    if (romLib.job !== job) return;  // the folder changed while it ran: its list is someone else's now
+    romLib.games = result.games;
+    message = romLib.message = result.message;
+  } catch (e) {
+    failed = romLib.error = e.message;
+  } finally {
+    if (romLibFollowing === job) romLibFollowing = null;
+    if (romLib.job === job) romLib.job = null;
+    if (romLibraryOpen() && !romLib.job) {
+      const log = $("rlLog"), button = $("rlRun");
+      log._romFinish?.();
+      log._romFinish = null;
+      if (failed) showJobError(log, failed);
+      else romLibraryStatus(message);
+      delete button.dataset.stopping;
+      button.textContent = "Look again";
+      button.disabled = false;
+      renderRomLibrary();
+    }
+  }
+}
+async function stopRomLibrary() {
+  const job = romLib.job, button = $("rlRun");
+  button.disabled = true;
+  button.dataset.stopping = "1";
+  button.textContent = "Stopping…";
+  try { await api("/api/job/cancel", { method: "POST", body: { id: job } }); }
+  catch (e) {
+    if (romLibraryOpen()) showJobError($("rlLog"), e.message);
+    if (romLib.job === job && button.isConnected) { delete button.dataset.stopping; button.textContent = "Stop"; button.disabled = false; }
+  }
+}
+function renderRomLibrary() {
+  const box = $("rlList");
+  if (!box || S.dialogKind !== "rom-library") return;
+  if (!romLib.games) { box.innerHTML = ""; return; }
+  if (!romLib.games.length) {
+    box.innerHTML = `<p class="muted">No game files decompdecomp can start from were found here. Games inside .zip or .7z archives need unpacking first, or <button class="link-btn" type="button" id="rlChange2">choose another folder</button>.</p>`;
+    box.querySelector("#rlChange2").onclick = () => romLibrarySetup(romLib.folder);
+    return;
+  }
+  const words = romLib.filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = romLib.games.map((g, i) => ({ ...g, i })).filter((g) => {
+    const hay = `${g.name} ${g.folder} ${g.platform_name} ${g.platform_short}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+  const { key, descending } = romLib.sort;
+  const value = (g) => key === "size" ? g.size : key === "platform" ? g.platform_name.toLowerCase() : key === "folder" ? g.folder.toLowerCase() : g.name.toLowerCase();
+  rows.sort((a, b) => { const x = value(a), y = value(b); return (x < y ? -1 : x > y ? 1 : a.i - b.i) * (descending ? -1 : 1); });
+  const cols = [["name", "Game file"], ["platform", "Console"], ["folder", "Folder"], ["size", "Size"]];
+  const head = cols.map(([k, label]) => `<th scope="col" aria-sort="${key === k ? descending ? "descending" : "ascending" : "none"}"><button type="button" class="table-sort" data-rl-sort="${k}">${label}<span aria-hidden="true">${key === k ? descending ? " ↓" : " ↑" : " ↕"}</span></button></th>`).join("");
+  box.innerHTML = `<p class="muted small">${rows.length === romLib.games.length ? `${romLib.games.length.toLocaleString()} games` : `${rows.length.toLocaleString()} of ${romLib.games.length.toLocaleString()} games`}</p>
+    <div class="compiler-table"><table><thead><tr>${head}<th scope="col"><span class="sr-only">Start</span></th></tr></thead><tbody>${rows.map((g) =>
+      `<tr><td>${esc(g.name)}</td><td>${esc(g.platform_short)}</td><td class="mono small">${esc(g.folder === "." ? "" : g.folder)}</td><td>${MB(g.size)}</td>
+       <td><button class="primary small-btn" type="button" data-rl-start="${g.i}">Start</button></td></tr>`).join("")}</tbody></table></div>`;
+  box.querySelectorAll("[data-rl-sort]").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.rlSort;
+      romLib.sort = { key: k, descending: romLib.sort.key === k ? !romLib.sort.descending : k === "size" };
+      renderRomLibrary();
+    };
+  });
+  box.querySelectorAll("[data-rl-start]").forEach((b) => {
+    b.onclick = () => askPath("", romLib.games[Number(b.dataset.rlStart)].path);
+  });
 }
 $("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…");
 

@@ -82,3 +82,45 @@ def test_windows_rehashes_when_same_size_overwrite_keeps_stat_timestamps(tmp_pat
     assert romlibrary.fingerprint(file, 'ps') == hashlib.sha1(b'first').hexdigest()
     file.write_bytes(b'other')
     assert romlibrary.fingerprint(file, 'ps') == hashlib.sha1(b'other').hexdigest()
+
+
+class _Log:
+    def __init__(self, stop_after=None):
+        self.seen, self.stop_after = 0, stop_after
+
+    def __call__(self, *_):
+        pass
+
+    def check_cancel(self):
+        self.seen += 1
+        if self.stop_after is not None and self.seen > self.stop_after:
+            raise RuntimeError('stopped')
+
+    def progress(self, value):
+        pass
+
+
+def test_games_lists_startable_files_in_subfolders_and_skips_the_rest(tmp_path):
+    """The home screen's picker: game files any console starts from, nested ones too; never archives, links,
+    hidden files or files no console recognises."""
+    lib = tmp_path / 'roms'
+    (lib / 'n64' / 'usa').mkdir(parents=True)
+    rom = b'\x80\x37\x12\x40' + bytes(0x40000)
+    (lib / 'n64' / 'usa' / 'game.z64').write_bytes(rom)
+    (lib / 'n64' / 'tiny.z64').write_bytes(rom[:64])  # too small for a cartridge: the console turns it down
+    (lib / 'notes.txt').write_text('not a game')
+    (lib / 'game.zip').write_bytes(rom)
+    (lib / '.hidden.z64').write_bytes(rom)
+    (lib / 'link.z64').symlink_to(lib / 'n64' / 'usa' / 'game.z64')
+    result = romlibrary.games(str(lib), _Log())
+    assert [(g['name'], g['folder'], g['platform']) for g in result['games']] == [('game.z64', 'n64/usa', 'n64')]
+    assert result['games'][0]['size'] == len(rom) and result['message'].startswith('Found 1 game ')
+
+
+def test_games_reports_a_missing_folder_and_stops_when_asked(tmp_path):
+    assert romlibrary.games('', _Log())['games'] == []
+    assert 'unavailable' in romlibrary.games(str(tmp_path / 'gone'), _Log())['message']
+    for i in range(5):
+        (tmp_path / f'{i}.bin').write_bytes(b'x')
+    with pytest.raises(RuntimeError):
+        romlibrary.games(str(tmp_path), _Log(stop_after=2))

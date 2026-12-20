@@ -40,6 +40,21 @@ def register(app: App) -> None:
         except NetworkError as error:
             return fail(error)
 
+    @mcp.custom_route("/api/rom-library/games", methods=["POST"])
+    async def api_rom_library_games(request: Request) -> Response:
+        """The home screen's ROM library picker: list the games in the library folder (romlibrary.games), as a job
+        with progress and Stop. No folder set: no job, and the page offers to set one."""
+        if (bad := guard(request, write=True)):
+            return bad
+        from ..romlibrary import games
+
+        folder = str(settings.data.get("rom_library") or "")
+        if not folder:
+            return JSONResponse({"job": None, "folder": ""})
+        job = await app.control(lambda: jobs.start("rom-library-games", lambda log: games(folder, log),
+                                                   cancel_message="Stopped looking through the ROM library."))
+        return JSONResponse({"job": job, "folder": folder})
+
     @mcp.custom_route("/api/sdk-library", methods=["GET", "POST"])
     async def api_sdk_library(request: Request) -> Response:
         sdk_library, = await app.imports('decompnet.app', ('sdk_library',))

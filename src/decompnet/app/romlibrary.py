@@ -176,3 +176,63 @@ def directory_matches(projects: list[dict], folder: str, check_cancel) -> dict:
     message = ('Some ROM library folders could not be read.' if incomplete else
                'ROM library checked against the versions listed in the directory.')
     return {'matches': sorted(matches), 'message': message}
+
+
+def games(folder: str, log) -> dict:
+    """The game files in the ROM library that a console can start a project from, for the home screen's picker.
+
+    Only the first HEAD_BYTES of each file are read (a disc image is gigabytes), so unlike the hash searches above
+    there is no byte budget, only the file and time limits. Archives and links are skipped as everywhere here."""
+    if not folder:
+        return {'folder': '', 'games': [], 'message': 'No ROM library folder is set.'}
+    root = Path(folder).expanduser()
+    if not root.is_dir():
+        return {'folder': folder, 'games': [], 'message': 'The ROM library folder is unavailable: choose it again.'}
+    found, visited, incomplete, limited = [], 0, False, False
+    started = time.monotonic()
+    startable = consoles.startable()
+
+    def inaccessible(error):
+        nonlocal incomplete
+        incomplete = True
+
+    for parent, dirs, files in os.walk(root, followlinks=False, onerror=inaccessible):
+        log.check_cancel()
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.')
+                         and not (Path(parent, d).is_symlink() or os.path.isjunction(Path(parent, d))))
+        for name in sorted(files):
+            if visited >= MAX_FILES or time.monotonic() - started >= MAX_SECONDS:
+                limited = True
+                break
+            path = Path(parent, name)
+            if name.startswith('.') or path.is_symlink() or path.suffix.lower() in ARCHIVES:
+                continue
+            visited += 1
+            log.check_cancel()
+            if visited % 50 == 0:
+                log.progress({'phase': 'Looking for games', 'done': visited})
+            try:
+                size = path.stat().st_size
+                if not size or not path.is_file():
+                    continue
+                with path.open('rb') as stream:
+                    head = stream.read(consoles.HEAD_BYTES)
+                console = next((c for c in startable if c.sniff(head, path)), None)
+                if console is None or not console.library_candidate(path, size):
+                    continue
+            except Exception:  # noqa: BLE001 - one unreadable or odd file must not end the listing
+                incomplete = True
+                continue
+            found.append({'path': str(path), 'name': name, 'folder': str(path.parent.relative_to(root)),
+                          'size': size, 'platform': console.id, 'platform_name': console.name,
+                          'platform_short': console.short or console.name})
+        if limited:
+            break
+    count = f"{len(found)} game{'' if len(found) == 1 else 's'}"
+    if limited:
+        message = f'Found {count} in the first {visited} files: the folder is too big to list in one go.'
+    elif incomplete:
+        message = f'Found {count}. Some files or folders could not be read.'
+    else:
+        message = f'Found {count} in {visited} files.'
+    return {'folder': folder, 'games': found, 'message': message, 'limited': limited}
