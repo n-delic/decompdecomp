@@ -6,6 +6,8 @@ HTML comments mark the text we own. The local SVG travels with the save and need
 import json
 import math
 import re
+import threading
+import time
 from collections import Counter
 from html import escape
 
@@ -466,11 +468,53 @@ def _card(states, counts, total, pct, platform="", title=""):
     return "\n".join(svg) + "\n"
 
 
+# The README's porting section, made on its own thread: {(id(net), slug): (made at, text or None)}
+_port_texts: dict = {}
+_port_making: set = set()
+_port_guard = threading.Lock()
+# How long a porting section is shown before it is made again
+PORT_REFRESH_SECONDS = 300
+
+
+def _start(work):
+    threading.Thread(target=work, name="readme-port", daemon=True).start()
+
+
 def _port_progress(net, proj, folder):
-    """The Porting tab's checklist as README text, so visitors see how far a native build of the game is. None when the
-    report can't be read (a save must never fail on it) or the project isn't in a rebuildable repository."""
+    """The porting section a save writes now: the last one made, and a new one started on its own thread when that
+    is missing or old (the next save writes it). None (the README keeps the section it has) until one is made.
+
+    A save writes the README under the project's lock, and the checklist identifies the game's SDK functions and
+    reads the last PC compile, link and asset map: it held a game's lock for 80 s while its helpers waited."""
     if folder.name != "progress" or not (folder.parent / "build.json").is_file():
         return None
+    key = (id(net), proj["slug"])
+    with _port_guard:
+        made = _port_texts.get(key)
+        due = (made is None or time.monotonic() - made[0] >= PORT_REFRESH_SECONDS) and key not in _port_making
+        if due:
+            _port_making.add(key)
+
+    def work():
+        text = None
+        try:
+            text = _port_text(net, proj, folder)
+        finally:
+            with _port_guard:
+                _port_making.discard(key)
+                if len(_port_texts) >= 256:
+                    _port_texts.clear()
+                _port_texts[key] = (time.monotonic(), text)
+    if due:
+        _start(work)
+    with _port_guard:
+        made = _port_texts.get(key)
+    return made[1] if made else None
+
+
+def _port_text(net, proj, folder):
+    """The Porting tab's checklist as README text, so visitors see how far a native build of the game is. None when the
+    report can't be read (a save must never fail on it)."""
     try:
         from ..port.readiness import STEPS, checklist, steps_done
         report = checklist(net, proj["slug"])

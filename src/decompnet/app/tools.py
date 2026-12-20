@@ -1524,6 +1524,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
             # of the same project, and the log could not say why.
             if metrics.get('runs', 0) > 1:
                 timings['runs'] = metrics['runs']
+            from .tool_latency import reasons
+            timings.update(reasons(metrics))
             if metrics['queries'] >= SITES_FROM:
                 from ..request_timing import top_sites
                 timings['sql_sites'] = top_sites(metrics)

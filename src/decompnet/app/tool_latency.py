@@ -29,6 +29,13 @@ _lock = threading.Lock()
 _totals: dict[str, dict] = defaultdict(lambda: {"calls": 0, "slow": 0, "ms": 0.0, "max_ms": 0.0})
 
 
+def reasons(metrics: dict) -> dict:
+    """The counted reasons a call carries into its record: why a compile waited for the whole saved-folder check
+    (Progress.check_for_judging counts "full_judge_check: <why>"; the record kept only its fixed phases, so a restart's
+    worth of slow compiles said nothing about it)."""
+    return {key: value for key, value in metrics.items() if key.startswith("full_judge_check")}
+
+
 def record(net, agent_name: str, slug: str, tool: str, timings: dict, error: bool = False) -> None:
     """Count the call; append it with its phases when it took SLOW_MS or more. Never raises: it's a record."""
     try:

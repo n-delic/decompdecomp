@@ -9,6 +9,14 @@ from decompnet.app import save_readme, saves
 from decompnet.app.engine import RomNetwork
 
 
+@pytest.fixture(autouse=True)
+def port_section_in_place(monkeypatch):
+    """The README's porting section is made on its own thread in the app; here, in the save that asks for it."""
+    monkeypatch.setattr(save_readme, "_start", lambda work: work())
+    monkeypatch.setattr(save_readme, "_port_texts", {})
+    monkeypatch.setattr(save_readme, "_port_making", set())
+
+
 @pytest.fixture
 def project(tmp_path):
     net = RomNetwork(tmp_path / "app.db", tmp_path / "workspace")
@@ -267,3 +275,21 @@ def test_archived_functions_leave_the_readme_counts_like_the_database():
     assert saves._gone({"meta": json.dumps({"gone": True})})
     assert not saves._gone({"meta": json.dumps({"asm_code": "gone missing"})})
     assert not saves._gone({"meta": None}) and not saves._gone({"meta": "not json gone"})
+
+
+def test_a_save_never_makes_the_porting_section_itself(project, monkeypatch):
+    """A save writes the README under the project's lock: the porting section is made on its own thread and written
+    by a later save. The README keeps the section it has meanwhile."""
+    net, folder = project
+    root = folder.parent
+    (root / "build.json").write_text("{}")
+    (root / "README.md").write_text("# Project\n", encoding="utf-8")
+    started = []
+    monkeypatch.setattr(save_readme, "_start", started.append)
+    saves.save(net, "p")
+    assert len(started) == 1 and "## Porting progress" not in (root / "README.md").read_text(encoding="utf-8")
+    saves.save(net, "p")
+    assert len(started) == 1  # (one at a time)
+    started[0]()  # the thread finishes
+    saves.save(net, "p")
+    assert "## Porting progress" in (root / "README.md").read_text(encoding="utf-8") and len(started) == 1

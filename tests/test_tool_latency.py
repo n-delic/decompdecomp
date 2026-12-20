@@ -33,3 +33,10 @@ def test_a_record_never_fails_the_call(tmp_path):
     blocked.write_text("")
     net = SimpleNamespace(store=SimpleNamespace(path=blocked / "decomp.db"))  # (its folder is a file)
     tool_latency.record(net, "helper", "game", "latency_broken", {"dispatch_ms": 5000})
+
+
+def test_a_slow_compile_record_says_why_it_waited_for_the_whole_check():
+    from decompnet import request_timing
+    with request_timing.capture() as metrics:
+        request_timing.count("full_judge_check: a recheck is running")
+    assert tool_latency.reasons(metrics) == {"full_judge_check: a recheck is running": 1}
