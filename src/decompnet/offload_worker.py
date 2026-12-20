@@ -269,6 +269,9 @@ def stop_when_idle(server, idle: Idle, minutes: float, every: float = 10.0, exit
             # Its threads never return, so a clean shutdown would wait on them forever: leave now, and the start
             # script powers the machine off.
             log.error("A search ran %s minutes past its time limit: the worker is stuck, stopping", HUNG_GRACE // 60)
+            import faulthandler
+            import sys
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)  # where it hung, for the VM's log
             exit(3)
             return
         if idle.idle_for() >= minutes * 60:
@@ -415,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
     worker = Worker(Path(args.data), os.environ.get("DECOMP_OFFLOAD_TOKEN", ""))
     idle = Idle()
+    import faulthandler
+    import signal
+    faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)  # `docker kill -s USR1 offload`
     server = ThreadingHTTPServer((args.host, args.port), handler(worker, idle))
     log.info("decompdecomp offload worker on port %d", args.port)
     if args.idle_minutes > 0:
