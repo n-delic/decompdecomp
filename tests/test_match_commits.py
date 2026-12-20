@@ -745,3 +745,23 @@ def test_a_failing_job_does_not_hold_up_the_queue(automatic, monkeypatch):
     assert git(root, 'log', '-1', '--format=%s') == 'second match'
     job = net.store.one("SELECT error,retry_at FROM auto_match_commits WHERE state='pending'")
     assert job['error'] == 'Still failing' and job['retry_at'] >= started + 300
+
+
+def test_the_committed_manifest_is_read_before_the_project_lock_once_per_commit(automatic, monkeypatch):
+    """Every job's commit moves HEAD, so the next job read the game's megabytes of manifest (git show and
+    join_manifest) again while holding the project's lock, 5-10 s each, and agents polishing that game timed out
+    waiting. It is read before the lock now, once per HEAD, and scoped_snapshot uses that read too."""
+    net, root, _, _ = automatic
+    enable(automatic)
+    match(automatic, 'f', 'first match')
+    match(automatic, 'g', 'second match')
+    lock = net.progress._project_lock('game')
+    original, reads = repository_progress.committed_manifest_text, []
+    def counted(*args, **kwargs):
+        reads.append(lock._is_owned())
+        return original(*args, **kwargs)
+    monkeypatch.setattr(repository_progress, 'committed_manifest_text', counted)
+    match_commits.process(net, 'game')
+    assert git(root, 'log', '-2', '--format=%s').splitlines() == ['second match', 'first match']
+    assert reads == [False, False]  # one read per HEAD the jobs commit on, none under the lock
+    assert match_commits.status(net, net.project_row('game'))['pending'] == 0

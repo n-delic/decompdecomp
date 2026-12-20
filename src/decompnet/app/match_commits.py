@@ -184,9 +184,26 @@ def _manifest_path(net, slug, root):
 def committed_manifest(root, manifest_path, cache):
     """HEAD and its progress manifest, read once per commit: a game's manifest is megabytes of JSON."""
     head = repository_git.git(root, 'rev-parse', 'HEAD')
-    if cache.get('head') != head:
-        cache['head'], cache['manifest'] = head, json.loads(repository_progress.committed_manifest_text(root, manifest_path))
+    if cache.get('head') != head or cache.get('path') != manifest_path:
+        text = repository_progress.committed_manifest_text(root, manifest_path, head)
+        cache.update(head=head, path=manifest_path, text=text, manifest=json.loads(text))
     return head, cache['manifest']
+
+
+def _read_ahead(net, slug, proj, cfg, cache):
+    """Read HEAD's manifest before the project's lock: every job's commit moves HEAD, so each next job read the
+    megabytes again (git show and join_manifest) while holding the lock, 5-10 s at a time, and the agents on a
+    game being polished queued behind it. Under the lock only a changed HEAD reads it again. Advisory: any error
+    is reported by the locked pass, which checks everything again."""
+    if not cfg.get('auto_commit_folder'):
+        return
+    try:
+        folder_owner.refuse(net, proj, saves.default_folder(net, slug))
+        root = repository_sync.checkout(cfg['auto_commit_folder'], clean=False)
+        _, _, manifest_path = _manifest_path(net, slug, root)
+        committed_manifest(root, manifest_path, cache)
+    except (NetworkError, OSError, ValueError, KeyError):
+        pass
 
 
 def already_committed(net, proj, job, base):
@@ -248,7 +265,6 @@ def scoped_snapshot(net, proj, root, job, output, cache=None):
     _check_target(fn, captured)
     if not bundle.get('header_sha256') or hashlib.sha256(captured['source'].encode()).hexdigest() != bundle['source_sha256'] or hashlib.sha256(captured['header'].encode()).hexdigest() != bundle['header_sha256']:
         raise NetworkError('The queued match needs complete saved verification evidence before it can be committed.')
-    head = repository_git.git(root, 'rev-parse', 'HEAD')
     folder, prefix, manifest_path = _manifest_path(net, proj['slug'], root)
     files, current = _progress_capture(net, proj['slug'], root, folder, output, cache)
     fn = store.one('SELECT * FROM functions WHERE id=?', job['function_id'])
@@ -256,7 +272,9 @@ def scoped_snapshot(net, proj, root, job, output, cache=None):
         raise NetworkError('The queued function no longer matches. Review it before retrying automatic commits.')
     if fn['name'] != name:
         raise NetworkError('The queued function was renamed while its saved progress was read. Automatic commits retry it.')
-    base = json.loads(repository_progress.committed_manifest_text(root, manifest_path))
+    # (its own parse of the text read for HEAD, often before the lock: the commit below changes it)
+    head, _ = committed_manifest(root, manifest_path, cache)
+    base = json.loads(cache['text'])
     if base.get('game', {}).get('sha1') != current.get('game', {}).get('sha1'):
         raise NetworkError('The last progress checkpoint is of another game. Commit saved progress once, and queued commits continue.')
     if layout_shape(base) != layout_shape(current):
@@ -350,6 +368,7 @@ def process(net, slug, output=log.info):
         kind = json.loads(job['snapshot']).get('kind', 'match')
         setting = 'auto_commit_polished' if kind == 'polished' else 'auto_commit_matches'
         if not cfg.get(setting):continue
+        _read_ahead(net, slug, proj, cfg, cache)
         project_lock = net.progress._project_lock(slug)
         if not project_lock.acquire(blocking=False):return
         capture_lock = ExitStack()
