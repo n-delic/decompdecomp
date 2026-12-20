@@ -18,6 +18,7 @@ import threading
 from ... import arch, classes, kits, seeds, similarity, toolchains
 from ...network import NetworkError, state_text
 from ...project import compiler_for
+from ...read_cache import ReadPending, patiently
 from ...rom import match, split
 from .common import _ADDRESS, _AUTO_TOKEN
 
@@ -58,12 +59,18 @@ class BriefMixin:
         with self._warming.setdefault(proj["id"], threading.Lock()):
             if self._warmed.get(proj["id"]) == layout:
                 return
+            pending = False
             for build in (self.xrefs, self.classes, self.structs, self._rom_ops, self.twins.prints, self.compiler_map):
                 try:
-                    build(proj)
+                    patiently(lambda build=build: build(proj), what=f"the {build.__name__} briefs share")
+                except ReadPending:
+                    # Another task is still building it (an error report logged this as a failure): the next warm
+                    # builds it, so the layout is not marked warmed.
+                    pending = True
                 except Exception:  # a heuristic that fails is missing from briefs, never in their way
                     logging.getLogger("decompdecomp").exception("preparing briefs: %s failed", build.__name__)
-            self._warmed[proj["id"]] = layout
+            if not pending:
+                self._warmed[proj["id"]] = layout
 
     def warm_briefs_soon(self, slug: str) -> None:
         """warm_briefs in the background, then the machine drafts: when a project opens, or helpers start on it."""

@@ -18,6 +18,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..network import NetworkError
+from ..read_cache import patiently
 from .maintenance import Cancelled
 
 log = logging.getLogger(__name__)
@@ -123,7 +124,7 @@ class Library:
             (self.net.project_store(proj['id']).read_version('scope_symbols',proj['id']),id(symbols)),
             lambda:(symbols,{name:index for index,name in enumerate(symbols)}))[1] if not fork else {}
         return {'fork':fork, 'cfg':self.net.cfg(proj),
-                'prints':self.net.twins.prints(proj), 'machine':machine(self.net, proj),
+                'prints':patiently(lambda: self.net.twins.prints(proj), what='the twin fingerprints'), 'machine':machine(self.net, proj),
                 'game':self.game_key(proj), 'headers':{}, 'reserved':{}, 'fork_project':None, 'file_compilers':{},
                 'symbols':symbols, 'symbol_order':order,
                 'proofs':bool(self.net.project_store(proj['id']).one("SELECT 1 FROM sqlite_master WHERE name='verified_matches'"))}

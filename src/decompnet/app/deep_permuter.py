@@ -2753,8 +2753,13 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
         from .sdk_assembly import discover_c, discover_known
         log.check_cancel()
         with looking(net):
-            found = (discover_known(net, net.project_row(slug, sync=False), function_id=fn['id'], check_cancel=log.check_cancel)
-                     or discover_c(net, net.project_row(slug, sync=False), function_id=fn['id']))
+            found = discover_known(net, net.project_row(slug, sync=False), function_id=fn['id'], check_cancel=log.check_cancel)
+            if not found:
+                from ..read_cache import ReadPending
+                try:
+                    found = discover_c(net, net.project_row(slug, sync=False), function_id=fn['id'])
+                except ReadPending:  # an optional look first: the search goes on, never fails on another task's build
+                    log('Skipped looking for SDK library C: its fingerprints are still being prepared by another task.')
         if found:
             reason = 'Identified and set aside as SDK library code'
             log(reason)

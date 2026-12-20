@@ -2096,6 +2096,10 @@ class Autosave:
         while not self.stop.is_set():
             try:
                 rows = self._projects(active_only=True)
+            except ReadPending:
+                # Another task is still building the project list (an error report): the next round reads it.
+                self.stop.wait(5)
+                continue
             except Exception:
                 if self.stop.is_set():break
                 log.exception("Could not read projects for automatic Git push")

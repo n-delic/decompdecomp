@@ -33,7 +33,7 @@ from .. import arch, similarity
 from ..elfobj import MASKS_BY_ARCH, Reloc, mask_relocs
 from ..network import NetworkError
 from ..project import compiler_for
-from ..read_cache import ReadPending
+from ..read_cache import ReadPending, patiently
 from ..repair_feedback import inherit_capture_policy, without_capture
 from .purpose_work import Executor
 
@@ -1052,7 +1052,9 @@ class Twins:
         return None
 
     def _deep_peers(self, proj, fn):
-        prints = self.prints(proj)
+        # Deep searches and the autopilot ask from background work: they wait out another task's build of the prints
+        # (error reports: a deep pass and a job failed on ReadPending).
+        prints = patiently(lambda: self.prints(proj), what='the twin fingerprints')
         target = prints.get(fn['id'])
         if target is None or target.size < 8 or target.asm:
             return []
@@ -1070,7 +1072,11 @@ class Twins:
         """Give one worse twin the improved ROM draft through its own judge."""
         if donor['status'] != 'open' or donor['best_score'] is None or not self.net.is_rom(proj):
             return 'skip'
-        for peer in self._deep_peers(proj, donor):
+        try:
+            peers = self._deep_peers(proj, donor)
+        except ReadPending:
+            return 'skip'  # the twins are still being prepared: an optional rejudge, never the deep search's failure
+        for peer in peers:
             if peer['best_score'] is None or peer['best_score'] > donor['best_score']:
                 outcome = self.try_pair(agent, proj, donor['id'], peer['id'], partial=True)
                 if outcome not in ('skip', 'known'):
@@ -1471,7 +1477,8 @@ class Twins:
             return 0
         batch_size = max(1, batch_size)
         store = self.net.project_store(proj['id'])
-        prints = self.prints(proj)
+        # the autopilot's worker indexes each match as it lands (an error report: it failed on ReadPending)
+        prints = patiently(lambda: self.prints(proj), what='the twin fingerprints')
         cfg = self.net.cfg(proj)
         rows = {}
         existing = {}

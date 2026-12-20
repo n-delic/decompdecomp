@@ -11,6 +11,7 @@ from elftools.elf.elffile import ELFFile
 from ..elfobj import _function_symbols, section_target
 from ..network import IN_BUILD
 from ..project import settings
+from ..read_cache import patiently
 from ..rom import match
 from ..rom.symbols import Symbol
 from .source_assembly import fingerprint, verified
@@ -365,11 +366,13 @@ def discover_c(net,proj,stop=None,progress=None,*,function_id=None):
     store=net.project_store(proj['id']);cursor_key='sdk-c-cursor:'+str(proj['id'])
     saved=store.one('SELECT value FROM settings WHERE key=?',cursor_key)
     cursor=0 if stop is not None or function_id is not None or not saved else int(saved['value'])
-    hints=detected(net,proj)
+    # Every caller is a job or background pass: wait out another task's build of the fingerprints (error reports: a
+    # deep pass and a deep search failed on ReadPending here).
+    hints=patiently(lambda: detected(net,proj), what='the library detection')
     # set-aside code too (detected() is open functions only): SDK assembly asm_reason filed first, exceptasm's
     # __osEnqueueAndYield (coprocessor 0), which detection names but nothing set aside as SDK
     from .sdk_identity import identify
-    hints=identify(net,proj,{},include_asm=True)|hints
+    hints=patiently(lambda: identify(net,proj,{},include_asm=True), what='the library detection')|hints
     if not hints:return 0
     # the game's other library functions, for a helper two ultralib files define differently (ultralib.by_neighbours)
     neighbours={n for h in hints.values() for n in h.get('names') or []}|{r['name'] for r in store.all(

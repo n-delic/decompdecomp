@@ -721,7 +721,10 @@ class Sweeps:
         with looking(self.net):
             sdk_set_aside = discover_known(self.net, self.net.project_row(slug), check_cancel=log.check_cancel)
             # and library C, so no turn goes to a function library detection already names
-            sdk_set_aside += discover_c(self.net, self.net.project_row(slug), threading.Event())
+            try:
+                sdk_set_aside += discover_c(self.net, self.net.project_row(slug), threading.Event())
+            except ReadPending:  # (after a minute's wait) the next pass looks for library C again
+                log('Skipped looking for SDK library C: its fingerprints are still being prepared by another task.')
         if sdk_set_aside:
             log(f'Identified {sdk_set_aside} SDK library functions before preparing C candidates.')
         twin_trials = twin_matches = recovered_matches = recovery_trials = 0
