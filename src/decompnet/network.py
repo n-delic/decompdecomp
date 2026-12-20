@@ -1342,6 +1342,14 @@ class Network:
                                      'language':getattr(result,'language','unknown'), 'settings_source':'compile invocation snapshot'}
         return result
 
+    def _wants_line_twin(self, rows) -> bool:
+        """Whether an attempt's reply compiles a -g twin to map its differences to C lines: only for a miss (and
+        source_lines.neutral_object uses it only when its code is byte-identical to the compile). Saved verification
+        (strict compiled_ahead) holds the project's lock here and nobody reads its reply: its twin compiled under
+        that lock, queued behind every agent's compile, and kept a polishing game's agents waiting 24 minutes. The
+        twin is advice only, so a saved judge goes without it."""
+        return any(r[0] != " " for r in rows) and not getattr(self._compile_ahead_local, "strict", False)
+
     def line_object(self, proj, header: str, source: str, fn, result):
         """The compiled object to read C lines from for `result` (source_lines.neutral_object): its own, or a -g
         twin of the same C whose code is byte-identical. The judge and the scores never see the twin."""
@@ -2724,8 +2732,7 @@ class Network:
             warn += "\nwhen linking your code at the function's address:\n" + "\n".join(f"- {p}" for p in problems)
         from .source_lines import mismatches as source_mismatches
         from .source_lines import render as render_source_lines
-        # (a -g twin only for a miss, and only when its code is byte-identical to this compile: source_lines.neutral_object)
-        lines_from = (self.line_object(proj, ctx["header"], source, fn, result) if any(r[0] != " " for r in d.rows) else None) or result.obj
+        lines_from = (self.line_object(proj, ctx["header"], source, fn, result) if self._wants_line_twin(d.rows) else None) or result.obj
         mapped = source_mismatches(lines_from, fn["name"], d.rows, source,
                                    filename="func.cpp" if getattr(result,"language","c") == "c++" else "func.c",arch=proj['arch'])
         text = f"{head}\n{d.render()}{render_source_lines(mapped, source)}{warn}"

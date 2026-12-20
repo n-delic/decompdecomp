@@ -12,6 +12,7 @@ import time
 import weakref
 from dataclasses import dataclass, replace
 
+from .. import compiler
 from ..db_diagnostics import label
 from .view_snapshots import _owner_stack
 
@@ -141,6 +142,7 @@ class ProjectLock:
                 self._owner.depth += depth
             else:
                 self._owner = Owner(ident, threading.get_native_id(), time.monotonic(), depth, phase)
+                compiler.holding_project_locks(1)  # its compiles now go ahead of background work
 
     def acquire(self, blocking=True, timeout=-1):
         # Avoid starting the observer or touching its registry for uncontended and
@@ -165,7 +167,9 @@ class ProjectLock:
         with self._metadata:
             self._lock.release()  # Invalid/non-owner releases must not change metadata.
             self._owner.depth -= 1
-            if not self._owner.depth:self._owner = None
+            if not self._owner.depth:
+                self._owner = None
+                compiler.holding_project_locks(-1)
 
     def __enter__(self):
         return self.acquire()
@@ -182,6 +186,7 @@ class ProjectLock:
         with self._metadata:
             state = self._lock._release_save()
             owner, self._owner = self._owner, None
+            compiler.holding_project_locks(-1)
             return state, owner.depth, owner.phase
 
     def _acquire_restore(self, saved):

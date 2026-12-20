@@ -243,3 +243,35 @@ def test_exception_in_holder_clears_ownership():
         with lock:raise ValueError('synthetic')
     assert lock.owner() is None
     with lock:assert lock.owner().depth == 1
+
+
+def test_a_background_thread_holding_a_project_lock_compiles_in_the_foreground():
+    """A saved judge (a background job) compiled under its project's lock at background priority, behind every
+    other project's agents, and held a polishing game's lock 24 minutes: the agents on that game waited for it."""
+    from decompnet import compiler
+    lock = project_lock.ProjectLock('game')
+    condition = threading.Condition(lock)
+    seen = {}
+
+    def job():
+        compiler.background_thread()
+        seen['idle'] = compiler._queues_behind()
+        with lock:
+            with lock:
+                seen['held'] = compiler._queues_behind()
+            seen['still held'] = compiler._queues_behind()
+            with condition:
+                condition.wait(0.01)  # waiting gives the lock up for a moment and takes it back
+                seen['restored'] = compiler._queues_behind()
+        seen['released'] = compiler._queues_behind()
+        try:
+            with lock:
+                raise ValueError
+        except ValueError:
+            seen['after error'] = compiler._queues_behind()
+
+    worker = threading.Thread(target=job)
+    worker.start()
+    worker.join(5)
+    assert seen == {'idle': True, 'held': False, 'still held': False, 'restored': False, 'released': True,
+                    'after error': True}

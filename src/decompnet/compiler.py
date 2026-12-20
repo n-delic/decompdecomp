@@ -87,6 +87,19 @@ def is_background() -> bool:
     return getattr(_SCHEDULING, 'background', False)
 
 
+def holding_project_locks(change: int) -> None:
+    """Count the project locks this thread holds (app/project_lock.py). While it holds one its compiles take
+    foreground slots (priority inheritance): agents on that project wait for the lock, so a background compile
+    queued behind every other project's agents starved them instead (a saved judge held a polishing game's lock
+    24 minutes waiting for a slot)."""
+    _SCHEDULING.locks = getattr(_SCHEDULING, 'locks', 0) + change
+
+
+def _queues_behind() -> bool:
+    """Whether this compile queues behind user-started work now: a background thread holding no project lock."""
+    return getattr(_SCHEDULING, 'background', False) and not getattr(_SCHEDULING, 'locks', 0)
+
+
 @contextmanager
 def scheduled_as(background: bool):
     """Run this thread's compiles at another thread's priority. Pool threads are shared lane threads that keep the
@@ -105,7 +118,7 @@ def _slot():
     acquired = []
     queued = time.monotonic()
     gates = ([('search', _LOCAL_SLOTS.get())] if _LOCAL_SLOTS.get() is not None else [])
-    gates += ([('background', _BACKGROUND_SLOTS)] if getattr(_SCHEDULING, 'background', False) else [])
+    gates += ([('background', _BACKGROUND_SLOTS)] if _queues_behind() else [])
     shared = _SHARED_SLOTS.get()
     if shared is None and not isinstance(_SLOTS, Admission):
         gates.append(('shared', _SLOTS))
@@ -142,7 +155,7 @@ def _shared_slot(shared, check):
         return
     started = time.monotonic()
     ticket = (shared.request() if shared is not None else
-              _SLOTS.request(background=getattr(_SCHEDULING, 'background', False)))
+              _SLOTS.request(background=_queues_behind()))
     waiting = not ticket.done()
     if waiting:
         compile_timing.add('waiting_shared', 1)

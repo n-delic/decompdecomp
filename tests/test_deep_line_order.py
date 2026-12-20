@@ -298,3 +298,15 @@ def test_the_small_functions_go_before_the_large_ones_whatever_their_score():
     assert [r['id'] for r in closeness_order([{'id': n} for n in (3, 2, 1)], mixed)] == [1, 2, 3]
     assert order_counts([{'id': n} for n in mixed], {**mixed, 4: {'best_score': 1, 'n_insns': 300}}) == [0, 1, 0, 2, 0]
     assert order_counts([{'id': 4}], {4: {'best_score': 1, 'n_insns': 300}}) == [1, 0, 0, 0, 0]
+
+
+def test_saved_verification_compiles_no_line_twin(tmp_path):
+    """The -g twin is advice for an agent's reply. A saved judge (strict compiled_ahead) holds the project's lock
+    and reads no reply, so it never compiles one under that lock."""
+    from decompnet.app.engine import RomNetwork
+    net = RomNetwork(tmp_path / 'app.db', tmp_path)
+    miss, same = [('|', 'a', 'b')], [(' ', 'a', 'a')]
+    assert net._wants_line_twin(miss) and not net._wants_line_twin(same)
+    with net.compiled_ahead(None, strict=True):
+        assert not net._wants_line_twin(miss)
+    assert net._wants_line_twin(miss)
