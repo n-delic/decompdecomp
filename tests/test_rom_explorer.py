@@ -66,6 +66,23 @@ def test_bytes_between_segments_at_one_offset_load_with_them():
     assert all(not r['mappings'] for r in report['regions'] if 64<=r['start']<128)
 
 
+def test_loose_bytes_inside_a_segment_are_code_when_they_decode_and_data_otherwise():
+    """A packed shooter's entry routine, a function its list missed and floats between functions were unknown."""
+    from decompnet import arch
+    leaf=struct.pack('>8I',0x27bdffe8,0xafbf0014,0x8fbf0014,0x03e00008,0x27bd0018,0,0,0)
+    floats=struct.pack('>4I',0x3ff33333,0,0x425c0000,0)
+    image=bytes(8)+2*leaf+bytes(8)+floats+bytes(8)+bytes(range(0x30))
+    functions=[function(),function('middle',0x48,0x80000048),function('after',0x60,0x80000060)]
+    kinds=lambda report:{r['start']:(r['kind'],r['confidence']) for r in report['regions']}
+    report=analyse(image,[mapping(end=0x68)],functions,[],capstone=arch.get('mips').capstone[True])
+    assert kinds(report)[8]==('code','tentative') and kinds(report)[0x50]==('data','tentative')
+    loose=next(r for r in report['regions'] if r['start']==8)
+    assert loose['evidence'][-1]['label']=='Instructions no function covers'
+    # Without the processor, or outside every segment, nothing is guessed to be code.
+    assert kinds(analyse(image,[mapping(end=0x68)],functions,[]))[8]==('data','tentative')
+    assert kinds(report)[0x68][0]=='unknown'
+
+
 def test_data_the_code_references_past_its_segment_is_mapped_up_to_its_bss():
     image=bytes(range(256))*0x100
     refs=[(4,5,0x80000400),(8,5,0x80000800),(12,5,0x80000c10)]

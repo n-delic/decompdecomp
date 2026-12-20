@@ -30,6 +30,8 @@ MAX_BASE_SEARCHES = 4  # tables per scan whose base is looked for in the image
 MAX_LZHUF_EXPANSION = 32 * 1024 * 1024  # what the tables' LZHUF files may expand to per scan (pure Python: ~5 s)
 CONTINUATION_SLACK = 0x1000  # bytes a segment's continuation may run past the last address the code references
 MAX_REFERENCE_GAP = 0x4000  # a longer stretch of addresses the code never names ends a segment's data
+MIN_LOOSE_CODE = 32  # fewer loose bytes that decode are as likely a few pointers or floats as instructions
+MAX_LOOSE_CODE = 64 * 1024  # a longer unclaimed stretch inside a segment is not decoded to tell
 
 
 def _clue(image, offset, budget):
@@ -301,12 +303,33 @@ def _continuations(segments, functions, symbols, assets, size):
     return result
 
 
+def _instructions(code, address, capstone):
+    """Whether `code` is wholly instructions with a jump or branch in it: code that no function covers.
+
+    Bytes inside a segment that no function, symbol or asset claims are either data between functions (a few floats or
+    pointers, which on MIPS also decode) or code the function list missed (a game's entry routine before its first
+    function, a function after another's end). Every byte decoding, and a control transfer among them, tells the second.
+    `capstone` is the processor's (architecture, mode), Arch.capstone.
+    """
+    import capstone as cs
+    if not capstone or not MIN_LOOSE_CODE <= len(code) <= MAX_LOOSE_CODE:
+        return False
+    md = cs.Cs(*capstone)
+    md.detail = True
+    decoded = transfers = 0
+    for insn in md.disasm(code, address):
+        decoded += insn.size
+        transfers += any(insn.group(g) for g in (cs.CS_GRP_JUMP, cs.CS_GRP_CALL, cs.CS_GRP_RET, cs.CS_GRP_BRANCH_RELATIVE))
+    return decoded == len(code) and transfers > 0
+
+
 def analyse(image, segments, functions, symbols, *, big_endian=True, progress=lambda _: None, check=lambda: None, ranges=(), assets=(),
-            header=()):
+            header=(), capstone=None):
     """Partition the entire image, retaining overlapping mappings rather than choosing an overlay.
 
     `header` is the console's fixed layout at the image's start ((start, end, label), Console.rom_header: the N64's
     cartridge header and IPL3), bytes the console reads and the game never does: recorded, not unknown.
+    `capstone` is the processor's (architecture, mode), to tell loose code inside a segment from data.
 
     Large anonymous spans are display pages, not inferred asset boundaries. Function
     references use imported relocation targets, including interior addresses.
@@ -478,6 +501,19 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         if continued:
             evidence.append(dict(label='Loads with its segment', confidence='tentative', reason=continued[0]))
             if kind == 'unknown':kind, confidence = 'data', 'tentative'
+        elif kind == 'unknown' and maps:
+            # Inside a segment, so loaded with the program: a 9 MB N64 game left its entry routine, a function the
+            # list missed and a few hundred bytes of floats and pointers between functions as unknown.
+            segment = maps[0]['segment']
+            if _instructions(image[lo:hi], maps[0]['address'], capstone):
+                kind, confidence = 'code', 'tentative'
+                evidence.append(dict(label='Instructions no function covers', confidence='tentative',
+                                     reason=f'Every byte decodes as instructions, with jumps or branches, inside {segment}. '
+                                            'The function list may have missed a function here.'))
+            else:
+                kind, confidence = 'data', 'tentative'
+                evidence.append(dict(label='Loads with its segment', confidence='tentative',
+                                     reason=f'Inside {segment}, between what its functions and symbols cover.'))
         if not owners:
             if STRINGS.search(sample):evidence.append(dict(label='Text',confidence='tentative',reason='Printable, NUL-terminated text in the sample.'))
             if entropy >= 7.5:evidence.append(dict(label='High entropy',confidence='tentative',reason='Could be compressed, encrypted or dense raw data. Entropy alone cannot identify a format.'))
