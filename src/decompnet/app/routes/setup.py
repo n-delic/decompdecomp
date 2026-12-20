@@ -541,6 +541,10 @@ def register(app: App) -> None:
                 settings.data["per_session"] = max(1, min(int(data["per_session"]), 20))
             if "autopilot" in data:
                 settings.data["autopilot"] = net.autopilot_enabled = bool(data["autopilot"])
+            if "autopilot_projects" in data:
+                from ..engine import autopilot as autopilot_engine
+                settings.data["autopilot_projects"] = autopilot_engine.running_limit(data["autopilot_projects"])
+                autopilot_engine.configure(settings.data)
             if "budget_usd" in data:
                 settings.data["budget_usd"] = max(0.0, float(data["budget_usd"] or 0))
             if 'iterative_enabled' in data:

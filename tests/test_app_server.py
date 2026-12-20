@@ -1816,6 +1816,41 @@ def test_free_search_settings_are_bounded_and_can_disable_automatic_work(app):
     client.post('/api/settings', json={'reuse_seconds': 120, 'reuse_attempts': 128}, headers={'X-Decomp': '1'})
 
 
+def test_how_many_projects_autopilot_runs_at_once_is_a_setting(app):
+    """A batch over every project asked for ten at once and got two: the limit was a constant."""
+    from decompnet.app.engine import autopilot
+    client, _, _ = app
+    assert client.get('/api/state', headers={'X-Decomp': '1'}).json()['settings']['autopilot_projects'] == 2
+    try:
+        saved = client.post('/api/settings', json={'autopilot_projects': 10}, headers={'X-Decomp': '1'}).json()
+        assert saved['autopilot_projects'] == 10 and autopilot._slots.limit == 10
+        saved = client.post('/api/settings', json={'autopilot_projects': 999}, headers={'X-Decomp': '1'}).json()
+        assert saved['autopilot_projects'] == autopilot.PROJECTS_LIMIT
+        saved = client.post('/api/settings', json={'autopilot_projects': 'x'}, headers={'X-Decomp': '1'}).json()
+        assert saved['autopilot_projects'] == autopilot.MAX_RUNNING
+    finally:
+        autopilot.configure({})
+
+
+def test_the_autopilot_limit_changes_while_projects_run():
+    import threading
+
+    from decompnet.app.engine.autopilot import _Slots
+    slots = _Slots(1)
+    assert slots.acquire(0) and not slots.acquire(0)
+    started = threading.Event()
+    waiter = threading.Thread(target=lambda: slots.acquire(5) and started.set())
+    waiter.start()
+    slots.resize(2)  # a queued project starts as soon as the limit is raised
+    waiter.join(5)
+    assert started.is_set() and slots.running == 2
+    slots.resize(1)  # lowered: both keep running, and no third starts until fewer than one run
+    slots.release()
+    assert not slots.acquire(0)
+    slots.release()
+    assert slots.acquire(0)
+
+
 def test_work_selection_route_edits_only_the_named_worker(tmp_path, monkeypatch):
     from .test_loading import tiny_game
 

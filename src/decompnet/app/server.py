@@ -195,6 +195,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     workers.configure(net.permuter.parent_threads(settings.data.get("worker_threads")))
     net.auto_compiler = settings.auto_compiler
     net.autopilot_enabled = bool(settings.data.get("autopilot", True))  # also gates the machine drafts' judging
+    from .engine import autopilot as autopilot_engine
+    autopilot_engine.configure(settings.data)
     from .agent_local_pass import configure as configure_local_repairs
     configure_local_repairs(net,settings.data)
     manager.budget = lambda: float(settings.data.get("budget_usd") or 0)

@@ -440,9 +440,13 @@ class Settings:
             return out
 
         eps = [masked(e) for e in self.endpoints()]
+        from .engine import autopilot as autopilot_engine
         return {"agent_accounts": [a | {"signin": agent_kind(a["kind"]).account_signin(a["config_dir"])}
                                     for a in self.accounts()], "endpoints": eps, "api": eps[0] if eps else {},
                 "per_session": self.data.get("per_session", PER_SESSION), "last_project": self.data.get("last_project"),
+                "autopilot_projects": autopilot_engine.running_limit(self.data.get("autopilot_projects",
+                                                                                   autopilot_engine.MAX_RUNNING)),
+                "autopilot_projects_limit": autopilot_engine.PROJECTS_LIMIT,
                 "agent_local_enabled":bool(self.data.get('agent_local_enabled',True)),
                 "agent_local_trials":self.data.get('agent_local_trials',3),
                 "agent_local_seconds":self.data.get('agent_local_seconds',5),

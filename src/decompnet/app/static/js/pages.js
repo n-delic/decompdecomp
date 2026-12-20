@@ -400,7 +400,8 @@ async function showSettingsPage() {
     <label class="check"><input type="checkbox" id="savedMatchRechecksPaused" ${(savedMatchRecheckChange?.paused ?? st.settings.saved_match_rechecks_paused) ? "checked" : ""}><span>Pause automatic rechecks of saved functions</span></label>
     <div id="savedMatchRecheckStatus" class="small" role="status"></div>
     <label class="field"><span>Re-check unchanged saved matches at most every (minutes, 0–10,080; 0 = on every change)</span><input id="savedRecheckMinutes" type="number" min="0" max="10080" value="${st.settings.saved_recheck_minutes ?? 60}"></label>
-    <label class="check"><input type="checkbox" id="autopilotSet" ${st.settings.autopilot !== false ? "checked" : ""}><span><b>Autopilot after each import</b>: try every function's machine draft first, so free matches cost no agent time.</span></label>`;
+    <label class="check"><input type="checkbox" id="autopilotSet" ${st.settings.autopilot !== false ? "checked" : ""}><span><b>Autopilot after each import</b>: try every function's machine draft first, so free matches cost no agent time.</span></label>
+    <label class="field"><span>Projects whose Autopilot runs at once (1–${st.settings.autopilot_projects_limit ?? 64}; the others wait their turn). Each uses a few compilers: more finish a batch of projects sooner and leave the app slower to respond. Applies at once.</span><input id="autopilotProjects" type="number" min="1" max="${st.settings.autopilot_projects_limit ?? 64}" value="${st.settings.autopilot_projects ?? 2}"></label>`;
   const recheckPause = $("savedMatchRechecksPaused");
   const recheckStatus = $("savedMatchRecheckStatus");
   const showRecheckChange = async (change) => {
@@ -563,6 +564,7 @@ async function showSettingsPage() {
   $("workerThreads").onchange = () => save({ worker_threads: Number($("workerThreads").value) || 0 }, "Worker threads saved.");
   $("perSession").onchange = () => save({ per_session: Number($("perSession").value) }, "Saved.");
   $("autopilotSet").onchange = () => save({ autopilot: $("autopilotSet").checked }, "Saved.");
+  $("autopilotProjects").onchange = () => save({ autopilot_projects: Number($("autopilotProjects").value) }, "Saved.");
   $("reuseAuto").onchange = () => save({ reuse_auto: $("reuseAuto").checked }, "Saved.");
   $("agentLocalEnabled").onchange = () => save({agent_local_enabled:$("agentLocalEnabled").checked},"Saved.");
   $("agentLocalTrials").onchange = () => save({agent_local_trials:Number($("agentLocalTrials").value)},"Saved.");

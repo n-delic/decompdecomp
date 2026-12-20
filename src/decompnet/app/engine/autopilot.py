@@ -26,9 +26,52 @@ from ..purpose_work import Executor
 _draft_pipeline=ContextVar('autopilot_draft_pipeline',default=False)
 
 # Autopilots that compile at once, across every project: importing a hundred games started a hundred, three compiles
-# each, all fighting for the same cores. The others wait their turn ("queued"), first come first served.
+# each, all fighting for the same cores. The others wait their turn ("queued"), first come first served. Settings'
+# "Projects whose Autopilot runs at once" changes it (autopilot_projects): a batch over every project
+# (tools/autopilot_all.py --parallel 10) ran two at a time whatever it asked for.
 MAX_RUNNING = 2
-_slots = threading.Semaphore(MAX_RUNNING)
+PROJECTS_LIMIT = 64  # the most the setting takes
+
+
+class _Slots:
+    """A semaphore whose size can change while Autopilots hold it: raising it lets queued ones start at once,
+    lowering it lets the running ones finish and starts no more until fewer run."""
+
+    def __init__(self, limit: int):
+        self.limit, self.running = limit, 0
+        self._changed = threading.Condition()
+
+    def acquire(self, timeout: float) -> bool:
+        with self._changed:
+            if self._changed.wait_for(lambda: self.running < self.limit, timeout):
+                self.running += 1
+                return True
+            return False
+
+    def release(self) -> None:
+        with self._changed:
+            self.running -= 1
+            self._changed.notify_all()
+
+    def resize(self, limit: int) -> None:
+        with self._changed:
+            self.limit = limit
+            self._changed.notify_all()
+
+
+_slots = _Slots(MAX_RUNNING)
+
+
+def running_limit(value) -> int:
+    """The setting's value as a count: 1 to PROJECTS_LIMIT, MAX_RUNNING when it is missing or not a number."""
+    try:
+        return max(1, min(PROJECTS_LIMIT, int(value)))
+    except (TypeError, ValueError):
+        return MAX_RUNNING
+
+
+def configure(settings: dict) -> None:
+    _slots.resize(running_limit(settings.get("autopilot_projects", MAX_RUNNING)))
 QUEUE_POLL_SECONDS = 0.5  # how often a queued one looks for a slot (and whether it was stopped meanwhile)
 
 
