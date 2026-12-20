@@ -97,8 +97,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   line first (as1 orders by line), then declarations in descending `spXX` order (119 -> 59 -> 53 -> 0; decomp-repair
   `packed_body_layout`, `frame_scalar_aggregate_member`, docs/learnings/function/ido-o1-matrix-translation-row-named-members.md).
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
-  the object; put the function's matched contiguous predecessors' C in front (up to three, the first at 0 mod 32), their
-  prototypes reconciled; the judge accepts the unit (`predecessor_context`). The Deep Permuter's `predecessor_units` lane
+  the object; put the function's matched contiguous predecessors' C in front, back to the nearest one at 0 mod 32 (up
+  to seven: a thread entry's was six back), prototypes and data types reconciled; the judge accepts the unit
+  (`predecessor_context`). The Deep Permuter's `predecessor_units` lane
   offers it; frame homes from m2c's `spXX` names with pads for the holes are decomp-repair `ido_sp_frame_gaps` (8888 -> 0,
   docs/learnings/function/ido-fault-thread-frame-pads-and-predecessor-context.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):

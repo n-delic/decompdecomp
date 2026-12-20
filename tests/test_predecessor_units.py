@@ -27,8 +27,14 @@ PLAIN_ASM = """glabel f
 """
 
 
+PADDED_ASM = LOOP_ASM.replace('  b .L1\n   nop\n', '  b .L1\n   nop\n  nop\n  nop\n')
+FILLED_ASM = LOOP_ASM.replace('  jal func_80001000\n   nop\n  b .L1\n   nop\n', '  jal func_80001000\n   nop\n  b .L1\n   addiu $a0, $a0, 1\n  nop\n')
+
+
 def test_dead_epilogue_needs_the_unconditional_branch_before_it():
     assert pu.dead_epilogue(LOOP_ASM)
+    # A target that keeps padding nops before its restores (a thread entry at 28 mod 32 has one), or a filled slot.
+    assert pu.dead_epilogue(PADDED_ASM) and pu.dead_epilogue(FILLED_ASM)
     assert not pu.dead_epilogue(PLAIN_ASM)
     assert not pu.dead_epilogue('')
 
@@ -85,9 +91,33 @@ def test_unit_reconciles_prototypes_and_typedefs():
     assert '#endif\n' in text
 
 
-def test_unit_refuses_one_symbol_with_two_types():
-    other = 'extern char D_1[];\nvoid entry(void) { g(D_1); while (1); }\n'
-    assert pu.unit([A, other], 'entry') is None
+def test_unit_declares_a_symbol_with_two_types_once_and_casts_each_use():
+    other = ('extern char D_1[];\nextern u16 *D_2;\n'
+             'void entry(void) { g(D_1, &D_1); g(D_2, D_2[1]); D_2 = 0; while (1); }\n')
+    first = 'extern s32 D_2;\nvoid head(void) { D_2 = 0; }\n'
+    text = pu.unit([A, first, other], 'entry')
+    assert text is not None
+    # The scalar declarations win; never `*(T *)&D`, which IDO builds in a register.
+    assert text.count('extern M2C_UNK D_1;') == 2 and 'char D_1[]' not in text
+    assert text.count('extern s32 D_2;') == 2 and 'u16 *D_2' not in text and '*(' not in text.split('void entry')[1]
+    body = text.split('void entry')[1]
+    assert 'g(((char (*)) &D_1), ((char (*)[]) &D_1));' in body
+    assert 'g(((u16 *) D_2), ((u16 *) D_2)[1]); D_2 = 0;' in body
+    # The first file keeps its own spelling.
+    assert 'print(&D_1, arg0)' in text
+
+
+def test_unit_refuses_an_array_assigned_through_another_type():
+    first = 'extern s32 D_3;\nvoid head(void) { D_3 = 0; }\n'
+    other = 'extern char D_3[];\nvoid entry(void) { D_3 = 0; while (1); }\n'
+    assert pu.unit([first, other], 'entry') is None
+
+
+def test_an_earlier_prototype_takes_the_later_definitions_header():
+    first = 'void later(u32, char *, void *);\nvoid head(void) { later(1, 0, 0); }\n'
+    second = 'void later(s32 a, s32 b, u8 *c) {\n}\nvoid entry(void) { while (1); }\n'
+    text = pu.unit([first, second], 'entry')
+    assert 'void later(s32 a, s32 b, u8 *c);' in text and 'u32, char *' not in text
 
 
 def test_unit_needs_the_entry_definition():
@@ -124,6 +154,30 @@ def test_predecessors_stop_at_a_gap_or_an_unmatched_function():
     rows[1]['status'] = 'matched'
     assert [r['name'] for r in pu.predecessors(_Net(rows), proj, fn)] == ['p1', 'p2', 'p3']
     assert pu.predecessors(_Net(rows), dict(proj, arch='ppc'), fn) == []
+
+
+def test_sources_drop_a_predecessor_a_later_unit_already_holds():
+    rows = [{'matched_source': 'void a(void) {\n}\n'}, {'matched_source': 'void b(void) {\n}\n'},
+            {'matched_source': 'void a(void) {\n}\nvoid b(void) {\n}\nvoid c(void) {\n}\n'},
+            {'matched_source': 'void d(void) {\n}\n'}]
+    assert pu._sources(rows) == [rows[2]['matched_source'], rows[3]['matched_source']]
+
+
+def test_variants_offer_the_files_aligned_start_first_even_six_functions_back():
+    """A thread entry at 28 mod 32: its three nearest predecessors start at 16 mod 32 and can't place the epilogue's
+    nops; the matched function six back starts at 0 mod 32, where its file did."""
+    proj = {'id': 1, 'arch': 'mips'}
+    sizes = [0x13C, 0x160, 0x114, 0xA80, 0x100, 0xEC]
+    rows, vram = [], 0x80083560
+    for i, size in enumerate(sizes):
+        rows.append(_row(f'p{i}', vram, size, source=f'void p{i}(void) {{\n}}\n'))
+        vram += size
+    fn = {'name': 'entry', 'vram': vram}
+    out = pu.variants(_Net(rows), proj, fn, 'void entry(void) { while (1); }\n', LOOP_ASM)
+    assert vram % 32 == 28 and len(out) == 4
+    first = out[0][1]
+    assert first.index('void p0(void)') < first.index('void p5(void)') < first.index('void entry(void)')
+    assert 'void p0' not in out[1][1] and 'void p5' in out[1][1]
 
 
 def test_variants_offer_one_unit_per_predecessor_count_only_for_a_dead_epilogue():

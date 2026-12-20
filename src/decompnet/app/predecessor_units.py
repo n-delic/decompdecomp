@@ -14,14 +14,25 @@ matched files needs their file-scope declarations reconciled: a function prototy
 m2c `M2C_UNK f(M2C_UNK *, void *)` beside `void f()`) is declared once without a prototype, a prototype that
 disagrees with a definition in the unit is dropped, and a typedef repeated by a later file is dropped when identical
 or renamed in that file when it differs (typedef names never reach the object). A data symbol declared with two
-different types can't be reconciled without changing what the code means: that unit is not offered.
+different types (m2c's `M2C_UNK D;` in one file, `char D[];` or `u16 *D;` in another) is declared once, as its first
+scalar declaration, and every other file keeps its own meaning by casts at each use: a read `((u16 *) D)`, an address
+`((char (*)[]) &D)`, an array's decay `((char *) &D)`; an assignment's target stays plain (the store converts). Casts
+of a value or an address, never `*(T *)&D`: IDO builds that address in a register (`lui; addiu; lw 0(..)`) where the
+plain symbol is `lui; lw %lo(D)`, which made a matched predecessor 16 bytes longer.
+
+How many predecessors: the epilogue's padding is counted from the object's start, so the unit must start where the
+file did, at 0 mod 32. A 45-instruction thread entry starting at 28 mod 32 had its nearest 32-aligned matched
+predecessor six functions back (behind a 2,688-byte fault thread); one to three predecessors all start at 16 mod 32 and
+can never place it. The lane offers the units that start at 0 mod 32 first (up to `MAX_PREDECESSORS`, the judge's
+`predecessor_context.MAX_FUNCTIONS` less the entry), then the nearest one to three.
 """
 import re
 
 from ..forks.csource import _blank, find
 
 FAMILY = 'matched_predecessor_context'
-MAX_PREDECESSORS = 3   # predecessor_context.MAX_FUNCTIONS counts the entry too
+MAX_PREDECESSORS = 7   # predecessor_context.MAX_FUNCTIONS counts the entry too
+NEAREST = 3            # units offered whatever their start's alignment
 MAX_SOURCE = 96 * 1024
 
 _EPILOGUE = re.compile(r'^(?:lw|ld|lwc1|ldc1|addiu|daddiu)$')
@@ -47,8 +58,13 @@ def dead_epilogue(asm):
     at = len(ops) - 3
     while at >= 0 and _EPILOGUE.match(ops[at]):
         at -= 1
-    # ops[at] is the delay slot of the instruction before it, which must be an unconditional branch.
-    return at >= 1 and at < len(ops) - 3 and bool(_BRANCH.match(ops[at - 1]))
+    if at == len(ops) - 3:
+        return False
+    # The padding nops before the restores (a thread entry's target keeps one) and the branch's delay slot: a nop
+    # slot is skipped with them, a filled one sits right after the unconditional branch.
+    while at >= 0 and ops[at] == 'nop':
+        at -= 1
+    return at >= 0 and (bool(_BRANCH.match(ops[at])) or (at >= 1 and bool(_BRANCH.match(ops[at - 1]))))
 
 
 def predecessors(net, proj, fn):
@@ -124,6 +140,43 @@ def _rename(text, old, new):
     return re.sub(r'\b' + re.escape(old) + r'\b', new, text)
 
 
+def _declarator(words, name):
+    return re.sub(r'\b(?:extern|static)\b', '', words).strip().removesuffix(';').strip()
+
+
+def _is_array(words, name):
+    return bool(re.search(r'\b' + re.escape(name) + r'\s*\[', words))
+
+
+def _retyped_uses(text, name, words):
+    """`text` with each use of data symbol `name` cast to the type `words` declares it with (see the docstring)."""
+    decl = _declarator(words, name)
+    pointer = re.sub(r'\b' + re.escape(name) + r'\b', '(*)', decl, count=1)          # T (*)... : &name
+    if _is_array(words, name):
+        value = re.sub(r'\b' + re.escape(name) + r'\s*\[[^\]]*\]', '(*)', decl, count=1)   # element pointer
+        read = f'(({value}) &{name})'
+    else:
+        read = f'(({re.sub(chr(92) + "b" + re.escape(name) + chr(92) + "b", "", decl, count=1).strip()}) {name})'
+    clean = _blank(text)
+    edits = []
+    for hit in re.finditer(r'(?<![\w.>])' + re.escape(name) + r'\b', clean):
+        start, end = hit.span()
+        before = clean[:start].rstrip()
+        after = clean[end:].lstrip()
+        if before.endswith('&') and not before.endswith('&&'):
+            amp = len(before) - 1
+            edits.append((amp, end, f'(({pointer}) &{name})'))
+        elif (re.match(r'(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--', after) or before.endswith(('++', '--'))):
+            if _is_array(words, name):
+                return None
+            continue   # an assignment's target: the store converts to the declared type
+        else:
+            edits.append((start, end, read))
+    for start, end, replacement in sorted(edits, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
 def unit(sources, entry):
     """One translation unit of `sources` (the predecessors' matched C, then the entry's candidate), or None."""
     parsed = [(text, _top_level(text)) for text in sources]
@@ -137,17 +190,30 @@ def unit(sources, entry):
                 protos.setdefault(name, set()).add(words.removeprefix('extern ').strip())
             elif kind == 'data':
                 data.setdefault(name, set()).add(words.removeprefix('extern ').strip())
-    if entry not in defined or any(len(kinds) > 1 for kinds in data.values()):
-        return None   # (one data symbol with two types: no spelling keeps both files' meaning)
+    if entry not in defined:
+        return None
+    # One declaration per data symbol: the first scalar one (an array's decay and address cast back exactly).
+    canonical = {}
+    for _, items in parsed:
+        for _, _, kind, name, words in items:
+            if kind == 'data' and len(data[name]) > 1:
+                own = words.removeprefix('extern ').strip()
+                if name not in canonical or (_is_array(canonical[name], name) and not _is_array(own, name)):
+                    canonical[name] = own
     out, declared, typedefs = [], set(), {}
     for index, (text, items) in enumerate(parsed):
-        edits, renames = [], []
+        edits, renames, retyped = [], [], {}
         for start, end, kind, name, words in items:
-            if kind == 'prototype' and name in defined:
+            if kind == 'data' and name in canonical and words.removeprefix('extern ').strip() != canonical[name]:
+                edits.append((start, end, f'extern {canonical[name]}'))
+                retyped[name] = words
+            elif kind == 'prototype' and name in defined:
                 at, header = defined[name]
-                # From the definition's own file on, the definition declares it; an earlier file keeps its own.
-                if at <= index and header != words.removeprefix('extern ').removesuffix(';').strip():
-                    edits.append((start, end, ''))
+                # From the definition's own file on, the definition declares it; an earlier file that prototypes it
+                # otherwise (a fault thread's `void f(u32, char *, void *);` before `void f(s32, s32, u8 *) {`) takes the
+                # definition's header, which IDO would otherwise refuse as a redeclaration.
+                if header != words.removeprefix('extern ').removesuffix(';').strip():
+                    edits.append((start, end, '' if at <= index else header + ';'))
             elif kind == 'prototype' and len(protos[name]) > 1:
                 edits.append((start, end, '' if name in declared else f'{_return_type(words, name)} {name}();'))
                 declared.add(name)
@@ -164,9 +230,24 @@ def unit(sources, entry):
             text = text[:start] + lead + replacement + text[end:]
         for name in renames:
             text = _rename(text, name, f'{name}_u{index}')
+        for name, words in retyped.items():
+            head = text.index(f'extern {canonical[name]}') + len(f'extern {canonical[name]}')
+            body = _retyped_uses(text[head:], name, words)
+            if body is None:
+                return None
+            text = text[:head] + body
         out.append(text)
     text = '\n'.join(out)
     return text if len(text.encode()) <= MAX_SOURCE else None
+
+
+def _sources(rows):
+    """The rows' matched C, without a source whose every function a later one defines again: a predecessor matched
+    with its own predecessors in front (a fault thread's unit) already holds theirs."""
+    texts = [row['matched_source'] for row in rows]
+    names = [{name for _, _, kind, name, _ in _top_level(text) if kind == 'definition'} for text in texts]
+    return [text for index, text in enumerate(texts)
+            if not names[index] or not names[index] <= set().union(*names[index + 1:])]
 
 
 def variants(net, proj, fn, source, asm):
@@ -175,9 +256,12 @@ def variants(net, proj, fn, source, asm):
     if not dead_epilogue(asm) or not find(source, fn['name']):
         return []
     chain = predecessors(net, proj, fn)
-    out = []
-    for count in range(1, len(chain) + 1):
-        text = unit([row['matched_source'] for row in chain[-count:]] + [source], fn['name'])
-        if text:
+    aligned = [count for count in range(1, len(chain) + 1) if chain[-count]['vram'] % 32 == 0]
+    nearest = [count for count in range(1, min(len(chain), NEAREST) + 1) if count not in aligned]
+    out, seen = [], set()
+    for count in aligned + nearest:
+        text = unit(_sources(chain[-count:]) + [source], fn['name'])
+        if text and text not in seen:
+            seen.add(text)
             out.append((FAMILY, text))
     return out

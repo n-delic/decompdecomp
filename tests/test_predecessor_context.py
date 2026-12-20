@@ -43,7 +43,7 @@ def test_layout_or_identity_guess_never_authorizes_extra_bodies(monkeypatch,chan
     if change=='different_section':found['second']=(5,36,40)
     if change=='not_last':found['first']=(4,900,36)
     if change=='too_many':
-        found.update(extra=(4,892,8),another=(4,900,8))
+        found.update({f'extra{i}':(4,892+8*i,8) for i in range(context.MAX_FUNCTIONS-2)})
     if change=='other_arch':proj['arch']='ppc'
     assert context.verified(net,proj,rows['entry'],b'object') is None
     assert calls==[]
@@ -75,3 +75,19 @@ def test_third_predecessor_cannot_be_unmatched(monkeypatch):
     rows['entry']['vram']=0x80001054
     assert context.verified(net,proj,rows['entry'],b'object') is None
     assert calls==[]
+
+
+def test_six_real_predecessors_reach_the_files_aligned_start(monkeypatch):
+    """A thread entry at 28 mod 32 whose file's 32-aligned start is six matched functions back (#predecessor_units)."""
+    net,proj,rows,found,calls=setup(monkeypatch)
+    names=['first','second']+[f'p{i}' for i in range(4)]
+    end=76
+    for i,name in enumerate(names[2:]):
+        rows[name]=dict(name=name,vram=0x80001000+end,size=8,status='matched')
+        found[name]=(4,end,8)
+        end+=8
+    found['entry']=(4,end,816)
+    rows['entry']['vram']=0x80001000+end
+    proof=context.verified(net,proj,rows['entry'],b'object')
+    assert proof['context_functions']==names
+    assert calls==names+['entry']

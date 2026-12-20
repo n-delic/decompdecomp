@@ -49,3 +49,8 @@ dead epilogue (docs/learnings/function/ido-fault-thread-frame-pads-and-predecess
 A 45-instruction thread entry of the same game (same profile, also 100 for this one nop) settles the boundary at 32,
 not 16: with its matched 236-byte predecessor as compiler context the epilogue moved to the next 32-byte boundary
 (4 nops too many, 400). The 32-aligned start of its file lies before an open 2,688-byte function, so it is a placement blocker too.
+
+Matched (2026-12-20): that 45-instruction thread entry judged 0 with all six matched predecessors back to the
+32-aligned start in front, once `predecessor_context` allowed eight functions and the lane joined the files
+(docs/learnings/function/ido-thread-entry-file-start-six-predecessors-back.md). Look for the nearest matched predecessor
+at 0 mod 32, not only the nearest three.
