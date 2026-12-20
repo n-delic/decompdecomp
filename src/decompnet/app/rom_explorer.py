@@ -22,9 +22,10 @@ from ..network import IN_BUILD, NetworkError
 from . import project_analysis_storage, rom_scan
 
 PREFIX = project_analysis_storage.ROM_PREFIX
+ANALYSIS_SOURCE = Path(__file__).parents[1] / 'rom' / 'explorer.py'  # what the scan worker runs on the image
 CONTRACT_PREFIX='rom-explorer-contracts:'
 ANALYSIS_REVISION=33
-KINDS=('', 'unknown', 'code', 'data', 'strings', 'pointer table', 'compressed', 'image', '3d model', 'palette', 'audio', 'animation', 'collision', 'object placements', 'world grid', 'music sequence', 'demo', 'font', 'container', 'repeated bytes')
+KINDS=('', 'unknown', 'code', 'microcode', 'data', 'strings', 'pointer table', 'compressed', 'image', '3d model', 'palette', 'audio', 'animation', 'collision', 'object placements', 'world grid', 'music sequence', 'demo', 'font', 'container', 'repeated bytes')
 _scan_queue = threading.Condition()
 _scan_waiters = {}
 
@@ -120,8 +121,12 @@ def _revision(net, proj):
 
 
 def _scanners(worker_source=None):
-    """The scan worker's and the asset library's revisions: a map made by older recognisers is out of date too."""
-    worker_revision = hashlib.sha256(worker_source or rom_scan.WORKER_SOURCE.read_bytes()).hexdigest()
+    """The scan worker's and the asset library's revisions: a map made by older recognisers is out of date too.
+
+    The worker's revision covers the analysis it runs (rom/explorer.py) as well: a map made before segment
+    continuations were mapped still counted a packed shooter's microcode and data as unknown."""
+    worker = (worker_source or rom_scan.WORKER_SOURCE.read_bytes()) + ANALYSIS_SOURCE.read_bytes()
+    worker_revision = hashlib.sha256(worker).hexdigest()
     assets = distribution('decompassets')
     # Tagged archive installs can change independently of the package version.
     source_record = assets.read_text('direct_url.json')

@@ -273,3 +273,25 @@ def test_unbootstrapped_graphics_overlays_stop_before_cpu_frame():
     assert (start, stop) in list(graphics_spans(image))
     image[overlay+0x100:overlay+0x200] = bytes(0x100)
     assert (start, stop) not in list(graphics_spans(image))
+
+
+def test_linked_microcode_runs_from_the_bootstrap_to_the_next_cpu_code():
+    """A packed shooter's F3DEX, L3DEX and audio text followed its bootstrap as one run, all of it unknown."""
+    from decompnet.consoles.n64.port import RSPBOOT
+    from decompnet.consoles.n64.rsp_prefix import linked_regions
+
+    image = bytearray(0x2000)
+    image[0x100:0x100+len(RSPBOOT)] = RSPBOOT
+    for i in range(80):  # two programs' vector code, scalar RSP code between them
+        struct.pack_into('>I', image, 0x200 + i * 4, 0x4a000000)
+        struct.pack_into('>I', image, 0xa00 + i * 4, 0xc8000000)  # lwc2
+    struct.pack_into('>I', image, 0xb48, 0x09000446)  # its last jump into IMEM; the delay slot follows
+    struct.pack_into('>I', image, 0xc00, 0x27bdffe8)  # a CPU stack frame: the CPU's code
+    assert list(linked_regions(bytes(image))) == [dict(
+        offset=0x100, size=0xa50, kind='microcode', label='RSP microcode', confidence='validated',
+        reason=next(linked_regions(bytes(image)))['reason'])]
+    # A function or segment the import knows ends the run first.
+    assert next(linked_regions(bytes(image), [dict(rom_offset=0x800)]))['size'] == 0x350-0x100  # its last vector word, delay slot, alignment
+    # Without a microcode's vector code a bootstrap match is not enough.
+    image[0x200:0xc00] = bytes(0xa00)
+    assert list(linked_regions(bytes(image))) == []

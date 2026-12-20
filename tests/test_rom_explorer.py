@@ -53,6 +53,39 @@ def test_references_cover_symbol_interiors_and_preserve_overlay_ambiguity():
     assert all(s['ambiguous'] for r in report['regions'] for s in r['symbols'])
 
 
+def test_bytes_between_segments_at_one_offset_load_with_them():
+    """A packed shooter's microcode sat between two segments that share a ROM-to-RAM offset, mapped by neither."""
+    image=bytes(range(256))*2
+    report=analyse(image,[mapping(end=64),mapping('later',128,256,0x80000080)],[],[])
+    gap=[r for r in report['regions'] if 64<=r['start']<128]
+    assert gap and all(r['mappings'] and r['mappings'][0]['segment']=='main' for r in gap)
+    assert all(r['kind']=='data' and r['confidence']=='tentative' for r in gap)
+    assert gap[0]['evidence'][-1]['label']=='Loads with its segment'
+    # At another offset the gap is no segment's.
+    report=analyse(image,[mapping(end=64),mapping('later',128,256,0x90000080)],[],[])
+    assert all(not r['mappings'] for r in report['regions'] if 64<=r['start']<128)
+
+
+def test_data_the_code_references_past_its_segment_is_mapped_up_to_its_bss():
+    image=bytes(range(256))*0x100
+    refs=[(4,5,0x80000400),(8,5,0x80000800),(12,5,0x80000c10)]
+    # .bss far past it: its addresses take no ROM bytes and must not stretch the data over what follows.
+    bss=[dict(name='buffer',address=0x80008000,size=16,kind='data')]
+    report=analyse(image,[mapping(end=0x100)],[function(relocs=refs)],[*bss,dict(name='table',address=0x80000c10,size=0x20,kind='data')])
+    mapped=[r for r in report['regions'] if r['mappings']]
+    assert mapped[-1]['end']==0xc30
+    assert report['regions'][[r['end'] for r in report['regions']].index(0xc30)+1]['kind']=='unknown'
+    assert any(r['kind']=='data' and r['confidence']=='recorded' and r['start']==0xc10 for r in report['regions'])
+    assert any(r['references'] for r in report['regions'] if 0x100<=r['start']<0xc30)
+    # A recognised asset after the data ends it there, bytes before it included.
+    asset=dict(offset=0x1400,size=0x100,kind='image',label='Image',confidence='validated',reason='test')
+    report=analyse(image,[mapping(end=0x100)],[function(relocs=refs)],[],assets=[asset])
+    assert [r for r in report['regions'] if r['mappings']][-1]['end']==0x1400
+    # Nothing references past the segment: nothing is mapped.
+    report=analyse(image,[mapping(end=0x100)],[function()],[])
+    assert all(r['end']<=0x100 for r in report['regions'] if r['mappings'])
+
+
 def test_compressed_stream_crosses_page_boundary_and_only_validated_extent_is_counted():
     stream=zlib.compress(b'hello world'*100)
     offset=PAGE_BYTES-1
@@ -256,6 +289,20 @@ def test_rescan_refreshes_assets_after_library_update(project, monkeypatch, chan
     assert not rom_explorer.run(net, 'game', Log()).get('cached')
     assert not rom_explorer.listing(net, 'game')['stale']
     assert rom_explorer.run(net, 'game', Log())['cached']
+
+
+def test_a_changed_analysis_makes_the_saved_map_stale(project, monkeypatch, tmp_path):
+    net, _, _ = project
+    analysis = tmp_path / 'explorer.py'
+    analysis.write_bytes(rom_explorer.ANALYSIS_SOURCE.read_bytes())
+    monkeypatch.setattr(rom_explorer, 'ANALYSIS_SOURCE', analysis)
+    rom_explorer.run(net, 'game', Log())
+    assert not rom_explorer.listing(net, 'game')['stale']
+    # A map made before segment continuations were mapped kept a packed shooter's microcode and data unknown.
+    analysis.write_bytes(analysis.read_bytes() + b'\n# continuations\n')
+    assert rom_explorer.listing(net, 'game')['stale']
+    assert not rom_explorer.run(net, 'game', Log()).get('cached')
+    assert not rom_explorer.listing(net, 'game')['stale']
 
 
 def test_saved_map_preview_annotations_staleness_and_no_progress_side_effects(project,monkeypatch):

@@ -134,6 +134,10 @@ class Nintendo64(Console):
         # read with the app's MIPS reader (decomp-assets has none of its own).
         evidence = context or {}
         assets = n64.regions(image, context={'read_code': read, **evidence}, **kwargs)
+        # The microcode a game links into its own image is the app's to find (rsp_prefix): it bounds the run by the
+        # game's functions and segments, which the asset library never sees.
+        from .rsp_prefix import linked_regions
+        assets += linked_regions(image, evidence.get('functions', ()), evidence.get('segments', ()))
         if evidence.get('runtime_rom'):
             observed = runtime_textures.observe(image, evidence['runtime_rom'], evidence.get('runtime_sha1'),
                                                 log=evidence.get('log', lambda _: None),

@@ -28,6 +28,8 @@ MIN_TABLE_FILES = 8  # fewer rising offsets are too easily a coincidence
 MIN_TABLE_BYTES = 64 * 1024  # what the files of one table must span, at least
 MAX_BASE_SEARCHES = 4  # tables per scan whose base is looked for in the image
 MAX_LZHUF_EXPANSION = 32 * 1024 * 1024  # what the tables' LZHUF files may expand to per scan (pure Python: ~5 s)
+CONTINUATION_SLACK = 0x1000  # bytes a segment's continuation may run past the last address the code references
+MAX_REFERENCE_GAP = 0x4000  # a longer stretch of addresses the code never names ends a segment's data
 
 
 def _clue(image, offset, budget):
@@ -240,6 +242,65 @@ def _padded_base(image,values,check):
     return base if score>=0.6*len(starts) and score>=2*rival else None
 
 
+def _continuations(segments, functions, symbols, assets, size):
+    """Bytes right after a code segment that load with it, though the import's segment stops short of them.
+
+    An import can end a segment at its last code and leave what follows as raw bytes: the RSP microcode a game links
+    between two code ranges, or the `.data` after its last function. A packed shooter's first two segments share
+    one ROM-to-RAM offset with 12.5 KB of microcode between them, and its code reads 26 KB of data past its second.
+    A gap that ends where the next segment starts at the same offset loads with both; a gap the game's own
+    relocations and symbols point into loads with the segment before it, up to the last address they name before a
+    MAX_REFERENCE_GAP stretch they never name (.bss) or a recognised asset (plus what lies before that asset, within
+    CONTINUATION_SLACK). Each becomes a mapping marked
+    `continued`, so references and symbols there resolve; nothing else about the segment changes.
+    """
+    code = sorted((s for s in segments if s['rom_end'] > s['rom_start']), key=lambda s: s['rom_start'])
+    if not code:
+        return []
+    claimed = sorted((s['rom_start'], s['rom_end']) for s in segments)
+    vram_ranges = [(s['vram'], s['vram']+s['rom_end']-s['rom_start']) for s in segments]
+    addresses = sorted({a for f in functions for _, _, a in f.get('relocs', ())}
+                       | {s['address'] for s in symbols if s.get('kind') not in ('bss', 'function', 'func')})
+    ends = {s['address']: s['address']+(s.get('size') or 0) for s in symbols}
+    asset_starts = sorted(a['offset'] for a in assets if a.get('confidence') == 'validated')
+    result = []
+    for s in code:
+        lo = s['rom_end']
+        if any(a <= lo < b for a, b in claimed):
+            continue
+        hi = min([a for a, _ in claimed if a > lo] or [size])
+        if hi <= lo:
+            continue
+        base = s['vram'] - s['rom_start']
+        follower = next((t for t in code if t['rom_start'] == hi), None)
+        if follower and follower['vram'] - follower['rom_start'] == base:
+            reason = (f"Between {s['name']} and {follower['name']}, which load at one ROM-to-RAM offset: "
+                      'these bytes load with them.')
+            result.append(dict(s, rom_start=lo, rom_end=hi, vram=base+lo, continued=reason))
+            continue
+        # The data stops at the first asset recognised after it, and at the first long stretch the code never
+        # names: past it, the addresses are its .bss, which takes no ROM bytes.
+        after = bisect.bisect_right(asset_starts, lo)
+        limit = min(hi, asset_starts[after] if after < len(asset_starts) else hi)
+        first = bisect.bisect_left(addresses, base+lo)
+        named, reach = [], base+lo
+        for a in addresses[first:bisect.bisect_left(addresses, base+limit)]:
+            if any(v <= a < w for v, w in vram_ranges):
+                continue
+            if a - reach > MAX_REFERENCE_GAP:
+                break
+            named.append(a)
+            reach = max(reach, ends.get(a, a+1), a+1)
+        if not named:
+            continue
+        end = min(limit, reach-base)
+        end = limit if limit-end <= CONTINUATION_SLACK else min(limit, (end+15) & ~15)
+        reason = (f"Past the end of {s['name']}, which its code references ({len(named)} addresses): "
+                  "data that loads with it, at the segment's ROM-to-RAM offset.")
+        result.append(dict(s, rom_start=lo, rom_end=end, vram=base+lo, continued=reason))
+    return result
+
+
 def analyse(image, segments, functions, symbols, *, big_endian=True, progress=lambda _: None, check=lambda: None, ranges=(), assets=(),
             header=()):
     """Partition the entire image, retaining overlapping mappings rather than choosing an overlay.
@@ -255,6 +316,8 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
     for s in segments:
         if not 0 <= s['rom_start'] < s['rom_end'] <= size:
             raise ValueError('A segment exceeds the analysis image. Reimport the project before scanning.')
+    continued = _continuations(segments, functions, symbols, assets, size)
+    segments += continued
     by_address=sorted(segments,key=lambda s:s['vram'])
     addresses=[s['vram'] for s in by_address]
     furthest=[]
@@ -411,6 +474,10 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
             # This is a sample clue, never a claim that the whole range is padding.
             kind, confidence = 'repeated bytes', 'tentative'
         elif STRINGS.search(sample):kind, confidence = 'strings', 'tentative'
+        continued = [segments[i]['continued'] for i in sorted(active['mapping']) if segments[i].get('continued')]
+        if continued:
+            evidence.append(dict(label='Loads with its segment', confidence='tentative', reason=continued[0]))
+            if kind == 'unknown':kind, confidence = 'data', 'tentative'
         if not owners:
             if STRINGS.search(sample):evidence.append(dict(label='Text',confidence='tentative',reason='Printable, NUL-terminated text in the sample.'))
             if entropy >= 7.5:evidence.append(dict(label='High entropy',confidence='tentative',reason='Could be compressed, encrypted or dense raw data. Entropy alone cannot identify a format.'))

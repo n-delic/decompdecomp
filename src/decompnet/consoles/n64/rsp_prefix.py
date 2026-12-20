@@ -1,5 +1,6 @@
 """Keep RSP vector microcode out of inferred CPU code segments."""
 
+import bisect
 import re
 import struct
 
@@ -309,3 +310,54 @@ def _boundary(image, words, frame, start, end, vram, targets):
     if not _vector(words[(at-start)//4-1]) or any(vram <= target < address for target in targets):
         return start
     return at
+
+
+_MAX_LINKED = 0x8000  # libultra's bootstrap and a game's few microcode texts, linked one after another
+# Words only the CPU runs: FPU and 64-bit loads and stores, cache, COP1. One of them ends the RSP's bytes.
+_CPU_ONLY = frozenset((0x11, 0x2f, 0x31, 0x35, 0x37, 0x39, 0x3d, 0x3f))
+
+
+def _rsp_word(word):
+    """A word only RSP code has: a vector operation, a vector load or store, or a jump inside IMEM."""
+    op = word >> 26
+    target = word & 0x03ffffff
+    return (_vector(word) or op in (0x32, 0x3a)
+            or op in (2, 3) and (0x400 <= target < 0x800 or 0x01000400 <= target < 0x01000800))
+
+
+def linked_regions(image, functions=(), segments=()):
+    """The RSP programs a game links into its CPU image: libultra's bootstrap, then each microcode's text.
+
+    Graphics and audio microcode text is linked as one run of RSP code after the bootstrap (rspboot), which every
+    task starts with. The run ends at the next CPU function, segment or stack frame, or at a CPU-only instruction;
+    it is trimmed back to its last RSP-only word (and its delay slot). A packed shooter's 12.5 KB of F3DEX, L3DEX
+    and audio text sat between two code segments, unknown, because only the first 4 KiB program was recognised.
+    """
+    from .port import RSPBOOT
+
+    variant = bytes.fromhex('342100010900041a') + RSPBOOT[4:]
+    stops = sorted({f['rom_offset'] for f in functions if f.get('rom_offset') is not None}
+                   | {s['rom_start'] for s in segments} | {len(image)})
+    covered = 0
+    for match in re.finditer(re.escape(RSPBOOT) + b'|' + re.escape(variant), image):
+        start = match.start()
+        if start % 8 or start < covered:
+            continue
+        limit = min(stops[bisect.bisect_right(stops, start)], start+_MAX_LINKED, len(image)) & ~3
+        last = vectors = 0
+        for at in range(start, limit, 4):
+            word = int.from_bytes(image[at:at+4], 'big')
+            if word >> 26 in _CPU_ONLY or is_frame(word):
+                break
+            if _rsp_word(word):
+                last = at+8
+                vectors += _vector(word)
+        if vectors < _MIN_VECTORS:
+            continue
+        end = min(last, limit)
+        while end < limit and end % 16 and not image[end]:
+            end += 1
+        covered = end
+        yield dict(offset=start, size=end-start, kind='microcode', label='RSP microcode', confidence='validated',
+                   reason=f'libultra\u2019s RSP bootstrap and the microcode text linked after it: {vectors} vector '
+                          'instructions, ending before the next CPU code.')

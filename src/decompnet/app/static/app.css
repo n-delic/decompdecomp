@@ -43,6 +43,10 @@
   --rom-color-sky: color-mix(in oklab, var(--cc-1) 63%, white);
   --rom-color-mint: color-mix(in oklab, var(--cc-4) 62%, white);
   --rom-color-olive: color-mix(in oklab, var(--cc-4) 55%, var(--cc-2));
+  --rom-color-amber: color-mix(in oklab, var(--cc-5) 60%, var(--cc-1));
+  --rom-color-teal: color-mix(in oklab, var(--cc-7) 60%, var(--cc-1));
+  --rom-color-rose: color-mix(in oklab, var(--cc-6) 60%, white);
+  --rom-color-sand: color-mix(in oklab, var(--cc-5) 55%, white);
   --move: var(--color-status-info-text); --move-bg: var(--color-status-info-surface);
   --code-bg: var(--color-surface-sunken);
   --btn: var(--button-primary-bg); --btn-hover: var(--button-primary-bg-hover); --btn-ink: var(--button-primary-fg);
