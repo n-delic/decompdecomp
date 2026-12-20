@@ -542,3 +542,8 @@ def test_resume_starts_each_recorded_run_and_drops_expired_ones(tmp_path):
 
     assert cloud_offload.resume(net, Jobs()) == ["j1"] and started == ["game"]
     assert set(cloud_offload.runs(net)) == {"game"}
+
+
+def test_spot_runs_fill_the_vm():
+    from decompnet.app import cloud_offload
+    assert cloud_offload.SPOT_PARALLEL >= 8

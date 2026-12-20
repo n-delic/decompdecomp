@@ -84,7 +84,9 @@ run at once on separate machines, each reached through its own SSH tunnel on a f
 C2D quota (100 cores by default in us-central1) allows six at once.
 
 **A spot VM (cheapest for long runs).** Spot machines cost a fraction of a serverless host per core-hour, but don't
-stop by themselves. `packaging/offload/spot-vm-startup.sh` runs the worker with `DECOMP_OFFLOAD_IDLE_MINUTES` set:
+stop by themselves. `packaging/offload/spot-vm-startup.sh` runs the worker with its scratch folders in memory (on the
+boot disk the compiles kept the cores waiting) and `DECOMP_OFFLOAD_IDLE_MINUTES` set; a spot run sends at least 8
+searches at once:
 the worker exits once it has had no request and no search for that long, and the script then powers the machine
 off, so after a run ends (or you press Stop) it bills only for its disk. On Google Compute Engine:
 

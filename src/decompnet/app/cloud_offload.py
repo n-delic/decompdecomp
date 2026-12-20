@@ -23,6 +23,7 @@ from pathlib import Path
 from ..network import NetworkError
 
 SETTINGS = "offload.json"
+SPOT_PARALLEL = 8  # a spot VM has 16 cores: at least this many searches, whatever the Cloud Run setting
 PARALLEL = 8  # searches in flight at once; each is a whole function's search, so the host scales out
 MAX_MINUTES = 60
 CONNECT_SECONDS = 30
@@ -336,7 +337,8 @@ def _search_all(net, slug, percent, minutes, variants, log, client, options, dea
                 if outcome["chunks"] > 1 else f"{row['name']}: every repair takes more than an hour; going on")
 
     errors: dict[str, int] = {}
-    pool = ThreadPoolExecutor(max_workers=min(current["parallel"], len(chosen)))
+    wanted = max(current["parallel"], SPOT_PARALLEL) if spot else current["parallel"]
+    pool = ThreadPoolExecutor(max_workers=min(wanted, len(chosen)))
     try:
         pending = {pool.submit(one, row): row for row in chosen}
         while pending:

@@ -214,3 +214,12 @@ def test_proprietary_families_follow_what_is_installed(monkeypatch):
     assert cloud_setup._proprietary() == "ido,sn"
     installed.clear()
     assert cloud_setup._proprietary() == ""
+
+
+def test_spot_vm_keeps_scratch_in_memory():
+    """A run measured the spot VM's cores 14% busy: the rest waited on the boot disk for the compiles' small files."""
+    from pathlib import Path
+    script = (Path(__file__).resolve().parents[1] / "packaging" / "offload" / "spot-vm-startup.sh").read_text()
+    assert "--tmpfs /tmp" in script and "--tmpfs /data" in script and "--init" in script
+    source = (Path(__file__).resolve().parents[1] / "src" / "decompnet" / "app" / "cloud_setup.py").read_text()
+    assert "--boot-disk-type=pd-balanced" in source

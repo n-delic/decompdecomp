@@ -322,6 +322,9 @@ def _vm_recipe(net, log, project: str) -> tuple[str, str]:
     """The start script and image a project's VM is made with: from setup, or (a setup from before per-project VMs)
     read from the shared VM it made."""
     state = _state(net)
+    shipped = Path(__file__).resolve().parents[3] / "packaging" / "offload" / "spot-vm-startup.sh"
+    if state.get("spot_image") and shipped.is_file():  # this copy's script, so a fix to it needs no Update
+        return shipped.read_text(encoding="utf-8"), state["spot_image"]
     if state.get("spot_script") and state.get("spot_image"):
         return state["spot_script"], state["spot_image"]
     found = _run(log, ["compute", "instances", "describe", VM, f"--zone={ZONE}", f"--project={project}", "--format=json"],
@@ -373,6 +376,7 @@ def prepare(net, log, slug: str = "") -> str | None:
             _run(log, ["compute", "instances", "create", name, *where, f"--machine-type={MACHINE}",
                        "--provisioning-model=SPOT", "--instance-termination-action=STOP", "--image-family=cos-stable",
                        "--image-project=cos-cloud", "--scopes=cloud-platform", "--boot-disk-size=50GB",
+                       "--boot-disk-type=pd-balanced",  # the standard disk kept the cores waiting
                        f"--metadata=offload-image={image},offload-idle-minutes={SPOT_IDLE_MINUTES}",
                        f"--metadata-from-file=startup-script={folder / 'startup.sh'},offload-token={folder / 'token'}"],
                  "create the spot VM", quiet=True)

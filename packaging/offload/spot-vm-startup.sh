@@ -17,6 +17,10 @@ ACCESS=$(curl -sf -H "Metadata-Flavor: Google" \
 echo "$ACCESS" | docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}"
 for attempt in 1 2 3; do docker pull "$IMAGE" && break; sleep 10; done
 # The worker exits after IDLE minutes with nothing to do; it only listens on this machine, reached by an SSH tunnel.
-docker run --rm --name offload -p 127.0.0.1:8080:8080 \
+# Its scratch folders are in memory: on the boot disk the compiles' small files kept the cores waiting a third of the
+# time and idle half of it (a run measured 14% busy). They hold a few hundred MB; the machine has 32 GB.
+# --init reaps the compilers' finished processes, which otherwise stayed as zombies.
+docker run --rm --init --name offload -p 127.0.0.1:8080:8080 \
+  --tmpfs /tmp:rw,exec,size=8g --tmpfs /data:rw,exec,size=8g \
   -e DECOMP_OFFLOAD_TOKEN="$TOKEN" -e DECOMP_OFFLOAD_IDLE_MINUTES="${IDLE:-15}" "$IMAGE"
 poweroff
