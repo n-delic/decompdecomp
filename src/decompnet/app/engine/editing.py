@@ -37,6 +37,9 @@ def _synchronize_segment_scopes(catalog, mappings):
         old['exclusive_ram_id'] = next(iter(covering))
 
 
+MAX_MISSED_GAP = 0x1000  # how far after a function's end split_function may start one the split missed
+
+
 class EditMixin:
     def split_function(self, agent: Agent, project: str | None, function: str, at: str, new_name: str = "", *,
                        by_you: bool = False) -> str:
@@ -69,7 +72,12 @@ class EditMixin:
             following = [r["vram"] for r in self.project_store(fn['project_id']).all(
                 "SELECT vram FROM functions WHERE project_id=? AND vram>?", proj["id"], addr)]
             limit = min(following) if following else fn["vram"] - (fn["rom_offset"] or 0) + len(rom)
-            new = console.function_at(rom, addr, limit, new_name)
+            # Its ROM offset follows from `fn`'s only when `fn` is the function just before it, close by (one segment).
+            end = fn["vram"] + fn["size"]
+            nearby = fn["rom_offset"] is not None and addr - end <= MAX_MISSED_GAP and not self.project_store(
+                fn['project_id']).one("SELECT 1 FROM functions WHERE project_id=? AND vram>=? AND vram<?", proj["id"], end, addr)
+            new = console.function_at(rom, addr, limit, new_name, segment=fn["unit"],
+                                      rom_offset=fn["rom_offset"] + addr - fn["vram"] if nearby else None)
             if new is not None:
                 return self._add_function(proj, fn, new, syms, agent.id, new_name)
         if inside and not by_you and (why := self._split_runs_on(proj, fn, addr)):

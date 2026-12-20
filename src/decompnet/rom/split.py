@@ -1064,6 +1064,38 @@ def function_from_bytes(name: str, raw: bytes, rom: int, vram: int, segment: str
     return RomFunction(name, vram, rom, segment, lines, Path(), labels)
 
 
+def function_at(rom: bytes, offset: int, vram: int, limit: int, name: str, segment: str,
+                big_endian: bool = True) -> RomFunction | None:
+    """A function the split missed, starting at `vram` (ROM `offset`) and ending before `limit` (an address), or None.
+
+    It ends at the first return (or jump away) whose delay slot is past every branch inside it, and every word up to
+    there must be an instruction. A packed N64 shooter had a 0x120-byte leaf after another function's end that nothing
+    calls directly, so neither the split nor the missed-function search found it; a person names its address.
+    """
+    order = "big" if big_endian else "little"
+    stop = min(len(rom), offset + max(0, limit - vram)) & ~3
+    furthest = vram
+    for pos in range(offset, stop - 4, 4):
+        address = vram + pos - offset
+        insn = rabbitizer.Instruction(int.from_bytes(rom[pos:pos + 4], order), address)
+        if not insn.isValid():
+            return None
+        target = None
+        if insn.isBranch():
+            target = insn.getBranchVramGeneric()
+        elif insn.isJumpWithAddress() and not insn.isFunctionCall():
+            target = insn.getInstrIndexAsVram()
+        inside = target is not None and vram <= target < limit
+        if inside:
+            furthest = max(furthest, target)
+        away = insn.isReturn() or (target is not None and not inside and not insn.isBranch())
+        if away and address + 8 > furthest:
+            if not rabbitizer.Instruction(int.from_bytes(rom[pos + 4:pos + 8], order), address + 4).isValid():
+                return None
+            return function_from_bytes(name, rom[offset:pos + 8], offset, vram, segment, big_endian)
+    return None
+
+
 def _trim_padding(lines: list[AsmLine]) -> None:
     """Alignment padding between source files shows up as nops after the last function of a file.
     A nop in a delay slot belongs to the function; any nop after that is padding."""

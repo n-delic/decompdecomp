@@ -151,7 +151,7 @@ class PlayStation3(Console):
 
         return split_function(fn, at, new_name)
 
-    def function_at(self, rom: bytes, addr: int, limit: int, name: str):
+    def function_at(self, rom: bytes, addr: int, limit: int, name: str, **_):
         from .split import function_at
 
         return function_at(rom, addr, limit, name)

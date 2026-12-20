@@ -506,9 +506,16 @@ class Console:
 
         return split.split_function(self.function_from_row(fn), at, new_name)
 
-    def function_at(self, rom: bytes, addr: int, limit: int, name: str):
-        """ROM mode: a function the splitter missed, at `addr`, or None when the bytes there aren't code."""
-        return None
+    def function_at(self, rom: bytes, addr: int, limit: int, name: str, *, rom_offset: int | None = None,
+                    segment: str = ""):
+        """ROM mode: a function the splitter missed, at `addr` (ROM `rom_offset`, in `segment`), up to `limit` (an
+        address), or None when the bytes there aren't code. Splat's consoles are MIPS (rom/split.py); the GBA and
+        PS3 read their own."""
+        if self.arch != "mips" or rom_offset is None:
+            return None
+        from ..rom import split
+
+        return split.function_at(rom, rom_offset, addr, limit, name, segment, self.big_endian)
 
     def join_saved_functions(self, rows: list[dict], start: int, end: int, read):
         """ROM mode: join a saved layout's functions back into the first one (saves.py)."""

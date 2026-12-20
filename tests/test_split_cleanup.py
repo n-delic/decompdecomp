@@ -185,3 +185,21 @@ def test_split_keeps_a_supplied_boundary_reason_over_padding(net):
              "mixfn ends early", {"asm_code": "data table, not code"})
     aside = set_aside(net._function("pad_tail", SLUG))
     assert aside["set_aside"] == "data table, not code", aside     # the supplied reason survived
+
+
+def test_split_past_a_functions_end_adds_the_function_the_split_missed(net):
+    """A packed N64 shooter's leaf after another function's end was in no function; a person names its address."""
+    agent, _ = net.local_agent("tester")
+    pid = net._function(FN, SLUG)["project_id"]
+    store = net.project_store(pid)
+    rows = store.all("SELECT name,vram,size,target,rom_offset FROM functions WHERE project_id=? AND status!='asm' "
+                     "ORDER BY vram", pid)
+    head, missed = next((a, b) for a, b in zip(rows, rows[1:]) if a["vram"] + a["size"] == b["vram"])
+    with store.tx() as db:  # as if the split had never found it
+        db.execute("DELETE FROM functions WHERE project_id=? AND name=?", (pid, missed["name"]))
+        db.execute("DELETE FROM symbols WHERE project_id=? AND name=?", (pid, missed["name"]))
+    reply = net.split_function(agent, SLUG, head["name"], f"0x{missed['vram']:08X}", "found_again")
+    assert reply.startswith("✅ new function found_again")
+    added = net._function("found_again", SLUG)
+    assert (added["vram"], added["rom_offset"], added["target"]) == (missed["vram"], missed["rom_offset"], missed["target"])
+    assert added["status"] == "open" and net._function(head["name"], SLUG)["size"] == head["size"]
