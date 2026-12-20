@@ -175,3 +175,37 @@ def test_a_stop_from_another_thread_stops_the_autopilot_this_started():
     except KeyboardInterrupt:
         pass
     assert calls[-1] == {'slug': 'game', 'action': 'stop'}
+
+
+def test_a_pass_adds_up_every_projects_matches_and_keeps_them_across_runs(tmp_path, monkeypatch, capsys):
+    import json
+    path = tmp_path / 'batch.json'
+    results = {'a': {'state': 'done', 'matched': 5, 'twins': 2, 'tried': 10, 'repair_done': 7},
+               'b': {'state': 'done', 'matched': 1000, 'tried': 3}}
+
+    class App:
+        def __init__(self, home):
+            self.home = tmp_path
+
+        def read(self, path):
+            return [{'slug': 'a'}, {'slug': 'b'}]
+
+    def run_project(app, slug):
+        if slug == 'b' and not ran:
+            ran.append(slug)
+            raise KeyboardInterrupt  # stopped after the first project, then run again
+        return results[slug]
+
+    ran = []
+    monkeypatch.setattr(batch, 'App', App)
+    monkeypatch.setattr(batch, 'run_project', run_project)
+    monkeypatch.setattr('sys.argv', ['autopilot_all.py', '--home', str(tmp_path), '--progress-file', str(path)])
+    assert batch.main() == 130
+    assert 'So far this pass. Totals for 1 project: 5 matched, 2 from reused C' in capsys.readouterr().err
+    assert batch.main() == 0
+    out = capsys.readouterr().out
+    assert ('Totals for 2 projects: 1,005 matched, 2 from reused C, 13 drafts tried, 7 saved C repairs checked.'
+            in out)
+    assert json.loads(path.read_text())['totals']['matched'] == 1005
+    assert batch.main() == 0  # the next pass starts its totals afresh
+    assert json.loads(path.read_text())['totals']['projects'] == 2

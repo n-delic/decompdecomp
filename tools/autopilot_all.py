@@ -11,6 +11,10 @@ skips it for this pass. The skipped projects and why are listed at the end and
 kept in the progress file. (While the app can't be reached the script waits for
 it instead: that isn't a project's failure.)
 
+Each finished project's results are added to the pass's totals (kept in the
+progress file, so a resumed pass keeps counting) and printed at the end, or
+when the batch stops.
+
 --parallel runs that many projects at once. They share the one app process (its
 Python interpreter lock, its compile slots), so two projects finish sooner than
 one after the other only while each leaves the processor idle part of the time:
@@ -104,7 +108,7 @@ def run_project(app, slug, interval=5, *, label='', stop=None):
                         print(f'{label}  finished: {finished(status)}', flush=True)
                         if status.get('no_drafts'):
                             print(f'{label}  Drafts unavailable: {status["no_drafts"]}', flush=True)
-                        return
+                        return status
                     line = describe(status, twins)
                     phase_changed = last is None or line.split(':')[0] != last.split(':')[0]
                     if line != last and (phase_changed or time.monotonic() - printed >= PRINT_EVERY):
@@ -145,11 +149,28 @@ def failed(path, state, slug, error):
     return outcome
 
 
-def done(path, state, slug):
+TOTALS = ('matched', 'twins', 'tried', 'repair_done')  # the counts `finished` shows, added up over a pass
+
+
+def done(path, state, slug, status=None):
     state['remaining'].remove(slug)
     if slug in state.get('retried', ()):
         state['retried'].remove(slug)
+    totals = state.setdefault('totals', {'projects': 0})
+    totals['projects'] = totals.get('projects', 0) + 1
+    for key in TOTALS:
+        if isinstance((status or {}).get(key), int):
+            totals[key] = totals.get(key, 0) + status[key]
     save(path, state)
+
+
+def summary(state):
+    """The pass's totals so far, as one line; None before any project finished."""
+    totals = state.get('totals') or {}
+    if not totals.get('projects'):
+        return None
+    projects = totals['projects']
+    return f"Totals for {_count(projects)} project{'s' if projects != 1 else ''}: {finished(totals)}."
 
 
 def run_parallel(home, path, state, count, *, make_app=None, interval=5):
@@ -162,7 +183,7 @@ def run_parallel(home, path, state, count, *, make_app=None, interval=5):
 
     def work(slug):
         try:
-            run_project(make_app(), slug, interval, label=f'{slug}:', stop=stop)
+            status = run_project(make_app(), slug, interval, label=f'{slug}:', stop=stop)
         except KeyboardInterrupt:
             return
         except (OSError, ValueError, KeyError, RuntimeError) as error:
@@ -172,7 +193,7 @@ def run_parallel(home, path, state, count, *, make_app=None, interval=5):
             print(f'{slug}: stopped: {error} ({outcome})', file=sys.stderr, flush=True)
             return
         with lock:
-            done(path, state, slug)
+            done(path, state, slug, status)
             left = len(state['remaining'])
         print(f'{slug}: done; {left} projects remaining', flush=True)
 
@@ -213,6 +234,7 @@ def main():
     args.home = args.home or default_home()
     app = App(args.home)
     path = args.progress_file or app.home / '.decomp' / 'autopilot-batch.json'
+    state = None
     try:
         projects = app.read('/api/projects?brief=1')
         state = queue(path, projects, args.project)
@@ -222,22 +244,28 @@ def main():
             slug = state['remaining'][0]
             print(f'{slug}: {len(state["remaining"])} projects remaining', flush=True)
             try:
-                run_project(app, slug)
+                status = run_project(app, slug)
             except (OSError, ValueError, KeyError, RuntimeError) as error:
                 print(f'{slug}: stopped: {error} ({failed(path, state, slug, error)})', file=sys.stderr, flush=True)
                 continue
-            done(path, state, slug)
+            done(path, state, slug, status)
         skipped = state.get('skipped') or {}
         print('All projects completed. The next run starts from the first project.')
+        if line := summary(state):
+            print(line)
         if skipped:
             print(f'{len(skipped)} skipped after failing twice (kept in {path}):', file=sys.stderr)
             for slug, error in skipped.items():
                 print(f'  {slug}: {error}', file=sys.stderr)
         return 0
     except KeyboardInterrupt:
+        if state is not None and (line := summary(state)):
+            print(f'So far this pass. {line}', file=sys.stderr)
         return 130
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         print(f'Autopilot batch stopped: {error}. Progress is saved in {path}.', file=sys.stderr)
+        if state is not None and (line := summary(state)):
+            print(f'So far this pass. {line}', file=sys.stderr)
         return 1
 
 
