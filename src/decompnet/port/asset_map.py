@@ -206,6 +206,46 @@ def current(net, slug: str) -> dict | None:
                                        "extracted": _extracted(net, slug, result)}
 
 
+# current() for the README's checklist, by the inputs it is made from (checklist_current)
+_checklist_cache: dict = {}
+
+
+def checklist_current(net, slug: str) -> dict | None:
+    """current(), made again only when what it reads changes: ROM Explorer's saved scan, the layout, the kit's
+    extraction check or the written map. A save writes the README's checklist under the project's lock, and current()
+    loads the whole scan and hashes every function and symbol for its staleness: 5 to 7 s under a game's lock on every
+    save. `stale` (which the checklist doesn't show) may lag a layout change until the next scan."""
+    import hashlib
+    import json
+
+    from ..app import rom_explorer
+    proj = net.project_row(slug)
+    root = Path(proj["root"])
+    row = net.project_store(proj["id"]).one("SELECT value FROM settings WHERE key=?",
+                                            rom_explorer.PREFIX + str(proj["id"]))
+    cfg = net.cfg(proj)
+
+    def stats(path: Path):
+        try:
+            if path.is_dir():
+                return sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in path.iterdir())
+            info = path.stat()
+            return [info.st_mtime_ns, info.st_size]
+        except OSError:
+            return None
+    key = hashlib.sha256(json.dumps([
+        row["value"] if row else None, cfg.get("rom"), cfg.get("segments"), net.console(proj).name,
+        stats(root / EXTRACTED / _REPORT), stats(root / FOLDER)], sort_keys=True, default=str).encode()).hexdigest()
+    cached = _checklist_cache.get((id(net), slug))
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    value = current(net, slug)
+    if len(_checklist_cache) >= 64:
+        _checklist_cache.clear()
+    _checklist_cache[(id(net), slug)] = (key, value)
+    return value
+
+
 def _digest(result: dict) -> str:
     import hashlib
     return hashlib.sha256("".join(f"{n}\0{t}\0" for n, t in sorted(result["files"].items())).encode()).hexdigest()

@@ -1961,7 +1961,9 @@ class Progress:
         check_result). `judge_checks` counts how often each way was taken."""
         self._check_paused(slug)  # (a pause the user chose holds judges as it holds the full check)
         cached = self.signatures.get(slug)
-        if cached is not None and slug not in self.rechecking and slug not in self.blocked:
+        why = ("no full check on record" if cached is None else "a recheck is running" if slug in self.rechecking
+               else "the folder is blocked" if slug in self.blocked else "")
+        if not why:
             try:
                 folder = saves.default_folder(self.net, slug)
                 shapes = self.__dict__.setdefault('_scoped_judge_signatures', {})
@@ -1975,17 +1977,23 @@ class Progress:
                     if len(shapes) >= 32:
                         shapes.clear()
                     shapes[slug] = kept
-                if kept[2] and self._judge_signature(folder) == kept[2] and (
-                        not function or self._candidate_files_unchanged(folder, function, kept[1])):
+                inputs = bool(kept[2]) and self._judge_signature(folder) == kept[2]
+                own = inputs and (not function or self._candidate_files_unchanged(folder, function, kept[1]))
+                why = ("the manifest or headers changed" if not inputs else "" if own
+                       else "the function's saved files changed")
+                if own:
                     self._judge_check("narrow")
                     # Nested project lookups must not follow this verified snapshot with a full sync.
                     synced = getattr(self.local, 'synced', None)
                     if synced is not None and getattr(self.local, 'deferring', False):
                         synced.add(slug)
                     return False
-            except (OSError, NetworkError):
-                pass
+            except (OSError, NetworkError) as error:
+                why = f"the folder couldn't be read ({type(error).__name__})"
         self._judge_check("full" if cached is not None else "no full check on record")
+        # (in the slow-call log beside the sync's time: which of these made a compile wait for the whole check)
+        from ..request_timing import count
+        count("full_judge_check: " + why)
         from ..attempt_status import update
         update("waiting")
         return self.sync(slug, force=True)
@@ -3053,6 +3061,11 @@ class Progress:
                 # the same name; its source is published below and that older file is not judged (#101 review).
                 legacy_newer = _database_newer(net, proj, manifest, stored_revision)
                 changed.difference_update(f"src/{saves._source_file(name)}" for name in legacy_newer)
+            # Which files sent this sync down the import path, which holds the project's lock while it puts the
+            # folder back (5 imports of one game in 33 s, each a few seconds, with nothing in the log saying why).
+            saves.log.info("%s: reading the saved folder back: %d file(s) differ from the last check%s", slug,
+                           len(changed), (": " + ", ".join(sorted(changed)[:6]) + (", …" if len(changed) > 6 else ""))
+                           if changed else " (the database's own changes only)")
             projected = baseline.projected if baseline is not None else _Snapshot.of(comparison)
             # A helper can finish another function just before a pull. Publish that independent work before
             # loading the pull; the contributor wins if both changed the same file.

@@ -194,3 +194,27 @@ def test_the_pinned_torch_extracts_the_map(project, monkeypatch):
         "available": True, "stale": False, "size": SIZE, "regions": REGIONS})
     report = asset_map.extract(net, "game", print)
     assert (report["mapped"], report["total"]) == (4, 4), report
+
+
+def test_the_readme_checklist_reads_the_scan_again_only_when_its_inputs_change(project, monkeypatch):
+    """A save writes the README's checklist under the project's lock: its asset step reused the last map until the
+    scan, the layout or the written map changed, instead of loading the scan on every save (5 to 7 s a save)."""
+    net, root = project
+    calls = []
+
+    def listing(net, slug):
+        calls.append(slug)
+        return {"available": True, "stale": False, "size": SIZE, "regions": REGIONS}
+    monkeypatch.setattr(rom_explorer, "listing", listing)
+    with net.progress.view():
+        first = asset_map.checklist_current(net, "game")
+        assert first == asset_map.current(net, "game") and len(calls) == 2
+        assert asset_map.checklist_current(net, "game") == first and len(calls) == 2
+        asset_map.write(net, "game")  # the written map changed
+        assert asset_map.checklist_current(net, "game")["written"] and len(calls) == 4
+    proj = net.project_row("game")
+    with net.project_store(proj["id"]).tx() as db:  # a new scan
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (rom_explorer.PREFIX + str(proj["id"]), '{"x": 1}'))
+    with net.progress.view():
+        asset_map.checklist_current(net, "game")
+    assert len(calls) == 5

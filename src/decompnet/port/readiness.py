@@ -176,10 +176,10 @@ def _playthrough(net, slug: str) -> dict | None:
         return None
 
 
-def _assets(net, slug: str) -> dict | None:
+def _assets(net, slug: str, cached: bool = False) -> dict | None:
     """The asset map as it would be written now (port/asset_map.py), and whether the project's folder has it."""
-    from .asset_map import current
-    return current(net, slug)
+    from .asset_map import checklist_current, current
+    return checklist_current(net, slug) if cached else current(net, slug)
 
 
 def readiness(net, slug: str) -> dict:
@@ -261,7 +261,7 @@ def _readiness(net, slug: str, full: bool = True) -> dict:
                   "code": {k: (v if isinstance(v, int) else len(v)) for k, v in code.items()},
                   "pc": _pc(net, proj) if rom_mode else None,
                   "link": _link(net, proj) if rom_mode else None,
-                  "assets": _assets(net, slug) if rom_mode else None}
+                  "assets": _assets(net, slug, cached=True) if rom_mode else None}
         report["runtimes"] = runtimes(kit, report)
         return report
 

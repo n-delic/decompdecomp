@@ -3928,8 +3928,16 @@ def test_the_check_before_a_judge_reads_only_the_manifest_and_headers(project, m
     assert full
     full.clear()
     worker.signatures.pop("game", None)  # no full check on record
-    worker.check_for_judging("game")
+    from decompnet import request_timing
+    with request_timing.capture() as timings:
+        worker.check_for_judging("game")
     assert full
+    # (the slow-call log says which reason made a compile wait for the whole check)
+    assert timings.get("full_judge_check: no full check on record") == 1
+    os.utime(manifest_path, (later + 5, later + 5))
+    with request_timing.capture() as timings:
+        worker.check_for_judging("game")
+    assert timings.get("full_judge_check: the manifest or headers changed") == 1
 
 
 def test_a_compile_tool_call_checks_only_what_its_judge_reads(project, monkeypatch):
