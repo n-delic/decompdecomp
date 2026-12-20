@@ -13,7 +13,11 @@ it instead: that isn't a project's failure.)
 
 Each finished project's results are added to the pass's totals (kept in the
 progress file, so a resumed pass keeps counting) and printed at the end, or
-when the batch stops.
+when the batch stops, with how long the run took (and the whole pass, when it
+took several runs).
+
+Only one batch runs per progress file: one started while another runs (a daily
+schedule that comes round before yesterday's pass ended) says so and exits.
 
 --parallel runs that many projects at once. They share the one app process (its
 Python interpreter lock, its compile slots), so two projects finish sooner than
@@ -21,6 +25,7 @@ one after the other only while each leaves the processor idle part of the time:
 waiting for compilers or builds rather than computing in the app.
 """
 import argparse
+import fcntl
 import sys
 import threading
 import time
@@ -221,6 +226,45 @@ def run_parallel(home, path, state, count, *, make_app=None, interval=5):
         raise
 
 
+def took(seconds):
+    """A duration as people say it: 45 s, 12 min 3 s, 3 h 5 min, 2 d 4 h."""
+    seconds = int(round(seconds))
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if days:
+        return f'{days} d {hours} h'
+    if hours:
+        return f'{hours} h {minutes} min'
+    if minutes:
+        return f'{minutes} min {seconds} s'
+    return f'{seconds} s'
+
+
+def timing(path, state, began, *, out=None):
+    """Add this run's time to the pass's (kept in the progress file) and say both."""
+    spent = time.monotonic() - began
+    state['seconds'] = state.get('seconds', 0) + spent
+    state['runs'] = state.get('runs', 0) + 1
+    save(path, state)
+    line = f'This run took {took(spent)}.'
+    if state['runs'] > 1:
+        line += f" The pass took {took(state['seconds'])} over {state['runs']} runs."
+    print(line, file=out or sys.stdout, flush=True)
+
+
+def one_at_a_time(path):
+    """An exclusive lock on the progress file's batch, held until the process ends; None when another holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(path.with_name(path.name + '.lock'), 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--home', type=Path, help='the app\'s data home (default: DECOMP_HOME, else the running app\'s)')
@@ -234,7 +278,11 @@ def main():
     args.home = args.home or default_home()
     app = App(args.home)
     path = args.progress_file or app.home / '.decomp' / 'autopilot-batch.json'
-    state = None
+    lock = one_at_a_time(path)
+    if lock is None:
+        print(f'Another Autopilot batch is already running with {path}; this one exits.', file=sys.stderr)
+        return 0
+    state, began = None, time.monotonic()
     try:
         projects = app.read('/api/projects?brief=1')
         state = queue(path, projects, args.project)
@@ -253,6 +301,7 @@ def main():
         print('All projects completed. The next run starts from the first project.')
         if line := summary(state):
             print(line)
+        timing(path, state, began)
         if skipped:
             print(f'{len(skipped)} skipped after failing twice (kept in {path}):', file=sys.stderr)
             for slug, error in skipped.items():
@@ -261,12 +310,18 @@ def main():
     except KeyboardInterrupt:
         if state is not None and (line := summary(state)):
             print(f'So far this pass. {line}', file=sys.stderr)
+        if state is not None:
+            timing(path, state, began, out=sys.stderr)
         return 130
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         print(f'Autopilot batch stopped: {error}. Progress is saved in {path}.', file=sys.stderr)
         if state is not None and (line := summary(state)):
             print(f'So far this pass. {line}', file=sys.stderr)
+        if state is not None:
+            timing(path, state, began, out=sys.stderr)
         return 1
+    finally:
+        lock.close()
 
 
 if __name__ == '__main__':

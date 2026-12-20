@@ -209,3 +209,48 @@ def test_a_pass_adds_up_every_projects_matches_and_keeps_them_across_runs(tmp_pa
     assert json.loads(path.read_text())['totals']['matched'] == 1005
     assert batch.main() == 0  # the next pass starts its totals afresh
     assert json.loads(path.read_text())['totals']['projects'] == 2
+
+
+def test_durations_read_as_people_say_them():
+    assert [batch.took(s) for s in (45, 723, 11100, 187200)] == ['45 s', '12 min 3 s', '3 h 5 min', '2 d 4 h']
+
+
+def test_the_end_says_how_long_the_run_and_the_pass_took(tmp_path, monkeypatch, capsys):
+    import json
+    path, clock = tmp_path / 'batch.json', [0.0]
+
+    class App:
+        def __init__(self, home):
+            self.home = tmp_path
+
+        def read(self, path):
+            return [{'slug': 'a'}, {'slug': 'b'}]
+
+    def run_project(app, slug):
+        clock[0] += 600
+        if slug == 'b' and not stopped:
+            stopped.append(slug)
+            raise KeyboardInterrupt
+        return {'state': 'done', 'matched': 1}
+
+    stopped = []
+    monkeypatch.setattr(batch, 'App', App)
+    monkeypatch.setattr(batch, 'run_project', run_project)
+    monkeypatch.setattr(batch.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr('sys.argv', ['autopilot_all.py', '--home', str(tmp_path), '--progress-file', str(path)])
+    assert batch.main() == 130
+    assert 'This run took 20 min 0 s.' in capsys.readouterr().err
+    assert batch.main() == 0
+    assert 'This run took 10 min 0 s. The pass took 30 min 0 s over 2 runs.' in capsys.readouterr().out
+    assert json.loads(path.read_text())['runs'] == 2
+
+
+def test_a_second_batch_on_the_same_progress_file_exits(tmp_path, monkeypatch, capsys):
+    path = tmp_path / 'batch.json'
+    held = batch.one_at_a_time(path)
+    monkeypatch.setattr(batch, 'App', lambda home: type('A', (), {'home': tmp_path})())
+    monkeypatch.setattr('sys.argv', ['autopilot_all.py', '--home', str(tmp_path), '--progress-file', str(path)])
+    assert batch.main() == 0
+    assert 'already running' in capsys.readouterr().err
+    held.close()
+    assert batch.one_at_a_time(path) is not None
