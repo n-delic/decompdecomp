@@ -306,7 +306,9 @@ def _state(net, agent, fn) -> str:
             continue
         with locks.get(name) or nullcontext():
             if isinstance(held, (set, frozenset)):
-                memory[name] = ("set", [key for key in held if matches(key)])
+                # A copy first: most of these sets have no lock, and other threads change them meanwhile (an error
+                # report: "Set changed size during iteration"). list() of a set is one step under the GIL.
+                memory[name] = ("set", [key for key in list(held) if matches(key)])
             else:
                 memory[name] = ("dict", [(key, value) for key, value in list(held.items()) if matches(key)])
     generation = getattr(net, "_generation", {}).get(fn["project_id"])
@@ -328,7 +330,7 @@ def _restore(net, agent, fn, packed) -> None:
             held = net.__dict__[name] = set() if kind == "set" else {}
         with locks.get(name) or nullcontext():
             if isinstance(held, (set, frozenset)):
-                held.difference_update([key for key in held if matches(key)])
+                held.difference_update([key for key in list(held) if matches(key)])  # (a copy: see _state)
                 held.update(entries)
             else:
                 for key in [key for key in list(held) if matches(key)]:

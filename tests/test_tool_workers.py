@@ -221,6 +221,27 @@ def test_state_moves_only_the_helper_and_functions_memory():
     assert app._last_diffs == {(7, 70): (["row"], "legend")} and app._search_evidence == {(71, "s"): {}}
 
 
+
+def test_state_and_restore_read_a_set_another_thread_changes(monkeypatch):
+    """An error report: compile_and_diff failed with "Set changed size during iteration" in _restore, reading a memory
+    set that has no lock while another thread added to it."""
+    from types import SimpleNamespace
+
+    from decompnet.network import Agent
+    agent, fn = Agent(7, "a", None), {"id": 70, "project_id": 3}
+    net = SimpleNamespace(_last_diffs_lock=threading.Lock(), _patch_coached={(7, 70, 1.0), (8, 70, 1.0)})
+    added = iter(range(1000))
+
+    def matcher(agent, fn):
+        def busy(key):  # another thread's add, landing while the set is read
+            net._patch_coached.add((9, 9, next(added)))
+            return key[:2] == (7, 70)
+        return {"_patch_coached": busy}
+    monkeypatch.setattr(tool_workers, "_matcher", matcher)
+    packed = tool_workers._state(net, agent, fn)
+    tool_workers._restore(net, agent, fn, packed)
+    assert (7, 70, 1.0) in net._patch_coached
+
 # Memories the modules a compile runs through keep on the engine, which stay in the app: they are not per helper and
 # function, or the work that keeps them is the app's (tools._dispatch, claims).
 IN_APP = {
