@@ -472,8 +472,8 @@ def _port_progress(net, proj, folder):
     if folder.name != "progress" or not (folder.parent / "build.json").is_file():
         return None
     try:
-        from ..port.readiness import STEPS, readiness, steps_done
-        report = readiness(net, proj["slug"])
+        from ..port.readiness import STEPS, checklist, steps_done
+        report = checklist(net, proj["slug"])
         done = steps_done(report)
     except Exception:  # noqa: BLE001 - a README refresh is never a reason to lose a save
         return None

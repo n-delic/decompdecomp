@@ -188,7 +188,16 @@ def readiness(net, slug: str) -> dict:
         return _readiness(net, slug)
 
 
-def _readiness(net, slug: str) -> dict:
+def checklist(net, slug: str) -> dict:
+    """Only what STEPS and the runtimes need (mode, code, pc, link, assets, runtimes): a save's README shows that
+    checklist, and a save may write it while holding the project's lock. The full report also reads the whole image,
+    scans every matched body for data and reads each check's last results; building it there held a game's lock for
+    over a minute while its agents waited."""
+    with net.progress.view():
+        return _readiness(net, slug, full=False)
+
+
+def _readiness(net, slug: str, full: bool = True) -> dict:
     from ..app.sdk_identity import display_name, identify
 
     proj = net.project_row(slug)
@@ -246,6 +255,15 @@ def _readiness(net, slug: str) -> dict:
             code["unread"].append(r["name"])
         else:
             code["open"].append(r["name"])
+
+    if not full:
+        report = {"mode": "rom" if rom_mode else "project",
+                  "code": {k: (v if isinstance(v, int) else len(v)) for k, v in code.items()},
+                  "pc": _pc(net, proj) if rom_mode else None,
+                  "link": _link(net, proj) if rom_mode else None,
+                  "assets": _assets(net, slug) if rom_mode else None}
+        report["runtimes"] = runtimes(kit, report)
+        return report
 
     # Data the C reaches by a symbol defined only by its address: a port needs each as C or as an extracted asset.
     symbols = net.symbols(proj["id"])

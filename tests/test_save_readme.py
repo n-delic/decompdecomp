@@ -232,6 +232,27 @@ def test_a_rebuildable_repository_root_readme_shows_the_progress_map_and_compile
     assert updated.count("decompdecomp:visuals:start") == 1 and "Build it with build.py." in updated
 
 
+def test_the_readme_checklist_skips_the_rest_of_the_port_report(project, monkeypatch):
+    """A save may write the README under the project's lock: its porting section builds only the four steps, never
+    the full report (calls, recompile, behaviour, the whole image), which held a game's lock for over a minute."""
+    from decompnet.port import readiness
+    net, folder = project
+    root = folder.parent
+    (root / "build.json").write_text("{}")
+    (root / "README.md").write_text("# Project\n", encoding="utf-8")
+    full = readiness.readiness(net, "p")
+    lean = readiness.checklist(net, "p")
+    assert {k: full[k] for k in ("mode", "code", "pc", "link", "assets", "runtimes")} == lean
+    assert readiness.steps_done(lean) == readiness.steps_done(full)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the README built the full port report")
+    for name in ("_calls", "_recomp", "_behaviour", "_pictures", "_rom_data", "_state", "_sound", "_playthrough"):
+        monkeypatch.setattr(readiness, name, refuse)
+    saves.save(net, "p")
+    assert "## Porting progress" in (root / "README.md").read_text(encoding="utf-8")
+
+
 def test_archived_functions_leave_the_readme_counts_like_the_database():
     """An archived padding entry (gone) stays in the layout but not in the README's counts: the layout counted it
     as set aside (88) while save_readme.update's IN_BUILD query didn't (87), so the README flipped between them."""
