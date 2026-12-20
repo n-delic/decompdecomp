@@ -140,7 +140,9 @@ class Files:
             yield
         finally:
             with self.lock:
-                self._scopes.remove(opened)
+                # By identity: two scopes' sets can be equal (both empty), and list.remove took another thread's,
+                # which then failed its own (an error report: "list.remove(x): x not in list").
+                self._scopes = [scope for scope in self._scopes if scope is not opened]
                 gone = [pid for pid in opened if pid in self.opened]
             for pid in gone:
                 why = self._close(pid) or 'closed'
