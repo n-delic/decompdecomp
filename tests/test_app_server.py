@@ -4742,3 +4742,32 @@ def test_autopilot_clicks_skip_the_forced_sync_and_are_watched_in_a_lane(app, mo
     finally:
         with net.store.tx() as db:
             db.execute("DELETE FROM projects WHERE slug='autopilot-click'")
+
+
+def test_repository_status_polls_and_autopilot_start_never_wait_for_a_saved_file_sync(app, tmp_path, monkeypatch):
+    """After a restart a project's recheck held every saved-file sync: the window's repository status polls each
+    waited for it (six at once, up to 132 s) and starting Autopilot waited 11 s. Both read only stored settings."""
+    client, net, *_ = app
+    root = tmp_path / 'poll-game'
+    root.mkdir()
+    with net.store.tx() as db:
+        db.execute('INSERT INTO projects(slug,name,arch,root,config) VALUES(?,?,?,?,?)',
+                   ('poll-game', 'Poll', 'mips', str(root), json.dumps({'kind': 'rom'})))
+    def no_sync(*args, **kwargs):
+        raise AssertionError('a status poll or an Autopilot start must not sync saved files')
+    monkeypatch.setattr(net.progress, 'sync', no_sync)
+    try:
+        response = client.get('/api/repository-sync', params={'slug': 'poll-game'})
+        assert response.status_code == 200, response.text
+        assert response.json()['supported'] is True
+
+        class Reached(Exception):
+            pass
+        def reached(slug):
+            raise Reached
+        monkeypatch.setattr(net, 'fork_slug', reached)  # just past the project lookups the start makes
+        with pytest.raises(Reached):
+            net.start_autopilot('poll-game', foreground=True)
+    finally:
+        with net.store.tx() as db:
+            db.execute("DELETE FROM projects WHERE slug='poll-game'")

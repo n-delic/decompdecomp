@@ -61,7 +61,7 @@ if (r/'fail-full').exists():sys.exit(1)
             if 'FROM symbols' in query or "status='asm'" in query or 'rom_offset' in query:return []
             return [{'name':x['name'],'vram':x['vram']}for x in rows]
         def one(self,query,*args):return None if 'FROM attempts' in query else {'n':len(rows)}
-    net=SimpleNamespace(project_row=lambda slug:{'id':1,'config':json.dumps(cfg)},cfg=lambda proj:cfg,
+    net=SimpleNamespace(project_row=lambda slug, **_:{'id':1,'config':json.dumps(cfg)},cfg=lambda proj:cfg,
                         is_rom=lambda proj:True,store=Store(),_context=lambda *args:{'header':'typedef int s32;\n'},
                         _update_cfg=lambda slug,fn:fn(cfg),_compile=lambda *args:SimpleNamespace(ok=True,obj=b'fake object'),
                         _evaluate=lambda *args:(object(),True,[]),
@@ -445,7 +445,7 @@ def test_status_recovers_imported_progress_checkout_without_requiring_clean_git(
     (progress / 'decompdecomp.json').write_text('{}')
     (root / 'local-edit.c').write_text('uncommitted work')
     cfg = {'progress_folder': str(progress), 'repo_url': 'https://example.test/project'}
-    net = SimpleNamespace(project_row=lambda slug: {'root': str(tmp_path / 'game')},
+    net = SimpleNamespace(project_row=lambda slug, **_: {'root': str(tmp_path / 'game')},
                           cfg=lambda proj: cfg, is_rom=lambda proj: True)
     answer = sync.status(net, 'game')
     assert answer['folder'] == str(root)
@@ -461,7 +461,7 @@ def test_status_recovers_worktree_checkout_and_does_not_guess_from_repository_ur
     root.mkdir()
     (root / '.git').write_text('gitdir: /not-read-by-status')
     cfg = {}
-    net = SimpleNamespace(project_row=lambda slug: {'root': str(root)}, cfg=lambda proj: cfg,
+    net = SimpleNamespace(project_row=lambda slug, **_: {'root': str(root)}, cfg=lambda proj: cfg,
                           is_rom=lambda proj: False)
     assert sync.status(net, 'game')['folder'] == str(root)
     assert not sync.status(net, 'game')['supported']

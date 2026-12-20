@@ -35,7 +35,7 @@ def repository(net, slug):
     name = github_name(url)
     if not name:
         raise NetworkError('This project’s checkout has no GitHub origin. Add a github.com origin to see its pull requests.')
-    proj = net.project_row(slug)
+    proj = net.project_row(slug, sync=False)  # settings only; the window polls the listing (repository_sync.status)
     cfg = net.cfg(proj)
     from . import saves
     folder = Path(cfg.get('progress_folder') or Path(proj['root']) / saves.SAVE_FOLDER).expanduser().resolve()

@@ -103,7 +103,10 @@ class AutopilotMixin:
                 state.setdefault('_foreground',threading.Event()).set()
                 self.twins.promote(slug)
             return state
-        if missing := self.project_missing(self._project(slug)):
+        # The stored row, without a saved-file sync: Autopilot judges with synchronize=False and the autosave keeps
+        # saved files current, while a sync here held the click 11-43 s on a busy home (worse during a recheck).
+        stored = self.project_row(slug, sync=False)
+        if missing := self.project_missing(stored):
             raise NetworkError(missing)
         fork = self.fork_slug(slug)
         requested_workers = workers
@@ -116,7 +119,7 @@ class AutopilotMixin:
         # #118: a project from another tool may name a compiler decompdecomp doesn't have. Say which and where to pick
         # one, rather than failing later as "m2c can't read this project's code" or the registry's list of ids.
         if not fork:
-            tc = self.cfg(self._project(slug))["compiler"]["toolchain"]
+            tc = self.cfg(stored)["compiler"]["toolchain"]
             if not toolchains.known(tc):
                 raise NetworkError(unknown_compiler_message(tc))
         # first the twins (identical code to something matched: every project), then machine drafts where m2c reads
@@ -130,7 +133,7 @@ class AutopilotMixin:
             else:
                 if not seeds.available():
                     raise NetworkError("autopilot's drafts need m2c, the draft decompiler: install it in Setup")
-                proj = self._project(slug)
+                proj = stored
                 tc = self.cfg(proj)["compiler"]["toolchain"]
                 if not seeds.m2c_target(tc):
                     raise NetworkError("m2c can't read this project's code (no draft decompiler for it yet)")

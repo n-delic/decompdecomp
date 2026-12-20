@@ -183,7 +183,9 @@ def project_checkout(proj, cfg):
 
 def status(net, slug):
     """Prefer an explicit export destination, otherwise show the project's existing checkout."""
-    proj = net.project_row(slug)
+    # The stored row, without a saved-file sync: the window polls this, and during a project's recheck after a
+    # restart each poll waited for it (six at once, up to 132 s). It reads only the settings and the folder.
+    proj = net.project_row(slug, sync=False)
     cfg = net.cfg(proj)
     folder = cfg.get('repository_sync_folder') or project_checkout(proj, cfg)
     message = ''
@@ -201,7 +203,7 @@ def progress_checkout(net, slug, root):
     from . import saves
     if (root/'build.json').is_file() or (root/'build.py').is_file():
         return False
-    proj = net.project_row(slug)
+    proj = net.project_row(slug, sync=False)  # (settings only: status polls this)
     cfg = net.cfg(proj)
     folder = Path(cfg.get('progress_folder') or Path(proj['root']) / saves.SAVE_FOLDER).resolve()
     return folder.is_relative_to(root.resolve()) and (folder/saves.MANIFEST).is_file()
