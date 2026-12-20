@@ -175,8 +175,8 @@ def install(conn,columns):
         conn.execute('ALTER TABLE repair_examples ADD COLUMN evidence_archive TEXT')
         columns.append('evidence_archive')
     expression='CASE WHEN evidence_archive IS NOT NULL THEN repair_archive_read(evidence_archive) WHEN evidence_hash IS NOT NULL THEN payload_read(evidence_hash,(SELECT payload FROM text_payloads WHERE hash=evidence_hash)) ELSE evidence END AS evidence'
-    conn.execute('DROP VIEW IF EXISTS repair_details')
-    conn.execute('CREATE VIEW repair_details AS SELECT '+','.join(expression if c=='evidence' else c for c in columns)+' FROM repair_examples')
+    from .payload_storage import replace_view
+    replace_view(conn,'repair_details','CREATE VIEW repair_details AS SELECT '+','.join(expression if c=='evidence' else c for c in columns)+' FROM repair_examples')
     for event in ('insert','update'):
         conn.execute('DROP TRIGGER IF EXISTS pack_repair_examples_'+event)
         conn.execute(f'CREATE TRIGGER pack_repair_examples_{event} AFTER {event.upper()}'+(' OF evidence' if event=='update' else '')+

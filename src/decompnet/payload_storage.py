@@ -346,6 +346,25 @@ class Connection(sqlite3.Connection):
         return result
 
 
+def replace_view(conn,name,ddl):
+    """Create view `name` as `ddl`, leaving one that already says that alone. Every Store that opens a database runs
+    its setup, and the connections already serving it (another Store of the same file, a tool worker) read through
+    these views: dropping and creating the same view again, each in its own autocommit, left a moment with no view
+    at all (an error report: the live feed's read failed with "no such table: attempt_details"). A changed view is
+    swapped in one transaction, so no reader sees it missing."""
+    old=conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name=?",(name,)).fetchone()
+    if old is not None and old[0]==ddl:return
+    conn.execute('SAVEPOINT replace_view')
+    try:
+        conn.execute(f'DROP VIEW IF EXISTS {name}')
+        conn.execute(ddl)
+    except BaseException:
+        conn.execute('ROLLBACK TO replace_view')
+        conn.execute('RELEASE replace_view')
+        raise
+    conn.execute('RELEASE replace_view')
+
+
 def install(conn,table='attempts'):
     conn.execute('CREATE TABLE IF NOT EXISTS text_payloads(hash TEXT PRIMARY KEY,payload BLOB NOT NULL,raw_bytes INTEGER NOT NULL)')
     from .payload_sizes import install as install_sizes
@@ -372,8 +391,7 @@ def install(conn,table='attempts'):
                          'WHEN NEW.source_hash IS NOT NULL BEGIN UPDATE attempts SET '
                          'source_digest=NEW.source_hash WHERE id=NEW.id; END')
     expression=f'CASE WHEN {ref} IS NULL THEN {field} ELSE payload_read({ref},(SELECT payload FROM text_payloads WHERE hash={ref})) END AS {field}'
-    conn.execute(f'DROP VIEW IF EXISTS {view}')
-    conn.execute(f'CREATE VIEW {view} AS SELECT '+','.join(expression if col==field else col for col in columns)+f' FROM {table}')
+    replace_view(conn,view,f'CREATE VIEW {view} AS SELECT '+','.join(expression if col==field else col for col in columns)+f' FROM {table}')
     put=f'INSERT OR IGNORE INTO text_payloads SELECT payload_digest(NEW.{field}),payload_pack(NEW.{field}),length(CAST(NEW.{field} AS BLOB)) WHERE NOT EXISTS(SELECT 1 FROM text_payloads WHERE hash=payload_digest(NEW.{field}));'
     stored='NULL' if table=='attempts' else f'repair_metadata(NEW.{field})'
     for event in ('INSERT','UPDATE'):

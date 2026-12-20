@@ -180,3 +180,29 @@ def test_daily_retention_is_opt_in_and_job_executes_with_cancellation_control(da
     assert jobs.calls[0][1](log)['removed_sources']==1
     retention.tick(603)
     assert len(jobs.calls)==1
+
+
+def test_opening_a_database_again_leaves_its_detail_views_in_place(data):
+    """An error report: the live feed read "no such table: attempt_details" while another Store of the same file ran
+    its setup, which dropped and created the view again in two autocommits. A view that already says the same is left
+    alone, so the schema doesn't change under the connections already reading it."""
+    net,fid=data;a=add(net,fid,'original')
+    statements=[]
+    net.store.conn.set_trace_callback(statements.append)
+    try:
+        payload_storage.install(net.store.conn)
+        payload_storage.install(net.store.conn,'repair_examples')
+    finally:
+        net.store.conn.set_trace_callback(None)
+    assert not [sql for sql in statements if 'DROP VIEW' in sql.upper()]
+    assert net.store.one('SELECT source FROM attempt_details WHERE id=?',a)['source']=='original'
+
+
+def test_a_changed_detail_view_is_swapped_in_one_step(data):
+    net,fid=data;a=add(net,fid,'original')
+    conn=net.store.conn
+    conn.execute('DROP VIEW attempt_details')
+    conn.execute('CREATE VIEW attempt_details AS SELECT id FROM main.attempts')
+    payload_storage.install(conn)
+    assert net.store.one('SELECT source FROM attempt_details WHERE id=?',a)['source']=='original'
+    assert not conn.in_transaction

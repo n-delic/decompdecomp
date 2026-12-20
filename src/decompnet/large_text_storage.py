@@ -48,10 +48,8 @@ def _install(conn, tables=None):
         # Reuse searches paginate by insertion order, including tables with composite keys.
         if table == 'reuse_trials':expressions.append('rowid AS rowid')
         ddl=f'CREATE VIEW packed_{table} AS SELECT '+','.join(expressions)+f' FROM main.{table}'
-        old=conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name=?",('packed_'+table,)).fetchone()
-        if old is None or old[0]!=ddl:
-            conn.execute(f'DROP VIEW IF EXISTS packed_{table}')
-            conn.execute(ddl)
+        from .payload_storage import replace_view
+        replace_view(conn,'packed_'+table,ddl)
         for field in fields:
             from .payload_links import install as install_links
             install_links(conn,table,field,blob=True)
