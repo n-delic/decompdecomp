@@ -613,11 +613,53 @@ fn native_tool(original: &Path, companion: &str, expected: &[&str]) -> Option<Pa
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return None;
     }
+    native_tool_in(original, companion, expected)
+}
+
+/// The preserved tool each native companion is installed beside (docs/sn64-compilers.md); `sn64.py`'s `COMPANION_OF`.
+const COMPANION_OF: &[(&str, &str)] = &[
+    ("cc1-native", "cc1n64.exe"),
+    ("cc1plus-native", "cc1pln64.exe"),
+    ("cppn64-native", "cppn64.exe"),
+    ("asn64-native", "asn64.exe"),
+];
+/// What every installed toolchain folder holds (`toolchains.MANIFEST`).
+const TOOLCHAIN_MANIFEST: &str = ".decompnet-toolchain.json";
+
+fn native_tool_in(original: &Path, companion: &str, expected: &[&str]) -> Option<PathBuf> {
+    let digest = sha256_file_hex(original).ok()?;
+    if !expected.contains(&digest.as_str()) {
+        return None;
+    }
     let native = original.with_file_name(companion);
-    if native.is_file() && expected.contains(&sha256_file_hex(original).ok()?.as_str()) {
+    if native.is_file() {
         return Some(native);
     }
-    None
+    installed_companion(original, companion, &digest)
+}
+
+/// The companion another installed pack keeps beside the very same preserved tool. A pack made of two builds' files
+/// (sn-n64-272-0001-as0004: 0001's compilers, 0004's assembler) has none of its own, so every compile ran its
+/// frontend under wibo and Rosetta, ~25 launches a second whose Rosetta checks kept ecosystemd and trustd busy,
+/// though 0001's and 0004's folders had the native tools for those exact files. `sn64.py`'s `_installed_companion`.
+fn installed_companion(original: &Path, companion: &str, digest: &str) -> Option<PathBuf> {
+    let folder = original.parent()?;
+    if !folder.join(TOOLCHAIN_MANIFEST).is_file() {
+        return None;
+    }
+    let partner = COMPANION_OF.iter().find(|(name, _)| *name == companion)?.1;
+    let mut siblings: Vec<PathBuf> = fs::read_dir(folder.parent()?)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    siblings.sort();
+    siblings.into_iter().find_map(|sibling| {
+        if sibling == folder || !sibling.join(TOOLCHAIN_MANIFEST).is_file() {
+            return None;
+        }
+        let (native, preserved) = (sibling.join(companion), sibling.join(partner));
+        (native.is_file() && preserved.is_file() && sha256_file_hex(&preserved).ok()? == digest).then_some(native)
+    })
 }
 
 fn remove_output(path: &Path) -> Result<(), StepError> {
@@ -1312,6 +1354,40 @@ mod tests {
         assert!(result.is_ok());
         assert!(Instant::now() < deadline);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pack_without_companions_uses_another_installed_packs_for_the_same_tools() {
+        let root = std::env::temp_dir().join(format!("decomp_sn64_siblings_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let pack = |name: &str, files: &[(&str, &[u8])]| {
+            let folder = root.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(TOOLCHAIN_MANIFEST), "{}").unwrap();
+            for (file, content) in files {
+                fs::write(folder.join(file), content).unwrap();
+            }
+            folder
+        };
+        let combined = pack(
+            "sn-n64-272-0001-as0004",
+            &[("cc1n64.exe", b"cc1 0001"), ("cppn64.exe", b"cpp 0001"), ("asn64-0004.exe", b"asn 0004")],
+        );
+        let p0001 = pack("sn-n64-272-0001", &[("cc1n64.exe", b"cc1 0001"), ("cc1-native", b""), ("cppn64.exe", b"cpp 0001")]);
+        let p0004 = pack("sn-n64-272-0004", &[("asn64.exe", b"asn 0004"), ("asn64-native", b"")]);
+        pack("sn-n64-272-0006", &[("cc1n64.exe", b"cc1 0006"), ("cc1-native", b""), ("asn64.exe", b"asn 0006"), ("asn64-native", b"")]);
+        let hex = |data: &[u8]| Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let (cc1, cpp, asn) = (hex(b"cc1 0001"), hex(b"cpp 0001"), hex(b"asn 0004"));
+
+        assert_eq!(native_tool_in(&combined.join("cc1n64.exe"), "cc1-native", &[&cc1]), Some(p0001.join("cc1-native")));
+        assert_eq!(native_tool_in(&combined.join("asn64-0004.exe"), "asn64-native", &[&asn]), Some(p0004.join("asn64-native")));
+        assert_eq!(native_tool_in(&combined.join("cppn64.exe"), "cppn64-native", &[&cpp]), None);
+        assert_eq!(native_tool_in(&combined.join("cc1n64.exe"), "cc1-native", &[&hex(b"other")]), None);
+        let loose = root.join("loose");
+        fs::create_dir_all(&loose).unwrap();
+        fs::write(loose.join("cc1n64.exe"), b"cc1 0001").unwrap();
+        assert_eq!(installed_companion(&loose.join("cc1n64.exe"), "cc1-native", &cc1), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     fn s(items: &[&str]) -> Vec<String> {

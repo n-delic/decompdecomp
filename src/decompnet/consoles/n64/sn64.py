@@ -73,15 +73,53 @@ def native_cc1(cc: Path, source: Path) -> Path | None:
     return native_tool(cc, *NATIVE_FRONTENDS[frontend])
 
 
+# The preserved tool each native companion is installed beside (docs/sn64-compilers.md).
+COMPANION_OF = {
+    'cc1-native': 'cc1n64.exe',
+    'cc1plus-native': 'cc1pln64.exe',
+    'cppn64-native': 'cppn64.exe',
+    'asn64-native': 'asn64.exe',
+}
+# What every installed toolchain folder holds (toolchains.MANIFEST; this script imports nothing of the app's).
+TOOLCHAIN_MANIFEST = '.decompnet-toolchain.json'
+
+
 def native_tool(original: Path, companion: str, *expected: str) -> Path | None:
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         return None
     native = original.with_name(companion)
     try:
-        if native.is_file() and hashlib.sha256(original.read_bytes()).hexdigest() in expected:
+        digest = hashlib.sha256(original.read_bytes()).hexdigest()
+        if digest not in expected:
+            return None
+        if native.is_file():
             return native
+        return _installed_companion(original, companion, digest)
     except OSError:
-        pass
+        return None
+
+
+def _installed_companion(original: Path, companion: str, digest: str) -> Path | None:
+    """The companion another installed pack keeps beside the very same preserved tool. A pack made of two builds'
+    files (sn-n64-272-0001-as0004: 0001's compilers, 0004's assembler) has no companions of its own, so every
+    compile ran its frontend under wibo and Rosetta, ~25 launches a second whose Rosetta checks kept ecosystemd and
+    trustd busy, though 0001's and 0004's folders had the native tools for those exact files."""
+    folder = original.parent
+    if not (folder / TOOLCHAIN_MANIFEST).is_file():
+        return None
+    partner = COMPANION_OF.get(companion)
+    if partner is None:
+        return None
+    for sibling in sorted(folder.parent.iterdir()):
+        if sibling == folder or not (sibling / TOOLCHAIN_MANIFEST).is_file():
+            continue
+        native, preserved = sibling / companion, sibling / partner
+        try:
+            if native.is_file() and preserved.is_file() and \
+                    hashlib.sha256(preserved.read_bytes()).hexdigest() == digest:
+                return native
+        except OSError:
+            continue
     return None
 
 

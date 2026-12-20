@@ -75,6 +75,11 @@ independently.
 
 The native tools are supplied separately from the app's pinned downloads.
 
+A pack with no native tool beside a preserved one borrows the native tool another installed pack keeps beside
+the identical file (same name and SHA-256). The `sn-n64-272-0001-as0004` pack, which holds 0001's frontends and
+0004's assembler, therefore runs `sn-n64-272-0001`'s `cc1-native`, `cc1plus-native` and `cppn64-native` and
+`sn-n64-272-0004`'s `asn64-native` without copies of its own.
+
 ## Setup
 
 Accept the relevant compiler's license in **Compilers & tools** and install it. Install the

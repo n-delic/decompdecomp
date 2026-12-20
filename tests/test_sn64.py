@@ -201,6 +201,42 @@ def test_sn272_selects_its_native_tools(tmp_path, monkeypatch, original, compani
     assert calls == [[native, pe]]
 
 
+def test_a_pack_without_companions_uses_another_installed_packs_for_the_same_tools(tmp_path, monkeypatch):
+    """sn-n64-272-0001-as0004 holds 0001's frontends and 0004's assembler (as asn64-0004.exe) with no native tools of
+    its own: it borrows the ones beside the identical files in other installed packs, and nothing else."""
+    monkeypatch.setattr(sn64.sys, 'platform', 'darwin')
+    monkeypatch.setattr(sn64.platform, 'machine', lambda: 'arm64')
+    root = tmp_path / 'toolchains'
+    def pack(name, files):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / sn64.TOOLCHAIN_MANIFEST).write_text('{}')
+        for file, content in files.items():
+            (folder / file).write_bytes(content)
+        return folder
+    combined = pack('sn-n64-272-0001-as0004', {'cc1n64.exe': b'cc1 0001', 'cppn64.exe': b'cpp 0001',
+                                               'asn64-0004.exe': b'asn 0004'})
+    p0001 = pack('sn-n64-272-0001', {'cc1n64.exe': b'cc1 0001', 'cc1-native': b'', 'cppn64.exe': b'cpp 0001'})
+    p0004 = pack('sn-n64-272-0004', {'asn64.exe': b'asn 0004', 'asn64-native': b''})
+    pack('sn-n64-272-0006', {'cc1n64.exe': b'cc1 0006', 'cc1-native': b'', 'asn64.exe': b'asn 0006',
+                             'asn64-native': b'', 'cppn64.exe': b'cpp 0001'})  # (no cppn64-native)
+    digest = lambda data: __import__('hashlib').sha256(data).hexdigest()
+    cc1, cpp, asn = (digest(b'cc1 0001'), digest(b'cpp 0001'), digest(b'asn 0004'))
+
+    assert sn64.native_tool(combined / 'cc1n64.exe', 'cc1-native', cc1) == p0001 / 'cc1-native'
+    assert sn64.native_tool(combined / 'asn64-0004.exe', 'asn64-native', asn) == p0004 / 'asn64-native'
+    # Two packs hold the same cpp, and neither has a native one beside it: wibo runs it.
+    assert sn64.native_tool(combined / 'cppn64.exe', 'cppn64-native', cpp) is None
+    # A preserved tool whose digest isn't one the companions were made for never borrows.
+    assert sn64.native_tool(combined / 'cc1n64.exe', 'cc1-native', digest(b'other')) is None
+    # Nor does one outside an installed pack (a project's own copy of the tools).
+    loose = tmp_path / 'loose';loose.mkdir();(loose / 'cc1n64.exe').write_bytes(b'cc1 0001')
+    assert sn64.native_tool(loose / 'cc1n64.exe', 'cc1-native', cc1) is None
+    # Off an Apple Silicon Mac, wibo runs the original as before.
+    monkeypatch.setattr(sn64.platform, 'machine', lambda: 'x86_64')
+    assert sn64.native_tool(combined / 'cc1n64.exe', 'cc1-native', cc1) is None
+
+
 def test_sn64_pipeline_order_and_failed_steps(tmp_path, monkeypatch):
     tools = {key: tmp_path / key for key in ['cc', 'cpp', 'assembler', 'converter', 'runner']}
     for tool in tools.values():
