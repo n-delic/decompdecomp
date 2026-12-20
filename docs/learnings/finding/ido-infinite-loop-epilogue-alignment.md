@@ -45,3 +45,7 @@ but four extra nops; its three predecessors were matched and contiguous and the 
 matched C in front of the candidate made it byte-identical (400 -> 0). Check the predecessors before releasing such a
 function: the Deep Permuter now offers that unit itself (`app/predecessor_units.py`) whenever the target ends in a
 dead epilogue (docs/learnings/function/ido-fault-thread-frame-pads-and-predecessor-context.md).
+
+A 45-instruction thread entry of the same game (same profile, also 100 for this one nop) settles the boundary at 32,
+not 16: with its matched 236-byte predecessor as compiler context the epilogue moved to the next 32-byte boundary
+(4 nops too many, 400). The 32-aligned start of its file lies before an open 2,688-byte function, so it is a placement blocker too.
