@@ -141,5 +141,17 @@ const which = () => vm.runInContext("S.which", ctx);
   await settle();
   assert.equal(get("fnStatus").textContent, "not started");
 
+  // Functions list shows a Set aside filter pill when set-aside rows exist, and hides it otherwise.
+  vm.runInContext(`S.tab = "functions"; L.filter = "all"; L.q = ""; S.map = [
+    { i: 0, name: "a", vram: 0x80000000, size: 4, insns: 1, status: "open", best: null, attempts: 0, unit: "code" },
+    { i: 1, name: "b", vram: 0x80000004, size: 4, insns: 1, status: "asm", not_c: true, best: null, attempts: 0, unit: "code" },
+  ]; renderList();`, ctx);
+  assert.match(get("fnFilter").innerHTML, /data-filter="asm"[^>]*>Set aside<span>1<\/span>/);
+  vm.runInContext(`L.filter = "asm"; renderList();`, ctx);
+  assert.match(get("fnRows").innerHTML, /data-fn="b"/);
+  assert.doesNotMatch(get("fnRows").innerHTML, /data-fn="a"/);
+  vm.runInContext(`S.map = S.map.slice(0, 1); L.filter = "all"; renderList();`, ctx);
+  assert.doesNotMatch(get("fnFilter").innerHTML, /data-filter="asm"/);
+
   console.log("ok");
 })().catch((e) => { console.error(e); process.exit(1); });

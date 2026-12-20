@@ -13,7 +13,7 @@ const elements = new Map();
 const get = (id) => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
 const ctx = {
   $: get, S: { roomSig: "" }, platformStatus: () => "stable", codePct: () => 0, pctNum: (n) => `${n}%`,
-  cFunctions: (ov) => ov.functions, linkedText: () => "", plural: (n, word) => `${n} ${word}s`,
+  cFunctions: (ov) => (ov.functions || 0) - (ov.set_aside || 0), linkedText: () => "", plural: (n, word) => `${n} ${word}s`,
   workingAgents: () => ({ n: 0, running: [] }), renderRoomCover() {}, retintFeed() {},
 };
 vm.createContext(ctx);
@@ -37,5 +37,12 @@ show(project("gc", "GC/1.3.2", "CodeWarrior GC/1.3.2"));
 assert.match(chips(), />CodeWarrior GC\/1\.3\.2</);
 show(project("pc", null, ""));  // (a project without a compiler: no chip for it)
 assert.doesNotMatch(chips(), /Visual C\+\+|CodeWarrior|undefined|null/);
+// the header notes set-aside functions when excluded from the C function total
+show({ ...project("n64", "gcc-2.7.2-kmc", "KMC GCC 2.7.2"), kind: "rom", functions: 10, matched: 3, set_aside: 2,
+  compiler: { name: "KMC GCC 2.7.2", flags: [] }, rom: { game_code: "TEST", region: "US" } });
+assert.match(get("phSub").textContent, /3 \/ 8 functions \(2 set aside\)/);
+show({ ...project("n64", "gcc-2.7.2-kmc", "KMC GCC 2.7.2"), kind: "rom", functions: 10, matched: 3, set_aside: 0,
+  compiler: { name: "KMC GCC 2.7.2", flags: [] }, rom: { game_code: "TEST", region: "US" } });
+assert.doesNotMatch(get("phSub").textContent, /set aside/);
 // the GUI's scripts name no compiler of their own: the header shows what the server says
 for (const file of ["project", "steering"]) assert.doesNotMatch(read(file), /CodeWarrior/, file);
