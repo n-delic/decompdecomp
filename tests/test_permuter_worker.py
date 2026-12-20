@@ -752,3 +752,16 @@ def test_a_failed_watch_pass_does_not_end_the_watch(tmp_path, monkeypatch):
         worker._closed.set()
         watcher.join(5)
         worker.close()
+
+
+def test_reader_ends_quietly_when_a_stop_closes_the_childs_output():
+    """An error report: the reader thread died with "I/O operation on closed file" when _stop_detached closed the
+    child's stdout while it was still reading."""
+    import io
+    from types import SimpleNamespace
+    stdout = io.BytesIO(b'{"kind": "noise"}\n')
+    stdout.close()
+    worker = PermuterWorker.__new__(PermuterWorker)
+    worker._lock = threading.RLock()
+    worker._process = object()  # already replaced: the reader only stops
+    worker._read(SimpleNamespace(stdout=stdout))

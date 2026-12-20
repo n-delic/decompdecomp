@@ -45,6 +45,15 @@ STATUS_WAIT = 0.25  # how long a status read waits for the lock before it answer
 IDLE_PROCESS_SECONDS = 30
 
 
+def _lines(stream):
+    """The child's output, line by line, until it ends or is closed under this thread: _stop_detached closes the pipe
+    while the reader may still be in it (an error report: "I/O operation on closed file" from the reader thread)."""
+    try:
+        yield from stream
+    except (OSError, ValueError):
+        return
+
+
 def empty_status(state):
     return {"state": state, "tried": 0, "variants": 0, "improved": 0, "matched": 0,
             "current": "", "started_at": time.time(), "repairs": 0, "threads": max(1, workers.WORKERS - 1)}
@@ -345,7 +354,7 @@ class PermuterWorker:
 
     def _read(self, process: subprocess.Popen) -> None:
         try:
-            for line in process.stdout:
+            for line in _lines(process.stdout):
                 try:
                     message = json.loads(line)
                 except ValueError:
