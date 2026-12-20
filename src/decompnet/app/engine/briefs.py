@@ -550,7 +550,8 @@ class BriefMixin:
         scaffolding=steering.lines_for(self,fn,fn['matched_source'] or fn['best_source'] or '')
         if scaffolding:review+='\n\nDead-looking code in this C, as recorded: '+' '.join(scaffolding)
         if self.cfg(proj).get('kind') == 'fork':
-            return self.forks.brief(fn, agent, header) + review + self._lifetime_hints(fn) + search_brief(self,proj,fn)
+            return (self.forks.brief(fn, agent, header) + review + self._lifetime_hints(fn) + search_brief(self,proj,fn)
+                    + self._learnings_brief(proj, fn, agent))
         if self.is_rom(proj) and fn["status"] == "open" and not fn["best_source"]:
             self._seed_for(fn, proj)  # made again first when what it's made from changed
             fn = self._function(fn["name"], proj["slug"])
@@ -588,7 +589,30 @@ class BriefMixin:
             from ..source_lead_analysis import brief
             leads=brief(self,proj,fn)
             if leads:text+='\n\nPrepared-source investigation (advisory):\n'+leads
-        return text + self._lifetime_hints(fn) + search_brief(self,proj,fn)
+        return text + self._lifetime_hints(fn) + search_brief(self,proj,fn) + self._learnings_brief(proj, fn, agent)
+
+    def _learnings_brief(self, proj, fn, agent) -> str:
+        """The few docs/learnings entries that fit an open function (app/learnings_relevance.py), by its compiler, the
+        shapes and instructions of its code and its last diff, in ROM and project mode alike."""
+        if fn['status'] != 'open':
+            return ''
+        from .. import learnings_relevance, repair_ranking
+        from ..permuter_focus import classify
+        try:
+            if self.cfg(proj).get('kind') == 'fork':
+                compiler = self.forks.compiler_text(proj, fn)
+            else:
+                own = compiler_for(self.cfg(proj), fn['vram'], fn)
+                compiler = ' '.join([own.get('toolchain') or '', *(own.get('flags') or [])])
+            asm = fn['asm'] or ''
+            reader = arch.get(proj['arch'] or '').learning_tags
+            shapes = (reader(asm, fn['name']) if asm else {}) if reader else None
+            rows = repair_ranking.evidence(self, fn['id'], agent.id if agent else None) if fn['best_source'] else []
+            lines = learnings_relevance.lines(compiler, asm, shapes, classify(rows, proj['arch']) if rows else None)
+        except Exception:  # advisory: never stands between an agent and the function
+            logging.getLogger('decompdecomp').exception('the recorded evidence for a brief failed')
+            return ''
+        return '\n'.join(lines)
 
     def _lifetime_hints(self, fn):
         from decomprepair.local_flow import hints

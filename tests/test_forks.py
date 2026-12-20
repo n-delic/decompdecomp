@@ -2299,3 +2299,22 @@ def test_unit_builds_put_a_priority_runs_builds_ahead_of_background_work():
 
     assert queued_order(True)[0] == "autopilot"
     assert "autopilot" not in queued_order(False)  # the 17th ask waits for the run after
+
+
+def test_a_fork_functions_brief_names_the_recorded_evidence_by_its_units_compiler(fork, monkeypatch):
+    """Project mode reaches the brief's recorded evidence too (app/learnings_relevance.py), matched by the compiler
+    the function's unit is built with."""
+    from decompnet.app import learnings_relevance
+    net, slug, agent = fork
+    seen = {}
+
+    def lines(compiler, asm="", shapes=None, diff_kind=None, **_):
+        seen.update(compiler=compiler)
+        return ["", "### Recorded evidence that may apply (test)"]
+    monkeypatch.setattr(learnings_relevance, "lines", lines)
+    proj = net.project_row(slug)
+    name = net.project_store(proj["id"]).one("SELECT name FROM functions WHERE project_id=? AND status='open'",
+                                             proj["id"])["name"]
+    brief = net.get_function(name, slug, agent)
+    assert "### Recorded evidence that may apply (test)" in brief
+    assert "gcc" in seen["compiler"].lower() or "ido" in seen["compiler"].lower()

@@ -2385,7 +2385,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     @tool
     async def search_learnings(ctx: Context, symptom: str, top: int = 5) -> str:
         """The recorded compiler-matching evidence, ranked by a symptom ("register swap", "store too early", "frame
-        size", "hoisted constant"): each entry's fix and the repair families that make it (try them with prove_chain)."""
+        size", "hoisted constant"): each entry's fix and the repair families that make it (try them with prove_chain).
+        An entry's name (as get_function's "Recorded evidence" lines give it) returns that whole entry."""
         return await run(ctx, "search_learnings", symptom=symptom, top=top)
 
     @tool

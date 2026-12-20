@@ -9,6 +9,7 @@ App helpers had no way to read that evidence and repeated experiments it already
 The evidence lives in the repository's docs/, beside the package: a copy running from a checkout (the usual way the
 app runs here) has it. An installed wheel carries only the package, so the tool says so there (ROADMAP.md)."""
 import importlib.util
+import re
 from pathlib import Path
 
 from ..network import NetworkError
@@ -40,6 +41,10 @@ def search(symptom, top=TOP, root=None):
         raise NetworkError('Describe the symptom in a few words, e.g. search_learnings("register swap s0 s1"), '
                            '"store too early", "frame size", "hoisted constant".')
     root = Path(root) if root else repository()
+    if root is not None and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+(?:\.md)?", symptom):
+        from .learnings_relevance import entry_text  # an entry's name (the brief's `entry ...`): the whole entry
+        if (text := entry_text(symptom, root)) is not None:
+            return text
     if root is None:
         raise NetworkError("The matching evidence (docs/learnings) isn't in this installed copy of the app, only in a "
                            "checkout. Read guide(\"near-match\") instead; it carries the main rules.")

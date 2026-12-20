@@ -997,6 +997,17 @@ class ForkEngine:
         fp.platform = cfg.get("platform") or None
         return proj, fp, cfg
 
+    def compiler_text(self, proj, fn) -> str:
+        """The compiler and flags a function's unit is built with, as text (its file's own when the console gives files
+        their own compiler): what the brief's recorded evidence is matched by (app/learnings_relevance.py)."""
+        _, fp, cfg = self.get(proj["slug"])
+        unit = fp.unit(fn["unit"])
+        scratch = unit.scratch or {}
+        text = f"{scratch.get('compiler') or ''} {scratch.get('c_flags') or ''}".strip()
+        if unit.source and (own := consoles.get(cfg.get("platform")).file_compiler(fp, unit.source)):
+            text = f"{own} {scratch.get('c_flags') or ''}".strip()
+        return text
+
     def _save_cfg(self, proj, cfg: dict) -> None:
         with self.net.project_store(proj['id']).tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))

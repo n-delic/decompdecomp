@@ -1124,6 +1124,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Agents grid statement orders, edit combinations and marked grids up to 2000 with the exact judge (`score_permutations`) | ✓ ROM | ✓ ROM | ✓ ROM | — | — | ✓ ROM | — | — judge worker is ROM-only | — judge worker is ROM-only | — | — | — judge worker is ROM-only | — judge worker is ROM-only |
 | Agents run a bounded greedy chain of repair families (`prove_chain`) | ✓ ROM | ✓ ROM | ✓ ROM | — | — | ✓ ROM | — | — judge worker is ROM-only | — judge worker is ROM-only | — | — | — judge worker is ROM-only | — judge worker is ROM-only |
 | Agents search the recorded matching evidence by symptom (`search_learnings`) | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout |
+| A function's brief names the recorded evidence that fits it (compiler, code shapes, last diff; `learnings_relevance`) | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout | ✓ checkout |
 | Hand-written assembly set aside | ✓ | ✓ | ✓ | ✓ (`sc` stubs) | — | ✓ | ✓ (`_call_via` helpers, `svc`/`swi` stubs) | ✓ | Visual C++'s exception-handling stubs (64-bit: the funclets its exception data names) | Visual C++'s exception-handling stubs | — no PPC64 `asm_reason` yet | BIOS call stubs, pieces of functions | MIPS, PowerPC, ARM's BIOS stubs and pieces of functions |
 | Source splitting (`split_file`) | — | — | — | — | — | — | — | ✓ | ✓ | ✓ | — no `split_source` yet | ✓ | by project |
 | Pieces of functions joined to their function | — | — | — | — | — | — | — | — | ✓ (`scratch.merge_pieces`; 64-bit: .pdata's extents, none to join) | ✓ (`scratch.merge_pieces`) | — no `join_functions` yet | ✓ (`recover.merge_pieces`) | — |
@@ -2688,7 +2689,13 @@ reuse the saved map. See [ROM Explorer](docs/ROM_EXPLORER.md) for support and li
 - **The matching evidence in installed copies.** `search_learnings` reads `docs/learnings/` and
   `COMPILER_MATCHING_LEARNINGS.md` from the checkout the app runs from; an installed wheel carries only the package,
   so there it answers that the evidence is missing. Ship the entries (or a built index of them) as package data
-  (`app/learnings_search.py`).
+  (`app/learnings_search.py`); the brief's recorded-evidence section (`app/learnings_relevance.py`) is
+  empty there for the same reason.
+- **Code shapes for the brief's recorded evidence beyond MIPS.** The brief picks docs/learnings entries by the
+  function's compiler, its code's shapes and its last diff. The shapes (a loop, a jump table, narrow fields, a word
+  copy, notable instructions) come from `Arch.learning_tags`, which only MIPS has (`arch/mips_learning_tags.py`);
+  PowerPC, x86 and ARM functions are matched by their compiler, their last diff and the rarest instructions entries
+  name. Few entries cover those compilers yet; give each processor a reader as its entries grow.
 - **IDO's ucode stages.** `compiler_passes` shows IDO's ugen assembly (`app/ido_stages.py`), which says whether
   a near-miss row was decided before as1 or by its scheduler, but not which of cfe and uopt decided a register:
   `cc -keep` also leaves the ucode before uopt (`.B`) and after it (`.O`), binary, with nothing here to read them. A

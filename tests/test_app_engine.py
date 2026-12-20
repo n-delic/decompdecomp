@@ -532,3 +532,24 @@ def test_compiles_that_built_nothing_are_not_not_started_to_agents(net):
     assert "Tried before: 1 compile, no best yet" in net.get_function(other, slug)
     net.release(agent, other, "test only", slug)
 
+
+
+def test_an_open_functions_brief_names_the_recorded_evidence_for_it(net, monkeypatch):
+    """The brief carries the docs/learnings entries that fit the function (app/learnings_relevance.py), matched by
+    the compiler it is built with, its code's shapes and its last diff."""
+    from decompnet.app import learnings_relevance
+    seen = {}
+
+    def lines(compiler, asm="", shapes=None, diff_kind=None, **_):
+        seen.update(compiler=compiler, asm=asm, shapes=shapes, diff_kind=diff_kind)
+        return ["", "### Recorded evidence that may apply (test)"]
+    monkeypatch.setattr(learnings_relevance, "lines", lines)
+    agent, _ = net.local_agent("tester-evidence")
+    proj = net.project_row("demo-quest-64")
+    name = net.project_store(proj["id"]).one("SELECT name FROM functions WHERE project_id=? AND status='open' "
+                                             "ORDER BY n_insns DESC", proj["id"])["name"]
+    net.compile_and_diff(agent, name, f"void {name}(void) {{ }}", "demo-quest-64")
+    brief = net.get_function(name, "demo-quest-64", agent)
+    assert "### Recorded evidence that may apply (test)" in brief
+    assert seen["compiler"].startswith("gcc-2.7.2-kmc") and "jr" in seen["asm"]
+    assert isinstance(seen["shapes"], dict) and seen["diff_kind"]  # MIPS has a reader; a judged compile has a diff
