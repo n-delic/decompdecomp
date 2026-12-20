@@ -428,6 +428,64 @@ def test_a_restore_runs_a_function_on_to_its_saved_end_over_bytes_no_function_ho
     assert [_functions(fresh)[name][1] for name in ("real", "other")] == [8, 4]
 
 
+def test_a_restore_leaves_out_a_saved_function_whose_bytes_arent_code(tmp_path, monkeypatch):
+    """#401's review: bytes inside the game that no instruction decodes from (0xFF, as erased flash) are no function,
+    exact or not; the restore leaves the saved one out with a line saying so. Before, it took them as one."""
+    game, rom = _tiny_gba(tmp_path, monkeypatch)
+    rom = rom[:0x180] + b"\xff" * 16 + rom[0x190:]
+    game.write_bytes(rom)
+    assert gba_split.function_at(rom, header.BASE + 0x180, header.BASE + 0x190, "blank", exact=True) is None
+    assert gba_split.function_at(rom, header.BASE + 0x180, header.BASE + 0x190, "blank") is None
+    fresh, said = _restore_tiny_gba(tmp_path, game, lambda layout: layout.append(
+        {"name": "blank", "vram": header.BASE + 0x180, "size": 16, "status": "open"}))
+    assert "blank" not in _functions(fresh)
+    assert [line for line in said if line.startswith("left")] == [
+        "left out the saved function blank at 0x08000180: the game's bytes there aren't code"]
+
+
+def test_a_function_with_no_size_here_is_not_run_on_to_its_saved_end(tmp_path, monkeypatch):
+    """#401's review: a row whose size is NULL is left as it is, as saves.py's own join does, not compared with the
+    saved size (a TypeError before)."""
+    game, _ = _tiny_gba(tmp_path, monkeypatch)
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(game, confirmed=True, log=lambda *_: None)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET size=NULL WHERE name='real'")
+    said: list[str] = []
+    net.apply_remote_layout(slug, [{"name": "real", "vram": header.BASE + 0xC0, "size": 8}], [], said.append)
+    assert net.store.one("SELECT size FROM functions WHERE name='real'")["size"] is None
+    assert not any(line.startswith("left") for line in said), said
+
+
+def test_a_function_with_no_size_here_does_not_stop_a_saved_function_being_put_back(tmp_path, monkeypatch):
+    """A row whose size is NULL holds no bytes anyone knows of: a saved function after it, where this import found
+    none, is still put back. (Its range was added up to say who holds the saved one's bytes: a TypeError before.)"""
+    game, rom = _tiny_gba(tmp_path, monkeypatch)
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(game, confirmed=True, log=lambda *_: None)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET size=NULL WHERE name='real'")
+    said: list[str] = []
+    net.apply_remote_layout(slug, [{"name": "added", "vram": header.BASE + 0x100, "size": 12}], [], said.append)
+    assert net.store.one("SELECT size FROM functions WHERE name='added'")["size"] == 12
+    assert not any(line.startswith("left") for line in said), said
+
+
+def test_a_function_with_no_size_in_the_layout_is_left_as_it_is_here(tmp_path, monkeypatch):
+    """A layout that says no size for a function (a room's host, whose row's size is NULL: its layout gives it as it
+    is): the function here keeps its own, rather than being run on to an end nobody knows, and one of them this
+    import found none of isn't put back (a TypeError before, both)."""
+    game, _ = _tiny_gba(tmp_path, monkeypatch)
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(game, confirmed=True, log=lambda *_: None)
+    said: list[str] = []
+    net.apply_remote_layout(slug, [{"name": "real", "vram": header.BASE + 0xC0, "size": None},
+                                   {"name": "added", "vram": header.BASE + 0x100, "size": None}], [], said.append)
+    assert net.store.one("SELECT size FROM functions WHERE name='real'")["size"] == 4
+    assert "added" not in _functions(net)
+    assert not any(line.startswith(("left", "ran", "put back")) for line in said), said
+
+
 def test_a_room_guest_takes_the_hosts_function_its_import_did_not_find(tmp_path, monkeypatch):
     """#107: the host's layout is authoritative. A function the host's agent added where the import found none comes
     to a guest whose import missed it too, as the room's layout (collab.py's `functions` and `symbols`)."""

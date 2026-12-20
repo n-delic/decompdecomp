@@ -22,6 +22,18 @@ FIRST_CHECK_SECONDS = 20  # after the app starts: its own start-up comes first
 CHECK_EVERY_SECONDS = 300  # then whether a newer version is out, every five minutes
 
 
+def install_by_itself(updater: updates.Updater, manager, settings) -> None:
+    """The watcher's one look (watch_updates): with "Install updates by itself" on, an update installs while no helper
+    is working."""
+    def wanted() -> bool:
+        return (bool(settings.data.get("auto_update"))
+                and not any(s.state in ("starting", "working") for s in manager.sessions.values()))
+
+    st = updater.status()
+    if st.get("available") and st.get("can_apply") and wanted():
+        updater.apply(wanted=wanted)
+
+
 def register(app: App) -> None:
     mcp, manager, settings = app.mcp, app.manager, app.settings
     guard, body, call, fail, updater = app.guard, app.body, app.call, app.fail, app.updater
@@ -54,10 +66,7 @@ def register(app: App) -> None:
                 time.sleep(CHECK_EVERY_SECONDS)
                 continue
             try:
-                st = updater.status()
-                busy = any(s.state in ("starting", "working") for s in manager.sessions.values())
-                if st.get("available") and st.get("can_apply") and settings.data.get("auto_update") and not busy:
-                    updater.apply()
+                install_by_itself(updater, manager, settings)
             except (ValueError, OSError):
                 pass
             time.sleep(CHECK_EVERY_SECONDS)

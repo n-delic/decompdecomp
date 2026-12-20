@@ -543,5 +543,32 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       return { whileStarting, running, stopping: button.textContent, cancels: cancelledJobs.length };
     } finally { document.getElementById = original; }
   })()`, ctx);
+  // #316: a GameCube user whose disc was too big to copy through the window gave the game's folder twice. The path
+  // dialog takes any game's folder, and under a dropped game only a PC game's is offered its path for what the file
+  // leaves out (games_in_folders): an Xbox game has no DLLs beside it, whatever it inherits from the PC.
+  const stateAnswer = answers["/api/state"];
+  answers["/api/state"] = () => ({ ...stateAnswer(), consoles: ctx.SERVER_CONSOLES });
+  checks.pathDialog = await vm.runInContext(`(async () => {
+    const was = { st: S.st, dialog, picked }, original = document.getElementById, notes = [];
+    const status = { insertAdjacentHTML(_where, html) { notes.push(html); } };
+    document.getElementById = (id) => (id === "romStatus" ? status : original(id));
+    const body = { title: "", text: "", querySelector: () => ({}) };
+    try {
+      dialog = (title, text) => { body.title = title; body.text = text; return body; };
+      askPath("That's a folder");
+      const xbe = new Uint8Array(0x200), dv = new DataView(xbe.buffer);
+      [..."XBEH"].forEach((c, i) => { xbe[i] = c.charCodeAt(0); });
+      dv.setUint32(0x104, 0x10000, true);
+      const offered = {}, exe = pcProgram([[0x105, 27027, 300], [0x102, 27027, 1]], [14, 16]);
+      for (const [platform, name, bytes] of [["pc", "game.exe", exe], ["xbox", "default.xbe", xbe]]) {
+        notes.length = 0;
+        S.st = null;  // the state loads as on the page: /api/state's consoles
+        await pickFile({ name, size: bytes.length, slice: () => ({ arrayBuffer: async () => bytes.buffer }) });
+        offered[platform] = [picked.info.platform, [...notes]];
+      }
+      return { title: body.title, text: body.text, offered };
+    } finally { S.st = was.st; dialog = was.dialog; picked = was.picked; document.getElementById = original; }
+  })()`, ctx);
+  answers["/api/state"] = stateAnswer;
   process.stdout.write(JSON.stringify({ toasts, notes, unread, errors, checks }));
 })().catch((e) => { console.error(e); process.exit(1); });

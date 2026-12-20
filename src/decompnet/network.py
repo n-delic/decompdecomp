@@ -1004,7 +1004,7 @@ class Network:
         if fn["status"] != "open":
             raise NetworkError(f"{fn['name']} isn't open (it's {fn['status']}): only an open function can be set aside")
         why = why.strip() or "no C makes it"
-        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k != "reopened"}
+        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k not in ("reopened", "given_back")}
         meta["not_c"] = {**meta.get("not_c", {}), "you": {"model": "you", "why": why[:NOTE_CHARS], "t": time.time()}}
         meta["asm_code"] = f"you set it aside: {why}"
         with self.store.tx() as db:
@@ -1029,14 +1029,31 @@ class Network:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'", (json.dumps(meta), fn["id"]))
             self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (pieces were joined to it)")
 
+    def _keeps_set_aside_list(self, fn) -> bool:
+        """Whether fn's project keeps a list of code that isn't the game's own (set_aside.json), whose set-aside a
+        give-back undoes for good (reopen's `given_back`). A fork's does (engine.Core); a ROM project's doesn't."""
+        return False
+
     def reopen(self, function: str, project: str | None = None) -> None:
         """The user gives a set-aside function back to the agents (they think C makes it after all): the agents'
-        verdicts on it are forgotten, and no check sets it aside again."""
+        verdicts on it are forgotten, and no check sets it aside again. Library code the project's import set aside
+        (set_aside.json: a match the user thinks wrong) is the game's own again (`given_back`), and the next sync keeps
+        it so; a function given back for another reason is still set aside when a later reimport finds it's library
+        code."""
         fn = self._function(function, project)
-        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k not in ("not_c", "asm_code", "asm_twin")}
+        was = json.loads(fn["meta"] or "{}")
+        meta = {k: v for k, v in was.items() if k not in ("not_c", "asm_code", "asm_twin", "set_aside")}
+        meta["reopened"] = True
+        # (a project with a set-aside list says given_back always, False too: without it, the function was given back
+        # by an older decompdecomp (ForkEngine.sync). True from an earlier give-back stands while agents set it aside
+        # again; set aside by you (set_aside_by_you), the next give-back is decided anew)
+        if was.get("given_back") or was.get("set_aside"):
+            meta["given_back"] = True
+        elif self._keeps_set_aside_list(fn):
+            meta["given_back"] = False
         with self.store.tx() as db:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'",
-                       (json.dumps({**meta, "reopened": True}), fn["id"]))
+                       (json.dumps(meta), fn["id"]))
             self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (you gave it back to the agents)")
 
     def release_stopped(self, agent_ids, why: str) -> list[str]:

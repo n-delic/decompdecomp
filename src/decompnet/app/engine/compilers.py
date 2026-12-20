@@ -19,13 +19,17 @@ from .common import parse_ranges
 
 # Flag search (search_flags): the flags of each compiler family worth trying, at most MAX_FLAG_VARIANTS compiles
 FLAG_FAMILIES = (("ido", "ido"), ("mwcps2", "mwcps2"), ("mwccpsp", "mwcps2"), ("ee-gcc", "ee"), ("gcc", "gcc"),
-                 ("psp-gcc", "gcc"), ("pspsnc", "snc"))
+                 ("psp-gcc", "gcc"), ("pspsnc", "snc"), ("agbcc", "agbcc"), ("old_agbcc", "old_agbcc"))
 FLAG_LEVELS = {"gcc": ("-O1", "-O2", "-O3", "-Os"), "ee": ("-O1", "-O2", "-O3", "-Os"),
                "ido": ("-O1", "-O2", "-O3", "-g"), "mwcps2": ("-O1", "-O2", "-O3", "-O4"),
-               "snc": ("-O0", "-O1", "-O2", "-O4")}  # SNC: -O3 builds as -O2 and -O5 as -O4; it has no -Os
+               "snc": ("-O0", "-O1", "-O2", "-O4"),  # SNC: -O3 builds as -O2 and -O5 as -O4; it has no -Os
+               "agbcc": ("-O1", "-O2", "-O3", "-Os"), "old_agbcc": ("-O1", "-O2", "-O3", "-Os")}
 FLAG_EXTRAS = {"gcc": ("-fno-strength-reduce", "-fno-schedule-insns"),
                "ee": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-common"),
-               "ido": (), "mwcps2": (), "snc": ("-Xsched=0",)}  # SNC's instruction scheduling off
+               "ido": (), "mwcps2": (), "snc": ("-Xsched=0",),  # SNC's instruction scheduling off
+               # agbcc and old_agbcc refuse GCC's -fno-schedule-insns and -G ("Invalid option"); agbcc's
+               # -fprologue-bugfix gives old_agbcc's prologue (guides/agbcc.md), and old_agbcc refuses it
+               "agbcc": ("-fno-strength-reduce", "-fprologue-bugfix"), "old_agbcc": ("-fno-strength-reduce",)}
 SMALL_DATA_SIZES = (0, 8)
 MAX_FLAG_VARIANTS = 12
 FLAGS_SHOWN = 6

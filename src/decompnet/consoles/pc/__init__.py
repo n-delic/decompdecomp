@@ -56,6 +56,10 @@ MSVC_VERSIONS = ["MSVC/6.0", "MSVC/7.0", "MSVC/7.1",  # the `msvc` pack
 # what the app calls a version whose number alone doesn't say it: 2017's (Visual Studio's year, and its target)
 MSVC_NAMES = {"14.16": "Visual C++ 14.16 (2017)", "14.16-x64": "Visual C++ 14.16 (2017, 64-bit)"}
 X64_SUFFIX = "-x64"  # a 64-bit compiler's version: the rest are 32-bit x86's (Compiler.target)
+# what a project made before Function ID's names were kept is told, once (on_start, ANALYSIS 8)
+REIMPORT_FOR_LIBRARY = ("Reimport to name and set aside library code (Settings, Reimport): decompdecomp now names the "
+                        "Visual C++ runtime, MFC and ATL functions Ghidra's Function ID knows in a game, and leaves them "
+                        "out of agents' work and the game's progress")
 
 
 PE_HEAD_BYTES, X64_MACHINE = 4096, (0x8664).to_bytes(2, "little")  # where a program's headers are; AMD64's machine
@@ -109,9 +113,14 @@ class WindowsPC(Console):
     # scratch.PE.base_relocations, in place of the guess from the image's range: they change what the delinked objects
     # hold, and a matched function keeps the ones its C matches with. Before that, a function agents join or cut, or
     # one whose last instruction is completed, is read again (scratch.join) and gets them alone, beside its
-    # neighbours' guessed ones.) Its build tools have a version of their own (the manifest's "tools":
-    # scratch.tools_version), so each change to them reaches it
-    ANALYSIS = 7
+    # neighbours' guessed ones.) 8: a line in the project's feed (REIMPORT_FOR_LIBRARY) saying Reimport names and
+    # sets aside the library code Ghidra's Function ID knows (scratch.name_library_functions): that needs Ghidra's
+    # analysis again, minutes a game, too long for the app's start. 9 the frame flags again: files split off before
+    # split_flags gave flags get /Oy- as their functions keep a frame, or the nearest file up their splits that says
+    # does (scratch.set_frame_flags), but for files with an entry, matched code or flags search_flags chose. Its build
+    # tools have a version of their own (the manifest's "tools": scratch.tools_version), so each change to them
+    # reaches it
+    ANALYSIS = 9
 
     def target(self, fp) -> str:
         """The project's program's processor: x86 (a 32-bit program: every game started so far), or x64."""
@@ -287,6 +296,15 @@ class WindowsPC(Console):
                 if not (level == 7 and 4 in kept):  # (7 is 3 and 4 again, by their rules now: not when they just ran)
                     kept[level] = net.forks.reanalyse(slug, step, fix=fix, log=log)
                 net.forks.get(slug)[1].update_manifest(analysis=level)  # tried: a step taken back isn't tried again
+        if manifest.get("analysis", 1) < 8:  # (only a line: no step to take back, and none once a Reimport did it)
+            if not scratch.function_id_named(fp.root, version):
+                with net.store.tx() as db:
+                    net._event(db, net.project_row(slug)["id"], None, "hint", REIMPORT_FOR_LIBRARY)
+            net.forks.get(slug)[1].update_manifest(analysis=8)
+        # (the manifest as the start found it, as 8 reads it: a project under 8 gets 8's line first, then this step)
+        if manifest.get("analysis", 1) < 9:
+            net.forks.reanalyse(slug, frames, fix=True, log=log)
+            net.forks.get(slug)[1].update_manifest(analysis=9)  # tried: a step taken back isn't tried again
         if manifest.get("tools") != scratch.tools_version():
             # (a matched function that no longer matches with the new tools takes them back: forkengine.reanalyse)
             again: list[str] = []

@@ -14,6 +14,7 @@ import os
 import platform as _platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -25,6 +26,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
+
+import truststore
 
 from decompnet.hostenv import NO_WINDOW, find_uv
 
@@ -382,6 +385,14 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
+def _tls() -> ssl.SSLContext:
+    """HTTPS checked against the computer's own trusted certificates: the keychain on a Mac, the certificate store on
+    Windows, the system's bundle on Linux, as pip and uv do. Python's default reads only OpenSSL's file, and macOS's
+    (/etc/ssl/cert.pem) lacks newer roots: developer.arm.com's chain ends at GlobalSign Root E46, which isn't in it,
+    so arm-gnu's download failed on Macs."""
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
 def _download(url: str, dest: Path, log) -> None:
     """The file at `url`, written beside `dest` and then moved there whole: another download of it (another
     program's) never reads half of one, nor writes into it."""
@@ -389,7 +400,7 @@ def _download(url: str, dest: Path, log) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "decompnet-toolchain-installer"})
     part = dest.with_name(f"{dest.name}.{os.getpid()}-{threading.get_ident()}.part")
     try:
-        with urllib.request.urlopen(req, timeout=120) as r, open(part, "wb") as f:
+        with urllib.request.urlopen(req, timeout=120, context=_tls()) as r, open(part, "wb") as f:
             shutil.copyfileobj(r, f)
         os.replace(part, dest)
     finally:
@@ -662,6 +673,8 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
                     ("config_sub_url", "config_sub_sha256", "config.sub"),
                 ):
                     pinned.append({"url": part[url_key], "sha256": part[hash_key]})
+            elif part.get("build") == "agbcc":
+                _build_agbcc(archive, dest, part, log)
             elif part.get("binary"):  # a plain executable, not an archive
                 shutil.copyfile(archive, dest / part["binary"])
                 os.chmod(dest / part["binary"], 0o755)
@@ -947,6 +960,98 @@ def _build_psx_gcc_263(archive: Path, dest: Path, part: dict, log) -> None:
             target = dest / name
             shutil.copy2(build / binary, target)
             target.chmod(0o755)
+
+
+# pret's source compiled with clang gives different code from pret's Linux release, which GCC builds: gcc/cse.c
+# negates a negative constant as a signed number, which overflows for the smallest one, and then tests that the
+# result isn't negative. GCC lets a signed overflow be assumed away and its build passes that test; clang's fails it
+# for the smallest constant and skips a rewrite GCC's build makes, so libc's dprintf.c compiles differently at -O2
+# (with agbcc and old_agbcc alike). Negating it as unsigned, without the test, gives the code of GCC's build with any
+# compiler. When pret's source has this change, the pinned source moves on and this goes.
+_AGBCC_CSE_EDITS = (
+    ("\t      && - INTVAL (const_arg1) >= 0\n", ""),
+    ("rtx new_const = GEN_INT (- INTVAL (const_arg1));",
+     "rtx new_const = GEN_INT ((HOST_WIDE_INT) (0U - (unsigned int) INTVAL (const_arg1)));"),
+)
+
+
+def _make(argv: list[str], what: str, *, cwd: Path, env: dict, timeout: int) -> None:
+    """One step of a build from source: a ToolchainError naming the step when it fails, ending with what it printed.
+    The Xcode advice is for the one failure it fixes: a missing make or clang."""
+    try:
+        res = subprocess.run(limits.capped(argv), cwd=cwd, capture_output=True, text=True, errors="replace",
+                             timeout=timeout, env=env)
+    except OSError as error:
+        raise ToolchainError(f"Couldn't {what}: {error}. Run `xcode-select --install`, then try again.") from error
+    except subprocess.TimeoutExpired as error:
+        raise ToolchainError(f"Couldn't {what}: it was still running after {timeout} seconds.") from error
+    if res.returncode:
+        raise ToolchainError(f"Couldn't {what}.\n" + (res.stdout + res.stderr)[-4000:])
+
+
+def _build_agbcc(archive: Path, dest: Path, part: dict, log) -> None:
+    """Build one of agbcc's programs (`program`: agbcc, or old_agbcc for its own toolchain) from pret's pinned source,
+    on a Mac, where pret publishes no build. The only host tools are Xcode's clang and make. Installs bin/<program>
+    and include/ (libc/include's tree and ginclude's headers), as pret's Linux release has them: decompdecomp runs
+    nothing else of agbcc's (the assembler and preprocessor are arm-gnu's)."""
+    program = part["program"]
+    if not shutil.which("/usr/bin/clang") or not shutil.which("/usr/bin/make"):
+        raise ToolchainError(
+            f"Building {program} for Game Boy Advance needs Xcode Command Line Tools. "
+            "Run `xcode-select --install`, then try again."
+        )
+    env = dict(os.environ)
+    env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:" + env.get("PATH", "")
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="decomp-agbcc-") as tmp:
+        root = Path(tmp)
+        source_root = root / "source"
+        source_root.mkdir()
+        _extract(archive, source_root, None)
+        gcc = next(source_root.glob("agbcc-*/gcc"), None)  # (codeload's archive holds agbcc-<commit>/)
+        if gcc is None:
+            raise ToolchainError("The pinned agbcc source archive has no gcc folder.")
+        source = gcc.parent
+
+        cse = gcc / "cse.c"
+        text = cse.read_text(encoding="latin-1")
+        for old, new in _AGBCC_CSE_EDITS:
+            if text.count(old) != 1:
+                raise ToolchainError("The pinned agbcc source changed: gcc/cse.c no longer has the text its fix "
+                                     f"replaces ({old.strip()!r}).")
+            text = text.replace(old, new)
+        cse.write_text(text, encoding="latin-1")
+
+        # pret's own order (build.sh): one program at a time (-j1: its Makefile's generated headers race), with CC
+        # given to make, since the Makefile sets its own
+        log(f"  building {program} from pret's source (first install only)")
+        target = ["old"] if program == "old_agbcc" else []
+        _make(["/usr/bin/make", "-C", str(gcc), *target, "-j1", "CC=/usr/bin/clang"], f"build {program}",
+              cwd=source, env=env, timeout=900)
+        built = gcc / program
+        if not built.is_file():
+            raise ToolchainError(f"Building {program} finished without writing {program}.")
+
+        # it must compile C to Thumb assembly before it's installed
+        smoke = root / "smoke.c"
+        smoke.write_text("int add(int a, int b) { return a + b * 3; }\n", encoding="utf-8")
+        asm = root / "smoke.s"
+        try:
+            res = subprocess.run([str(built), "-O2", str(smoke), "-o", str(asm)], capture_output=True, text=True,
+                                 errors="replace", timeout=30, env=env)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"The {program} just built failed its smoke test: {error}") from error
+        out = asm.read_text(errors="replace") if asm.is_file() else ""
+        if res.returncode or ".thumb_func" not in out or not re.search(r"^add:", out, re.M):
+            raise ToolchainError(f"The {program} just built wrote no Thumb assembly for a small C function.\n"
+                                 + (res.stdout + res.stderr)[-2000:])
+
+        (dest / "bin").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(built, dest / "bin" / program)
+        (dest / "bin" / program).chmod(0o755)
+        include = dest / "include"
+        shutil.copytree(source / "libc" / "include", include, dirs_exist_ok=True)
+        shutil.copytree(source / "ginclude", include, dirs_exist_ok=True)
 
 
 def venv_bin(venv: Path, name: str) -> Path:

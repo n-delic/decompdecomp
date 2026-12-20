@@ -285,6 +285,24 @@ def test_early_ps1_compiler_builds_natively_on_macs(cpu, monkeypatch):
     assert tc.parts_for("linux-x86_64")[0]["url"].endswith("gcc-2.6.3-psx.tar.gz")
 
 
+@pytest.mark.parametrize("cpu", ["arm64", "x86_64"])
+def test_agbcc_builds_natively_on_macs(cpu, monkeypatch):
+    """agbcc and old_agbcc are each built on a Mac from the same pinned source (downloaded once), each its own program;
+    on Linux they come from pret's release, as before."""
+    monkeypatch.setattr(toolchains.wsl, "wanted", lambda: False)
+    monkeypatch.setattr(toolchains, "current_platform", lambda: "macos-" + cpu)
+    agbcc, old = toolchains.get("agbcc"), toolchains.get("old_agbcc")
+    for tc in (agbcc, old):
+        assert tc.supported and not tc.proprietary
+        [part] = tc.parts_for()
+        assert part["build"] == "agbcc" and part["program"] == tc.id and len(part["sha256"]) == 64
+        [linux] = tc.parts_for("linux-x86_64")
+        assert linux["url"].endswith("/release/agbcc.tar.gz") and "build" not in linux
+        assert linux["sha256"] == "bcf0197e3e27d8e08506a142e25fa68ea7f6679a98347a6406804eb3f9ff4d29"
+    assert {k: v for k, v in agbcc.parts_for()[0].items() if k != "program"} == \
+        {k: v for k, v in old.parts_for()[0].items() if k != "program"}
+
+
 @pytest.mark.parametrize("host,expected", [("darwin", "/Applications/Compiler App/python3.12"), ("linux", "python3")])
 def test_ps1_assembler_uses_app_python_on_mac_only(host, expected, tmp_path, monkeypatch):
     from decompnet import project

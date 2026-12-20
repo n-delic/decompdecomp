@@ -176,6 +176,7 @@ function noteHtml(g) {
     autopilot: () => `Autopilot: ${esc(d)}`,
     compiler: () => `Compiler: ${esc(d)}`,
     reopen: () => esc(d),
+    hint: () => esc(d),
     not_c: () => esc(d),
     knowledge: () => `Agents agree on something every agent should know (${esc(d)})`,
     collab: () => esc(sentence(d)),
