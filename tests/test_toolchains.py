@@ -721,3 +721,128 @@ def test_threads_that_all_need_a_free_tool_install_it_once(tc_root, monkeypatch)
         t.join()
     assert not errors and len(downloads) == 1 and toolchains.installed("fake") is not None
     assert not list((toolchains.root() / ".downloads").glob("*.part"))  # (written beside it, then moved whole)
+
+
+def test_downloads_trust_the_computers_own_certificates(tmp_path, monkeypatch):
+    """A download is checked against the computer's own trusted certificates (truststore: the keychain on a Mac), not
+    only OpenSSL's file, which on a Mac lacks newer roots. No network: urlopen is faked, and the address is never
+    reached."""
+    import io
+
+    import truststore
+
+    seen = {}
+
+    def urlopen(req, timeout, context):
+        seen["context"] = context
+        return io.BytesIO(b"archive")
+
+    monkeypatch.setattr(toolchains.urllib.request, "urlopen", urlopen)
+    toolchains._download("https://example.invalid/x.tar.xz", tmp_path / "x.tar.xz", lambda _: None)
+    assert isinstance(seen["context"], truststore.SSLContext)
+    assert (tmp_path / "x.tar.xz").read_bytes() == b"archive"
+
+
+# gcc/cse.c's lines that agbcc's build changes (pret's source at the pinned commit)
+_CSE = """	  if (const_arg1 != 0 && GET_CODE (const_arg1) == CONST_INT
+	      && INTVAL (const_arg1) < 0
+	      && - INTVAL (const_arg1) >= 0
+	      && GET_CODE (folded_arg1) == REG)
+	    {
+	      rtx new_const = GEN_INT (- INTVAL (const_arg1));
+"""
+
+
+def _fake_agbcc(monkeypatch, cse=_CSE, make=0, said="", asm="\t.thumb_func\nadd:\n\tbx\tlr\n", oserror=False):
+    """pret's source and Xcode's make standing in for the real ones: make "builds" the program it's asked for, and the
+    program "compiles" the smoke test's C to `asm`. Returns the calls, and the extracted source's folder and its cse.c
+    as make found it (the folder is gone when the build returns)."""
+    from types import SimpleNamespace
+
+    calls, where = [], {}
+
+    def extract(archive, into, subdir):
+        source = into / "agbcc-da598c1d918402c42c0c0d7128ba14567f3175e9"
+        where["source"] = source
+        for name in ("gcc", "libc/include/sys", "libc/include/machine", "ginclude"):
+            (source / name).mkdir(parents=True)
+        (source / "gcc" / "cse.c").write_text(cse, encoding="latin-1")
+        for name in ("libc/include/stdio.h", "libc/include/sys/types.h", "libc/include/machine/types.h",
+                     "ginclude/stddef.h"):
+            (source / name).write_text("/* header */\n", encoding="utf-8")
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if oserror:
+            raise OSError("No such file or directory: '/usr/bin/make'")
+        if argv[0] == "/usr/bin/make":
+            where["cse"] = (where["source"] / "gcc" / "cse.c").read_text(encoding="latin-1")  # (as make finds it)
+            if not make:
+                gcc = Path(argv[argv.index("-C") + 1])
+                (gcc / ("old_agbcc" if "old" in argv else "agbcc")).write_bytes(b"native host executable")
+            return SimpleNamespace(returncode=make, stdout="", stderr=said)
+        if asm is not None:
+            Path(argv[argv.index("-o") + 1]).write_text(asm, encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(toolchains.shutil, "which", lambda name: name)
+    monkeypatch.setattr(toolchains, "_extract", extract)
+    monkeypatch.setattr(toolchains.limits, "capped", lambda argv: argv)
+    monkeypatch.setattr(toolchains.subprocess, "run", run)
+    return calls, where
+
+
+@pytest.mark.parametrize("program", ["agbcc", "old_agbcc"])
+def test_agbcc_builds_one_program_from_the_pinned_source(program, tmp_path, monkeypatch):
+    """On a Mac each of agbcc's toolchains builds only its own program from pret's pinned source (old_agbcc with
+    make's `old` target), with cse.c changed so clang's build gives the code of pret's GCC-built release, and installs
+    it with the headers: nothing else (no agbcc_arm, no libraries, no old_agbcc in agbcc's folder)."""
+    calls, where = _fake_agbcc(monkeypatch)
+    dest = tmp_path / program
+    part = next(p for p in toolchains.get(program).parts_for("macos-arm64"))
+    toolchains._build_agbcc(tmp_path / "source.tar.gz", dest, part, lambda _: None)
+    make, smoke = calls
+    assert make[0] == ["/usr/bin/make", "-C", str(where["source"] / "gcc"), *(["old"] if program == "old_agbcc" else []),
+                       "-j1", "CC=/usr/bin/clang"]
+    assert make[1]["timeout"] == 900
+    assert smoke[0][0] == str(where["source"] / "gcc" / program) and "-O2" in smoke[0]
+    cse = where["cse"]
+    assert "- INTVAL (const_arg1) >= 0" not in cse
+    assert "GEN_INT ((HOST_WIDE_INT) (0U - (unsigned int) INTVAL (const_arg1)))" in cse
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()) == [
+        f"bin/{program}", "include/machine/types.h", "include/stddef.h", "include/stdio.h", "include/sys/types.h"]
+    assert os.name == "nt" or (dest / "bin" / program).stat().st_mode & 0o111  # (Windows has no executable bit)
+
+
+def test_agbcc_build_stops_when_the_pinned_source_changed(tmp_path, monkeypatch):
+    """The cse.c change is made only where its text is found once: anything else is a new source, and the build stops
+    rather than give code that differs from pret's release."""
+    calls, _ = _fake_agbcc(monkeypatch, cse=_CSE.replace("\t      && - INTVAL (const_arg1) >= 0\n", ""))
+    with pytest.raises(toolchains.ToolchainError, match="pinned agbcc source changed"):
+        toolchains._build_agbcc(tmp_path / "s.tar.gz", tmp_path / "agbcc", {"program": "agbcc"}, lambda _: None)
+    assert not calls
+
+
+def test_agbcc_build_says_to_install_xcodes_tools_only_when_they_are_missing(tmp_path, monkeypatch):
+    _fake_agbcc(monkeypatch)
+    monkeypatch.setattr(toolchains.shutil, "which", lambda name: None)
+    with pytest.raises(toolchains.ToolchainError, match="xcode-select --install"):
+        toolchains._build_agbcc(tmp_path / "s.tar.gz", tmp_path / "agbcc", {"program": "agbcc"}, lambda _: None)
+    _fake_agbcc(monkeypatch, oserror=True)
+    with pytest.raises(toolchains.ToolchainError, match="Couldn't build agbcc: .*xcode-select --install"):
+        toolchains._build_agbcc(tmp_path / "s.tar.gz", tmp_path / "agbcc", {"program": "agbcc"}, lambda _: None)
+    _fake_agbcc(monkeypatch, make=2, said="cse.c:5491: error: expected ';'")
+    with pytest.raises(toolchains.ToolchainError) as error:
+        toolchains._build_agbcc(tmp_path / "s.tar.gz", tmp_path / "agbcc", {"program": "old_agbcc"}, lambda _: None)
+    assert "Couldn't build old_agbcc" in str(error.value) and "cse.c:5491: error" in str(error.value)
+    assert "xcode-select" not in str(error.value)  # (the tools are there: the build itself failed)
+
+
+@pytest.mark.parametrize("asm", [None, "@ nothing\n"])
+def test_agbcc_build_stops_when_the_built_compiler_writes_no_assembly(asm, tmp_path, monkeypatch):
+    """The smoke test: a built program that writes no Thumb assembly for a small C function isn't installed."""
+    _fake_agbcc(monkeypatch, asm=asm)
+    dest = tmp_path / "agbcc"
+    with pytest.raises(toolchains.ToolchainError, match="wrote no Thumb assembly"):
+        toolchains._build_agbcc(tmp_path / "s.tar.gz", dest, {"program": "agbcc"}, lambda _: None)
+    assert not (dest / "bin" / "agbcc").exists()
