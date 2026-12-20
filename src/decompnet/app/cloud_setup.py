@@ -323,15 +323,14 @@ def _vm_recipe(net, log, project: str) -> tuple[str, str]:
     read from the shared VM it made."""
     state = _state(net)
     shipped = Path(__file__).resolve().parents[3] / "packaging" / "offload" / "spot-vm-startup.sh"
-    if state.get("spot_image") and shipped.is_file():  # this copy's script, so a fix to it needs no Update
-        return shipped.read_text(encoding="utf-8"), state["spot_image"]
-    if state.get("spot_script") and state.get("spot_image"):
-        return state["spot_script"], state["spot_image"]
+    script = shipped.read_text(encoding="utf-8") if shipped.is_file() else None  # this copy's, so a fix needs no Update
+    if state.get("spot_image") and (script or state.get("spot_script")):
+        return script or state["spot_script"], state["spot_image"]
     found = _run(log, ["compute", "instances", "describe", VM, f"--zone={ZONE}", f"--project={project}", "--format=json"],
                  "read the spot VM's settings", quiet=True, check=False)
     try:
         items = {i["key"]: i["value"] for i in json.loads(found)["metadata"]["items"]}
-        return items["startup-script"], items["offload-image"]
+        return script or items["startup-script"], items["offload-image"]
     except (ValueError, KeyError, TypeError):
         raise NetworkError("Click Update the spot VM in the cloud card first: it records what each project's VM is made with.") from None
 

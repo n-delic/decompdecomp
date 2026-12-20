@@ -223,3 +223,14 @@ def test_spot_vm_keeps_scratch_in_memory():
     assert "--tmpfs /tmp" in script and "--tmpfs /data" in script and "--init" in script
     source = (Path(__file__).resolve().parents[1] / "src" / "decompnet" / "app" / "cloud_setup.py").read_text()
     assert "--boot-disk-type=pd-balanced" in source
+
+
+def test_old_setup_vm_gets_this_copys_script(tmp_path, monkeypatch):
+    """A setup from before per-project VMs has no recorded image: the image comes from the old VM, but the start
+    script is this copy's, so the in-memory scratch folders reach it without an Update."""
+    import json as _json
+    meta = {"metadata": {"items": [{"key": "startup-script", "value": "#!/bin/sh old"},
+                                   {"key": "offload-image", "value": "img:latest"}]}}
+    monkeypatch.setattr(cloud_setup, "_run", lambda *a, **k: _json.dumps(meta))
+    script, image = cloud_setup._vm_recipe(Net(tmp_path), lambda *_: None, "proj")
+    assert image == "img:latest" and "--tmpfs /data" in script
