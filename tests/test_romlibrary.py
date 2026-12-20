@@ -124,3 +124,37 @@ def test_games_reports_a_missing_folder_and_stops_when_asked(tmp_path):
         (tmp_path / f'{i}.bin').write_bytes(b'x')
     with pytest.raises(RuntimeError):
         romlibrary.games(str(tmp_path), _Log(stop_after=2))
+
+
+class _Store:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def all(self, sql, *args):
+        return self.rows
+
+
+def test_games_already_imported_are_left_out(tmp_path):
+    """A game with a project (a ROM import's rom.sha1, a public decomp's game_sha1 or the SHA-1 its files expect)
+    isn't offered again; the listing says how many it left out."""
+    import json
+
+    lib = tmp_path / 'roms'
+    lib.mkdir()
+    first = b'\x80\x37\x12\x40' + bytes(0x40000)
+    second = b'\x80\x37\x12\x40' + bytes([1]) * 0x40000
+    third = b'\x80\x37\x12\x40' + bytes([2]) * 0x40000
+    for name, data in (('a.z64', first), ('b.z64', second), ('c.z64', third)):
+        (lib / name).write_bytes(data)
+    # b.z64 is stored in v64 byte order: it is still the same game as its z64 SHA-1
+    (lib / 'b.z64').write_bytes(b''.join(second[i:i + 2][::-1] for i in range(0, len(second), 2)))
+    net = SimpleNamespace(store=_Store([
+        {'root': str(tmp_path / 'gone'), 'config': json.dumps({'rom': {'sha1': hashlib.sha1(first).hexdigest()}})},
+        {'root': str(tmp_path / 'gone'), 'config': json.dumps({'kind': 'fork', 'game_sha1': hashlib.sha1(second).hexdigest()})},
+        {'root': str(tmp_path / 'gone'), 'config': 'not json'},
+    ]))
+    known = romlibrary.imported_sha1s(net)
+    result = romlibrary.games(str(lib), _Log(), known)
+    assert [g['name'] for g in result['games']] == ['c.z64']
+    assert result['hidden'] == 2 and '2 already have projects' in result['message']
+    assert [g['name'] for g in romlibrary.games(str(lib), _Log())['games']] == ['a.z64', 'b.z64', 'c.z64']

@@ -69,8 +69,6 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   // Start on the first row (a.iso, index 1 in the list) opens the path import with that path.
   const starts = el('rlList').querySelectorAll('[data-rl-start]');
   assert.equal(starts[0].dataset.rlStart, '1');
-  ctx.askPath('', vm.runInContext('romLib', ctx).games[Number(starts[0].dataset.rlStart)].path);
-  assert.deepEqual(asked, ['/games/ps2/a.iso']);
   // Filtering by console narrows the list.
   vm.runInContext('romLib', ctx).filter = 'nintendo';
   ctx.renderRomLibrary();
@@ -78,4 +76,15 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   // Opening again with the list cached asks nothing of the server.
   ctx.openRomLibrary();
   assert.equal(calls.filter((u) => u === '/api/rom-library/games').length, 1);
+  vm.runInContext('romLib', ctx).filter = '';
+  ctx.renderRomLibrary();
+  const row = el('rlList').querySelectorAll('[data-rl-start]')[0];
+  const lib = vm.runInContext('romLib', ctx);
+  assert.equal(row.dataset.rlStart, '1');
+  ctx.askPath('', lib.games[Number(row.dataset.rlStart)].path);
+  assert.deepEqual(asked, ['/games/ps2/a.iso']);
+  // Every game already imported: say so, rather than "no games found".
+  lib.games = []; lib.hidden = 2;
+  ctx.renderRomLibrary();
+  assert.match(el('rlList').innerHTML, /Every game here already has a project/);
 })().catch((error) => { console.error(error); process.exitCode = 1; });

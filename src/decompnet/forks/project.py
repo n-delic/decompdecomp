@@ -69,6 +69,14 @@ EDITABLE = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|inl)$", re.I)
 FORBIDDEN_PARTS = {".git", STATE, "orig", "build", "asm", "expected", "tools", "config", ".github", "assets", "bin"}
 
 
+def _load_yaml(text: str):
+    """A splat config's YAML, read with libyaml's safe loader where it's installed: Python's own took 15 s for one
+    big game's split config, and the ROM library's picker reads every public decomp's."""
+    import yaml
+
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
 def _sha1(path: Path) -> str:
     h = hashlib.sha1()
     with open(path, "rb") as f:
@@ -593,7 +601,7 @@ class ForkProject:
         import yaml
 
         try:
-            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            config = _load_yaml(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, yaml.YAMLError):
             return ""
         options = config.get("options") if isinstance(config, dict) else None
@@ -625,7 +633,7 @@ class ForkProject:
                      *sorted(self.root.glob("config/**/*.yaml")), *sorted(self.root.glob("versions/*/*.yaml")),
                      *sorted(self.root.glob("ver/*/splat.yaml"))]:
             try:
-                config = yaml.safe_load(path.read_text(encoding="utf-8"))
+                config = _load_yaml(path.read_text(encoding="utf-8"))
                 options = config["options"]
                 digest = config_sha1(path, config)
                 target = self._inside(str(path.parent / options.get("base_path", ".") / options["target_path"]))
@@ -767,7 +775,7 @@ class ForkProject:
         import yaml
 
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            data = _load_yaml(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, yaml.YAMLError):
             return {}
         entries = data.get("versions") if isinstance(data, dict) else None
@@ -811,7 +819,7 @@ class ForkProject:
         out: dict[str, tuple[str, str | None]] = {}
         for path in sorted((self.root / "ver" / "splat").glob("*.*.*.yaml")):
             try:
-                config = yaml.safe_load(path.read_text(encoding="utf-8"))
+                config = _load_yaml(path.read_text(encoding="utf-8"))
             except (OSError, ValueError, yaml.YAMLError):
                 continue
             options = config.get("options") if isinstance(config, dict) else None
@@ -839,7 +847,7 @@ class ForkProject:
 
         config_path = self._splat_yaml()
         try:
-            config = yaml.safe_load(config_path.read_text(encoding="utf-8")) if config_path else None
+            config = _load_yaml(config_path.read_text(encoding="utf-8")) if config_path else None
         except (OSError, ValueError, yaml.YAMLError):
             return {}
         digest = config_sha1(config_path, config) if isinstance(config, dict) else None
@@ -932,7 +940,7 @@ class ForkProject:
             originals = {}
             for version, path in configs.items():
                 try:
-                    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+                    config = _load_yaml(path.read_text(encoding="utf-8"))
                 except (OSError, ValueError, yaml.YAMLError):
                     return {}
                 if not isinstance(config, dict) or not isinstance(config.get("options"), dict):
@@ -1016,7 +1024,7 @@ class ForkProject:
             text = path.read_text(encoding="utf-8")
             if "segments:" not in text or "target_path" not in text:
                 return None
-            config = yaml.safe_load(text)
+            config = _load_yaml(text)
         except (OSError, ValueError, yaml.YAMLError):
             return None
         options = config.get("options") if isinstance(config, dict) else None
@@ -1245,7 +1253,7 @@ class ForkProject:
 
             config_path = self._splat_yaml()
             try:
-                config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                config = _load_yaml(config_path.read_text(encoding="utf-8"))
             except (OSError, ValueError, yaml.YAMLError):
                 return manual
             options = config.get("options") if isinstance(config, dict) else None
@@ -1384,7 +1392,7 @@ class ForkProject:
         import yaml
 
         try:
-            options = (yaml.safe_load(config.read_text(encoding="utf-8")) or {}).get("options") or {}
+            options = (_load_yaml(config.read_text(encoding="utf-8")) or {}).get("options") or {}
         except (OSError, ValueError, yaml.YAMLError, AttributeError):
             return False
         name = options.get("ld_script_path")
@@ -2105,7 +2113,7 @@ class ForkProject:
         from .. import consoles
 
         try:
-            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            config = _load_yaml(path.read_text(encoding="utf-8"))
             if not isinstance(config, dict) or not isinstance(config.get("options"), dict):
                 raise ForkError("automatic objdiff setup needs a supported splat configuration")
             console = consoles.get(config["options"].get("platform"))

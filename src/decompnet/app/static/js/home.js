@@ -732,7 +732,7 @@ $("libraryPick").onclick = async (e) => {
 function openRomLibrary() {
   const folder = S.st?.settings?.rom_library || "";
   if (!folder) return romLibrarySetup();
-  const body = dialog("Your ROM library", `<p class="muted">Pick one of your games to start decompiling it. decompdecomp reads it where it is, without copying it.</p>
+  const body = dialog("Your ROM library", `<p class="muted">Pick one of your games to start decompiling it. Games that already have a project aren't listed. decompdecomp reads the game where it is, without copying it.</p>
     <p class="small"><span class="muted">Folder:</span> <span class="mono">${esc(folder)}</span> · <button class="link-btn" type="button" id="rlChange">Change folder</button></p>
     <div class="row"><input id="rlFilter" class="grow" type="search" placeholder="Filter games" aria-label="Filter games" value="${esc(romLib.filter)}">
       <button class="ghost" type="button" id="rlRun">Look again</button></div>
@@ -820,6 +820,7 @@ async function followRomLibrary(job) {
     const result = await followJob(job, null, (_, j) => { if (romLib.job !== job) return; const log = romLibraryRunning(); if (log) updateWorkProgress(log, j.progress); });
     if (romLib.job !== job) return;  // the folder changed while it ran: its list is someone else's now
     romLib.games = result.games;
+    romLib.hidden = result.hidden || 0;
     message = romLib.message = result.message;
   } catch (e) {
     failed = romLib.error = e.message;
@@ -854,6 +855,11 @@ function renderRomLibrary() {
   const box = $("rlList");
   if (!box || S.dialogKind !== "rom-library") return;
   if (!romLib.games) { box.innerHTML = ""; return; }
+  if (!romLib.games.length && romLib.hidden) {
+    box.innerHTML = `<p class="muted">Every game here already has a project. Add more games to the folder, or <button class="link-btn" type="button" id="rlChange2">choose another folder</button>.</p>`;
+    box.querySelector("#rlChange2").onclick = () => romLibrarySetup(romLib.folder);
+    return;
+  }
   if (!romLib.games.length) {
     box.innerHTML = `<p class="muted">No game files decompdecomp can start from were found here. Games inside .zip or .7z archives need unpacking first, or <button class="link-btn" type="button" id="rlChange2">choose another folder</button>.</p>`;
     box.querySelector("#rlChange2").onclick = () => romLibrarySetup(romLib.folder);
@@ -881,7 +887,11 @@ function renderRomLibrary() {
     };
   });
   box.querySelectorAll("[data-rl-start]").forEach((b) => {
-    b.onclick = () => askPath("", romLib.games[Number(b.dataset.rlStart)].path);
+    b.onclick = () => {
+      const path = romLib.games[Number(b.dataset.rlStart)].path;
+      romLib.games = null;  // once it's imported it has a project: the next look leaves it out
+      askPath("", path);
+    };
   });
 }
 $("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…");

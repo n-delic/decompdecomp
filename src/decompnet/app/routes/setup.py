@@ -42,16 +42,19 @@ def register(app: App) -> None:
 
     @mcp.custom_route("/api/rom-library/games", methods=["POST"])
     async def api_rom_library_games(request: Request) -> Response:
-        """The home screen's ROM library picker: list the games in the library folder (romlibrary.games), as a job
-        with progress and Stop. No folder set: no job, and the page offers to set one."""
+        """The home screen's ROM library picker: list the games in the library folder that have no project yet
+        (romlibrary.games), as a job with progress and Stop. No folder set: no job, and the page offers to set one."""
         if (bad := guard(request, write=True)):
             return bad
-        from ..romlibrary import games
+        from ..romlibrary import games, imported_sha1s
 
         folder = str(settings.data.get("rom_library") or "")
         if not folder:
             return JSONResponse({"job": None, "folder": ""})
-        job = await app.control(lambda: jobs.start("rom-library-games", lambda log: games(folder, log),
+
+        def work(log):
+            return games(folder, log, imported_sha1s(net, log))
+        job = await app.control(lambda: jobs.start("rom-library-games", work,
                                                    cancel_message="Stopped looking through the ROM library."))
         return JSONResponse({"job": job, "folder": folder})
 

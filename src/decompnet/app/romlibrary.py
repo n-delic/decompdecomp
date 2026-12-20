@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import time
@@ -178,17 +179,102 @@ def directory_matches(projects: list[dict], folder: str, check_cancel) -> dict:
     return {'matches': sorted(matches), 'message': message}
 
 
-def games(folder: str, log) -> dict:
+GAMES_SECONDS = 120  # listing with every file identified: hashing reads whole cartridges, and disc programs
+
+
+_EXPECTED: dict[tuple[str, str], frozenset[str]] = {}  # a public decomp's expected SHA-1s, per checkout and version
+
+
+def _expected(root: str, version: str | None) -> frozenset[str]:
+    """The SHA-1s a public decomp's own files expect. Reading them parses its build files (seconds for a big one),
+    and they only change with the game a project targets, so each is read once per run of the app."""
+    from ..forks.project import ForkProject
+
+    key = (root, str(version or ''))
+    if key not in _EXPECTED:
+        try:
+            needs = ForkProject(Path(root)).needs(version)
+            _EXPECTED[key] = frozenset(str(v['sha1']).lower() for v in [needs, *needs.get('rom_versions', [])]
+                                       if isinstance(v, dict) and v.get('sha1'))
+        except Exception:  # noqa: BLE001 - one unreadable checkout must not hide the whole library
+            return frozenset()
+    return _EXPECTED[key]
+
+
+def imported_sha1s(net, log=None) -> set[str]:
+    """What the projects already here say their game is, in each of the forms an import checks before starting
+    another project for the same game: a ROM import's `rom.sha1` (Console.read_game), a from-scratch project's
+    `program_sha1` (Console.game_info), a public decomp's `game_sha1` (forkroom.game_identity) and the SHA-1s its
+    own files expect (ForkProject.needs). Read from the catalog, so no idle project's database is opened."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    known, forks = set(), []
+    for row in net.store.all('SELECT root, config FROM projects'):
+        try:
+            cfg = json.loads(row['config'] or '{}')
+        except ValueError:
+            continue
+        rom = cfg.get('rom') if isinstance(cfg.get('rom'), dict) else {}
+        known.update(str(v).lower() for v in (rom.get('sha1'), rom.get('analysis_sha1'), cfg.get('program_sha1'),
+                                             cfg.get('game_sha1')) if v)
+        if cfg.get('kind') == 'fork' and cfg.get('origin') != 'scratch' and Path(row['root']).is_dir():
+            forks.append((row['root'], cfg.get('version')))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for done, expected in enumerate(pool.map(lambda f: _expected(*f), forks), 1):
+            known.update(expected)
+            if log is not None:
+                log.progress({'phase': 'Reading which games already have projects', 'done': done, 'total': len(forks)})
+    return known
+
+
+_STEPS = ('library', 'identity', 'program')
+
+
+@lru_cache(maxsize=30000)
+def _identity(path: str, size: int, mtime: int, ctime: int, platform: str, step: str) -> str | None:
+    """One form of `path`'s identity (imported_sha1s), cached while the file is unchanged: `library` the bytes in the
+    order public decomps expect (Console.library_sha1), `identity` what the console says a file is (a disc's main
+    program), `program` what its import checks (a ROM console's read_game, a project console's game_info)."""
+    console, file = consoles.get(platform), Path(path)
+    try:
+        if step == 'library':
+            return console.library_sha1(file) if size <= MAX_FILE_BYTES else None  # a whole disc: its program below
+        if step == 'identity':
+            return console.identity(file)
+        if console.mode == consoles.ROM:
+            return console.read_game(file, file.name).info.get('sha1')
+        if console.mode == consoles.PROJECT:
+            return console.game_info(file).get('sha1')
+    except Exception:  # noqa: BLE001 - a file one reader can't take may still be known by another
+        pass
+    return None
+
+
+def imported(path: Path, platform: str, known: set[str] | frozenset[str]) -> bool:
+    """Whether a project already has this game: the cheapest form first (one read of a cartridge), the rest only
+    when it doesn't settle it."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    reader = _identity if CACHE_HASHES else _identity.__wrapped__
+    key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, platform)
+    return any((value := reader(*key, step)) and value.lower() in known for step in _STEPS)
+
+
+def games(folder: str, log, known: set[str] | frozenset[str] = frozenset()) -> dict:
     """The game files in the ROM library that a console can start a project from, for the home screen's picker.
 
     Only the first HEAD_BYTES of each file are read (a disc image is gigabytes), so unlike the hash searches above
-    there is no byte budget, only the file and time limits. Archives and links are skipped as everywhere here."""
+    there is no byte budget, only the file and time limits. Archives and links are skipped as everywhere here.
+    A game whose identity is in `known` (imported_sha1s) already has a project, and is left out of the list."""
     if not folder:
         return {'folder': '', 'games': [], 'message': 'No ROM library folder is set.'}
     root = Path(folder).expanduser()
     if not root.is_dir():
         return {'folder': folder, 'games': [], 'message': 'The ROM library folder is unavailable: choose it again.'}
-    found, visited, incomplete, limited = [], 0, False, False
+    found, visited, incomplete, limited, hidden = [], 0, False, False, 0
+    budget = GAMES_SECONDS if known else MAX_SECONDS
     started = time.monotonic()
     startable = consoles.startable()
 
@@ -201,7 +287,7 @@ def games(folder: str, log) -> dict:
         dirs[:] = sorted(d for d in dirs if not d.startswith('.')
                          and not (Path(parent, d).is_symlink() or os.path.isjunction(Path(parent, d))))
         for name in sorted(files):
-            if visited >= MAX_FILES or time.monotonic() - started >= MAX_SECONDS:
+            if visited >= MAX_FILES or time.monotonic() - started >= budget:
                 limited = True
                 break
             path = Path(parent, name)
@@ -220,6 +306,9 @@ def games(folder: str, log) -> dict:
                 console = next((c for c in startable if c.sniff(head, path)), None)
                 if console is None or not console.library_candidate(path, size):
                     continue
+                if known and imported(path, console.id, known):
+                    hidden += 1
+                    continue
             except Exception:  # noqa: BLE001 - one unreadable or odd file must not end the listing
                 incomplete = True
                 continue
@@ -228,11 +317,13 @@ def games(folder: str, log) -> dict:
                           'platform_short': console.short or console.name})
         if limited:
             break
-    count = f"{len(found)} game{'' if len(found) == 1 else 's'}"
+    count = f"{len(found)} game{'' if len(found) == 1 else 's'}" + (
+        f" you haven't imported ({hidden} already {'has a project' if hidden == 1 else 'have projects'}, so not listed)"
+        if hidden else '')
     if limited:
         message = f'Found {count} in the first {visited} files: the folder is too big to list in one go.'
     elif incomplete:
         message = f'Found {count}. Some files or folders could not be read.'
     else:
         message = f'Found {count} in {visited} files.'
-    return {'folder': folder, 'games': found, 'message': message, 'limited': limited}
+    return {'folder': folder, 'games': found, 'message': message, 'limited': limited, 'hidden': hidden}
