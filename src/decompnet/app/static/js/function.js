@@ -76,7 +76,9 @@ async function refreshFn(first) {
     $("fnName").textContent = d.name;
     fnBadge(d);
     $("fnSetAside").hidden = d.status !== "open";
-    $("fnActionsMenu").hidden = d.status !== "open";
+    $("fnUnmatch").hidden = d.status !== "matched";
+    $("fnActionsMenu").hidden = d.status !== "open" && d.status !== "matched";
+    if ($("fnActionsMenu").hidden) $("fnActionsMenu").open = false;
     $("fnSetAside").onclick = async () => {
       $("fnActionsMenu").open = false;
       const why = prompt(`Why does no C make ${d.name}? (optional: agents and you read it on its page)`, "hand-written assembly");
@@ -84,6 +86,22 @@ async function refreshFn(first) {
       try {
         await api("/api/setaside", { method: "POST", body: { slug: S.slug, name: d.name, why } });
         toast(`<code>${esc(d.name)}</code> is set aside: agents aren't handed it.`);
+        await refreshFn(false);
+        await refreshMap(true);
+      } catch (e) { toast(esc(e.message), "err"); }
+    };
+    $("fnUnmatch").onclick = async () => {
+      $("fnActionsMenu").open = false;
+      const where = S.ov.kind === "fork"
+        ? `This removes ${d.name}'s definition from its source file, commits the change, and reopens it (you can set it aside afterwards).`
+        : `This removes ${d.name}'s match and reopens it (you can set it aside afterwards).`;
+      if (!confirm(`Unmatch ${d.name}?\n\n${where}`)) return;
+      try {
+        await api("/api/unmatch", { method: "POST", body: { slug: S.slug, name: d.name } });
+        toast(`<code>${esc(d.name)}</code> is unmatched and open again.`);
+        S.editDirty = false;
+        S.ftab = null;
+        S.diffKey = null;
         await refreshFn(false);
         await refreshMap(true);
       } catch (e) { toast(esc(e.message), "err"); }

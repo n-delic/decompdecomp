@@ -1656,3 +1656,137 @@ def test_a_fork_rejection_says_where_it_stands_against_the_move_on_number(fork, 
     assert res["score"] is None
     assert "no longer builds byte for byte" in res["text"] and "Move-on count: no better in 1/" in res["text"]
     net.release(agent, name, "test only", slug)
+
+
+def _mini_git_fork(tmp_path, source_text: str):
+    """A minimal git-backed fork project with two matched functions (`keep` and `bad`) in src/game.c."""
+    import subprocess
+
+    from decompnet.app.engine import RomNetwork
+    from decompnet.forks.project import Unit
+
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    src = root / "src" / "game.c"
+    src.write_text(source_text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+    subprocess.run(["git", "add", "src/game.c"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=root, check=True)
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    cfg = {"kind": "fork", "platform": "gc", "ready": True, "origin": "scratch", "measures": {}}
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,config) VALUES('game','Game',?,?)",
+                         (str(root), json.dumps(cfg))).lastrowid
+        for name, sym in (("keep", "keep"), ("bad", "bad")):
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta,asm,"
+                       "matched_source,matched_at,best_source,best_score,readable) "
+                       "VALUES(?,?,16,4,'matched','src/game.c',?,'','int f(void){return 0;}',1.0,"
+                       "'int f(void){return 0;}',0,1)",
+                       (pid, name, json.dumps({"symbol": sym, "source": "src/game.c", "held": "abc"})))
+    unit = Unit(name="src/game.c", target=root / "orig.o", base=root / "build.o", source="src/game.c", complete=False,
+                scratch={})
+    unit.base.write_bytes(b"")
+    return net, "game", root, src, unit
+
+
+def _git_log(root):
+    import subprocess
+    return subprocess.check_output(["git", "log", "--format=%s"], cwd=root, text=True).splitlines()
+
+
+def test_fork_unmatch_removes_definition_commits_and_reopens(tmp_path, monkeypatch):
+    """In fork mode, unmatching removes the definition (plus its comment and marker), verifies the unit builds and
+    keeps matched neighbours intact, commits forward, clears DB match state and `held`, and emits a reopen event."""
+    from decompnet.forks import objdiff
+    from decompnet.forks import project as fork_project
+
+    initial = (
+        "int keep(void) {\n"
+        "    return 1;\n"
+        "}\n\n"
+        "// FUNCTION: 0x00001000\n"
+        "// accidentally matched data\n"
+        "int bad(void) {\n"
+        "    return 2;\n"
+        "}\n"
+    )
+    net, slug, root, src, unit = _mini_git_fork(tmp_path, initial)
+    monkeypatch.setattr(fork_project.ForkProject, "unit", lambda self, name: unit)
+    monkeypatch.setattr(fork_project.ForkProject, "linkable", lambda self: False)
+    monkeypatch.setattr(net.forks, "_build_unit", lambda proj, fp, u: (True, ""))
+
+    def fake_diff(self, u, symbol):
+        text = src.read_text(encoding="utf-8")
+        has_bad = "int bad(" in text
+        scores = {"keep": 100.0, "bad": 100.0 if has_bad else None}
+        return objdiff.FunctionDiff("bad", 100.0 if has_bad else None, [], 16, scores, ["keep", "bad"], {})
+
+    monkeypatch.setattr(fork_project.ForkProject, "diff", fake_diff)
+    net.unmatch("bad", slug)
+
+    after = src.read_text(encoding="utf-8")
+    assert "int keep(" in after
+    assert "int bad(" not in after and "FUNCTION: 0x00001000" not in after and "accidentally matched data" not in after
+    log = _git_log(root)
+    assert log[0] == "Unmatch bad" and len(log) == 2
+    row = net.store.one("SELECT status, matched_source, matched_at, best_source, best_score, readable, meta "
+                        "FROM functions WHERE name='bad'")
+    assert row["status"] == "open" and row["matched_source"] is None and row["matched_at"] is None
+    assert row["best_source"] is None and row["best_score"] is None and row["readable"] == 0
+    assert "held" not in json.loads(row["meta"])
+    ev = net.store.one("SELECT kind, detail FROM events ORDER BY id DESC LIMIT 1")
+    assert ev["kind"] == "reopen" and "unmatched" in ev["detail"]
+    # User can immediately set it aside after unmatching
+    net.set_aside_by_you("bad", slug, "misidentified data")
+    assert net.store.one("SELECT status FROM functions WHERE name='bad'")["status"] == "asm"
+
+
+def test_fork_unmatch_rolls_back_on_build_error_regression_still_matched_or_linked(tmp_path, monkeypatch):
+    """Any unsafe removal in fork mode rolls back the source file, leaves the DB matched, and makes no commit."""
+    from decompnet.forks import objdiff
+    from decompnet.forks import project as fork_project
+    from decompnet.network import NetworkError
+
+    initial = "int keep(void) {\n    return 1;\n}\n\nint bad(void) {\n    return 2;\n}\n"
+    net, slug, root, src, unit = _mini_git_fork(tmp_path, initial)
+    monkeypatch.setattr(fork_project.ForkProject, "unit", lambda self, name: unit)
+    monkeypatch.setattr(fork_project.ForkProject, "linkable", lambda self: False)
+
+    # 1. Build failure after removing definition
+    builds = iter([(True, ""), (False, "error: undeclared"), (True, "")])
+    monkeypatch.setattr(net.forks, "_build_unit", lambda proj, fp, u: next(builds))
+    monkeypatch.setattr(fork_project.ForkProject, "diff", lambda self, u, sym: objdiff.FunctionDiff(
+        "bad", 100.0, [], 16, {"keep": 100.0, "bad": 100.0}, ["keep", "bad"], {}))
+    with pytest.raises(NetworkError, match="broke the build"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+    assert net.store.one("SELECT status FROM functions WHERE name='bad'")["status"] == "matched"
+
+    # 2. Neighbor regression after removing definition
+    monkeypatch.setattr(net.forks, "_build_unit", lambda proj, fp, u: (True, ""))
+    monkeypatch.setattr(fork_project.ForkProject, "diff", lambda self, u, sym: (
+        objdiff.FunctionDiff("bad", 100.0, [], 16, {"keep": 100.0, "bad": 100.0}, ["keep", "bad"], {})
+        if sym is None else
+        objdiff.FunctionDiff("bad", None, [], 16, {"keep": 80.0, "bad": None}, ["keep", "bad"], {})
+    ))
+    with pytest.raises(NetworkError, match="broke matched function"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+
+    # 3. Still matches even after removing definition
+    monkeypatch.setattr(fork_project.ForkProject, "diff", lambda self, u, sym: objdiff.FunctionDiff(
+        "bad", 100.0, [], 16, {"keep": 100.0, "bad": 100.0}, ["keep", "bad"], {}))
+    with pytest.raises(NetworkError, match="still matches"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+
+    # 4. Linked unit refuses before touching disk
+    linked_unit = dataclasses.replace(unit, complete=True)
+    monkeypatch.setattr(fork_project.ForkProject, "unit", lambda self, name: linked_unit)
+    monkeypatch.setattr(fork_project.ForkProject, "linkable", lambda self: True)
+    with pytest.raises(NetworkError, match="linked file"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1

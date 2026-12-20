@@ -3613,6 +3613,95 @@ class ForkEngine:
             text = f"{percent_text(pct)} match (score {score}; 0 = identical).\n{d.render()}{missing}"
         return {"text": remembered(text, score) + stall, "score": score, "matched": False}
 
+    def unmatch(self, slug: str, function: str) -> None:
+        """Remove a matched function's definition from its source file, rebuild and verify neighbours stay matched,
+        commit the change forward, and reopen the function (or return it to 'asm' if set_aside.json lists it)."""
+        proj, fp, _ = self.get(slug)
+        fn = self._fn(slug, function)
+        if fn["status"] != "matched":
+            raise NetworkError(f"{fn['name']} isn't matched (it's {fn['status']}): only a matched function can be unmatched")
+        unit = fp.unit(fn["unit"])
+        if not unit.source:
+            raise NetworkError(f"{fn['name']} has no source file, so it can't be removed from the project")
+        if unit.complete and fp.linkable():
+            raise NetworkError(f"{fn['name']} is in a linked file ({unit.source}); unlink it before unmatching")
+        with self._tree(proj).shared(), self._unit_lock(proj, unit.name):
+            fn = self._fn(slug, function)
+            if fn["status"] != "matched":
+                raise NetworkError(f"{fn['name']} isn't matched (it's {fn['status']}): only a matched function can be unmatched")
+            meta = self._meta(fn)
+            symbol = meta.get("symbol") or fn["name"]
+            path = fp.safe_path(unit.source, write=True)
+            try:
+                before = path.read_text(errors="replace", encoding="utf-8")
+            except OSError as e:
+                raise NetworkError(f"couldn't read {unit.source}: {e}") from None
+            _, span = self._find(before, self._names(meta, fn))
+            if span is None:
+                raise NetworkError(f"couldn't find {fn['name']} in {unit.source}: remove it from the source file directly")
+            if csource.is_stub(before[span[0]:span[1]]):
+                raise NetworkError(f"{fn['name']} is an assembly stub in {unit.source}; it can't be unmatched by removing it")
+            if self._hidden(fp, before, span[0]):
+                raise NetworkError(f"{fn['name']} is inside a preprocessor branch the build leaves out in {unit.source}; remove the compiled definition directly")
+            if not csource.at_file_scope(before, span[0]):
+                raise NetworkError(f"{fn['name']} is defined inside a class or nested scope in {unit.source}; remove it in the source file directly")
+            lo = csource.comment_above(before, span[0])
+            lo = csource.marker_above(before, lo)
+            hi = span[1]
+            head, tail = before[:lo], before[hi:]
+            if head.endswith("\n\n") and tail.startswith("\n"):
+                tail = tail[1:]
+            elif not head and tail.startswith("\n"):
+                tail = tail.lstrip("\n")
+            after = head + tail
+            scores, _ = self._baseline(proj, fp, unit, before)
+            held = self._held(proj, unit.name, before)
+            if scores is not None:
+                protected = {n for n, pct in scores.items()
+                             if n != symbol and n not in held and pct is not None and pct >= 100}
+            else:
+                protected = {n for n, pct in (self._last_scores(proj, unit) or {}).items()
+                             if n != symbol and n not in held and pct is not None and pct >= 100}
+
+            def undo() -> None:
+                _rewrite(path, before)
+                if self._build_unit(proj, fp, unit)[0] and scores is not None:
+                    self._keep_scores(proj, unit, before, scores)
+
+            _rewrite(path, after)
+            ok, log = self._build_unit(proj, fp, unit)
+            if not ok:
+                undo()
+                raise NetworkError(f"couldn't unmatch {fn['name']}: removing it from {unit.source} broke the build "
+                                   f"(change undone):\n{_tail(log)}")
+            try:
+                d = fp.diff(unit, symbol)
+            except (ObjdiffError, ForkError) as e:
+                undo()
+                raise NetworkError(f"couldn't unmatch {fn['name']}: objdiff couldn't compare (change undone): {e}") from None
+            broken = sorted(n for n in protected if n and (d.unit_scores.get(n) or 0) < 100)
+            if broken:
+                undo()
+                raise NetworkError(f"couldn't unmatch {fn['name']}: removing it broke matched function(s) "
+                                   f"{', '.join(broken[:8])} (change undone)")
+            if d.matched or ((d.unit_scores.get(symbol) or 0) >= 100 and symbol not in held):
+                undo()
+                raise NetworkError(f"couldn't unmatch {fn['name']}: {unit.source} still matches it after removing its "
+                                   "definition (change undone)")
+            self._keep_scores(proj, unit, after, d.unit_scores)
+            self._commit(proj, fp, unit.source, f"Unmatch {meta.get('demangled') or symbol}\n\n"
+                                                "Unmatched by you with decompdecomp.")
+            new_meta = {k: v for k, v in meta.items() if k != "held"}
+            status = "asm" if new_meta.get("set_aside") else "open"
+            with self.net.store.tx() as db:
+                db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
+                changed = db.execute(
+                    "UPDATE functions SET status=?, matched_source=NULL, matched_agent_id=NULL, matched_at=NULL, "
+                    "best_source=NULL, best_score=NULL, best_agent_id=NULL, readable=0, meta=? "
+                    "WHERE id=? AND status='matched'", (status, json.dumps(new_meta), fn["id"])).rowcount
+                if changed:
+                    self.net._event(db, proj["id"], None, "reopen", f"{fn['name']}: open again (you unmatched it)")
+
     def try_compiler(self, agent: Agent, slug: str, function: str, compiler: str, flags: str = "",
                      source: str = "") -> str:
         """A function's C built with another of its console's compilers, where the project lets each source file have

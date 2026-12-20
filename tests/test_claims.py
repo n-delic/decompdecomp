@@ -613,6 +613,36 @@ def test_you_set_a_function_aside_at_once_and_give_it_back(tmp_path):
         assert "isn't open" in str(e)
 
 
+def test_you_unmatch_a_matched_function_and_can_set_it_aside(tmp_path):
+    """The user manually removes a bad match: it becomes open again (matched and best sources cleared, attempt history
+    kept, claim removed, reopen event emitted) so it can immediately be set aside. Non-matched functions are rejected."""
+    net = _one_function_game(tmp_path)
+    agent, _ = net.local_agent("opencode-beam-free-1")
+    fn = net.store.one("SELECT id, project_id FROM functions WHERE name='piece'")
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched', matched_source='int piece(){return 0;}', "
+                   "matched_agent_id=?, matched_at=1.0, best_source='int piece(){return 0;}', best_score=0, "
+                   "best_agent_id=?, readable=1 WHERE id=?", (agent.id, agent.id, fn["id"]))
+        db.execute("INSERT INTO attempts(function_id,agent_id,score,source,created_at) VALUES(?,?,0,'int piece(){return 0;}',1.0)",
+                   (fn["id"], agent.id))
+        db.execute("INSERT INTO claims VALUES(?,?,1.0,9999999999.0)", (fn["id"], agent.id))
+    net.unmatch("piece", "game")
+    row = net.store.one("SELECT status, matched_source, matched_agent_id, matched_at, best_source, best_score, "
+                        "best_agent_id, readable FROM functions WHERE id=?", fn["id"])
+    assert row["status"] == "open"
+    assert row["matched_source"] is None and row["matched_agent_id"] is None and row["matched_at"] is None
+    assert row["best_source"] is None and row["best_score"] is None and row["best_agent_id"] is None
+    assert row["readable"] == 0
+    assert not net.store.all("SELECT * FROM claims WHERE function_id=?", fn["id"])
+    assert len(net.store.all("SELECT * FROM attempts WHERE function_id=?", fn["id"])) == 1
+    ev = net.store.one("SELECT kind, detail FROM events WHERE project_id=? ORDER BY id DESC LIMIT 1", fn["project_id"])
+    assert ev["kind"] == "reopen" and "unmatched" in ev["detail"]
+    net.set_aside_by_you("piece", "game", "misidentified data")
+    assert net.store.one("SELECT status FROM functions WHERE id=?", fn["id"])["status"] == "asm"
+    with pytest.raises(network.NetworkError, match="isn't matched"):
+        net.unmatch("piece", "game")
+
+
 def _notes_no_c_makes(net, pid, function_id, names):
     """Notes from agents of two models saying no C makes the function: what Check again's not_c_from_notes reads."""
     for name in names:
