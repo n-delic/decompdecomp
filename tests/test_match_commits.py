@@ -384,6 +384,27 @@ def test_renames_after_the_checkpoint_get_their_own_checkpoint_and_the_match_com
     assert 'best/route_point.c' in files and 'best/g.c' not in files
 
 
+def test_the_rename_checkpoint_commits_without_holding_the_project_lock(automatic, monkeypatch):
+    """A game whose polishing agents renamed functions every few commits stayed locked over 5 minutes while the
+    commits' own checkpoint hashed its save into Git, and every agent on it timed out. Only the captures hold it."""
+    net, root, _, _ = automatic
+    enable(automatic)
+    match(automatic, note='Use the signed comparison')
+    with net.store.tx() as db:db.execute("UPDATE functions SET name='route_point' WHERE name='g'")
+    net.progress.sync('game', force=True)
+    lock = net.progress._project_lock('game')
+    original, held = repository_progress.commit_snapshot, []
+    def watched(*args, **kwargs):
+        held.append(lock._is_owned())
+        return original(*args, **kwargs)
+    monkeypatch.setattr(repository_progress, 'commit_snapshot', watched)
+    match_commits.process(net, 'game')
+    assert held == [False, False]  # the checkpoint, then the function's commit
+    assert git(root, 'log', '-2', '--format=%s').splitlines() == ['Use the signed comparison', 'Save 1 renamed function']
+    assert match_commits.status(net, net.project_row('game'))['pending'] == 0
+    assert not lock._is_owned()
+
+
 def test_other_layout_changes_get_their_own_checkpoint_and_the_match_commits(automatic):
     """Agents cut a few boundaries in a game after its last checkpoint; 937 queued matches waited for a click."""
     net, root, _, _ = automatic

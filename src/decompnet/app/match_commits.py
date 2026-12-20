@@ -443,9 +443,17 @@ def process(net, slug, output=log.info):
                             count = len(changed.moved)
                             what = f'the new layout of {count:,} function{"s" * (count != 1)}'
                         log(f'Saving a progress checkpoint with {what}…')
+                        # The checkpoint takes the project's lock itself, only while it captures the save. Holding
+                        # it here too kept the game locked while Git hashed thousands of files (over 5 minutes on
+                        # a game whose polishing agents rename functions every few commits), and every agent on it
+                        # timed out. Only this function's own capture below needs the lock again.
+                        capture_lock.close()
                         repository_setup.checkpoint(net, slug, root, saves.default_folder(net, slug).resolve(), log,
                                                     message=f'Save {what}')
                         cache.pop('head', None)
+                        committed_manifest(root, manifest_path, cache)  # (the new HEAD's, read before the lock)
+                        project_lock.acquire()
+                        capture_lock.callback(project_lock.release)
                         files, paths, head = scoped_snapshot(net, proj, root, job, log, cache)
                     # The captured bytes are private. Let judges record results while Git builds its index.
                     capture_lock.close()
