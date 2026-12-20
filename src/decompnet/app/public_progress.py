@@ -646,19 +646,34 @@ def _get_text(url: str) -> str:
         raise NetworkError(f"Could not reach the progress page: {error}") from error
 
 
-def published_games(url: str, *, fetch=_get_text, now=time.monotonic) -> dict[str, dict]:
+def published_games(url: str, *, get=_get, fetch=_get_text, now=time.monotonic) -> dict[str, dict]:
     """Every game on the progress page by its ROM's SHA-1 (the page's id for a game): its title there, how much of
-    its code is matched (percent of bytes, as the page shows it), functions matched of all, and its page. The page
-    lists its games as a table and has no JSON list of them, so the table is read; a page that changed its table
-    gives no games rather than wrong ones. Kept a few minutes: the ROM library asks each time it lists."""
+    its code is matched (percent of bytes, as the page shows it), functions matched of all, and its page. Read from
+    the page's games list for programs (`/api/games`); a page from before it had one (a 404) has its games table
+    read instead, and a table that changed gives no games rather than wrong ones. Kept a few minutes: the ROM
+    library asks each time it lists."""
     if _games_kept["url"] == url and now() - _games_kept["at"] < GAMES_KEPT_SECONDS:
         return _games_kept["games"]
-    import html
+    listed = get(url + "/api/games")
+    if isinstance(listed, dict) and isinstance(listed.get("games"), list):
+        found = {}
+        for g in listed["games"]:
+            sha1 = str(g.get("id") or "").lower() if isinstance(g, dict) else ""
+            if not re.fullmatch(r"[0-9a-f]{40}", sha1):  # (a game published before ids were its ROM's)
+                continue
+            try:
+                found[sha1] = {"title": str(g.get("title") or ""), "console": str(g.get("console") or ""),
+                               "percent": float(g["percent"]), "matched": int(g["matched"]),
+                               "functions": int(g["functions"]), "page": f"{url}/g/{sha1}"}
+            except (KeyError, TypeError, ValueError):
+                continue
+    else:
+        import html
 
-    found = {}
-    for sha1, title, console, percent, matched, functions in _GAME_ROW.findall(fetch(url + "/")):
-        found[sha1] = {"title": html.unescape(title), "console": html.unescape(console), "percent": float(percent),
-                       "matched": int(matched), "functions": int(functions), "page": f"{url}/g/{sha1}"}
+        found = {}
+        for sha1, title, console, percent, matched, functions in _GAME_ROW.findall(fetch(url + "/")):
+            found[sha1] = {"title": html.unescape(title), "console": html.unescape(console), "percent": float(percent),
+                           "matched": int(matched), "functions": int(functions), "page": f"{url}/g/{sha1}"}
     _games_kept.update(at=now(), url=url, games=found)
     return found
 

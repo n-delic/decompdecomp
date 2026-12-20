@@ -18,23 +18,45 @@ PAGE = ("<table><tbody>"
         "</tbody></table>")
 
 
-def test_the_games_table_gives_each_games_progress_by_its_sha1(monkeypatch):
+def test_the_games_list_gives_each_games_progress_by_its_sha1(monkeypatch):
     monkeypatch.setitem(public_progress._games_kept, "at", 0.0)
-    fetched, clock = [], [1000.0]
+    asked, clock = [], [1000.0]
+    listed = {"version": 1, "games": [
+        {"id": A, "title": "A Game's Title", "console": "N64", "percent": 41.0, "matched": 2288, "functions": 2816},
+        {"id": B.upper(), "title": "Another", "console": "PS1", "percent": 100, "matched": 12, "functions": 12},
+        {"id": "0123456789abcdef0123456789abcdef", "title": "Old id", "percent": 5, "matched": 1, "functions": 2},
+        {"id": "c" * 40, "title": "No figures"},
+        "not a game",
+    ]}
+
+    def get(url):
+        asked.append(url)
+        return listed
 
     def fetch(url):
-        fetched.append(url)
-        return PAGE
-    games = public_progress.published_games("https://page.test", fetch=fetch, now=lambda: clock[0])
+        raise AssertionError("the table isn't read when the list is there")
+    games = public_progress.published_games("https://page.test", get=get, fetch=fetch, now=lambda: clock[0])
     assert set(games) == {A, B}
     assert games[A] == {"title": "A Game's Title", "console": "N64", "percent": 41.0, "matched": 2288,
                         "functions": 2816, "page": f"https://page.test/g/{A}"}
     # kept a few minutes: listing the library again doesn't ask the page again
     clock[0] += 60
-    public_progress.published_games("https://page.test", fetch=fetch, now=lambda: clock[0])
+    public_progress.published_games("https://page.test", get=get, fetch=fetch, now=lambda: clock[0])
     clock[0] += public_progress.GAMES_KEPT_SECONDS
-    public_progress.published_games("https://page.test", fetch=fetch, now=lambda: clock[0])
-    assert fetched == ["https://page.test/", "https://page.test/"]
+    public_progress.published_games("https://page.test", get=get, fetch=fetch, now=lambda: clock[0])
+    assert asked == ["https://page.test/api/games", "https://page.test/api/games"]
+
+
+def test_a_page_without_the_list_has_its_games_table_read(monkeypatch):
+    monkeypatch.setitem(public_progress._games_kept, "at", 0.0)
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return PAGE
+    games = public_progress.published_games("https://old.test", get=lambda url: None, fetch=fetch)
+    assert fetched == ["https://old.test/"] and set(games) == {A, B}
+    assert games[A]["title"] == "A Game's Title" and games[A]["percent"] == 41.0 and games[B]["functions"] == 12
 
 
 def test_only_names_a_split_can_use_come_from_the_map():
