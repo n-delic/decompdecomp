@@ -110,10 +110,22 @@ def test_mac_success_and_restart_cleanup(workspace, monkeypatch, legacy):
                                    'TotalSize': 1073741824, 'MountPoint': mount})
         return b''
     monkeypatch.setattr(workspace, 'run', run)
+    monkeypatch.setattr(workspace, 'unwatched', lambda path: calls.append(('unwatched', str(path))))
     workspace.start(True, logging.getLogger())
     assert any(call[0] == ('hdiutil' if legacy else 'diskutil') and 'attach' in call and '--help' not in call for call in calls)
+    # fseventsd reads no_log only at mount: the marker goes on after formatting, then the volume remounts.
+    order = [call[:2] for call in calls if call[1] in ('eraseVolume', mount, 'unmount', 'mount')]
+    assert order == [('diskutil', 'eraseVolume'), ('unwatched', mount), ('diskutil', 'unmount'), ('diskutil', 'mount')]
     assert not workspace.error
     assert os.environ['DECOMP_COMPILER_TMPDIR'] == mount + '/compiler'
     workspace.close()
     assert calls[-1] == ('diskutil', 'eject', '/dev/disk123')
     assert 'DECOMP_COMPILER_TMPDIR' not in os.environ
+
+
+def test_unwatched_marks_journal_and_spotlight(tmp_path):
+    (tmp_path / '.fseventsd').mkdir()  # fseventsd makes it on mount; the marker must not need it gone.
+    compiler_ramdisk.Workspace.unwatched(tmp_path)
+    compiler_ramdisk.Workspace.unwatched(tmp_path)
+    assert (tmp_path / '.fseventsd' / 'no_log').is_file()
+    assert (tmp_path / '.metadata_never_index').is_file()

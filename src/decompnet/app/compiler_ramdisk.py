@@ -20,6 +20,20 @@ class Workspace:
     def run(*args):
         return subprocess.run(args, check=True, capture_output=True, timeout=30).stdout
 
+    def mounted(self, device, volume):
+        info = plistlib.loads(self.run('diskutil', 'info', '-plist', device))
+        mount = Path(info['MountPoint'])
+        if mount != Path('/Volumes') / volume or not mount.is_dir():
+            raise ValueError('The RAM disk mount could not be verified.')
+        return mount
+
+    @staticmethod
+    def unwatched(mount):
+        """Mark a scratch volume for fseventsd and Spotlight to leave alone from its next mount."""
+        (mount / '.fseventsd').mkdir(exist_ok=True)
+        (mount / '.fseventsd' / 'no_log').touch()
+        (mount / '.metadata_never_index').touch()
+
     def start(self, enabled, logger):
         # An explicit path (including the old launcher) belongs to its caller.
         if not enabled or os.environ.get('DECOMP_COMPILER_TMPDIR'):
@@ -44,10 +58,15 @@ class Workspace:
                 self.device = device
                 volume = f'decompdecomp-ram-{os.getpid()}'
                 self.run('diskutil', 'eraseVolume', 'HFS+', volume, device)
-                info = plistlib.loads(self.run('diskutil', 'info', '-plist', device))
-                mount = Path(info['MountPoint'])
-                if mount != Path('/Volumes') / volume or not mount.is_dir():
-                    raise ValueError('The RAM disk mount could not be verified.')
+                mount = self.mounted(device, volume)
+                # macOS journals every file change on every local volume, RAM disks too: thousands of
+                # compiles a minute kept fseventsd above 100% CPU and wrote 331 MB of logs a day to the
+                # disk itself. Nothing watches compiler scratch, so the volume opts out of the journal and
+                # of Spotlight; fseventsd reads no_log only when a volume mounts, hence the remount.
+                self.unwatched(mount)
+                self.run('diskutil', 'unmount', device)
+                self.run('diskutil', 'mount', device)
+                mount = self.mounted(device, volume)
                 self.path = mount / 'compiler'
                 self.path.mkdir(mode=0o700)
             elif sys.platform.startswith('linux'):

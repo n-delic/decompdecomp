@@ -68,6 +68,15 @@ case "$(uname -s)" in
         info=$(diskutil info -plist "$device")
         mount=$(plutil -extract MountPoint raw - <<< "$info")
         [[ "$mount" == "/Volumes/$volume" && -d "$mount" ]]
+        # macOS journals every change on every local volume; compiles would keep fseventsd busy.
+        # It reads no_log only when a volume mounts, so mark the volume and remount it.
+        mkdir -p -- "$mount/.fseventsd"
+        touch -- "$mount/.fseventsd/no_log" "$mount/.metadata_never_index"
+        diskutil unmount "$device"
+        diskutil mount "$device"
+        info=$(diskutil info -plist "$device")
+        mount=$(plutil -extract MountPoint raw - <<< "$info")
+        [[ "$mount" == "/Volumes/$volume" && -d "$mount" ]]
         scratch="$mount/compiler"
         mkdir -m 700 -- "$scratch"
         ;;

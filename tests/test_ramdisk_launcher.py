@@ -34,6 +34,9 @@ set -eu
 [ "$DECOMP_HOME" = "$EXPECTED_HOME" ]
 [ "$(pwd)" = "$EXPECTED_CHECKOUT" ]
 [ -d "$DECOMP_COMPILER_TMPDIR" ]
+if [ "$(uname -s)" = Darwin ]; then
+    [ -f "$DECOMP_COMPILER_TMPDIR/../.fseventsd/no_log" ]
+fi
 if [ "$HOLD_UV" = 1 ]; then
     trap 'exit 0' TERM
 fi
