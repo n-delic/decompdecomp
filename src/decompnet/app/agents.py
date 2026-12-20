@@ -810,6 +810,23 @@ class Manager:
             db.execute("DELETE FROM helpers WHERE id=?", (sid,))
         self.sessions.pop(sid, None)
 
+    def restart_paused(self, slug: str) -> tuple[int, list[str]]:
+        """Start every paused helper on this project again, keeping each one's saved settings and continuing past any
+        that cannot start."""
+        restarted = 0
+        errors: list[str] = []
+        with self._lock:
+            paused = [s.id for s in self.sessions.values() if s.slug == slug and s.state == "paused"]
+            for sid in paused:
+                s = self.sessions.get(sid)
+                try:
+                    self.restart(sid)
+                    restarted += 1
+                except ValueError as e:
+                    label = (getattr(s, "label", "") or getattr(s, "agent_name", "") or sid) if s is not None else sid
+                    errors.append(f"{label}: {e}")
+        return restarted, errors
+
     def remove_paused(self, slug: str) -> int:
         """Forget only paused helpers on this project, without removing one restarted meanwhile."""
         with self._lock:

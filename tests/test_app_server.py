@@ -405,6 +405,37 @@ def test_helpers_started_to_polish_matched_code_get_that_task(tmp_path, monkeypa
     assert started == [{"model": "opus", "task": "readable", "per_session": agents.PER_SESSION}]
 
 
+def test_restart_paused_restarts_only_paused_helpers_on_the_project(app, monkeypatch):
+    from types import SimpleNamespace
+
+    client, _, manager = app
+    monkeypatch.setattr(manager, "sessions", {
+        "paused-ok": SimpleNamespace(id="paused-ok", slug="game", state="paused", label="claude-1"),
+        "paused-bad": SimpleNamespace(id="paused-bad", slug="game", state="paused", label="claude-2"),
+        "stopped-here": SimpleNamespace(id="stopped-here", slug="game", state="stopped", label="claude-3"),
+        "working-here": SimpleNamespace(id="working-here", slug="game", state="working", label="claude-4"),
+        "paused-elsewhere": SimpleNamespace(id="paused-elsewhere", slug="other", state="paused", label="claude-5"),
+    })
+    restarted = []
+
+    def fake_restart(sid):
+        if sid == "paused-bad":
+            raise ValueError("account removed")
+        restarted.append(sid)
+
+    monkeypatch.setattr(manager, "restart", fake_restart)
+
+    refused = client.post("/api/agents/restart", json={"slug": "game", "restart_paused": True})
+    assert refused.status_code == 403 and restarted == []
+
+    response = client.post("/api/agents/restart", json={"slug": "game", "restart_paused": True},
+                           headers={"X-Decomp": "1"})
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "restarted": 1, "errors": ["claude-2: account removed"]}
+    assert restarted == ["paused-ok"]
+
+
 def test_remove_paused_removes_only_paused_helpers_on_the_project(app, monkeypatch):
     from types import SimpleNamespace
 

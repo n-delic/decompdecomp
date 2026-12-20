@@ -122,6 +122,8 @@ function renderSessions(sessions) {
   const running = sessions.filter((s) => LIVE.includes(s.state));
   const paused = sessions.filter((s) => s.state === "paused");
   $("stopAll").hidden = running.length < 2;
+  $("restartPaused").hidden = paused.length === 0;
+  $("restartPaused").textContent = paused.length ? `Restart all paused (${paused.length})` : "Restart all paused";
   $("removePaused").hidden = paused.length === 0;
   $("removePaused").textContent = paused.length ? `Remove paused (${paused.length})` : "Remove paused";
   // decompiling helpers, then polishing ones (task "readable"), each group under its heading when both are at work
@@ -178,6 +180,26 @@ $("stopAll").onclick = async () => {
   await api("/api/agents/stop", { method: "POST", body: { slug: S.slug } }).catch((e) => toast(esc(e.message), "err"));
   toast("Stopping every agent on this project.");
   poll(false);
+};
+$("restartPaused").onclick = async () => {
+  const button = $("restartPaused");
+  button.disabled = true;
+  try {
+    const { restarted, errors = [] } = await api("/api/agents/restart", { method: "POST", body: { slug: S.slug, restart_paused: true } });
+    if (errors.length) {
+      const msg = restarted
+        ? `Restarted ${plural(restarted, "paused agent")}; ${plural(errors.length, "failed")}: ${errors.join("; ")}`
+        : `Could not restart ${plural(errors.length, "paused agent")}: ${errors.join("; ")}`;
+      toast(esc(msg), "err");
+    } else {
+      toast(`Restarted ${plural(restarted, "paused agent")}.`);
+    }
+    poll(false);
+  } catch (e) {
+    toast(esc(e.message), "err");
+  } finally {
+    button.disabled = false;
+  }
 };
 $("removePaused").onclick = async () => {
   const button = $("removePaused");

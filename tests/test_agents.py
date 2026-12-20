@@ -894,6 +894,49 @@ def test_antigravity_maps_the_display_name_its_settings_hold_to_the_slug_its_mod
     assert _command_model(later, sid, "antigravity", tmp_path) == pinned
 
 
+def test_restart_paused_restarts_only_paused_helpers_on_the_project_and_keeps_their_options(tmp_path, quiet):
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    opts_a = {"model": "paused-a", "account_id": "acc-1", "task": "readable", "prompts": {"extra": "keep a"}}
+    opts_b = {"model": "paused-b", "account_id": "acc-2", "task": "", "per_session": 3}
+    opts_missing = {"model": "paused-missing", "account_id": "gone"}
+    (paused_a,) = m.start("claude", "game", 1, opts_a)
+    (paused_b,) = m.start("claude", "game", 1, opts_b)
+    (paused_missing,) = m.start("claude", "game", 1, opts_missing)
+    (stopped_id,) = m.start("claude", "game", 1, {"model": "stopped"})
+    (working_id,) = m.start("claude", "game", 1, {"model": "working"})
+    (elsewhere_id,) = m.start("claude", "other", 1, {"model": "paused-elsewhere"})
+    for sid in (paused_a, paused_b, paused_missing, elsewhere_id):
+        m.sessions[sid].state = "paused"
+        m.sessions[sid].restarts = 4
+        m._save(m.sessions[sid])
+    m.sessions[stopped_id].state = "stopped"
+    m._save(m.sessions[stopped_id])
+    m.sessions[working_id].state = "working"
+    m._save(m.sessions[working_id])
+    m.options_now = lambda kind, options: None if options.get("account_id") == "gone" else options
+
+    restarted, errors = m.restart_paused("game")
+
+    assert restarted == 2
+    assert len(errors) == 1
+    assert m.sessions[paused_missing].label in errors[0] and "removed" in errors[0]
+    for sid, expected in ((paused_a, opts_a), (paused_b, opts_b)):
+        assert m.sessions[sid].state == "starting"
+        assert m.sessions[sid].restarts == 0
+        for key, value in expected.items():
+            assert m.sessions[sid].options[key] == value
+    assert m.sessions[paused_missing].state == "paused" and m.sessions[paused_missing].restarts == 4
+    assert m.sessions[stopped_id].state == "stopped"
+    assert m.sessions[working_id].state == "working"
+    assert m.sessions[elsewhere_id].state == "paused"
+    rows = net.store.all("SELECT id, state FROM helpers ORDER BY id")
+    assert {str(row["id"]): row["state"] for row in rows} == {
+        paused_a: "starting", paused_b: "starting", paused_missing: "paused",
+        stopped_id: "stopped", working_id: "working", elsewhere_id: "paused",
+    }
+
+
 def test_remove_paused_stops_and_deletes_only_paused_helpers_on_the_project(tmp_path, quiet):
     net = _game(tmp_path)
     m = agents.Manager(net, tmp_path, URL)
