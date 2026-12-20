@@ -186,12 +186,23 @@ class Files:
         return stamp
 
     def _remembered(self, key, stamp):
-        with self.lock:
-            cached = self._peeked.get(key)
-            if cached is not None and cached[0] == stamp:
-                self._peeked.move_to_end(key)
-                return True, cached[1]
+        # Read without the lock (one dict lookup is atomic): every peek of every project asked for it, and under load
+        # a thread holding it waited long for the interpreter to run it again, so the sidebar and the activity feed
+        # queued 10 s and more behind one dict lookup. The recency move only takes the lock when it is free.
+        cached = self._peeked.get(key)
+        if cached is not None and cached[0] == stamp:
+            if self.lock.acquire(blocking=False):
+                try:
+                    if key in self._peeked:
+                        self._peeked.move_to_end(key)
+                finally:
+                    self.lock.release()
+            return True, cached[1]
         return False, None
+
+    def _open_store(self, pid):
+        """The project's open Store or None, read without the lock (see _remembered): asked by every peek."""
+        return None if pid in self.removed else self.opened.get(pid)
 
     def _remember(self, key, stamp, value):
         with self.lock:
@@ -202,8 +213,7 @@ class Files:
     def stamp_of(self, pid: int):
         """The stamp peek() keeps a project's rows by (its files' sizes and times): a caller that peeks every project
         compares these to know, without reading, whether a new round of peeks can answer anything different."""
-        with self.lock:
-            store = None if pid in self.removed else self.opened.get(pid)
+        store = self._open_store(pid)
         if store is not None:
             return self._stamp(store.path)
         journal = self._journal()
@@ -222,8 +232,7 @@ class Files:
         other games ask each of 300 projects for a few rows, open or not; read afresh, that was ~1,000 reads a
         get_function in a busy home."""
         remember = not many if remember is None else remember
-        with self.lock:
-            store = None if pid in self.removed else self.opened.get(pid)
+        store = self._open_store(pid)
         if store is not None:
             # An open project's rows are kept by its files' stamp too: its Store's cached_one keeps one row per reader,
             # so the sidebar's and a brief's rounds of several queries over every project never found theirs.

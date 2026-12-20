@@ -183,3 +183,31 @@ def test_first_overview_answers_without_a_slow_piece_and_fills_it_in_later(tmp_p
     assert not later.get('overview_pending') and 'cross_game' in later
     live, _ = net.live_overview('game')
     assert not live.get('overview_pending')
+
+
+def test_peek_cache_hits_and_open_lookups_do_not_wait_for_the_files_lock(tmp_path):
+    from decompnet.project_files import Files
+    files = Files.__new__(Files)
+    files.lock = threading.RLock()
+    from collections import OrderedDict
+    files._peeked = OrderedDict({('k',): ('stamp', {'n': 1})})
+    files.opened = OrderedDict({7: 'store'})
+    files.removed = set()
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with files.lock:
+            held.set()
+            release.wait(5)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    held.wait(2)
+    try:
+        started = time.monotonic()
+        assert files._remembered(('k',), 'stamp') == (True, {'n': 1})
+        assert files._open_store(7) == 'store' and files._open_store(8) is None
+        assert time.monotonic() - started < 0.5
+    finally:
+        release.set()
+        holder.join(2)

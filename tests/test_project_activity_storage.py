@@ -193,6 +193,10 @@ def test_a_poll_never_waits_for_another_delivery_or_the_catalog_writer(scoped):
     assert net.events_after(mark)['events'] == []
     assert time.monotonic() - started < 2
     release.set();other.join()
+    net.__dict__['_activity_sync_future'].result(10)  # the catch-up it started delivers once the lock is free
+    assert [row['detail'] for row in net.events_after(mark)['events']] == ['while busy']
+    mark = net.events_after(None)['last']
+    event(stores[1],1,6,'writer busy')
 
     # The catalog's writer is busy: the poll writes nothing, waits for nothing, and a background thread delivers.
     held.clear();release.clear()
@@ -205,7 +209,52 @@ def test_a_poll_never_waits_for_another_delivery_or_the_catalog_writer(scoped):
     assert net.events_after(mark)['events'] == []
     assert time.monotonic() - started < 2
     release.set();other.join()
-    later = net.__dict__.get('_activity_later')
-    assert later is not None
-    later.join(10)
-    assert [row['detail'] for row in net.events_after(mark)['events']] == ['while busy']
+    net.__dict__['_activity_sync_future'].result(10)  # the catch-up off the request delivers once the writer is free
+    assert [row['detail'] for row in net.events_after(mark)['events']] == ['writer busy']
+
+
+def test_feed_polls_answer_from_the_index_while_a_slow_catch_up_runs(scoped, monkeypatch):
+    import threading
+    import time
+    net, stores = scoped
+    bind(net)
+    activity_index.bootstrap(net)
+    assert net.events_after(None)['events'] == []
+    event(stores[1], 1, 10, 'arrives late')
+    gate = threading.Event()
+    real = activity_index.sync
+
+    def slow(net, **options):
+        gate.wait(5)
+        return real(net, **options)
+    monkeypatch.setattr(activity_index, 'sync', slow)
+    monkeypatch.setattr(activity_index, 'SYNC_WAIT', 0.05)
+    started = time.monotonic()
+    assert net.events_after(0)['events'] == []  # answered from the index as it is
+    assert net.recent_events(5) == []  # shares the catch-up already running
+    assert time.monotonic() - started < 2
+    gate.set()
+    for _ in range(100):
+        rows = net.events_after(0)['events']
+        if rows:
+            break
+        time.sleep(0.02)
+    assert [row['detail'] for row in rows] == ['arrives late']
+
+
+def test_first_ask_waits_for_the_catch_up_so_a_backlog_is_never_new(scoped, monkeypatch):
+    import threading
+    net, stores = scoped
+    bind(net)
+    activity_index.bootstrap(net)
+    event(stores[1], 1, 10, 'backlog')
+    real = activity_index.sync
+    delay = threading.Event()
+
+    def slow(net, **options):
+        delay.wait(0.3)
+        return real(net, **options)
+    monkeypatch.setattr(activity_index, 'sync', slow)
+    monkeypatch.setattr(activity_index, 'SYNC_WAIT', 0.01)
+    first = net.events_after(None)
+    assert net.events_after(first['last'])['events'] == []

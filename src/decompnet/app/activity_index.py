@@ -4,7 +4,10 @@ Migration seeds legacy IDs before workers start. Later delivery is idempotent an
 advances a source cursor in the same catalog transaction as its indexed events.
 Project history stays in its owning file; this index contains only feed metadata.
 """
+import contextvars
+import logging
 import threading
+from concurrent.futures import Future
 
 from ..network import NetworkError
 from ..store import in_transaction
@@ -17,6 +20,8 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS activity_events(
  agent_id INTEGER,kind TEXT,detail TEXT,created_at REAL,UNIQUE(project_id,source_id));
  CREATE INDEX IF NOT EXISTS idx_activity_project ON activity_events(project_id,id);'''
 COLUMNS = 'id,project_id,agent_id,kind,detail,created_at'
+SYNC_WAIT = 0.5  # how long the feed's request waits for the catch-up before it answers from the index as it is
+FIRST_ASK_WAIT = 300.0  # a window's first ask waits for the catch-up (events_after)
 
 
 def bootstrap(net):
@@ -147,6 +152,39 @@ def _deliver(net, *, drain, waiting):
             return True
 
 
+def sync_soon(net, wait=None):
+    """Catch the index up off the request's thread, waiting at most `wait` (SYNC_WAIT).
+
+    The catch-up peeks every project of the home for new events: on a busy home that held the feed's request (and the
+    page worker under it) for 30-65 s. One catch-up runs at a time and later asks share it; the request answers from
+    the index as it is, which is a consistent list a few seconds behind, and the next poll sees the rest."""
+    if in_transaction():raise NetworkError('Global activity synchronization must run outside a project transaction.')
+    if not net.store.one('SELECT 1 FROM settings WHERE key=?',READY):
+        raise NetworkError('The global activity index has not been migrated. Finish database migration before opening this feed.')
+    guard = net.__dict__.setdefault('_activity_sync_guard', threading.Lock())
+    with guard:
+        future = net.__dict__.get('_activity_sync_future')
+        if future is None or future.done():
+            future = net.__dict__['_activity_sync_future'] = Future()
+            context = contextvars.copy_context()
+            threading.Thread(target=context.run, args=(_catch_up, net, future), name='activity-sync', daemon=True).start()
+    try:
+        future.result(timeout=SYNC_WAIT if wait is None else wait)
+    except TimeoutError:
+        pass  # still catching up: the index answers as it is
+
+
+def _catch_up(net, future):
+    try:
+        sync(net, drain=True)
+    except BaseException as error:
+        logging.getLogger('decompdecomp').warning('Activity feed catch-up failed: %s', error,
+                                                  exc_info=not isinstance(error, NetworkError))
+        future.set_exception(error)
+    else:
+        future.set_result(None)
+
+
 def _stamp(store):
     """(WAL index header, this process's commit count) of `store`, or None when it has none to read."""
     read = getattr(store, '_wal_stamp', None)
@@ -188,7 +226,10 @@ def _rows(net, after, last, limit, recent=False):
         f'ORDER BY e.id {direction} LIMIT ?',after,last,limit)
     titles = {}
     for pid in {row['project_id'] for row in rows}:
-        current = net.project_store(pid).one('SELECT slug,name FROM projects WHERE id=?',pid)
+        # A peek: the feed's projects need not be opened to be named.
+        current = (net.peek_project(pid, 'SELECT slug,name FROM projects WHERE id=?', pid)
+                   if getattr(net, '_project_files', None) is not None
+                   else net.project_store(pid).one('SELECT slug,name FROM projects WHERE id=?',pid))
         if current is None:raise NetworkError('A notification project is missing from its database. Restore a consistent backup.')
         titles[pid] = current
     return [{k:row[k] for k in ('id','kind','detail','created_at','agent')} |
@@ -196,7 +237,9 @@ def _rows(net, after, last, limit, recent=False):
 
 
 def events_after(net, after, limit):
-    sync(net,drain=after is None,waiting=False)
+    # A window's first ask sets where its notifications start: it waits for the whole catch-up, or events still on
+    # their way into the index would later show as new ones. Its polls after that answer from the index as it is.
+    sync_soon(net, wait=None if after is not None else FIRST_ASK_WAIT)
     row = net.store.one("SELECT seq FROM sqlite_sequence WHERE name='activity_events'")
     last = row['seq'] if row else 0
     if after is None:return {'last':last,'events':[]}
@@ -205,5 +248,5 @@ def events_after(net, after, limit):
 
 
 def recent_events(net, limit):
-    sync(net,waiting=False)
+    sync_soon(net)
     return _rows(net,0,9223372036854775807,limit,recent=True)
