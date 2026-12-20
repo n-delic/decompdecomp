@@ -206,3 +206,16 @@ def test_a_changed_detail_view_is_swapped_in_one_step(data):
     payload_storage.install(conn)
     assert net.store.one('SELECT source FROM attempt_details WHERE id=?',a)['source']=='original'
     assert not conn.in_transaction
+
+
+def test_a_damaged_payload_read_names_its_cause(data):
+    """Error reports said only "user-defined function raised exception": SQLite keeps no more of a SQL function's
+    error. The OperationalError now carries the function's own error as its cause."""
+    import sqlite3
+    net,fid=data;a=add(net,fid,'int f(void) { return 1; }\n'*50)
+    with net.store.tx() as db:db.execute('DELETE FROM main.text_payloads')
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        net.store.one('SELECT source FROM attempts WHERE id=?',a)
+    assert isinstance(caught.value.__cause__,ValueError)
+    assert 'Missing database payload' in str(caught.value.__cause__)
+    assert net.store.one('SELECT 1 AS one')['one']==1  # (nothing left over for the next statement)

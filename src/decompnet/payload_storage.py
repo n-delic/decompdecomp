@@ -107,14 +107,39 @@ def metadata(text):
     return json.dumps(small(value),separators=(',',':'))
 
 
+# The Python error behind SQLite's "user-defined function raised exception", per thread: SQLite keeps only that
+# sentence, so error reports said a read failed and never why (a missing payload, a failed checksum...).
+_sql_failure=threading.local()
+
+
+def reported(function):
+    """`function` as a SQL function whose error is chained to the OperationalError SQLite raises for it."""
+    @functools.wraps(function)
+    def call(*args):
+        try:
+            return function(*args)
+        except Exception as error:
+            _sql_failure.error=error
+            raise
+    return call
+
+
+def _with_cause(error):
+    """Chain the SQL function's own error, if one failed in this thread, to SQLite's error about it."""
+    cause=getattr(_sql_failure,'error',None)
+    _sql_failure.error=None
+    if cause is not None and error.__cause__ is None and 'user-defined function' in str(error):
+        error.__cause__=cause
+
+
 def register(conn):
     from .repair_archive import register as register_archive
     register_archive(conn)
-    conn.create_function('unhex',1,lambda value:bytes.fromhex(value) if value is not None else None,deterministic=True)
-    conn.create_function('payload_digest',1,digest,deterministic=True)
-    conn.create_function('payload_pack',1,pack,deterministic=True)
-    conn.create_function('payload_read',2,unpack,deterministic=True)
-    conn.create_function('repair_metadata',1,metadata,deterministic=True)
+    conn.create_function('unhex',1,reported(lambda value:bytes.fromhex(value) if value is not None else None),deterministic=True)
+    conn.create_function('payload_digest',1,reported(digest),deterministic=True)
+    conn.create_function('payload_pack',1,reported(pack),deterministic=True)
+    conn.create_function('payload_read',2,reported(unpack),deterministic=True)
+    conn.create_function('repair_metadata',1,reported(metadata),deterministic=True)
     if isinstance(conn,Connection):
         from .large_text_storage import FIELDS
         installed={r[0] for r in sqlite3.Connection.execute(conn,
@@ -146,11 +171,14 @@ def serialized(method):
         # SQLite, using a Python lock whose wait releases it.
         with connection.call_lock:
             connection.call_depth += 1
+            if connection.call_depth == 1:
+                _sql_failure.error = None  # (nothing left from a statement before this one)
             try:
                 if connection.parked and connection.call_depth == 1:
                     connection.close_parked()
                 return method(self, *args, **kwargs)
             except sqlite3.Error as error:
+                _with_cause(error)
                 from .sqlite_diagnostics import report
                 report(error, getattr(connection, 'diagnostic_path', ':memory:'), method.__name__)
                 raise

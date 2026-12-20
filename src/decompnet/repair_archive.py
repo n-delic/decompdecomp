@@ -166,8 +166,9 @@ def register(conn):
     archive=getattr(conn,'repair_archive',None) or Archive(archive_path(path) if path else ':memory:')
     try:conn.repair_archive=archive
     except AttributeError:pass
-    conn.create_function('repair_archive_read',1,archive.read)
-    conn.create_function('repair_archive_put',1,lambda text:archive.put(text,freeze(conn,text)))
+    from .payload_storage import reported
+    conn.create_function('repair_archive_read',1,reported(archive.read))
+    conn.create_function('repair_archive_put',1,reported(lambda text:archive.put(text,freeze(conn,text))))
 
 
 def install(conn,columns):
