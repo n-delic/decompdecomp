@@ -48,17 +48,25 @@ LIMITS=('candidate_limit','mapping_limit','pointer_probe_limit','callback_scan_l
 def _view(net, proj, kind, build):
     # Target decoding is diagnostic work, not a per-poll scan. Function edits
     # invalidate the map revision; audit reviews and project mappings have their own keys.
-    if getattr(net.project_store(proj['id'])._local, 'in_tx', False):
-        return build()
+    store = net.project_store(proj['id'])
+    if getattr(store._local, 'in_tx', False):
+        # Inside a write transaction the versions are read from its own rows (Store.read_version), so an entry the
+        # committed rows built at the same versions is still the answer; anything built here is never stored. Every
+        # claim rechecks the blocked set under the project's writer (Network.claim_row): rebuilding it there scanned
+        # every open function's bytes while every other writer of the game waited.
+        found, value = store.read_cache.peek((kind, proj['id']), _version(net, proj, kind))
+        return value if found else build()
+    return store.read_cache.get((kind, proj['id']), _version(net, proj, kind), build)
+
+
+def _version(net, proj, kind):
     if kind in ('coverage-boundaries','boundary-blocked'):
         cfg = net.cfg(proj)
-        version = (net.project_store(proj['id']).read_version('targets',proj['id']), net.project_store(proj['id']).read_version('naming',proj['id']),
-                   net.project_store(proj['id']).read_version('compiler_rows',proj['id']), proj['arch'], proj['big_endian'], cfg.get('kind'), cfg.get('platform'))
-        return net.project_store(proj['id']).read_cache.get((kind,proj['id']),version,build)
+        return (net.project_store(proj['id']).read_version('targets',proj['id']), net.project_store(proj['id']).read_version('naming',proj['id']),
+                net.project_store(proj['id']).read_version('compiler_rows',proj['id']), proj['arch'], proj['big_endian'], cfg.get('kind'), cfg.get('platform'))
     audit = net.project_store(proj['id']).one('SELECT value FROM settings WHERE key=?', code_audit_reviews.key(proj['id']))
-    version = (net.project_store(proj['id']).read_version('targets', proj['id']), net.project_store(proj['id']).read_version('naming', proj['id']), net.project_store(proj['id']).read_version('compiler_rows', proj['id']),
-               proj['config'], audit['value'] if audit else None)
-    return net.project_store(proj['id']).read_cache.get((kind, proj['id']), version, build)
+    return (net.project_store(proj['id']).read_version('targets', proj['id']), net.project_store(proj['id']).read_version('naming', proj['id']), net.project_store(proj['id']).read_version('compiler_rows', proj['id']),
+            proj['config'], audit['value'] if audit else None)
 
 
 

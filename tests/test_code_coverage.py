@@ -178,3 +178,28 @@ def test_boundary_transport_pages_complete_bytes_and_preserves_findings(tmp_path
             assert not any(r['function']=='cut' for r in code_coverage.boundaries(net,proj))
             raise ValueError('rollback')
     assert any(r['function']=='cut' for r in code_coverage.boundaries(net,proj))
+
+
+def test_a_claims_recheck_under_the_writer_reuses_the_committed_blocked_set(tmp_path, monkeypatch):
+    """Network.claim_row rechecks the blocked set inside its write transaction: rebuilding it there scanned every open
+    function's bytes while every other writer of the game waited. A same-version entry answers; the transaction's own
+    write makes it build again, and what it builds from uncommitted rows is never kept for anyone else."""
+    from decompnet.app import boundary_repairs
+    from tests.test_claims import _game
+    net, pid = _game(tmp_path, [('first', 8, 'open'), ('second', 8, 'open')])
+    proj = net._project('game')
+    store = net.project_store(pid)
+    scans = []
+    real = boundary_repairs.reason
+    monkeypatch.setattr(boundary_repairs, 'reason', lambda console, row: scans.append(row['name']) or real(console, row))
+    committed = boundary_repairs.blocked(net, proj)
+    assert len(scans) == 2
+    with store.tx():
+        assert boundary_repairs.blocked(net, proj) == committed and len(scans) == 2
+    with store.tx() as db:
+        db.execute("UPDATE functions SET target=? WHERE project_id=? AND name='first'", (bytes(4), pid))
+        inside = boundary_repairs.blocked(net, proj)
+        assert len(scans) == 4 and inside != committed  # (a single nop is held for boundary review)
+        db.execute("UPDATE functions SET target=NULL WHERE project_id=? AND name='first'", (pid,))
+    # The rows went back, but their revision moved: a reader outside builds once more, from committed rows.
+    assert boundary_repairs.blocked(net, proj) == committed and len(scans) == 6

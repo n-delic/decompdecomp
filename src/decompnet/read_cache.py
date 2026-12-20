@@ -132,6 +132,19 @@ class ReadCache:
             in_flight = sum(1 for entry in self.entries.values() if entry['users'])
             return {'entries': len(self.entries), 'bytes': self.total_bytes, 'in_flight': in_flight}
 
+    def peek(self, key, version):
+        """(True, value) when a finished entry is there for exactly this version (and fresh), else (False, None). It
+        never builds or stores: a reader inside a write transaction may reuse what the committed rows built, but what
+        it builds itself can include its own uncommitted writes and must not reach anyone else. So it ignores
+        `bypass` (a store's is "inside a transaction"): the caller compares versions read inside its transaction."""
+        with self.lock:
+            entry = self.entries.get(key)
+            if (entry is None or 'value' not in entry or entry['version'] != version
+                    or (entry.get('has_ttl') and time.monotonic() >= entry.get('expires', 0))):
+                return False, None
+            self.entries.move_to_end(key)
+            return True, entry['value']
+
     def get(self, key, version, build, ttl=None):
         if self.bypass():
             return build()
