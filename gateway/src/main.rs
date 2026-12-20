@@ -33,6 +33,7 @@ mod name_candidates;
 mod automatic_boundaries;
 mod candidate_runner;
 mod compile_slots;
+mod compiler_tmp;
 mod deep_frontier;
 mod deep_arm;
 mod deep_engine;

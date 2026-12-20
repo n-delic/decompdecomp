@@ -62,7 +62,8 @@ atexit.register(_cleanup_include_cache)
 def _cache_root() -> Path:
     global _CACHE_ROOT
     if _CACHE_ROOT is None or not _CACHE_ROOT.is_dir():
-        _CACHE_ROOT = Path(tempfile.mkdtemp(prefix='deep-judge-include-cache-'))
+        from .. import compiler
+        _CACHE_ROOT = Path(tempfile.mkdtemp(prefix='deep-judge-include-cache-', dir=compiler.scratch_parent()))
         (_CACHE_ROOT / 'base').mkdir(exist_ok=True)
         (_CACHE_ROOT / 'inc').mkdir(exist_ok=True)
         _BASE_INCLUDE_CACHE.clear()
@@ -375,7 +376,9 @@ def prepare(net, slug, name, profile=None):
         aliases=aliases,
         extra_texts=(fn_dict.get('relocs') or '', fn_dict.get('seed') or ''),
     )
-    stage = Path(tempfile.mkdtemp(prefix='deep-judge-'))
+    # With the app's other compile scratch (the compiler RAM disk when there is one): in the system temp folder, a
+    # deep search's thousands of compiles a minute kept fseventsd above 100% CPU, and a stopped one left its stage.
+    stage = Path(tempfile.mkdtemp(prefix='deep-judge-', dir=compiler.scratch_parent()))
     try:
         include = _staged_include_dir(invocation.include_dirs, staged_header)
         intrinsics = importlib.import_module(invocation.intrinsics).header() if invocation.intrinsics else ''

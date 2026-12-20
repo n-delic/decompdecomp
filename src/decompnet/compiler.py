@@ -357,14 +357,31 @@ def _wrap(cfg: CompilerConfig, work: Path, argv: list[str]) -> list[str]:
     raise RuntimeError(f"unknown sandbox mode {mode!r}")
 
 
-def _exec(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd: Path | None = None, **stage):
+PRIVATE_TMP = ".tmp"
+
+
+def _private_tmp(cfg: CompilerConfig, work: Path) -> dict[str, str]:
+    """The temp-folder variables that keep a compiler's own scratch inside its compile folder.
+
+    IDO's `cc` (`ctm*` files) and SN's `cc1n64.exe` (`cta<pid>`) write scratch to TMPDIR and delete it as they exit.
+    A compile stopped part-way (a timeout, a stopped search, the memory watchdog) left it in the user's temp folder:
+    118,000 files in a day of Autopilot, slowing every file made there. In the compile folder it goes when the folder
+    does, and on the compiler RAM disk when there is one."""
+    (work / PRIVATE_TMP).mkdir(exist_ok=True)
+    folder = f"{_root(cfg, work)}/{PRIVATE_TMP}"
+    return {"TMPDIR": folder, "TMP": folder, "TEMP": folder}
+
+
+def _exec(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd: Path | None = None, *,
+          private_tmp: bool = True, **stage):
     # Driver internals are opaque; do not pretend its assembler time is separable.
     mode = _sandbox_mode(cfg)
     with compile_timing.phase('driver_' + (mode if mode in ('linux-vm', 'wsl') else 'native')):
-        return _exec_driver(cfg, work, argv, timeout, cwd, **stage)
+        return _exec_driver(cfg, work, argv, timeout, cwd, private_tmp=private_tmp, **stage)
 
 
-def _exec_driver(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd: Path | None = None, **stage):
+def _exec_driver(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd: Path | None = None, *,
+                 private_tmp: bool = True, **stage):
     """`stage`: in WSL, run on a copy in WSL's own file system (wsl.run's outputs, inputs and stage)."""
     if _sandbox_mode(cfg) == "linux-vm":
         check = _CANCEL_CHECK.get()
@@ -386,7 +403,8 @@ def _exec_driver(cfg: CompilerConfig, work: Path, argv: list[str], timeout: floa
         try:
             proc = spawner.Popen(wrapped, cwd=cwd or work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
-                                env={**os.environ, CALLER_TIMEOUT: str(timeout)},
+                                env={**os.environ, **(_private_tmp(cfg, work) if private_tmp else {}),
+                                     CALLER_TIMEOUT: str(timeout)},
                                 start_new_session=os.name != "nt")
         except OSError as error:
             from .spawn_diagnostics import record
@@ -430,21 +448,29 @@ def run_in(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float = 30
     """Run a toolchain command inside `work` (the sandbox's /work), e.g. to build a whole exported project.
     Paths in `argv` must be relative to `work`. In WSL, naming the files it reads (`inputs`) and writes (`outputs`)
     lets old 32-bit compilers work on a copy in WSL's own file system, which they need (see wsl.run)."""
-    return _exec(cfg, Path(work), argv, timeout, cwd=Path(work),
+    # (a project's own folder, which a hidden scratch folder of ours must not litter: its build makes its own)
+    return _exec(cfg, Path(work), argv, timeout, cwd=Path(work), private_tmp=False,
                  **({} if outputs is None else {"inputs": inputs, "outputs": outputs}))
+
+
+def scratch_parent() -> Path | None:
+    """Where compiler scratch folders go: the compiler RAM disk, else the app's data drive, never a full OS drive.
+    None (the system's temp folder) only outside the app, with neither set."""
+    parent = os.environ.get('DECOMP_COMPILER_TMPDIR')
+    if not parent and (home := os.environ.get('DECOMP_HOME')):
+        parent = str(Path(home).expanduser() / '.decomp' / 'compiler-tmp')
+    if not parent:
+        return None
+    parent = Path(parent).expanduser().resolve()
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return parent
 
 
 @contextmanager
 def _workspace(prefix):
     """Keep compiler scratch on an explicitly selected app data drive, not a full OS drive."""
-    parent = os.environ.get('DECOMP_COMPILER_TMPDIR')
-    if not parent and (home := os.environ.get('DECOMP_HOME')):
-        parent = str(Path(home).expanduser() / '.decomp' / 'compiler-tmp')
-    if parent:
-        parent = Path(parent).expanduser().resolve()
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Never silently fall back to another drive when the selected location is unavailable.
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=parent or None) as temporary:
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=scratch_parent()) as temporary:
         yield temporary
 
 
@@ -772,7 +798,7 @@ def compile_sources_batch(
                     cwd=str(work_i),
                     source_file=candidate_runner.SourceFile(path=str(work_i / name), content=src_content),
                     timeout_ms=timeout_ms,
-                    env={CALLER_TIMEOUT: str(timeout_s)},
+                    env={**_private_tmp(cfg, work_i), CALLER_TIMEOUT: str(timeout_s)},
                 )
             )
             work_dirs.append((idx, source, work_i, root_i))

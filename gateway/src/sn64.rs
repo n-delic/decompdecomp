@@ -511,6 +511,7 @@ fn run_step(argv: &[OsString], timeout: Duration, opts: &StepOpts<'_>) -> Result
     cmd.args(&argv[1..]);
     if let Some(cwd) = opts.cwd {
         cmd.current_dir(cwd);
+        crate::compiler_tmp::private_tmp(&mut cmd, cwd);
     }
     if let Some(log) = opts.log {
         let out = log.try_clone().map_err(|e| StepError::Failed(e.to_string()))?;

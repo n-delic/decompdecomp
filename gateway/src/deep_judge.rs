@@ -886,7 +886,9 @@ fn prepare_direct_prelude(plan: &Plan, deadline: Instant, stopped: &AtomicBool) 
     let steps = plan.compile_steps(&probe_dir, &plan.source_name);
     let cpp_argv = steps.first()?;
     let (program, rest) = cpp_argv.split_first()?;
-    let mut child = Command::new(program)
+    let mut child = Command::new(program);
+    crate::compiler_tmp::private_tmp(&mut child, &probe_dir);
+    let mut child = child
         .args(rest)
         .current_dir(&probe_dir)
         .stdin(Stdio::null())
@@ -910,7 +912,9 @@ fn prepare_direct_prelude(plan: &Plan, deadline: Instant, stopped: &AtomicBool) 
     }
     dm_argv.insert(insert_at, "-dM".to_string());
     let (dm_prog, dm_rest) = dm_argv.split_first()?;
-    let mut dm_child = Command::new(dm_prog)
+    let mut dm_child = Command::new(dm_prog);
+    crate::compiler_tmp::private_tmp(&mut dm_child, &probe_dir);
+    let mut dm_child = dm_child
         .args(dm_rest)
         .current_dir(&probe_dir)
         .stdin(Stdio::null())
@@ -1169,7 +1173,9 @@ fn run_single_step(
         };
         (out, Stdio::null())
     };
-    let mut child = Command::new(program)
+    let mut child = Command::new(program);
+    crate::compiler_tmp::private_tmp(&mut child, cwd);
+    let mut child = child
         .args(rest)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -1227,7 +1233,9 @@ fn run_piped_cc1_as(
     } else {
         (Stdio::null(), Stdio::null(), Stdio::null())
     };
-    let mut cc1_child = Command::new(cc1_prog)
+    let mut cc1_child = Command::new(cc1_prog);
+    crate::compiler_tmp::private_tmp(&mut cc1_child, cwd);
+    let mut cc1_child = cc1_child
         .args(cc1_rest)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -1236,7 +1244,9 @@ fn run_piped_cc1_as(
         .spawn()
         .map_err(|error| format!("cannot start the compiler {cc1_prog}: {error}"))?;
     let cc1_stdout = cc1_child.stdout.take().ok_or("cc1 stdout pipe missing")?;
-    let mut as_child = match Command::new(as_prog)
+    let mut as_command = Command::new(as_prog);
+    crate::compiler_tmp::private_tmp(&mut as_command, cwd);
+    let mut as_child = match as_command
         .args(as_rest)
         .current_dir(cwd)
         .stdin(Stdio::from(cc1_stdout))
