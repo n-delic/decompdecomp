@@ -222,6 +222,11 @@ def test_harness_files_build_with_ob1_and_an_8_0sp1_unit_uses_its_siblings_libra
     another build of the same Visual C++ in the pack."""
     assert template_ltcg._harness_flags(["/nologo", "/O2", "/Ob2", "/GL"]) == ["/nologo", "/O2", "/Ob1", "/GL"]
     assert template_ltcg._harness_flags(["/nologo", "/O1"]) == ["/nologo", "/O1", "/Ob1", "/GL"]
+    # a per-file /Ob (file_flags.json) is the project's own setting for that unit and stays; only a unit without one
+    # gets /Ob1 (review of #413)
+    assert template_ltcg._harness_flags(["/nologo", "/O2"], ["/Ob0"]) == ["/nologo", "/O2", "/Ob0", "/GL"]
+    assert template_ltcg._harness_flags(["/nologo", "/O2", "/Ob2"], ["/Ob2"]) == ["/nologo", "/O2", "/Ob2", "/GL"]
+    assert template_ltcg._harness_flags(["/nologo", "/O2"], ["/Oy-"]) == ["/nologo", "/O2", "/Oy-", "/Ob1", "/GL"]
     root = tmp_path / "msvc2005"
     (root / "8.0SP1/Bin").mkdir(parents=True)
     (root / "8.0/Bin").mkdir(parents=True)
@@ -273,9 +278,13 @@ def test_a_harness_compile_goes_through_the_files_runner_as_a_plain_units_does(t
     for unit in runners:
         (tmp_path / f"harness/{unit}.drv.cpp").write_text(ENTRY_DRIVER)
 
+    # the unit's per-file flags as configure.py's file_flags.json gives them: one carries an /Ob of its own
+    per_file = {"new": ["/Ob0"], "cross": ["/Oy-"]}
+
     def compiler_of(source):
         unit = Path(source).stem
-        return compilers[unit], [f"/packs/{unit}/Include"], ["/nologo", "/c", "/O2"], runners[unit]
+        return compilers[unit], [f"/packs/{unit}/Include"], ["/nologo", "/c", "/O2", "/Ob2"], per_file.get(unit, []), \
+            runners[unit]
 
     text = io.StringIO()
     done, files = template_ltcg.write_rules(_tool("ninja_syntax").Writer(text), units=["plain", *runners],
@@ -298,8 +307,9 @@ def test_a_harness_compile_goes_through_the_files_runner_as_a_plain_units_does(t
             # harness/ before the compiler's own header folders, for a stand-in's headers
             assert build["includes"] == f"--include harness --include /packs/{unit}/Include"
             # /GL for the link, and /Ob1 in place of the game's inlining: with /Ob2 LTCG inlines the unit's functions
-            # into HarnessEntry and nothing of them is left to compare
-            assert build["flags"] == "/nologo /c /O2 /Ob1 /GL"
+            # into HarnessEntry and nothing of them is left to compare; a unit whose per-file flags say /Ob keeps it
+            kept = {"new": "/nologo /c /O2 /Ob0 /GL", "cross": "/nologo /c /O2 /Oy- /Ob1 /GL"}
+            assert build["flags"] == kept.get(unit, "/nologo /c /O2 /Ob1 /GL")
     # the compile's own code among what makes an object out of date, as the cl rule has
     assert written.count("| include/common.h tools/compile.py\n") == 8
     assert re.search(r"^rule ltcg_support\n  command = (.*)$", written, re.M)[1] == (
@@ -661,18 +671,22 @@ def test_a_function_with_a_register_convention_matches_through_the_harness_and_w
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows runs the linker itself")
-def test_an_xbox_build_is_given_wine_where_it_is_and_a_pc_build_only_when_a_pack_needs_it(tmp_path, monkeypatch):
+def test_xbox_and_pc_builds_are_given_wine_where_it_is_even_without_a_pack_that_needs_it(tmp_path, monkeypatch):
+    """An Xbox game's builds link with Visual C++'s linker through wine, and so does a PC game built with /GL
+    (tools/ltcg.py): both consoles name wine in the build's environment wherever it is, though no installed pack
+    needs it to compile. Only msvc/msvc2005's compilers run under wibo (their packs' `wine` is false), so on a
+    computer with only those and no wine-runner pack, PC harness links still find wine."""
     from decompnet import consoles
 
     monkeypatch.setattr(wine, "find", lambda: "/usr/bin/wine")
     monkeypatch.setenv("DECOMPNET_WINE_PREFIX", str(tmp_path))
-    monkeypatch.setattr(toolchains, "installed", lambda tid: None)  # (no pack: what a computer has varies)
-    assert consoles.get("xbox").build_env() == {"DECOMPNET_WINE": "/usr/bin/wine", "DECOMPNET_WINE_PREFIX": str(tmp_path)}
-    assert consoles.get("pc").build_env() == {}
+    monkeypatch.setattr(toolchains, "installed", lambda tid: {} if tid in ("msvc", "msvc2005") else None)
+    where = {"DECOMPNET_WINE": "/usr/bin/wine", "DECOMPNET_WINE_PREFIX": str(tmp_path)}
+    assert consoles.get("xbox").build_env() == where
+    assert consoles.get("pc").build_env() == where  # (not {}: its /GL harness links need wine too)
     # with Visual C++ 2017 installed (a pack wine runs): both get it, and which packs wine runs for configure.py
     monkeypatch.setattr(toolchains, "installed", lambda tid: {} if tid == "msvc2015" else None)
-    packs = {"DECOMPNET_WINE": "/usr/bin/wine", "DECOMPNET_WINE_PREFIX": str(tmp_path),
-             "DECOMPNET_WINE_PACKS": str(toolchains.path("msvc2015"))}
+    packs = {**where, "DECOMPNET_WINE_PACKS": str(toolchains.path("msvc2015"))}
     assert consoles.get("xbox").build_env() == packs and consoles.get("pc").build_env() == packs
 
 
@@ -761,7 +775,7 @@ def test_the_user_can_say_the_game_did_not_use_ltcg(demo, tmp_path):
 
 # ------------------------------------------------------------------------ a PC program built with /GL and /LTCG
 
-PC_VERSION = "9.0SP1"
+PC_VERSION = "8.0SP1"
 PC_SOURCE = """int add(int a, int b) { return a + b; }
 int mul(int a, int b) { return a * b; }
 int (*keep[])(int, int) = { add, mul };

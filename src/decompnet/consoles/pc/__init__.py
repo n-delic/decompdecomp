@@ -164,7 +164,7 @@ class WindowsPC(Console):
         game the answer refuses is told so before anything is installed or looked for (tool_args)."""
         from . import scratch
 
-        choice = {"on": True, "off": False}.get(ltcg, ltcg if ltcg in (True, False) else None)
+        choice = {"on": True, "off": False}.get(ltcg, ltcg if isinstance(ltcg, bool) else None)
         info = scratch.game_info(game, choice)
         return scratch.create(root, game, compiler=compiler, log=log, args=self.tool_args(), ltcg=choice, info=info)
 
@@ -188,10 +188,12 @@ class WindowsPC(Console):
     def build_env(self) -> dict[str, str]:
         """Where wine and the app's prefix are, which tools/compile.py reads when a Visual C++ 2015+ file builds: read
         then, not written into build.ninja, so a project configured before the pack or wine was installed builds such
-        a file as soon as they are, and an older configure.py is never given an argument it doesn't know."""
+        a file as soon as they are, and an older configure.py is never given an argument it doesn't know. Always, as
+        for an Xbox game's builds: a game built with /GL links through Visual C++'s own linker, which runs under wine
+        (tools/ltcg.py), whether or not an installed pack needs wine to compile."""
         from ... import wine
 
-        return wine.build_env()
+        return wine.build_env(always=True)
 
     def on_start(self, net, slug: str, log=print) -> None:
         """A project made by an older decompdecomp gets what its import has learnt since, one step at a time from the

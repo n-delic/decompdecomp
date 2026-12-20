@@ -812,7 +812,7 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
   asks the user whether it used /GL (`import_options`), or reads it from the Rich header. A game with only some /GL
   files builds those in harness mode and others plain, as `cannot_match` says. What's left: 64-bit games built with
   /GL have no harness (its calls and conventions are 32-bit x86's) and are still refused; the linker runs through
-  wine, whose lack is still found at the first harness build rather than at import (brief 32).
+  wine, whose lack is still found at the first harness build rather than at import.
 - **Visual C++ 2017 on Windows, and /Zi under wine.** On a Windows computer the 2017 pack is untested. Under wine,
   /Zi with /FS fails (C1902: no mspdbsrv), which no project's build uses.
 - **F, 64-bit games, what's left** (64-bit games start: Recently done). Each Visual Studio version's own 64-bit

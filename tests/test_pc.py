@@ -311,8 +311,11 @@ def test_visual_cpp_2017_files_build_through_wine_with_windows_paths(tmp_path, m
     project = ForkProject(root)
     # what Settings and try_compiler do
     scratch_pe.set_file_compiler(root, "TEST", "src/auto/new.cpp", "MSVC/14.16", "MSVC/6.0")
+    # with no wine to find, the build says how to get it (read when the file builds, not at configure)
+    monkeypatch.setattr(wine_py, "find", lambda: None)
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
-    assert not ok and "DECOMPNET_WINE_PREFIX" in output or "has no wine" in output, output  # (no pack: no wine yet)
+    assert not ok and "has no wine" in output, output
+    monkeypatch.setattr(wine_py, "find", lambda: str(fakes / "wine"))
     for tid in ("msvc2015", "winsdk-10.0.17763"):  # the pack is installed now
         (tmp_path / "toolchains" / tid).mkdir(parents=True)
         (tmp_path / "toolchains" / tid / toolchains.MANIFEST).write_text("{}")

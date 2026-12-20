@@ -3413,7 +3413,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
             else:
                 log(f"{m.rel} was built with {m.built.compiler}: its files build with Visual C++ {compiler} until "
                     f"{toolchains.get(compiler_pack(version_of)).name} is installed (Setup), then with try_compiler")
-        for why in m.built.cannot_match():
+        for why in m.built.cannot_match(ltcg):  # (the user's answer too: a /GL DLL is told harness mode can match it)
             log(f"what can't match in {m.rel}: {why}")
         log(f"{m.rel}: {len(starts)} functions, {named} named by its "
             + ("debug information and " if found_debug is not None else "") + "exports")
