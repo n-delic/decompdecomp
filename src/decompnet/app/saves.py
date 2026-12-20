@@ -915,6 +915,7 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
     report = report or (lambda line: None)
     pid = proj["id"]
     console = net.console(proj)
+    layout_keys = {(entry["name"], entry["vram"]) for entry in layout}
     plans = []
     for entry in layout:
         start, end = entry["vram"], entry["vram"] + entry["size"]
@@ -931,6 +932,8 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         if len(rows) < 2 or rows[0]["id"] != head["id"]:
             continue
         tails = rows[1:]
+        if any((tail["name"], tail["vram"]) in layout_keys for tail in tails):
+            continue  # the same layout still lists the split piece, so it isn't undoing that split
         if any(tail["status"] == "matched" or tail["matched_source"] for tail in tails):
             raise NetworkError(
                 f"The saved layout would join a function that already matches at 0x{start:08X}. "
