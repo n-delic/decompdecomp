@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Autopilot over every project every day at 13:00, the app headless with compiler scratch in RAM if it isn't running
+  (tools/decomp-daily-autopilot.sh). To use it:
+    0. CHECKOUT must be outside ~/Documents, ~/Desktop and ~/Downloads: macOS refuses launchd jobs access to them
+       ("Operation not permitted" in the log, and nothing runs). Clone a checkout for the job elsewhere, e.g.
+       git clone https://github.com/RetroReversing/decompdecomp.git ~/decompdecomp-nightly && cd ~/decompdecomp-nightly && uv sync
+       The data home must be outside them too.
+    1. Replace CHECKOUT with that checkout's absolute path, HOME_DIR with your home folder, and DATA_HOME with the
+       data home to work in (DECOMP_HOME). If that home's app is running at 13:00 the job uses it as it is (its
+       scratch wherever it was started with) and leaves it running; otherwise it starts one and quits it at the end.
+    2. cp tools/launchd/com.decompdecomp.daily-autopilot.plist ~/Library/LaunchAgents/
+    3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.decompdecomp.daily-autopilot.plist
+  Run it now to try it: launchctl kickstart gui/$(id -u)/com.decompdecomp.daily-autopilot
+  Remove it: launchctl bootout gui/$(id -u)/com.decompdecomp.daily-autopilot
+  launchd runs a job missed while the Mac slept once it wakes; the script keeps it awake (caffeinate) while it works.
+  --parallel 10 runs ten projects at once: set Settings' "Projects whose Autopilot runs at once" to match.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.decompdecomp.daily-autopilot</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>CHECKOUT/tools/decomp-daily-autopilot.sh</string>
+        <string>--parallel</string>
+        <string>10</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DECOMP_HOME</key>
+        <string>DATA_HOME</string>
+        <key>PATH</key>
+        <string>HOME_DIR/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>13</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>DATA_HOME/.decomp/logs/daily-autopilot.log</string>
+    <key>StandardErrorPath</key>
+    <string>DATA_HOME/.decomp/logs/daily-autopilot.log</string>
+</dict>
+</plist>
