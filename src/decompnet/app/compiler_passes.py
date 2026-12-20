@@ -2,7 +2,7 @@
 
 Helpers stuck on near-matches wrote variant after variant at one score, where a person dumps the compiler's passes
 and finds the stage that decides the difference, and reads the register-allocation priorities for register-only
-rows. This runs the isolated diagnostic compile compiler_diagnostics already makes for the permuter (GCC-family
+rows. For IDO (no pass dumps) it shows ugen's assembly before as1 schedules it instead (ido_stages.py). This runs the isolated diagnostic compile compiler_diagnostics already makes for the permuter (GCC-family
 compilers, pinned and installed, with the project's flags plus -da, under the compiler's own sandbox and timeout) and
 returns bounded excerpts of the passes asked for and the allocation table. Diagnostic only: no attempt, no score,
 no move-on count; the judge still decides.
@@ -14,7 +14,7 @@ import re
 
 from ..network import NetworkError
 from ..project import compiler_for
-from . import agent_tokens, compiler_diagnostics
+from . import agent_tokens, compiler_diagnostics, ido_stages
 
 PASS_NAMES = compiler_diagnostics.PHASE_ORDER
 DEFAULT_PASSES = ('jump', 'greg', 'dbr')
@@ -24,9 +24,10 @@ TABLE_ROWS = 16
 
 def run(net, agent, slug, function, revision, passes=None):
     passes = [str(p).strip().lower().lstrip('.') for p in (passes or DEFAULT_PASSES)]
-    unknown = [p for p in passes if p not in compiler_diagnostics.PHASES]
+    unknown = [p for p in passes if p not in compiler_diagnostics.PHASES and p not in ido_stages.STAGES]
     if unknown or not 1 <= len(passes) <= MAX_PASSES:
-        raise NetworkError(f"Ask for 1-{MAX_PASSES} passes from: {', '.join(PASS_NAMES)}"
+        raise NetworkError(f"Ask for 1-{MAX_PASSES} passes from: {', '.join(PASS_NAMES)} (GCC), "
+                           f"{', '.join(ido_stages.STAGES)} (IDO)"
                            + (f" (not {', '.join(unknown)})" if unknown else '') + '.')
     fn = net._function(function, slug)
     if net.fork_slug(slug):
@@ -37,6 +38,9 @@ def run(net, agent, slug, function, revision, passes=None):
         raise agent_tokens.stale(net, agent, fn, revision, source, actual)
     proj = net._project(slug)
     result, profile = diagnose(net, proj, fn, source, passes)
+    if 'stages' in result:
+        # IDO has one readable stage whatever was asked: the near-match hint names GCC passes for every compiler
+        return ido_stages.render(result, revision)
     return render(result, passes, revision) + source_line(result.get('toolchain') or profile.get('toolchain'))
 
 
@@ -56,6 +60,12 @@ def diagnose(net, proj, fn, source, passes, excerpt_chars=compiler_diagnostics.E
         profile = dict(profile, flags=list(replace_flags))
     if profile_flags:
         profile = dict(profile, flags=[*(profile.get('flags') or []), *profile_flags])
+    if ido_stages.supported(profile.get('toolchain')) and 'cmd' not in profile:
+        result = ido_stages.diagnose(profile, header, source, fn['name'], root=proj['root'],
+                                     excerpt_chars=max(excerpt_chars, ido_stages.EXCERPT_CHARS), keep_files=keep_files)
+        if result.get('skipped'):
+            raise NetworkError(f"{result['skipped']} {result.get('error', '')}".strip())
+        return result, profile
     result = compiler_diagnostics.diagnose(profile, header, source, fn['name'], root=proj['root'], excerpts=passes,
                                            excerpt_chars=excerpt_chars, extra_flags=extra_flags, keep_files=keep_files)
     if result.get('skipped'):
@@ -147,6 +157,8 @@ def report(net, proj, fn, source, passes=SKILL_PASSES, sched_verbose=False, file
                                **({'replace_flags': tuple(replace_flags)} if replace_flags is not None else {}))
     if files is not None:
         files.update(result.get('files') or {})
+    if 'stages' in result:
+        return ido_stages.render(result, 'candidate')
     out = [render(result, (), 'candidate', rows=None)]
     if prefs := preferences(result):
         out += ['', 'Register preferences (greg):', *prefs]

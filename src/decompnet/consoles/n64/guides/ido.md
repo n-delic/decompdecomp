@@ -15,6 +15,10 @@ profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/fi
    identify the cause; do not copy KMC GCC lifetime recipes without a separately judged experiment.
 3. **Right structure, wrong registers:** try a focused declaration, first-assignment or temporary
    lifetime change. Save separate candidates so its effect is distinguishable from a flag change.
+   `compiler_passes(passes=["ugen"])` shows ugen's assembly before as1 schedules it, each instruction
+   with its C line: a register already wrong there was chosen by uopt/ugen (variables, types,
+   expressions); an instruction right there but elsewhere in the object was moved by as1's scheduler
+   (statement order, dependencies).
 4. **A plateau:** compare frame/spill and call/branch structure, retaining a small useful alternative
    alongside the lowest-score candidate. Check current-input failed history before repeating work.
 5. **Preserve layout:** retain the original line layout; test formatting separately under the

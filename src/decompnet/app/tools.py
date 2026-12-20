@@ -1685,7 +1685,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     async def compiler_passes(ctx: Context, function: str, revision: str, passes: list[str] | None = None) -> str:
         """Near-matches: dump 1-4 of the compiler's own passes for your candidate revision (rtl, jump, cse, loop,
         cse2, flow, combine, sched, lreg, greg, sched2, jump2, dbr; default jump, greg, dbr) and its register
-        allocation priorities. GCC-family compilers in ROM projects; diagnostic only, records nothing."""
+        allocation priorities. GCC-family compilers in ROM projects; for IDO it shows ugen's assembly before as1
+        schedules it (pass "ugen"), to tell allocation from scheduling rows. Diagnostic only, records nothing."""
         return await run(ctx, 'compiler_passes', function=function, revision=revision, passes=passes)
 
     @tool
