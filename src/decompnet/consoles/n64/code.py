@@ -617,7 +617,7 @@ def _with_runtime_code(workdir, original, rom, taken, found, known, sources, log
 
 
 def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_replacing_boot=False,
-                 skip_paged=False) -> str:
+                 skip_paged=False, skip_bitstream=False) -> str:
     """An N64 game's code outside the main segment (n64code.py), added to splat's config as code segments of their
     own. Compressed code (Rare's, Yaz0, RNC method 1) is unpacked first and appended to a working copy of the ROM, which splat then
     reads instead (and an export rebuilds). Code the search can't place is then found by running the game, when the
@@ -627,6 +627,7 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     import yaml
 
     from . import (
+        bitstream_overlays,
         boot_brs,
         boot_chunked_bits,
         boot_gzip,
@@ -674,6 +675,13 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
             return result
     if taken and (result := resident_deflate.add(config,workdir,image,rom,taken,log)):
         return result
+    # The loader can sit past the code ranges splat's first look marks: read the declared segments whole.
+    if taken and not skip_bitstream and (packed_overlays := bitstream_overlays.find(rom, [
+            (s.rom_start, s.rom_end, s.vram) for s in split.segments_from_config(config)])):
+        # Like the paged program above, the overlays are an addition: map the resident code the usual way first.
+        base = add_segments(config, workdir, image, log, skip_replacing_boot=skip_replacing_boot,
+                            skip_paged=skip_paged, skip_bitstream=True)
+        return bitstream_overlays.add(config, workdir, base, (workdir / base).read_bytes(), packed_overlays, log) or base
     if taken and not skip_replacing_boot and (boot_huffman.streamed(rom, boot_gzip._coalesce_boot_ranges(taken))
                                                or boot_rnx.present(rom) or boot_paired_rle.present(rom)
                                                or boot_chunked_bits.find(rom, boot_gzip._coalesce_boot_ranges(taken))):
