@@ -192,6 +192,18 @@ def test_next_after_moves_on_when_the_pass_ends_by_itself(app, clock, capsys):
     assert "its pass ended" in capsys.readouterr().out
 
 
+def test_next_after_moves_on_when_the_pass_fails(app, clock, capsys):
+    app["state"] = {"state": "error", "error": "Shared metadata is still being prepared. Try again shortly."}
+    assert cli.main(["deep-pass", "start", "--random", "--until", "09:00", "--next-after", "10"]) == 0
+    assert actions(app) == [("open-game", "start"), ("open-game", "stop"), ("busy-game", "start"), ("busy-game", "stop")]
+    assert "stopped the deep pass on open-game: its pass failed" in capsys.readouterr().out
+
+
+def test_a_failed_pass_without_next_after_ends_the_run(app, clock):
+    app["state"] = {"state": "error", "error": "boom"}
+    assert cli.main(["deep-pass", "start", "--random", "--until", "09:00"]) == 1
+
+
 def test_next_after_needs_random_and_until(app, capsys):
     assert cli.main(["deep-pass", "start", "open-game", "--until", "09:00", "--next-after", "10"]) == 1
     assert cli.main(["deep-pass", "start", "--random", "--next-after", "10"]) == 1

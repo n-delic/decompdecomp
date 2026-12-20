@@ -1250,8 +1250,10 @@ def deep_pass_cmd(args) -> int:
                 continue
             if state.get("state") not in ("running", None):
                 print(line(slug, state))
-                if args.next_after and state.get("state") in ("done", "idle"):
-                    if not move_on("its pass ended"):
+                # An error is one project's trouble (a night's first pass failed at once on shared metadata still being
+                # prepared, and the run ended with ten hours left): move on like a pass that ended.
+                if args.next_after and state.get("state") in ("done", "idle", "error"):
+                    if not move_on("its pass failed" if state.get("state") == "error" else "its pass ended"):
                         return 0
                     continue
                 return 0 if state.get("state") in ("done", "cancelled", "idle") else 1
