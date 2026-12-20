@@ -60,7 +60,7 @@ def test_loaded_result_requires_a_real_caller_and_never_enables_unbacked_rewrite
     fn=dict(name='f',vram=123);proj=dict(id=1,arch='mips')
     net=SimpleNamespace(xrefs=lambda p, *_:dict(called_by={123:{10}}),
         _asm_text=lambda row,p:target if row is fn else CALLER,
-        store=SimpleNamespace(all=lambda *a:[dict(name='caller')]))
+        store=SimpleNamespace(all=lambda *a:[dict(name='caller',asm=CALLER)]))
     net.project_store = lambda project:net.store
     context=return_contract_evidence.m2c_context(net,proj,fn,'original','')
     assert 'int f();' in context
@@ -137,7 +137,7 @@ def test_m2c_context_hint_is_caller_backed_and_never_changes_shared_prototypes()
     fn=dict(name='f',vram=123);proj=dict(id=1,arch='mips')
     net=SimpleNamespace(xrefs=lambda p, *_:dict(called_by={123:{10}}),
         _asm_text=lambda row,p:TARGET if row is fn else CALLER,
-        store=SimpleNamespace(all=lambda *a:[dict(name='caller')]))
+        store=SimpleNamespace(all=lambda *a:[dict(name='caller',asm=CALLER)]))
     net.project_store = lambda project:net.store
     context=return_contract_evidence.m2c_context(net,proj,fn,'int allocate();','')
     assert 'int f();' in context
@@ -332,3 +332,17 @@ def test_flag_sink_drops_literal_copies_m2c_folded():
 def test_a_returned_status_is_followed_by_the_cursor_walk_rewrite():
     from decompnet.app import repair_selection
     assert repair_selection.order(['other','pointer_walk_index'],['return_contract'])[0]=='pointer_walk_index'
+
+
+def test_a_caller_without_assembly_is_passed_over():
+    """An error report: the machine drafts stopped with "expected string or bytes-like object" when a caller's row had
+    no assembly stored."""
+    fn=dict(name='f',vram=123);proj=dict(id=1,arch='mips')
+    def asm_text(row,p):
+        assert row['asm'] is not None, 'read a caller with no assembly'
+        return TARGET if row is fn else CALLER
+    fn['asm']=TARGET
+    net=SimpleNamespace(xrefs=lambda p, *_:dict(called_by={123:{10}}),_asm_text=asm_text,
+        store=SimpleNamespace(all=lambda *a:[dict(name='caller',asm=None)]))
+    net.project_store = lambda project:net.store
+    assert return_contract_evidence.m2c_context(net,proj,fn,'original','')=='original'

@@ -12,7 +12,10 @@ def _callers(net, proj, fn):
     refs = net.xrefs(proj, fn)
     addresses = sorted(refs.get('called_by', {}).get(fn['vram'], ()))[:8]
     for address in addresses:
-        if row := xref_evidence.row(net, proj, refs, address):
+        row = xref_evidence.row(net, proj, refs, address)
+        # A caller with no assembly stored (an error report: the machine drafts stopped on a TypeError reading one)
+        # has nothing to show about how it uses the result.
+        if row and row['asm']:
             yield row['name'], net._asm_text(row, proj)
 
 
