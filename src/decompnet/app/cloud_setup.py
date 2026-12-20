@@ -39,7 +39,7 @@ ZONE = "us-central1-a"
 MACHINE = "c2d-highcpu-16"
 SPOT_PARALLEL = 4  # searches at once on its 16 cores
 SPOT_IDLE_MINUTES = 15
-TUNNEL_PORT = 18080
+SPOT_URL = "http://127.0.0.1:18080"  # what the settings show for spot VMs; each run's tunnel gets its own free port
 SOURCE_REPOSITORY = "RetroReversing/decompdecomp"
 SERVICES = ("compute.googleapis.com", "run.googleapis.com", "artifactregistry.googleapis.com", "cloudbuild.googleapis.com")
 GCLOUD_PLACES = ("/opt/homebrew/bin/gcloud", "/usr/local/bin/gcloud", "~/google-cloud-sdk/bin/gcloud",
@@ -297,77 +297,134 @@ def _write_state(net, **values) -> None:
     path.write_text(json.dumps({**_state(net), **values}), encoding="utf-8")
 
 
+def vm_name(slug: str) -> str:
+    """Each project's own spot VM, so several projects run at once without sharing one machine's cores."""
+    clean = re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-")[:40].rstrip("-") or "project"
+    return f"{VM}-{clean}"
+
+
 def _spot(net, log, project: str, image: str, source: Path, token: str) -> str:
-    """Make the spot VM, or give the one there the new image and token; it powers itself off when idle."""
-    metadata = f"offload-image={image}:latest,offload-token={token},offload-idle-minutes={SPOT_IDLE_MINUTES}"
-    script = str(source / "packaging" / "offload" / "spot-vm-startup.sh")
+    """Keep what each project's spot VM is made with (the start script and image); the VMs themselves are made when a
+    run starts and deleted when it ends (`prepare`, `finish`), so none bills for a disk between runs. The one shared
+    VM older setups made is deleted once it is off."""
+    script = (source / "packaging" / "offload" / "spot-vm-startup.sh").read_text(encoding="utf-8")
+    _write_state(net, spot_script=script, spot_image=f"{image}:latest")
     where = [f"--zone={ZONE}", f"--project={project}"]
-    if _run(log, ["compute", "instances", "describe", VM, *where, "--format=value(name)"], "find the VM",
-            quiet=True, check=False).strip():
-        _run(log, ["compute", "instances", "add-metadata", VM, *where, f"--metadata={metadata}",
-                   f"--metadata-from-file=startup-script={script}"], "update the VM", quiet=True)
-        # its next boot runs the new image with the new token
-        _run(log, ["compute", "instances", "stop", VM, *where], "stop the VM", quiet=True, check=False)
-    else:
-        log(f"Creating the spot VM {VM} ({MACHINE}, {ZONE})")
-        _run(log, ["compute", "instances", "create", VM, *where, f"--machine-type={MACHINE}",
-                   "--provisioning-model=SPOT", "--instance-termination-action=STOP", "--image-family=cos-stable",
-                   "--image-project=cos-cloud", "--scopes=cloud-platform", "--boot-disk-size=50GB",
-                   f"--metadata={metadata}", f"--metadata-from-file=startup-script={script}"], "create the spot VM", quiet=True)
-    log(f"Spot VM {VM} ({MACHINE}) ready; it powers off after {SPOT_IDLE_MINUTES} idle minutes")
-    return f"http://127.0.0.1:{TUNNEL_PORT}"
+    if _run(log, ["compute", "instances", "describe", VM, *where, "--format=value(status)"], "find the old VM",
+            quiet=True, check=False).strip() in ("TERMINATED", "STOPPED", "SUSPENDED"):
+        log(f"Deleting the shared spot VM {VM}: each project now gets its own while it runs")
+        _run(log, ["compute", "instances", "delete", VM, *where], "delete the old VM", quiet=True, check=False)
+    log(f"Spot VMs ({MACHINE}) are made for each project's run and deleted when it ends")
+    return SPOT_URL
+
+
+def _vm_recipe(net, log, project: str) -> tuple[str, str]:
+    """The start script and image a project's VM is made with: from setup, or (a setup from before per-project VMs)
+    read from the shared VM it made."""
+    state = _state(net)
+    if state.get("spot_script") and state.get("spot_image"):
+        return state["spot_script"], state["spot_image"]
+    found = _run(log, ["compute", "instances", "describe", VM, f"--zone={ZONE}", f"--project={project}", "--format=json"],
+                 "read the spot VM's settings", quiet=True, check=False)
+    try:
+        items = {i["key"]: i["value"] for i in json.loads(found)["metadata"]["items"]}
+        return items["startup-script"], items["offload-image"]
+    except (ValueError, KeyError, TypeError):
+        raise NetworkError("Click Update the spot VM in the cloud card first: it records what each project's VM is made with.") from None
 
 
 _tunnel: dict = {}
 _tunnel_lock = threading.Lock()
 
 
-def prepare(net, log) -> None:
-    """Before a run on the spot VM: start it (it powered off after the last run), open the SSH tunnel, and wait until
-    the worker answers. Nothing for Cloud Run."""
+def _free_port() -> int:
+    import socket
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _open_tunnel(name: str, where: list[str], port: int):
+    return subprocess.Popen(
+        [gcloud(), "compute", "ssh", name, *where, "--quiet", "--", "-N", "-o", "ExitOnForwardFailure=yes",
+         "-o", "ServerAliveInterval=30", "-L", f"{port}:127.0.0.1:8080"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def prepare(net, log, slug: str = "") -> str | None:
+    """Before a run on a spot VM: make the project's own VM (or start it), open an SSH tunnel to it on a free local
+    port, and wait until the worker answers. The worker's address, or None for Cloud Run."""
     state = _state(net)
     if state.get("target") != "spot":
-        return
+        return None
     from . import cloud_offload
     project, where = state["project"], [f"--zone={ZONE}", f"--project={state['project']}"]
-    status = _run(log, ["compute", "instances", "describe", VM, *where, "--format=value(status)"], "find the spot VM", quiet=True).strip()
-    if status != "RUNNING":
-        log("Starting the spot VM (it powered off after the last run)")
-        _run(log, ["compute", "instances", "start", VM, *where], "start the spot VM", quiet=True)
+    name = vm_name(slug)
+    token = cloud_offload.settings(net)["token"]
+    status = _run(log, ["compute", "instances", "describe", name, *where, "--format=value(status)"], "find the spot VM",
+                  quiet=True, check=False).strip()
+    if not status:
+        script, image = _vm_recipe(net, log, project)
+        log(f"Creating this project's spot VM {name} ({MACHINE}, {ZONE})")
+        folder = Path(tempfile.mkdtemp(prefix="decomp-vm-"))
+        try:
+            (folder / "startup.sh").write_text(script, encoding="utf-8")
+            (folder / "token").write_text(token, encoding="utf-8")  # a file, so the token never shows in a process list
+            _run(log, ["compute", "instances", "create", name, *where, f"--machine-type={MACHINE}",
+                       "--provisioning-model=SPOT", "--instance-termination-action=STOP", "--image-family=cos-stable",
+                       "--image-project=cos-cloud", "--scopes=cloud-platform", "--boot-disk-size=50GB",
+                       f"--metadata=offload-image={image},offload-idle-minutes={SPOT_IDLE_MINUTES}",
+                       f"--metadata-from-file=startup-script={folder / 'startup.sh'},offload-token={folder / 'token'}"],
+                 "create the spot VM", quiet=True)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    elif status != "RUNNING":
+        log(f"Starting this project's spot VM {name}")
+        _run(log, ["compute", "instances", "start", name, *where], "start the spot VM", quiet=True)
     with _tunnel_lock:
-        process = _tunnel.get(project)
+        process, port = _tunnel.get(slug, (None, None))
         if process is None or process.poll() is not None:
-            log("Opening the SSH tunnel to the spot VM")
-            _tunnel[project] = subprocess.Popen(
-                [gcloud(), "compute", "ssh", VM, *where, "--quiet", "--", "-N", "-o", "ExitOnForwardFailure=yes",
-                 "-o", "ServerAliveInterval=30", "-L", f"{TUNNEL_PORT}:127.0.0.1:8080"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    current = cloud_offload.settings(net)
+            port = port or _free_port()
+            log(f"Opening the SSH tunnel to {name}")
+            _tunnel[slug] = (_open_tunnel(name, where, port), port)
+    url = f"http://127.0.0.1:{port}"
     started = time.monotonic()
     deadline = started + 15 * 60  # a first boot pulls the image
     while True:
         log.check_cancel()
         try:
-            cloud_offload.Client(current["url"], current["token"]).health()
+            cloud_offload.Client(url, token).health()
             log("The spot VM's worker answers")
-            return
+            return url
         except Exception as error:
             # A VM that powered itself off again never got its worker running (its start script failed): say so
             # now instead of waiting out the deadline.
             if time.monotonic() - started > 90 and _run(
-                    log, ["compute", "instances", "describe", VM, *where, "--format=value(status)"], "check the spot VM",
+                    log, ["compute", "instances", "describe", name, *where, "--format=value(status)"], "check the spot VM",
                     quiet=True, check=False).strip() not in ("RUNNING", "STAGING", "PROVISIONING", ""):
                 raise NetworkError("The spot VM stopped before its worker answered. Its start-up log is in Cloud Logging "
-                                   f"(Compute Engine VM instance {VM}); click Update the spot VM to set it up again.")
+                                   f"(Compute Engine VM instance {name}); click Update the spot VM to set it up again.")
             if time.monotonic() > deadline:
                 raise NetworkError(f"The spot VM's worker did not answer within 15 minutes: {error}") from error
-            if _tunnel[project].poll() is not None:  # the tunnel fails until sshd is up: open it again
-                with _tunnel_lock:
-                    _tunnel[project] = subprocess.Popen(
-                        [gcloud(), "compute", "ssh", VM, *where, "--quiet", "--", "-N", "-o", "ExitOnForwardFailure=yes",
-                         "-o", "ServerAliveInterval=30", "-L", f"{TUNNEL_PORT}:127.0.0.1:8080"],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with _tunnel_lock:
+                if _tunnel[slug][0].poll() is not None:  # the tunnel fails until sshd is up: open it again
+                    _tunnel[slug] = (_open_tunnel(name, where, port), port)
             time.sleep(10)
+
+
+def finish(net, slug: str) -> None:
+    """After a run on a spot VM: close its tunnel and delete the project's VM, disk and all, so nothing bills until
+    the next run makes it again. Not when the app's own shutdown ended the run: it goes on after the restart."""
+    state = _state(net)
+    if state.get("target") != "spot" or getattr(net, "shutting_down", False):
+        return
+    with _tunnel_lock:
+        process, _ = _tunnel.pop(slug, (None, None))
+    if process is not None and process.poll() is None:
+        process.terminate()
+    subprocess.Popen([gcloud(), "compute", "instances", "delete", vm_name(slug), f"--zone={ZONE}",
+                      f"--project={state['project']}", "--quiet"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def run(net, log, target: str = "run") -> dict:
@@ -411,11 +468,10 @@ def run(net, log, target: str = "run") -> dict:
         if target == "spot":
             url = _spot(net, log, project, image, source, token)
             cloud_offload.save_settings(net, url, token, SPOT_PARALLEL)
-            _write_state(net, target="spot", url=url.rstrip("/"))
-            log.progress({"phase": "Starting the spot VM", "done": 5, "total": 6})
-            prepare(net, log)
+            _write_state(net, target="spot", url=url)
             log.progress({"phase": "Ready", "done": 6, "total": 6})
-            return {"url": url, "project": project, "reason": f"Spot VM ready in project {project}"}
+            return {"url": url, "project": project,
+                    "reason": f"Spot VMs ready in project {project}: each project's run makes its own"}
     finally:
         if temp:
             shutil.rmtree(temp, ignore_errors=True)

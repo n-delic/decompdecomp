@@ -251,15 +251,25 @@ def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=N
 
 
 def _run(net, slug, percent, minutes, variants, log, client, options, deadline, finished_before, note_finished) -> dict:
-    if client is None:
-        from . import cloud_setup
-        cloud_setup.prepare(net, log)  # a spot VM: start it and open its tunnel
+    from . import cloud_setup
     current = settings(net)
-    client = client or Client(current["url"], current["token"])
+    spot = None
+    if client is None:
+        spot = cloud_setup.prepare(net, log, slug)  # a spot VM: this project's own, made or started, and its tunnel
+    try:
+        return _search_all(net, slug, percent, minutes, variants, log, client or Client(spot or current["url"], current["token"]),
+                           options, deadline, finished_before, note_finished, current, spot)
+    finally:
+        if spot:
+            cloud_setup.finish(net, slug)
+
+
+def _search_all(net, slug, percent, minutes, variants, log, client, options, deadline, finished_before, note_finished,
+                current, spot) -> dict:
     from . import cloud_cost, cloud_setup
     # Which worker this is, to price its time: None for a worker of the user's own. A setup from before the address
     # was recorded (no url) is taken as the setup's worker, which it almost always is.
-    target = cloud_setup.target(net) if cloud_setup.url(net) in (None, current["url"]) else None
+    target = "spot" if spot else cloud_setup.target(net) if cloud_setup.url(net) in (None, current["url"]) else None
     started = time.monotonic()
     busy = [0.0]  # seconds of searching, summed over parallel searches: what Cloud Run bills
     proj = net.project_row(slug, sync=False)

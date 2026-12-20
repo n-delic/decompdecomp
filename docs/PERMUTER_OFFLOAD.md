@@ -78,6 +78,11 @@ npx wrangler deploy
 Instances sleep ten minutes after their last search. Cloudflare limits a request body to 100 MB on most plans, so a
 project whose pack is larger (some PS2 games) needs another host for now.
 
+With one-click setup each project gets its own spot VM (`decomp-offload-<project>`), made when its run starts and
+deleted, disk and all, when it ends; a restart of the app keeps it for the resumed run. Several projects therefore
+run at once on separate machines, each reached through its own SSH tunnel on a free local port. The project's
+C2D quota (100 cores by default in us-central1) allows six at once.
+
 **A spot VM (cheapest for long runs).** Spot machines cost a fraction of a serverless host per core-hour, but don't
 stop by themselves. `packaging/offload/spot-vm-startup.sh` runs the worker with `DECOMP_OFFLOAD_IDLE_MINUTES` set:
 the worker exits once it has had no request and no search for that long, and the script then powers the machine

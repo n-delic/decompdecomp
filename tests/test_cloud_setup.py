@@ -78,10 +78,10 @@ def test_missing_gcloud_says_how_to_install(monkeypatch):
         cloud_setup.gcloud()
 
 
-def test_spot_setup_makes_the_vm_and_prepare_starts_it(monkeypatch, tmp_path):
+def test_spot_setup_records_the_recipe_and_each_project_gets_its_own_vm(monkeypatch, tmp_path):
     from decompnet.app import cloud_offload
     calls = stub(monkeypatch, {"auth list": "me@example.com", "billing accounts list": "billingAccounts/AAA",
-                               "compute instances describe": "TERMINATED"})
+                               "compute instances describe": ""})
     monkeypatch.setattr(cloud_setup, "_proprietary", lambda: "")
     monkeypatch.setattr(cloud_setup, "_source", lambda log: (tmp_path, None, None))
     monkeypatch.setattr(cloud_setup, "_spot", lambda net, log, project, image, source, token: "http://127.0.0.1:18080")
@@ -93,6 +93,9 @@ def test_spot_setup_makes_the_vm_and_prepare_starts_it(monkeypatch, tmp_path):
     class Tunnel:
         def poll(self):
             return None
+
+        def terminate(self):
+            pass
     opened = []
     monkeypatch.setattr(cloud_setup.subprocess, "Popen", lambda *a, **k: opened.append(a) or Tunnel())
     monkeypatch.setattr(cloud_setup, "gcloud", lambda: "gcloud")
@@ -101,8 +104,15 @@ def test_spot_setup_makes_the_vm_and_prepare_starts_it(monkeypatch, tmp_path):
     assert saved == {"url": "http://127.0.0.1:18080", "parallel": cloud_setup.SPOT_PARALLEL}
     assert cloud_setup.target(net) == "spot"
     assert not any(c[:2] == ["run", "deploy"] for c in calls)
-    assert any(c[:3] == ["compute", "instances", "start"] for c in calls)  # a stopped VM is started before use
-    assert opened and "-L" in opened[0][0]
+    assert not opened  # setup makes no VM: a run does
+    cloud_setup._write_state(net, spot_script="#!/bin/sh", spot_image="img:latest")
+    first = cloud_setup.prepare(net, Log(), "game-one")
+    second = cloud_setup.prepare(net, Log(), "Game Two")
+    created = [c[3] for c in calls if c[:3] == ["compute", "instances", "create"]]
+    assert created == ["decomp-offload-game-one", "decomp-offload-game-two"]  # one VM per project
+    assert first != second and len(opened) == 2  # each its own tunnel and local port
+    cloud_setup.finish(net, "game-one")
+    assert any("delete" in a[0] and "decomp-offload-game-one" in a[0] for a in opened)  # deleted when its run ends
 
 
 def test_prepare_does_nothing_for_cloud_run(monkeypatch, tmp_path):
