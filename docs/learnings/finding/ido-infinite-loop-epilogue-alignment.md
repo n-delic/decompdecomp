@@ -39,3 +39,9 @@ with one missing nop before the dead epilogue (target epilogue at a multiple of 
 32). The same snippet test (a predecessor of growing size) moved the nops the same way at -O1. Its immediate
 predecessor is unmatched and the 32-aligned start of its file is ten functions back, beyond `predecessor_context`'s
 four, so it stays a placement blocker.
+
+Seen again and matched (2026-12-20, `ido-5.3 -O1 -mips1`): a 672-instruction fault thread starting at 16 mod 32, exact
+but four extra nops; its three predecessors were matched and contiguous and the first sits at 0 mod 32, so their
+matched C in front of the candidate made it byte-identical (400 -> 0). Check the predecessors before releasing such a
+function: the Deep Permuter now offers that unit itself (`app/predecessor_units.py`) whenever the target ends in a
+dead epilogue (docs/learnings/function/ido-fault-thread-frame-pads-and-predecessor-context.md).

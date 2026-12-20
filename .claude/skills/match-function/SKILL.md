@@ -91,6 +91,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   array spelled `D + k` several times:** the array was a `register T *base = D;` local and the temp was the global
   read back (`G = load; ... G + k`); each alone worse, together 145 -> 5 -> 0 (decomp-repair
   `ido_register_base_global_forward`, docs/learnings/function/ido-o1-register-base-global-readback.md).
+- **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
+  the object; put the function's matched contiguous predecessors' C in front (up to three, the first at 0 mod 32), their
+  prototypes reconciled; the judge accepts the unit (`predecessor_context`). The Deep Permuter's `predecessor_units` lane
+  offers it; frame homes from m2c's `spXX` names with pads for the holes are decomp-repair `ido_sp_frame_gaps` (8888 -> 0,
+  docs/learnings/function/ido-fault-thread-frame-pads-and-predecessor-context.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy

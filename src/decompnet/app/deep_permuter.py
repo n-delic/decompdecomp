@@ -45,6 +45,7 @@ from . import (
     library_registry,
     permuter_focus,
     permuter_local,
+    predecessor_units,
     repair_asm,
     repair_ranking,
     repair_sequence_lane,
@@ -817,6 +818,11 @@ class Search(Permuter):
             else:
                 proposals += result
         proposals = repair_ranking.round_robin_pairs(restored + loop_shapes + proposals)
+        # A target ending in the dead epilogue after an infinite loop places it by padding only its real predecessors
+        # reproduce: their matched C as compiler context (a 672-instruction IDO fault thread, 400 -> 0). Gated on the
+        # target's shape, so other functions pay nothing.
+        if not self.net.fork_slug(proj['slug']):
+            proposals = predecessor_units.variants(self.net, proj, fn, source, asm) + proposals
         return proposals, loop_shapes
 
     def operand_order_pass(self, agent, proj, fn, best, fork):
