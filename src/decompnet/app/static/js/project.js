@@ -6,7 +6,7 @@ const MAP_EVERY_MS = 20000;  // its whole map again, even when nothing said it c
 async function openProject(slug, tab = "overview") {
   show("project");
   const gen = ++S.gen;
-  S.slug = slug; S.lastEvent = 0; S.lastAttempt = 0; S.seq = {}; S.scores = new Map(); S.flash = new Map(); S.sessions = []; S.claims = []; S.covered = false; S.roomSig = null;
+  S.slug = slug; S.lastEvent = 0; S.lastAttempt = 0; S.seq = {}; S.clearedSeq = {}; S.scores = new Map(); S.flash = new Map(); S.sessions = []; S.claims = []; S.covered = false; S.roomSig = null;
   S.apFeed = null; S.stats = null; S.map = []; S.mapSig = null; geo = null;
   S.primed = false; S.openedAt = Date.now() / 1000;
   $("activity").innerHTML = ""; $("thoughts").innerHTML = ""; $("now").innerHTML = ""; S.logFor = null; renderLog();
@@ -149,7 +149,7 @@ async function poll() {
     S.claims = live.claims;
     S.sessions = live.sessions;
     for (const s of live.sessions) {
-      if (s.feed.length) S.seq[s.id] = s.feed[s.feed.length - 1].seq;
+      if (s.feed.length) S.seq[s.id] = Math.max(S.seq[s.id] || 0, s.feed[s.feed.length - 1].seq);
     }
     addThoughts(live.sessions, first);
     if (S.tab === "agents") renderSessions(live.sessions);

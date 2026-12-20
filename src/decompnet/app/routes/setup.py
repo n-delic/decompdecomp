@@ -267,6 +267,17 @@ def register(app: App) -> None:
             return fail(e)
         return JSONResponse({"ok": True})
 
+    @mcp.custom_route("/api/agents/clear-log", methods=["POST"])
+    async def api_agents_clear_log(request: Request) -> Response:
+        """Clear one helper's in-memory output log."""
+        if (bad := guard(request, write=True)):
+            return bad
+        try:
+            seq = await call(manager.clear_feed, str((await body(request)).get("id", "")))
+        except ValueError as e:
+            return fail(e)
+        return JSONResponse({"ok": True, "seq": seq})
+
     @mcp.custom_route("/api/agent-accounts", methods=["POST"])
     async def api_agent_accounts(request: Request) -> Response:
         """Save or forget a sign-in reference; authentication remains in the agent's own CLI."""
