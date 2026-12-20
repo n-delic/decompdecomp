@@ -98,6 +98,16 @@ class Monitor:
                 add('repository', f"queued:{name}:{item['project']}:{item['operation']}", 'Repository queue: '+item['operation'],
                     'queued', item['project'], f"{name} · #{item['position']} in line · waiting {_duration(item['wait_seconds'])}{count}"
                     ' · Stop it from its own panel', False)
+        from . import lane_status, process_names
+        # A `rust-deep-lanes-<owner>` process serves every project of the process that started it, so its name can't say
+        # which game it searches for: one row per project it is searching now, with the pid to find it in `ps`.
+        for lane in lane_status.snapshot(lane_status.folder(self.net)):
+            shown = process_names.name('rust', 'deep-lanes', lane['owner'])
+            for slug, functions in sorted(lane['projects'].items()):
+                named = ', '.join(sorted(f for f in functions if f)[:5]) + (' …' if len(functions) > 5 else '')
+                add('rust-lanes', f"{lane['pid']}:{slug}", 'Rust search process', 'running', slug,
+                    f"{shown} · pid {lane['pid']} · {len(functions)} search{'es' if len(functions) != 1 else ''}"
+                    + (f': {named}' if named else '') + ' · Stop it from the project’s permuter controls', False)
         from . import purpose_work
         rows.extend(purpose_work.snapshot())
         thread_details = self.thread_sampler.snapshot()

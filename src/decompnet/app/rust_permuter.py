@@ -34,7 +34,7 @@ from pathlib import Path
 from .. import permuter_claims
 from ..hostenv import NO_WINDOW
 from ..network import Network, NetworkError
-from . import error_reports, process_names
+from . import error_reports, lane_status, process_names
 
 log = logging.getLogger("decompdecomp")
 
@@ -806,7 +806,10 @@ class LaneServer:
 
     def __init__(self, exe, environment=None):
         environment = environment or {key: value for key, value in os.environ.items() if key != 'DECOMP_GATEWAY_WINDOW_SECRET'}
-        self.process = subprocess.Popen([process_names.rust(exe, LANES_SUBCOMMAND), LANES_SUBCOMMAND], stdin=subprocess.PIPE,
+        # Named for whoever started it (`rust-deep-lanes-tools`, `-permuter-worker`, `-app`): it serves every project of that
+        # process, so its projects are listed in Background work instead (lane_status).
+        self.owner = lane_status.owner()
+        self.process = subprocess.Popen([process_names.rust(exe, LANES_SUBCOMMAND, self.owner), LANES_SUBCOMMAND], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1,
                                         env=environment, creationflags=NO_WINDOW)
         self.lock = threading.Lock()
@@ -826,6 +829,7 @@ class LaneServer:
         self._closing = False
         self.errors = deque(maxlen=12)
         self.closed = False
+        self.status_folder = None  # (`<.decomp>/lanes`, known from the first search that names its project)
         threading.Thread(target=self._out, daemon=True, name='rust-lanes-out').start()
         threading.Thread(target=self._err, daemon=True, name='rust-lanes-err').start()
 
@@ -863,6 +867,7 @@ class LaneServer:
                     self._last_rss_check = time.monotonic()
                 with self.lock:
                     self.turns.pop(ident, None)
+                self._publish()
                 turn.close_judge(wait=False)
                 turn.ended.set()
                 turn.events.put(None)  # (after its `done`; without one the caller reports the turn as stopped unexpectedly)
@@ -877,6 +882,7 @@ class LaneServer:
             frontiers += (list(self.weight_requests.values()) + list(self.generations.values())
                           + list(self.judge_scores.values()) + list(self.judge_batches.values()) + list(self.rss_requests.values()))
             self.weight_requests, self.generations, self.judge_scores, self.judge_batches, self.rss_requests = {}, {}, {}, {}, {}
+        lane_status.remove(self.status_folder, self.process.pid)
         for turn in turns:
             turn.close_judge(wait=False)
             turn.code = self.process.poll() if self.process.poll() is not None else -1
@@ -907,11 +913,22 @@ class LaneServer:
             self.ident += 1
             return self.ident
 
-    def turn(self, args, *, judge=None, net=None):
+    def _publish(self):
+        """Write which projects this process searches for now (lane_status); best effort."""
+        with self.lock:
+            searches = [{'project': turn.project, 'function': turn.function} for turn in self.turns.values() if turn.project]
+            place = self.status_folder
+        lane_status.write(place, self.process.pid, self.owner, searches)
+
+    def turn(self, args, *, judge=None, net=None, project=None, function=None, status_folder=None):
         ident = self._next()
         turn = _LaneTurn(self, ident, judge_factory=judge, net=net)
+        turn.project, turn.function = project, function
         with self.lock:
             self.turns[ident] = turn
+            if status_folder is not None:
+                self.status_folder = status_folder
+        self._publish()
         message = {'cmd': 'turn', 'ident': ident, 'args': [str(arg) for arg in args]}
         if judge is not None:
             message['host_judge'] = True
@@ -920,6 +937,7 @@ class LaneServer:
         except Unavailable:
             with self.lock:
                 self.turns.pop(ident, None)
+            self._publish()
             raise
         return turn
 
@@ -1165,6 +1183,7 @@ class LaneServer:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
+        lane_status.remove(self.status_folder, self.process.pid)
 
 
 class _LaneTurn:
@@ -1179,6 +1198,7 @@ class _LaneTurn:
         self.events, self.errors = queue.Queue(), server.errors
         self.ended = threading.Event()
         self.code = None
+        self.project = self.function = None  # (for lane_status: which game this search is for)
         self._judge_factory = judge_factory
         self._judge_net = net
         self._judge_lock = threading.Lock()
@@ -1431,13 +1451,14 @@ def frontier(request):
     return server.frontier(request)
 
 
-def _start(exe, command, environment, *, judge=None, net=None):
+def _start(exe, command, environment, *, judge=None, net=None, slug=None, name=None):
     """The search as a turn of the shared lane process, else in a process of its own."""
     server = lane_server(exe)
     if server is not None:
         use_host = judge is not None and host_judge_enabled() and _host_judge_supported(exe)
         try:
-            return server.turn(command[2:], judge=judge if use_host else None, net=net if use_host else None)  # (command[0:2]: the program and `deep-permute`)
+            return server.turn(command[2:], judge=judge if use_host else None, net=net if use_host else None,
+                               project=slug, function=name, status_folder=lane_status.folder(net) if net is not None else None)  # (command[0:2]: the program and `deep-permute`)
         except Unavailable as error:
             log.warning('The Rust lane process could not take a search (%s); it runs in its own process.', error)
     return _Child(command, environment)
@@ -1626,7 +1647,7 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
             return NetJudge(net, slug, name, shared_history=shared_history)
 
         while True:
-            process = _start(exe, command, environment, judge=make_judge, net=net)
+            process = _start(exe, command, environment, judge=make_judge, net=net, slug=slug, name=name)
             _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started,
                   on_improved=lambda _event: _on_native_improved(net, slug, fn['id']))
             if not _carry_on(command, state, started):
