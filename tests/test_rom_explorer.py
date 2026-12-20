@@ -248,8 +248,13 @@ def test_rescan_refreshes_assets_after_library_update(project, monkeypatch, chan
     ))
     assert not rom_explorer.run(net, 'game', Log()).get('cached')
     assert rom_explorer.run(net, 'game', Log())['cached']
+    assert not rom_explorer.listing(net, 'game')['stale']
     artifact[changed] = '2' if changed == 'version' else '{"url":"https://example.test/assets-v2.tar.gz"}'
+    # The saved map was made by the older recognisers: it says so until the rescan (an N64 game's map
+    # predated its RNX streams' recogniser by half an hour and kept calling 3.5 MB of them unknown).
+    assert rom_explorer.listing(net, 'game')['stale']
     assert not rom_explorer.run(net, 'game', Log()).get('cached')
+    assert not rom_explorer.listing(net, 'game')['stale']
     assert rom_explorer.run(net, 'game', Log())['cached']
 
 
@@ -397,9 +402,11 @@ def test_worker_update_finishes_active_scan_and_keeps_agent_session_and_claim(pr
         job = finished_scan(jobs, jid)
         assert job["state"] == "done", job
         report = rom_explorer.listing(net, "game")
-        assert report["size"] == 128 and not report["stale"] and "updated_scan_worker" not in report
+        # The finished map came from the worker as it was; the updated worker makes it stale until it rescans.
+        assert report["size"] == 128 and report["stale"] and "updated_scan_worker" not in report
         assert not rom_explorer.run(net, "game", Log()).get("cached")
         assert rom_explorer.listing(net, "game")["updated_scan_worker"]
+        assert not rom_explorer.listing(net, "game")["stale"]
 
         assert agent_loop.submit(claims).result(timeout=5) == held
         assert agent_loop.submit(threading.current_thread).result(timeout=5) is session.thread
@@ -427,7 +434,8 @@ def test_stopping_scan_worker_leaves_previous_map_and_annotations(project, monke
         assert jobs.cancel(jid)
         job = finished_scan(jobs, jid)
         assert job["state"] == "cancelled" and job["error"] == "ROM scan stopped.", job
-        assert rom_explorer.listing(net, "game") == previous
+        # The map is kept as it was; only the swapped-in worker now marks it stale.
+        assert rom_explorer.listing(net, "game") == previous | {"stale": True}
     finally:
         release.touch()
 

@@ -119,6 +119,15 @@ def _revision(net, proj):
     return hashlib.sha256(json.dumps([ANALYSIS_REVISION,layout,proj['big_endian'],(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns),[tuple(r) for r in rows],[tuple(r) for r in syms],_contracts(net,proj)],sort_keys=True).encode()).hexdigest()
 
 
+def _scanners(worker_source=None):
+    """The scan worker's and the asset library's revisions: a map made by older recognisers is out of date too."""
+    worker_revision = hashlib.sha256(worker_source or rom_scan.WORKER_SOURCE.read_bytes()).hexdigest()
+    assets = distribution('decompassets')
+    # Tagged archive installs can change independently of the package version.
+    source_record = assets.read_text('direct_url.json')
+    return worker_revision, hashlib.sha256(f'{assets.version}\n{source_record or ""}'.encode()).hexdigest()
+
+
 def _read(net, proj):
     store = net.project_store(proj['id'])
     key = PREFIX + str(proj['id'])
@@ -157,7 +166,12 @@ def status(net, slug, jobs):
 
 
 def listing(net, slug):
-    """Read the saved byte map with current-layout staleness and local annotations."""
+    """Read the saved byte map with its staleness and local annotations.
+
+    A map is stale when the layout changed or when it was made by an older scan worker or asset library: an N64
+    game's map, scanned half an hour before its RNX streams were recognised, kept 3.5 MB of them unknown for a week
+    and still said it was current.
+    """
     proj = _project(net,slug)
     state = _read(net,proj)
     report = state['report']
@@ -182,7 +196,7 @@ def listing(net, slug):
                 'direct_function_refs':sorted(users[r['id']][0]),'traced_function_refs':sorted(users[r['id']][1])}
                for r in report['regions']]
     from ..rom.asset_inspection import groups
-    return {k:v for k,v in report.items() if k not in ('regions','loader_chain_sets')} | dict(available=True,stale=report['revision']!=_revision(net,proj),regions=regions,asset_groups=groups({**report,'regions':regions}))
+    return {k:v for k,v in report.items() if k not in ('regions','loader_chain_sets')} | dict(available=True,stale=report['revision']!=_revision(net,proj) or (report.get('worker_revision'),report.get('asset_revision'))!=_scanners(),regions=regions,asset_groups=groups({**report,'regions':regions}))
 
 
 def run(net, slug, log, scene=None):
@@ -224,12 +238,9 @@ def _run(net, slug, log, scene=None):
     proj = _project(net,slug)
     cfg = net.cfg(proj)
     revision = _revision(net,proj)
+    # The revision and the source the worker runs come from one read.
     worker_source = rom_scan.WORKER_SOURCE.read_bytes()
-    worker_revision = hashlib.sha256(worker_source).hexdigest()
-    assets = distribution('decompassets')
-    # Tagged archive installs can change independently of the package version.
-    source_record = assets.read_text('direct_url.json')
-    asset_revision = hashlib.sha256(f'{assets.version}\n{source_record or ""}'.encode()).hexdigest()
+    worker_revision, asset_revision = _scanners(worker_source)
     previous=_read(net,proj)['report']
     emulator = getattr(net.console(proj), 'emulator', None)
     runtime_available = bool(emulator and emulator.installed())
