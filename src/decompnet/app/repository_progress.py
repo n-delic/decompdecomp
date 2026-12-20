@@ -90,6 +90,8 @@ def recover_missing_sources(net, slug, folder, manifest, missing, log):
     pid = store.one('SELECT id FROM projects WHERE slug=?', slug)['id']
     recovered = {}
     names = {saves._source_file(name): name for name in manifest['functions']}
+    if _mark_build_copies(net, pid, folder, manifest, missing, names, log):
+        return True
     for path in sorted(missing):
         if not path.startswith(('src/', 'best/')) or not path.endswith('.c'):
             continue
@@ -112,6 +114,41 @@ def recover_missing_sources(net, slug, folder, manifest, missing, log):
         raise NetworkError('Progress changed while recovering missing source files. Retry after its edits finish.')
     for name in recovered:
         log(f'Recovered missing saved source {name} from the project. It will be checked before committing.')
+    return True
+
+
+def _mark_build_copies(net, pid, folder, manifest, missing, names, log):
+    """Missing matches the full repository's build holds, as the same C: list them with `build` again, as the render
+    does (build_copies.py), rather than write their C back.
+
+    A save whose manifest had lost those entries' `build` (the build's own C, no copy in progress/src/) looked like
+    2,000 missing files to every progress commit: it wrote them all back under the project's lock, the commit's sync
+    read 2,223 changed files back in, the next save removed them again as build copies, and the commit after did it
+    all over (80 s under the lock each time while polishing helpers waited). True when the manifest was written."""
+    from . import build_copies
+    wanted = {names.get(path.split('/', 1)[1]) for path in missing if path.startswith('src/') and path.endswith('.c')}
+    wanted = {name for name in wanted if name and 'matched_by' in (manifest['functions'].get(name) or {})}
+    if not wanted:
+        return False
+    held = build_copies.in_build(net, pid, build_copies.root_of(folder))
+    marked = sorted(wanted & held.keys())
+    if not marked:
+        return False
+    before = saves._read_owned(folder).get(saves.MANIFEST)
+    if before is None:
+        return False
+    updated = json.loads(before)
+    functions = updated.get('functions') or {}
+    marked = [name for name in marked if 'matched_by' in (functions.get(name) or {})]
+    if not marked:
+        return False
+    for name in marked:
+        functions[name]['build'] = held[name]
+    if not saves._publish(folder, {saves.MANIFEST: saves.manifest_text(updated)},
+                          expected={saves.MANIFEST: before}, chosen=True):
+        raise NetworkError('Progress changed while listing matches the build holds. Retry after its edits finish.')
+    log(f'Listed {len(marked)} match(es) the repository build already holds as build copies again, instead of '
+        'writing their C back into the save.')
     return True
 
 

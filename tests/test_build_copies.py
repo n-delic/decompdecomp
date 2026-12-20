@@ -130,3 +130,30 @@ def test_a_copy_that_differs_from_the_build_is_kept(tmp_path):
 def test_a_save_of_its_own_keeps_every_match(tmp_path):
     assert build_copies.root_of(tmp_path/'save') is None
     assert build_copies.read(tmp_path, '../etc/passwd') is None
+
+
+def test_a_commit_lists_lost_build_copies_again_instead_of_writing_their_c_back(tmp_path):
+    # A save whose manifest had lost its matches' `build` looked like 2,000 missing files to every progress commit: it
+    # wrote them all back under the project's lock, and the next save removed them again as build copies.
+    net, root = full_repository(tmp_path)
+    (root/'src/main/f.c').write_text(MATCH)
+    (root/'src/main/g.c').write_text(MATCH)
+    net.progress.sync('game', force=True)
+    folder = root/'progress'
+    manifest = json.loads((folder/saves.MANIFEST).read_text())
+    for info in manifest['functions'].values():
+        info.pop('build', None)  # (the marks are lost; the build still holds the same C)
+    (folder/saves.MANIFEST).write_text(saves.manifest_text(manifest))
+    missing = {'src/' + saves._source_file(name) for name in ('f', 'g')}
+    assert missing <= repository_progress.owned(manifest)
+    lines = []
+    assert repository_progress.recover_missing_sources(net, 'game', folder, manifest, missing, lines.append)
+    assert not list((folder/'src').glob('*.c'))  # nothing written back
+    marked = json.loads((folder/saves.MANIFEST).read_text())
+    assert {name: info.get('build') for name, info in marked['functions'].items()} == {
+        'f': 'src/main/f.c', 'g': 'src/main/g.c'}
+    assert not missing & repository_progress.owned(marked)
+    assert any('build copies again' in line for line in lines)
+    net.progress.sync('game', force=True)  # the next save keeps them as they are
+    assert not list((folder/'src').glob('*.c'))
+    assert all('build' in info for info in json.loads((folder/saves.MANIFEST).read_text())['functions'].values())
