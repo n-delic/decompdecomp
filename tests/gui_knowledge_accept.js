@@ -15,7 +15,7 @@ const c=vm.createContext({$:id=>elements[id],S:{slug:'game'},Date,
  dialog:()=>({querySelector:selector=>dialogParts[selector.slice(12,-1)]}),
  beginWork:(work,title,controls)=>{controls.forEach(control=>control.disabled=true); return ()=>{};},
  saidHead:s=>s,saidText:s=>s,setHtml:(el,html)=>{el.innerHTML=html;},toast:()=>{},esc:String});
-const source=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/steering.js'),'utf8');
+const source=require('./gui_scripts.js').family('steering');
 vm.runInContext(source.slice(source.indexOf('const KNOWLEDGE_EVERY_MS'),source.indexOf('$("knowAuto").onchange')),c);
 vm.runInContext(source.slice(source.indexOf('async function loadCompilerProfileEvidence'),source.indexOf('const hexShort')),c);
 (async()=>{

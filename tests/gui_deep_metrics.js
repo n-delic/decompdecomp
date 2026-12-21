@@ -12,7 +12,7 @@ const ctx = {deepSweepProjectVersion:0, deepSweepSnapshot:null, deepMetricResult
   api:async (url,options)=>{await new Promise(resolve => {release=resolve;}); posts.push([url,options.body]);return {has_activity:false,completed:12,improvements:[]};}};
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync("src/decompnet/app/static/js/rewrite-performance.js","utf8"),ctx);
-const source=fs.readFileSync("src/decompnet/app/static/js/steering.js","utf8");
+const source=fs.readFileSync("src/decompnet/app/static/js/deep-sweep.js","utf8");
 vm.runInContext(source.slice(source.indexOf("function renderDeepSweepResults"),source.indexOf("async function renderDeepSweep()")),ctx);
 vm.runInContext(source.slice(source.indexOf('$("deepSweepReset").onclick')),ctx);
 ctx.renderDeepSweepResults({has_activity:true,improvements:[{function:"func_1234",starting_score:20,new_score:10}],

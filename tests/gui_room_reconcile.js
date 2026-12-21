@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+const source=fs.readFileSync('src/decompnet/app/static/js/rooms.js','utf8');
 const output={querySelectorAll(){return [];}},log={isConnected:true},button={},stop={},calls=[];
 const box={querySelector(s){return ({'[data-reconcile-results]':output,'[data-reconcile-log]':log,'[data-reconcile-room]':button,'[data-reconcile-stop]':stop})[s];}};
 const state={members:{client:{status:'running',checked:15,total:20,shared:12}},results:[{client:'client',function:'func_1',status:'applied',reason:'exact bytes'},{client:'<bad>',function:'func_2',status:'not_applied',reason:'target differs'}]};

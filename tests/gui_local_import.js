@@ -17,7 +17,7 @@ const ctx = { window: {addEventListener() {}}, console, Set, Map, Array, Number,
   api: async (url, data) => { importedPaths = data.body.paths; return { job: "job" }; },
   followJob: async () => ({ imported: [{ path: "/games/alpha", slug: "alpha" }], errors: [] }) };
 vm.createContext(ctx);
-const source = fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js/project.js"), "utf8");
+const source = fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js/public-decomps.js"), "utf8");
 vm.runInContext(source.slice(source.indexOf("function localProjectGroups(")), ctx);
 const scan = { folder: "/games", projects: [
   { name: "Imported", path: "/games/imported", kind: "splat", existing: "old" },

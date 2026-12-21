@@ -1,6 +1,6 @@
 "use strict";
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
-const steering = fs.readFileSync('src/decompnet/app/static/js/steering.js', 'utf8');
+const steering = require('./gui_scripts.js').family('steering');
 const elements = new Map();
 const element = () => ({value:'', hidden:false, textContent:'', innerHTML:'', disabled:false});
 const body = {querySelector(selector) { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); }};

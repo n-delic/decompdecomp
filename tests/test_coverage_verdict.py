@@ -51,5 +51,5 @@ def test_the_panel_shows_the_verdict():
     from pathlib import Path
 
     import decompnet
-    js = (Path(decompnet.__file__).parent/'app/static/js/project.js').read_text()
+    js = (Path(decompnet.__file__).parent/'app/static/js/coverage-scan.js').read_text()
     assert '${completenessLine(c.completeness)}' in js and 'function completenessLine' in js

@@ -9,7 +9,7 @@ const ctx={$,S,esc:String,openFolder(){},closeUnfinishedProject(){},toast(){},lo
  api:async url=>url.startsWith('/api/fork/needs')?{auto:true,saved_progress:true,help:'restore',what:'game'}:{job:1},
  followJob:async (job,log,onUpdate)=>{if(!onUpdate)return {};updates=onUpdate;return new Promise((res,rej)=>{finish=res;fail=rej;});}};
 vm.createContext(ctx);
-const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+const source=fs.readFileSync('src/decompnet/app/static/js/public-decomps.js','utf8');
 vm.runInContext(source.slice(source.indexOf('async function renderForkSetup()'),source.indexOf('/* Local collections:')),ctx);
 (async()=>{
  await ctx.renderForkSetup();

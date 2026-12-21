@@ -36,7 +36,7 @@ def test_local_matching_owns_search_tools_and_settings_keeps_configuration():
         assert html.count(f'id="{panel}"') == 1
     variants = html.split('data-pane="variants"', 1)[1].split('</section>\n\n', 1)[0]
     assert 'id="releasePanel"' in variants and 'id="releasePanel"' not in settings
-    steering = (static / "js" / "steering.js").read_text(encoding="utf-8")
+    steering = (static / "js" / "project-settings.js").read_text(encoding="utf-8")
     settings_render = steering.split("async function renderProjectSettings(", 1)[1].split("function renderScope(", 1)[0]
     assert "renderDeepSweep()" not in settings_render
     if NODE is None:
@@ -525,7 +525,7 @@ def test_deep_metrics_history_and_reset():
 def test_deep_trial_outcomes_and_followup_summary_are_visible():
     if NODE is None:
         pytest.skip('needs node')
-    source = (Path(__file__).parents[1] / 'src/decompnet/app/static/js/steering.js').read_text()
+    source = (Path(__file__).parents[1] / 'src/decompnet/app/static/js/deep-sweep.js').read_text()
     function = source[source.index('function renderDeepSweepResults('):source.index('async function renderDeepSweep(')]
     script = """const assert=require('node:assert/strict');
 const S={slug:'game'}, boxes={}; function $(id) { return boxes[id] ||= {dataset:{},innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]}; }
@@ -958,7 +958,7 @@ def test_deep_pass_stops_drawing_and_polls_slowly_while_hidden():
     if NODE is None:
         pytest.skip('needs node')
     js = Path(__file__).parents[1] / 'src/decompnet/app/static/js'
-    base, steering = (js / 'base.js').read_text(), (js / 'steering.js').read_text()
+    base, steering = (js / 'base.js').read_text(), (js / 'deep-sweep.js').read_text()
     follow = base[base.index('async function followJob('):base.index('// Polls in a row')]
     callback = steering[steering.index('if (S.slug !== slug || deepSweepFollowing !== following) return;'):steering.index('renderDeepActivity((state.state')]
     script = """const assert=require('node:assert/strict');

@@ -1,6 +1,6 @@
 'use strict';
 const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
-const source = fs.readFileSync('src/decompnet/app/static/js/project.js', 'utf8');
+const source = fs.readFileSync('src/decompnet/app/static/js/rooms.js', 'utf8');
 let stored = null, html = '';
 const controls = {'[name="mode"]:checked': {value:'address'}, '#addrIn': {value:'https://rooms.example.org'}, '#addrPort': {value:'6482'}};
 const box = {querySelector: key => controls[key]};

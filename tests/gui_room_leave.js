@@ -8,7 +8,7 @@ const ctx={S:{ov:{kind:'rom'},slug:'game'},esc:String,setHtml:(_,t)=>html=t,cmdB
  toast(){},confirm:()=>true,openJoin(){},openReconnect(){},teamOpen:()=>true,setInterval:()=>0,clearInterval(){},
  TEAM_GUEST_EVERY_MS:1,TEAM_HOST_EVERY_MS:1,renderHost(){html='HOST';},$:id=>(els[id]??={}),
  api:async(url,opts)=>{calls.push(url);if(url.startsWith('/api/collab?'))return ctx.S.ov.room?{room:ctx.S.ov.room}:{room}; return {ok:true};}};
-vm.createContext(ctx);const src=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+vm.createContext(ctx);const src=fs.readFileSync('src/decompnet/app/static/js/rooms.js','utf8');
 vm.runInContext('var teamTimer;'+src.slice(src.indexOf('function teamJoinHtml('),src.indexOf('// Per-function permuter')),ctx);
 vm.runInContext(src.slice(src.indexOf('function roomAgentSummary('),src.indexOf('function renderHost(')),ctx);
 ctx.box=box;

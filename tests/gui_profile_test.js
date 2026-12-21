@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const source=fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const source=fs.readFileSync('src/decompnet/app/static/js/compiler-panel.js','utf8');
 const code=source.slice(source.indexOf('async function testProfileAsDefault('),source.indexOf('const compilerGroupsOpen'));
 const nodes=new Map();
 const node=key=>{if(!nodes.has(key))nodes.set(key,{textContent:'',innerHTML:'',hidden:false,attrs:{},set value(v){this.attrs.value=v;},get value(){return this.attrs.value;},removeAttribute(k){delete this.attrs[k];},hasAttribute(k){return k in this.attrs;}});return nodes.get(key);};

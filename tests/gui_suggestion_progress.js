@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const source=fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const source=require('./gui_scripts.js').family('steering');
 const status={},meter={},handlers={},log={},button={dataset:{apply:'7'}},calls=[];
 const ctx={S:{slug:'game'},$:id=>handlers[id]||(handlers[id]={}),
  dialog(title,html){calls.push(['dialog',title,html]);return {querySelector:selector=>selector==='[data-suggestion-progress]'?status:selector==='[data-suggestion-meter]'?meter:log};},

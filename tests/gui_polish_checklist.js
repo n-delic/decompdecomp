@@ -7,7 +7,7 @@ const agentsTab = html.indexOf('data-pane="agents"');
 const checklist = html.indexOf('id="polishChecklist"');
 assert(agentsTab >= 0 && checklist > agentsTab && checklist < html.indexOf("data-pane=", agentsTab + 1));
 
-const source = fs.readFileSync("src/decompnet/app/static/js/steering.js", "utf8");
+const source = fs.readFileSync("src/decompnet/app/static/js/project-settings.js", "utf8");
 const panel = {dataset: {}, open: true};
 const pc = {};
 const requests = [];

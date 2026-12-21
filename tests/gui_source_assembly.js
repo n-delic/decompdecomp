@@ -1,6 +1,6 @@
 "use strict";
 const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
-const text=fs.readFileSync(path.join(__dirname,"../src/decompnet/app/static/js/steering.js"),"utf8");
+const text=require('./gui_scripts.js').family('steering');
 const script=text.slice(text.indexOf('$("sourceAssemblyScan").onclick'));
 async function run(fail) {
   const elements={},calls=[];let started=0,finished=0,refreshed=0;
@@ -15,7 +15,7 @@ async function run(fail) {
   if(fail)assert.equal(get("sourceAssemblyLog").error,"source unavailable");
   else {assert.match(get("sourceAssemblyLog").textContent,/entry = Original @ file.S — unverified/);assert.equal(refreshed,1);}
 }
-const project=fs.readFileSync(path.join(__dirname,"../src/decompnet/app/static/js/project.js"),"utf8");
+const project=require('./gui_scripts.js').family('project');
 const counters=project.split('  if (S.ov.status_breakdown) {')[1].split('\n  }')[0];
 const element={};vm.runInNewContext(counters,{$:()=>element,S:{ov:{status_breakdown:{exact_c:12,verified_source_assembly:2,other_assembly:3,open:0},readable:4}},c:{working:1}});
 assert.match(element.textContent,/12 exact C · 2 verified source assembly · 0 verified SDK assembly · 3 other set-aside entries · 0 open/);

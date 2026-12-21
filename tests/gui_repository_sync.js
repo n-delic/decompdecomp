@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
-const script = fs.readFileSync(path.join(__dirname,"../src/decompnet/app/static/js/steering.js"),"utf8").split("// Repository sync is an explicit, cancellable build.")[1].split("\n").slice(1).join("\n");
+const script = fs.readFileSync(path.join(__dirname,"../src/decompnet/app/static/js/project-jobs.js"),"utf8").split("// Repository sync is an explicit, cancellable build.")[1].split("\n").slice(1).join("\n");
 async function run(fail, progress = false) {
   const elements = {}, calls = [], get = id => elements[id] ||= {value:"/repo",hidden:true,textContent:""};
   let finish=0, started=0, resolvePoll;

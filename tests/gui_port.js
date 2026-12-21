@@ -2,7 +2,7 @@
 // The port readiness panel: asked for only while open, its bar and Refresh restored on every outcome, and a reply for
 // a project the user has left never drawn.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/port.js'),'utf8');
+const source=require('./gui_scripts.js').family('port');
 const base=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/base.js'),'utf8');
 function element(){return {open:false,disabled:false,hidden:false,textContent:'',dataset:{},children:[],style:{},className:'',
   focused:0,focus(){this.focused++;},classList:{toggle(){},add(){},remove(){},contains(){return false;}},parentElement:null,querySelector(){return this._summary||(this._summary=element());},contains(t){return t===this||t===this._summary;},

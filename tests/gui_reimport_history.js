@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const js=fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const js=fs.readFileSync('src/decompnet/app/static/js/project-settings.js','utf8');
 const source=js.slice(js.indexOf('$("reimportAttemptHistory").onclick'),js.indexOf('$("reimportBtn").onclick'));
 const elements=new Map(), calls=[];
 function node(){return {hidden:false,disabled:false,isConnected:true,textContent:'',children:[],

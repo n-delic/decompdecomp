@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const script=fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const script=fs.readFileSync('src/decompnet/app/static/js/project-settings.js','utf8');
 const source=script.slice(script.indexOf('let reimportFollower ='),script.indexOf('/* Save your progress'));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function setup(state={available:true,name:'rom.z64'}) {

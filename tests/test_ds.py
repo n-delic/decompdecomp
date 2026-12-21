@@ -315,7 +315,7 @@ def test_the_settings_panel_switches_files_only_where_their_matches_hold(per_fil
     assert ov["compiler"]["toolchain"] == GOOD and ov["compilers"] == [GOOD, BAD] and ov["compiler_ranges"] == []
     answer = net.compiler_answer(slug)
     assert answer["parts"] == []
-    # the GUI's survey line follows `compiler_map` (steering.js), not the old `mips` it didn't get: a DS project whose
+    # the GUI's survey line follows `compiler_map` (compiler-panel.js), not the old `mips` it didn't get: a DS project whose
     # files each have a CodeWarrior has a map now, so it says the survey can run rather than "it reads MIPS code only"
     assert answer["compiler_map"] is True and answer["mips"] is True
     with pytest.raises(NetworkError, match="no longer match"):  # -O0 breaks game.c's matched functions

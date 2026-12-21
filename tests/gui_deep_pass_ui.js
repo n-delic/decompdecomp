@@ -29,7 +29,7 @@ ctx.dialog = (title, html, kind) => {element("dialogTitle").textContent=title; e
 ctx.closeDialog = () => {element("dialog").hidden=true; ctx.S.dialogKind="";};
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync("src/decompnet/app/static/js/rewrite-performance.js","utf8"),ctx);
-const source = fs.readFileSync("src/decompnet/app/static/js/steering.js", "utf8");
+const source = fs.readFileSync("src/decompnet/app/static/js/deep-sweep.js", "utf8");
 vm.runInContext(source.slice(source.indexOf("let deepSweepFollowing"), source.indexOf('$("deepSweepStart").onclick')), ctx);
 (async()=>{
   const originalApi=ctx.api;
@@ -414,6 +414,6 @@ assert.match(panel,/id="deepSweepLoop" type="checkbox" checked/);
 const orders=[...panel.match(/<select id="deepSweepOrder">([\s\S]*?)<\/select>/)[1].matchAll(/value="([a-z_]+)"/g)].map(m=>m[1]);
 assert.deepEqual(orders,['smart','closest','lowest_score','highest_score','smallest','largest','address','random']);
 // "Functions at a time" left empty means a different number in each mode.
-const steering=fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const steering=fs.readFileSync('src/decompnet/app/static/js/deep-sweep.js','utf8');
 assert.match(steering,/deepSweepThreadDefaults\.maximum/);
 assert.match(steering,/function_order:\$\("deepSweepOrder"\)\.value/);

@@ -1,5 +1,5 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
-const source = fs.readFileSync('src/decompnet/app/static/js/steering.js', 'utf8');
+const source = require('./gui_scripts.js').family('steering');
 const start = source.indexOf('function suggestionHtml('), end = source.indexOf('$("suggestList").onclick', start);
 const context = {esc: s => String(s).replaceAll('<','&lt;').replaceAll('>','&gt;'),
   saidHead: () => '', saidText: s => s, tcName: s => s, plural: (n,s) => `${n} ${s}s`};

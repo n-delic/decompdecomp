@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+const source=fs.readFileSync('src/decompnet/app/static/js/rooms.js','utf8');
 const button={textContent:'Stop sharing',isConnected:true},log={},events=[];
 const box={querySelector(s){return s==='#stopShare'?button:log;},querySelectorAll(){return [button];}};
 let resolve,reject;

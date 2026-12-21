@@ -1,6 +1,7 @@
 "use strict";
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
-const read = name => fs.readFileSync(`src/decompnet/app/static/js/${name}.js`, 'utf8');
+const { FAMILIES, family } = require('./gui_scripts.js');
+const read = name => FAMILIES[name] ? family(name) : fs.readFileSync(`src/decompnet/app/static/js/${name}.js`, 'utf8');
 function setup() {
   const elements = new Map(), calls = [], errors = [], timers = [];
   const el = id => {

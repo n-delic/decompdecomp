@@ -81,7 +81,7 @@ async function loadingRegression() {
   oldResponse(state('/wrong/project'));await old;
   assert.equal(field('saveFolder').value,'/remembered/first');
   // Run the actual Save now handler: it must submit the restored destination, not a default fallback.
-  const steering=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/steering.js'),'utf8');
+  const steering=require('./gui_scripts.js').family('steering');
   const save=steering.slice(steering.indexOf('$("saveGo").onclick ='),steering.indexOf('/* ------------------------------------------------------------------ the compiler, as one answer'));
   let body;
   context.beginWork=()=>()=>{};context.showJobError=()=>{};context.clock=()=> '12:00';context.plural=(n,label)=>`${n} ${label}`;
@@ -141,7 +141,7 @@ async function simpleSetupRegression() {
    assert.equal(url,'/api/repository-auto-commit');actions.push('enable');
    assert.equal(options.body.folder,'/repo');return{enabled:true,pending:0};
  };
- const steering=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/steering.js'),'utf8');
+ const steering=require('./gui_scripts.js').family('steering');
  vm.runInContext(steering.slice(steering.indexOf('let repositoryAutoCommitBusy'),steering.indexOf('// Imported saves already remember')),context);
  context.renderRepositoryAutoCommit({enabled:false});get('repositoryAutoCommit').checked=true;
  await get('repositoryAutoCommit').onchange();assert.deepEqual(actions,['checkpoint','enable']);

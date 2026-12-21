@@ -4,7 +4,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const read = (file) => fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js", file + ".js"), "utf8").replace(/\r\n/g, "\n");
+const { FAMILIES, family } = require("./gui_scripts.js");
+// (a split script is read with the files that follow it, as the page loads them)
+const read = (file) => (FAMILIES[file] ? family(file) : fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js", file + ".js"), "utf8")).replace(/\r\n/g, "\n");
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function element() {

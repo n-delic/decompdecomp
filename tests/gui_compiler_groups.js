@@ -35,7 +35,7 @@ ctx.esc = String; ctx.hexShort = String; ctx.hex8 = String;
 ctx.plural = (n, word) => `${n} ${word}`;
 ctx.PART_STATE = {'':['waiting','']};
 ctx.setHtml = (el, html) => { el.innerHTML = html; };
-const steering = fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const steering = require('./gui_scripts.js').family('steering');
 vm.runInContext(steering.slice(steering.indexOf('function compilerFunctionLinks'), steering.indexOf('for (const id of ["compilerGroup"')), ctx);
 ctx.renderCompilerParts({parts});
 assert.match(elements.get('compilerParts').innerHTML, /Compare all matches with default/);

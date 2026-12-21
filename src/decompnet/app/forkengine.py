@@ -5793,7 +5793,7 @@ class ForkEngine:
     def _compiler_facts(self, fp: ForkProject, cfg: dict) -> dict:
         """The overview's compiler fields, as a ROM project's: the Settings panel and its dropdown work the same.
         Nothing where the project's build decides its compilers (a public decomp): no panel, and a page reading a
-        missing `compiler_map` as false says there's no map (steering.js). The map fact the GUI's wording follows is
+        missing `compiler_map` as false says there's no map (compiler-panel.js). The map fact the GUI's wording follows is
         the Settings answer's (compiler_answer), which each file having a compiler decides."""
         found = self._file_parts(fp, cfg)
         if found is None:

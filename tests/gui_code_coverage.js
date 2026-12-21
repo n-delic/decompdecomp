@@ -1,6 +1,6 @@
 "use strict";
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const project=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/project.js'),'utf8');
+const project=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/coverage-scan.js'),'utf8');
 const code=project.slice(project.indexOf('// Completion runs'));
 async function run(fail=false, limited=false) {
   const els={},calls=[];let starts=0,finishes=0;

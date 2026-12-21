@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+const source=require('./gui_scripts.js').family('project');
 let html='',pending,requests=[];
 const make=()=>({innerHTML:'Retry',disabled:false,dataset:{retryMatch:'key'},attrs:{},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];}});
 const retry=make(),all=make(),refresh=make(),recover=make(),log={};all.innerHTML='Retry all · 2';

@@ -1,7 +1,7 @@
 // Search options use the shared drawer without cloning or losing the controls the start request reads.
 "use strict";
 const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert");
-const source = fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js/steering.js"), "utf8");
+const source = require('./gui_scripts.js').family('steering');
 const elements = new Map(), keys = {};
 let active;
 function get(id) {

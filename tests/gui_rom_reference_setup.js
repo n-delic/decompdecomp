@@ -17,7 +17,7 @@ const ctx={$,S,esc:String,openFolder(){},closeUnfinishedProject(){},toast(){},lo
  },
  followJob:async (job)=>job==='search'?{}:new Promise(resolve=>{jobResolve=resolve;})};
 vm.createContext(ctx);
-const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+const source=fs.readFileSync('src/decompnet/app/static/js/public-decomps.js','utf8');
 vm.runInContext(source.slice(source.indexOf('async function renderForkSetup()'),source.indexOf('/* Local collections:')),ctx);
 (async()=>{
  await ctx.renderForkSetup();

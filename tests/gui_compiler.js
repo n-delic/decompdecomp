@@ -1,15 +1,16 @@
-// A compiler range's Remove and the Revert it leaves behind (steering.js), against a stand-in for the page.
+// A compiler range's Remove and the Revert it leaves behind (compiler-panel.js), against a stand-in for the page.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const read = (file) => fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js", file + ".js"), "utf8").replace(/\r\n/g, "\n");
+const { FAMILIES, family } = require("./gui_scripts.js");
+const read = (file) => (FAMILIES[file] ? family(file) : fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js", file + ".js"), "utf8")).replace(/\r\n/g, "\n");
 function element() {
   return {
     disabled: false, hidden: false, value: "", textContent: "", innerHTML: "", _html: null, dataset: {}, attrs: {},
     setAttribute(key, value) { this.attrs[key] = value; },
-    // what our fork's compiler panel also calls on its elements (steering.js)
+    // what our fork's compiler panel also calls on its elements (compiler-panel.js)
     querySelector: () => null, querySelectorAll: () => [], replaceChildren() {}, addEventListener() {},
   };
 }

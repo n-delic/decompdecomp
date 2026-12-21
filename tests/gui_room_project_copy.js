@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
-const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+const source=fs.readFileSync('src/decompnet/app/static/js/rooms.js','utf8');
 let html='',request='';const controls=new Map();
 const get=id=>{if(!controls.has(id))controls.set(id,{value:'',checked:false});return controls.get(id);};
 const body={querySelector:selector=>get(selector.slice(1)),querySelectorAll:()=>[]};

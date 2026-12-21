@@ -256,7 +256,7 @@ def test_a_project_made_on_windows_keeps_its_line_endings(tmp_path):
 
 
 def test_the_settings_compiler_panel_gets_a_scratch_projects_files(tmp_path):
-    """The GUI shows the panel when the overview's `compilers` isn't empty (steering.js). The overview fills it from
+    """The GUI shows the panel when the overview's `compilers` isn't empty (compiler-panel.js). The overview fills it from
     _compiler_facts, which asks the console: a scratch project answers with its own version and the files built with
     another, so a GameCube project needs no JavaScript change. A public decomp answers nothing: its build decides."""
     fp = _project(tmp_path)

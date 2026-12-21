@@ -19,7 +19,7 @@ events['decomp-reconnected']=()=>reconnects++;
   assert.equal(window.decompIsOffline(),false);assert.equal(nodes[0].hidden,true);assert.equal(reconnects,1);
   const handlers={},opened=[],polled=[];
   const project={hidden:false},retry={hidden:false};
-  const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+  const source=fs.readFileSync('src/decompnet/app/static/js/coverage-scan.js','utf8');
   const app=vm.createContext({window:{addEventListener:(name,fn)=>handlers[name]=fn},S:{slug:'v-rally',tab:'agents',ov:{}},
     $:id=>id==='project'?project:retry,openProject:(...args)=>opened.push(args),poll:()=>polled.push(true)});
   vm.runInContext(source.slice(source.lastIndexOf("window.addEventListener('decomp-reconnected'")),app);

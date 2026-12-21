@@ -355,10 +355,10 @@ def test_only_retired_automatic_fallthrough_verdict_is_reopened(tmp_path):
 def test_audit_ui_has_shared_progress_and_safe_source_links():
     from pathlib import Path
     root=Path(__file__).parents[1]/'src/decompnet/app/static'
-    script=(root/'js/project.js').read_text()
+    script=(root/'js/coverage-scan.js').read_text()
     assert 'beginWork(log,"Auditing code coverage"' in script
     assert 'await followJob(session.job,log' in script and "'/api/job/cancel'" in script
-    assert 'runCoverageAudit(true)' in (root/'js/steering.js').read_text()
+    assert 'runCoverageAudit(true)' in (root/'js/project-jobs.js').read_text()
     review=(root/'js/code-audit.js').read_text()
     assert 'data-audit-source' in review and 'esc(i.function)' in review
     assert 'data-review-save' in review and 'esc(r.review?.notes' in review

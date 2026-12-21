@@ -15,7 +15,7 @@ const ctx={$,S,esc:String,since:()=>'just now',toast(){},exportOpen:()=>true,ren
     return {project_layout:{units:3,confirmed:1,t:0}};},
   followJob:async()=>answer};
 vm.createContext(ctx);
-const source=fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const source=fs.readFileSync('src/decompnet/app/static/js/project-export.js','utf8');
 vm.runInContext(source.slice(source.indexOf('/* A ROM project laid out as a project folder'),
   source.indexOf('/* ------------------------------------------------------------------ project settings')),ctx);
 (async()=>{

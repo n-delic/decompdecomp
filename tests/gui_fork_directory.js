@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
-const file = path.join(__dirname, "../src/decompnet/app/static/js/project.js");
+const file = path.join(__dirname, "../src/decompnet/app/static/js/public-decomps.js");
 const source = fs.readFileSync(file, "utf8").split("/* RetroReversing's directory")[1]
   .split("/* What the project's own files")[0];
 const elements = new Map();

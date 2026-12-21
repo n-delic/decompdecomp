@@ -8,7 +8,7 @@ const box={querySelectorAll:()=>[],querySelector(selector){
 const ctx={S:{ov:{kind:'rom'},slug:'game'},esc:String,ROOM_PORT:6481,setHtml:(_,text)=>html=text,
  cmdBox:text=>text,wireCopies(){},wireRoomMatchReview(){},api:async()=>{},toast(){},confirm:()=>true};
 let joins=0;ctx.openJoin=()=>{joins++;};
-vm.createContext(ctx);const source=fs.readFileSync('src/decompnet/app/static/js/project.js','utf8');
+vm.createContext(ctx);const source=fs.readFileSync('src/decompnet/app/static/js/rooms.js','utf8');
 vm.runInContext(source.slice(source.indexOf('function teamJoinHtml('),source.indexOf('async function renderTeam(')),ctx);
 vm.runInContext(source.slice(source.indexOf('function roomAgentSummary('),source.indexOf('function renderGuest(')),ctx);
 vm.runInContext(source.slice(source.indexOf('function renderHost('),source.indexOf('function openReconnect(')),ctx);

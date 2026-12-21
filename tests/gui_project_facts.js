@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const source=fs.readFileSync('src/decompnet/app/static/js/steering.js','utf8');
+const source=require('./gui_scripts.js').family('steering');
 const facts=source.slice(source.indexOf('function renderProjectFacts('), source.indexOf('/* What the project covers'));
 const sdk=source.slice(source.indexOf('async function renderSdkSelection()'), source.indexOf('$("sdkSelectionSave").onclick'));
 const elements={},$=id=>elements[id]??={value:'',innerHTML:'',dataset:{},options:[],hidden:false,replaceChildren(){this.innerHTML='';}};

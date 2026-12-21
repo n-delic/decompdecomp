@@ -1432,7 +1432,7 @@ def test_not_in_your_build_names_the_symbol_not_the_rows_unique_name():
 
 def test_a_projects_overview_claims_no_compiler_facts_where_its_build_decides(tmp_path):
     """A public decomp's own build sets its compilers: the overview adds no compiler facts at all, so the Settings
-    panel stays hidden and a page reading a missing `compiler_map` as false says there's no map (steering.js). The
+    panel stays hidden and a page reading a missing `compiler_map` as false says there's no map (compiler-panel.js). The
     Settings answer refuses rather than calling every fork's map MIPS; the map fact the GUI's wording follows is its
     own (`compiler_answer`), not the overview's."""
     from types import SimpleNamespace
