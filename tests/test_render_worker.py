@@ -358,3 +358,19 @@ def test_python_fallback_worker_shuts_down_when_idle(workers, monkeypatch):
     assert saves.MANIFEST in files
     assert renderers.workers[0].process is not None
     assert renderers.workers[0].process.pid != proc.pid
+
+
+def test_a_full_repositorys_save_never_renders_in_rust(workers, monkeypatch):
+    """The Rust render lists every match without `build` (render_saves.rs): a full repository's saves dropped each
+    build copy's mark, and every progress commit wrote ~2,000 matches' C back under the project's lock."""
+    from decompnet.app import build_copies
+    net, folder, renderers = workers
+    asked = []
+    monkeypatch.setattr(renderers.rust_worker, "ask", lambda request: asked.append(request))
+    monkeypatch.setattr(build_copies, "root_of", lambda found: folder.parent)  # (a save nested in a full repository)
+    change(net)
+    files, counts = renderers.render("game", folder, full=False, names=["g"])
+    assert asked == [] and saves.MANIFEST in files and counts["matched"] == 1
+    monkeypatch.setattr(build_copies, "root_of", lambda found: None)  # a save of its own still renders in Rust
+    renderers.render("game", folder, full=False, names=["g"])
+    assert len(asked) == 1

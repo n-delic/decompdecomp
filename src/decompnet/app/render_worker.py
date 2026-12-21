@@ -325,7 +325,12 @@ class Renderers:
         names_list = list(names)
         began = time.monotonic()
 
-        if not full and rust_enabled():
+        # The Rust render lists every match with its C and no `build` (render_saves.rs): in a full repository, whose
+        # save keeps no copy of a match the build holds (build_copies.py), each of its saves dropped every such mark.
+        # Every progress commit then saw ~2,000 matches' C missing and wrote it back under the project's lock, and the
+        # next save removed it again. Those saves render in Python until the Rust one lists build copies (ROADMAP.md).
+        from . import build_copies
+        if not full and rust_enabled() and build_copies.root_of(folder) is None:
             rust_req = {
                 "cmd": "render_partial",
                 "id": req_id,
