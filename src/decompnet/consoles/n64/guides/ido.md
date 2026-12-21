@@ -3,6 +3,11 @@
 Usual flags: `-O2 -mips2` (some files `-O1`, `-g`, or `-mips1`). If almost nothing matches, the project
 may need a different version (5.3 vs 7.1) or flags: tell the user, they can switch it in the app.
 
+**Only the order differs in the prologue, the epilogue or a call's constants** (the target has `sw $ra` right after
+`addiu $sp` and before the `sw $a0` home, or ends `lw $ra; addiu $sp; jr $ra; nop`): judge the same C with `-g3` added
+before any respelling (`compiler_experiments`, then `suggest`), and `-O1 -g3` in place of a `-g` profile. `-g3` keeps the
+optimiser on, unlike `-g`, and changes only the assembler's scheduling (docs/learnings/finding/ido-g3-keeps-codegen-order.md).
+
 **A four-entry jump table** (`sltiu $at, $t6, 4` then `jr` through a table): no released IDO tables fewer than five
 cases, so no C spelling makes it. Write the plain four-case `switch` (no extra labels) and ask for the per-function
 profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/finding/ido-four-case-switch-never-a-jump-table.md).
