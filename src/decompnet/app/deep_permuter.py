@@ -3128,6 +3128,13 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                     if baseline and (lane is None or lane.index == 0):
                         baseline = search.mined_rule_pass(agent, proj, fn, baseline, fork)
                         fn = net._function(name, slug)
+                    if prepass_only and baseline and not fork and not search.can_relabel_switch(fn):
+                        # The Rust search knows only the function's own settings, and the Python passes after this return hold
+                        # profile_climb.explore: the short chain under the profiles matched functions use belongs here.
+                        from . import profile_climb
+                        search.phase = 'other compiler profiles'
+                        if profile_climb.explore_usual_first(search, agent, proj, fn, _candidate_source(fn, baseline), baseline):
+                            raise SearchLimit('Matched' if net._function(name, slug)['status'] == 'matched' else PROFILE_LEAD)
                     # What is left of the budget (the Python search's own clock and cap, as an improvement during the first moves has already
                     # extended them) is what the Rust search gets: the first moves are part of the N minutes asked for, not before them. When
                     # they used (nearly) all of it, the search ends here as the Python search does, with its usual result.

@@ -156,9 +156,14 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
 
     A random-range helper of an N64 game was 15 under the project's KMC GCC and 25 under the SN profile most of its
     matched functions use, so no climb ever went there: exact there two repairs later (callee_arity_trim 15, then
-    default_into_then 0), while the same two under KMC stopped at a reload register no C can choose."""
+    default_into_then 0), while the same two under KMC stopped at a reload register no C can choose.
+
+    The chain starts from the closer of the saved C and its plain form (profile_probe.plain_form) under another
+    compiler: a text drawer of an N64 game was 115 under the profile it needed, 60 with its fences opened there. From
+    the first the whole budget went on one step (passthrough_argument, 55); from the second that same repair was
+    exact on the fourth compile."""
     from ..project import compiler_for
-    from . import deep_profiles
+    from . import deep_profiles, profile_probe
     from .profile_detection import NEAR_MAX
 
     if not 0 < own_score <= NEAR_MAX:
@@ -169,8 +174,10 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
         if own.get('cmd'):
             return False
         profiles = usual_profiles(search.net, proj, cfg, fn, own)
+        header = search.net._context(proj['id'], fn['unit'])['header'] if profiles else ''
     except Exception:  # noqa: BLE001 - this is one more lead: without the project's records there is none
         return False
+    plain = profile_probe.plain_form(source, fn['name'], header) if profiles else None
     for profile in profiles:
         check()
         key = profile['toolchain'] + ' ' + ' '.join(profile['flags'])
@@ -179,20 +186,43 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
             break
         if key in search.profile_bests:
             continue  # (the climb already searched under it)
-        score = _judge(search, proj, fn, profile, source)
+        start, score = source, _judge(search, proj, fn, profile, source)
+        if score != 0 and plain and profile['toolchain'] != own['toolchain'] and search.tested < search.limit:
+            check()
+            opened = _judge(search, proj, fn, profile, plain)
+            if opened is not None and (score is None or opened < score):
+                start, score = plain, opened
         if score is None or score > NEAR_MAX:
             continue
-        best_source, best = source, score
+        best_source, best = start, score
         if score:
             search.log(f'Repair chain under {key}, which matched functions use, from score {score}.')
-            header = search.net._context(proj['id'], fn['unit'])['header']
-            best_source, best, _ = repair_chain(search, agent, proj, fn, source, score, profile, budget, check,
+            best_source, best, _ = repair_chain(search, agent, proj, fn, start, score, profile, budget, check,
                                                 header, key)
         search.profile_bests[key] = (best, best_source)
         if best == 0:
             deep_profiles.probe(search, agent, proj, fn, best_source, profile)
             return True
     return False
+
+
+def explore_usual_first(search, agent, proj, fn, source, baseline) -> bool:
+    """`explore_usual` as one of the first moves of a search the Rust engine takes over, in a quarter of the remaining
+    time. The Rust search takes over before the Python passes that hold `explore`, so until this ran here no near-match was
+    repaired under the profiles the project's matched functions use."""
+    now = time.monotonic()
+    deadline = now + max(0, search.deadline - now) / CLIMB_SHARE
+
+    def check():
+        search.check()
+        if time.monotonic() >= deadline:
+            raise _ProfileTimeElapsed
+
+    try:
+        return explore_usual(search, agent, proj, fn, source, baseline, check=check)
+    except _ProfileTimeElapsed:
+        search.log('Alternate compiler profile time share reached; continuing with the current settings.')
+        return False
 
 
 def _judge(search, proj, fn, profile, source, *, require_clean=False):

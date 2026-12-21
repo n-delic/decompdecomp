@@ -257,7 +257,7 @@ def test_profile_phase_shares_remaining_time_with_local_repairs(monkeypatch):
     clock = [20.0]
     monkeypatch.setattr(profile_climb.time, 'monotonic', lambda: clock[0])
     logs = []
-    search = SimpleNamespace(deadline=60.0, check=lambda: None, log=logs.append)
+    search = SimpleNamespace(deadline=60.0, tested=0, limit=1000, check=lambda: None, log=logs.append)
     visited = []
 
     def lead(search, agent, proj, fn, source, baseline, *, check):
