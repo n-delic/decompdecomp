@@ -56,7 +56,7 @@ setup() {
   # library's unit tests (35 MB of source at release level) and all fifteen integration tests, and seven agents ran
   # it at once, one for 35 minutes, with the load at 85 on 18 cores. The wrapper therefore refuses a compile whose
   # cargo command is `cargo test` with no target (`--lib`, `--test NAME`, `--bin`, `--doc`, `--example`) and says
-  # which targets to run instead; the library's CI runs the whole suite on every pull request. A person who needs it
+  # which targets to run instead; the library's CI runs the whole suite (a pull request's `check` when enabled, `release` after a merge). A person who needs it
   # all in a slot sets DECOMP_REPAIR_FULL_TESTS=1. A command it cannot read (no `ps`) is let through.
   #
   # The wrapper also names each crate's incremental cache after the crate alone. rustc names that cache after cargo's
@@ -102,7 +102,7 @@ if [ -z "\${DECOMP_REPAIR_FULL_TESTS:-}" ]; then
           echo "  cargo test --release --test rule_files        the rule engine (tests/rule_files.rs)" >&2
           echo "  cargo test --release --lib -- <module>        a module's own unit tests" >&2
           echo "  cargo test --release --test golden            an answer the recorded corpus holds" >&2
-          echo "Then open the pull request and merge it once its check passes (gh pr checks --watch)." >&2
+          echo "CI runs the rest: the pull request's check when that workflow is on, the release run after the merge." >&2
           exit 1 ;;
       esac ;;
   esac

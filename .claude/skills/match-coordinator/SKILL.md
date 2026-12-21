@@ -66,7 +66,7 @@ Brief template notes (for a Haiku or any list-based agent):
   one with `warm_repair.sh abandon <dir>`, which keeps the work on a `stale/` branch), never `pkill` by pattern
   (`pkill -f "sleep 86400"` killed other agents' holders), and never `git add -A` in a slot. In a slot they run only
   the test targets their change touches (`cargo test --release --test registry_rules`, `--lib -- <module>`); the whole
-  suite is refused there and runs in the library's CI, so they merge the library PR only once its `check` passes.
+  suite is refused there and runs in the library's CI (the PR's `check` when that workflow is on, the `release` run after every merge).
 
 Wording traps that cost runs: asking for "a family that declares `REPAIR`" tells an agent to write a Rust module, so
 copy the brief's rule-first sentence as it is, also when you shorten the brief; "claim exactly once" made agents refuse to release enormous functions — say "release

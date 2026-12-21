@@ -1098,8 +1098,9 @@ For each manual step that moved the score, answer: **could the permuter have don
   **Never run the whole suite (`cargo test --release` with no `--test NAME` or `--lib`) in a slot**: it compiles the
   library's unit tests and all fifteen integration tests at release level, and seven agents doing that at once held
   the machine at a load of 85 for half an hour. The slots' compiler wrapper refuses it and prints the lines above.
-  The library's CI runs the whole suite on your pull request: open the PR, then `gh pr checks --watch` and merge
-  only once its `check` passes (a red check is yours to fix; never merge past it).
+  The library's CI runs the whole suite: the PR's `check` when that workflow is enabled (then `gh pr checks --watch`
+  and merge only once it passes; "no checks reported" means it is off, so merge), and always the `release` workflow
+  after the merge, which tests everything before it tags. A release run that fails on your merge is yours to fix.
   A shipped rule gets a case in `tests/registry_rules.rs` (it is listed, it proposes the child on small made-up C,
   its gate shuts it) or `tests/rule_files.rs`. A rule is registered as `rule:<id>` and its families are ordinary
   families: `prove_chain.py --families <family>` and `decomprepair propose ... --only <family>` run it like a
@@ -1120,7 +1121,7 @@ When the user asks to match a batch of open functions that survived the Deep Per
 2. **Present the batch + proposed repairs:** Show a concise table of all N verified matches (before -> after
    score and key insight) plus the 3-5 reusable `decomp-repair` repairs they teach (each marked rule, rule plus engine capability, or module with its reason), and wait for user approval
    if requested.
-3. **Land repairs in one PR:** Add all new rules (and any engine capability they need, step 5's order) in a single `decomp-repair` PR and merge it once its `check` passes (the whole test suite runs there, not in your slot). Don't wait
+3. **Land repairs in one PR:** Add all new rules (and any engine capability they need, step 5's order) in a single `decomp-repair` PR and merge it (the whole test suite runs in the library's CI, not in your slot: step 5). Don't wait
    for the release or bump the pin: the user moves the pin later; name the families that need it in your report.
 4. **Batch-submit to the running app:** Start one lightweight holder (`setup.py <slug> <first_func> --no-sync --holder batch-sub`),
    loop `mcp.py <holder> claim_function` + `mcp.py <holder> suggest` (with the exact `compiler`, `flags`, and `source`)
@@ -1136,7 +1137,7 @@ When the user asks to match a batch of open functions that survived the Deep Per
   results and which are one function.
 - A change here needs its PR (AGENTS.md): branch `<type>/<name>`, test, `uv run ruff check`, merged after creation.
   Say in the PR which features you ran and how. **Never tag the library or bump its pin yourself.** Merge the library PR
-  once its `check` passes (CI runs the whole test suite; you ran only your change's targets), with no version bump and no tag; its release workflow tags the merge. **Then you are done with it: don't wait for the
+  (CI runs the whole test suite; you ran only your change's targets), with no version bump and no tag; its release workflow tags the merge. **Then you are done with it: don't wait for the
   release and don't run `tools/pin_library.sh`** (release runs cancel each other when several agents merge, and agents
   sat idle waiting); the user moves the pin later, so name the family that still needs pinning in your report. Once
   the pin is on origin/main the app runs the rule or module by itself

@@ -325,7 +325,7 @@ def test_the_wrapper_refuses_a_test_run_that_names_no_target(env, tmp_path):
         refused = cargo_run(*whole)
         assert refused.returncode == 1 and "compiled" not in refused.stdout, whole
         assert "the whole test suite is not run in a slot" in refused.stderr
-        assert "--test registry_rules" in refused.stderr and "gh pr checks --watch" in refused.stderr
+        assert "--test registry_rules" in refused.stderr and "the release run after the merge" in refused.stderr
     for named in (["test", "--release", "--test", "registry_rules"], ["test", "--release", "--lib", "--", "abs_idiom"],
                   ["test", "--release", "--test=golden"], ["build", "--release"], ["run", "--release", "--bin", "x"]):
         assert cargo_run(*named).stdout.strip() == "compiled", named
