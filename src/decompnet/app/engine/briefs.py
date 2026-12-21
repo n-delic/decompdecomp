@@ -15,7 +15,7 @@ import re
 import struct
 import threading
 
-from ... import arch, classes, kits, seeds, similarity, toolchains
+from ... import arch, classes, kits, m2c_shared_hi, seeds, similarity, toolchains
 from ...network import NetworkError, state_text
 from ...project import compiler_for
 from ...read_cache import ReadPending, patiently
@@ -159,6 +159,8 @@ class BriefMixin:
         inputs = [DRAFT_REVISION, self.cfg(proj).get("draft_generation", 0), hashlib.sha256((fn["asm"] or "").encode()).hexdigest(), fn["name"], target, own["toolchain"], own.get("flags", []), sorted(roots), bindings, context]
         if target.startswith('mips-') and re.search(r'\bjr\s+\$(?!(?:ra|31)\b)\w+', fn['asm'] or ''):
             inputs.append('draft jump-table aliases')
+        if target.startswith('mips') and m2c_shared_hi.applies(fn['asm'] or '', target):
+            inputs.append('globals that share a lui')  # (only these are drafted again: about 1 open function in 150 of thirteen N64 games)
         if own["toolchain"] == 'ido-7.1':
             from decomprepair import (
                 ido_buffer_drafts,

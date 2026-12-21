@@ -11,8 +11,17 @@ whose function profile was a different compiler and whose saved best stood at 89
 
 m2c (MIPS) reads `lui $a2, %hi(D_A)` followed by `%lo(D_B)($a2)` as another access of `D_A`: the draft stored
 `D_80000000` four times (and read `D_80100000 * 2` for two different globals). Writing `%lo(D_B + 4)` or `D_A + 4`
-collapses the same way. A `lui $at, %hi(D_B)` of its own before the access gives the right draft
-(`m2c_shared_hi.split`). Controlled on a synthetic assembly: two stores and two loads.
+collapses the same way. Written `%gp_rel(D_B)($gp)`, m2c's form for a global reached without a `lui`, the access
+gives the right draft (`m2c_shared_hi.split`; until 2026-12 it added a `lui $at, %hi(D_B)` of its own, which could not
+help an access through `$at`). Controlled on a synthetic assembly: two stores and two loads.
+
+`$at` is the common case: IDO's assembler shares one `lui $at` between two globals in one aligned 8-byte unit
+(`sw`, `swc1`, and the two `lwc1` of a `-mips1` double whose words the split named apart). About 250 of 40,000 open
+functions in thirteen N64 projects, nearly all IDO's. GCC and SN games rarely do it.
+Judged on 53 real drafts of such functions, before and after, under each function's saved profile: 18 better, 33 worse,
+2 the same. A right draft can score worse, for two reasons. The target's `lwc1` pair says `-mips1` and the profile
+still says `-mips2`: under `-mips1` two of these drafts, wrong at 425 and 235 before, are exact. And two `extern`
+globals compile to a `lui` each: the shared one needs the file to define them as one object.
 
 The chain from a fresh draft with that fix, each step a decomp-repair family, judged by the app's judge:
 `symbol_block_copy` (the four exception-vector copies as struct assignments) 10385 -> 3870, `mmio_address` (the three

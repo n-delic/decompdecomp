@@ -92,6 +92,82 @@ def _zero_pairs(moves: list[tuple[int, str, int, list[str]]]) -> set[int]:
                     for other_index, other_op, other, others in moves)}
 
 
+_WORD = re.compile(r'^\s*(?:/\*.*?\*/\s*)?(?P<op>[ls]wc1)\s+\$(?P<reg>\w+),\s*%lo\((?P<sym>[^()]+)\)\((?P<base>\$\w+)\)\s*$')
+# a split's name for an address, whatever it took the bytes for (`D_80100000`, `.L80100004_code`)
+_ADDRESS = re.compile(r'^(?:\w*?_|\.L)(?P<address>[0-9A-Fa-f]{8})(?:_\w+)?(?:\s*\+\s*(?P<add>0x[0-9A-Fa-f]+|\d+))?$')
+_JUMP = re.compile(r'^\s*(?:/\*.*?\*/\s*)?[bj]\w*\s')
+_ARITHMETIC = {'sll', 'srl', 'sra', 'sllv', 'srlv', 'srav', 'slt', 'slti', 'sltu', 'sltiu', 'sub', 'subu',
+               'sub.s', 'sub.d', 'sqrt.s', 'sqrt.d'}  # start with an s and store nothing
+WORD_BYTES = 4
+PAIR_WINDOW = 8  # instructions; IDO moves one or two of a double's neighbours between its words
+
+
+def double_words(first: str, second: str) -> str | None:
+    """The symbol of the double that two consecutive lines load or store a word at a time (`-mips1`: the odd register
+    has the word at the lower address, the even one the word after it, in either order), or None."""
+    one, two = _WORD.match(first), _WORD.match(second)
+    if not one or not two or (one['op'], one['base']) != (two['op'], two['base']):
+        return None
+    numbers = [_NUMBER.get(word['reg']) for word in (one, two)]
+    if None in numbers or numbers[0] ^ 1 != numbers[1]:
+        return None
+    low, high = (one, two) if numbers[0] % 2 else (two, one)
+    a, b = _ADDRESS.match(low['sym']), _ADDRESS.match(high['sym'])
+    if a and b:
+        distance = int(b['address'], 16) + int(b['add'] or '0', 0) - int(a['address'], 16) - int(a['add'] or '0', 0)
+        return low['sym'] if distance == WORD_BYTES else None
+    return None
+
+
+def _other_word(lines: list[str], index: int) -> int | None:
+    """The line with the other word of the double that `lines[index]` loads, when IDO scheduled other instructions
+    between the two and the load can be made at `index` as well: no label, branch, store or use of its registers."""
+    first = _WORD.match(lines[index])
+    if not first or index and _JUMP.match(lines[index - 1]):  # (nothing joins a delay slot)
+        return None
+    number = _NUMBER.get(first['reg'])
+    for at in range(index + 1, min(index + 1 + PAIR_WINDOW, len(lines))):
+        if double_words(lines[index], lines[at]):
+            return at
+        between = _LINE.match(lines[at])
+        if (first['op'] != 'lwc1' or number is None or not between or 'label' in between['op']
+                or between['op'][0] in 'bjs' and between['op'] not in _ARITHMETIC or first['base'] in lines[at]
+                or any(_NUMBER[found] | 1 == number | 1 for found in _REGISTER.findall(lines[at]))):
+            return None
+    return None
+
+
+def join_words(asm: str) -> str:
+    """`asm` with a double's second word beside its first and named from it (`%lo(D_80100000 + 0x4)`), where the split
+    gave the word a symbol of its own: `pair_free` pairs two words by their symbol, and took the halves of such a
+    double for a double and a single in one register pair. Only registers that a double instruction uses."""
+    if 'wc1' not in asm or '%lo(' not in asm:
+        return asm
+    lines, doubles = asm.split('\n'), None
+    for index in range(len(lines) - 1):
+        other = _other_word(lines, index) if 'wc1' in lines[index] else None
+        symbol = double_words(lines[index], lines[other]) if other else None
+        if not symbol or '+' in symbol or symbol.startswith('.'):
+            continue
+        if len({_symbol_of(_WORD.match(lines[at])['sym']) for at in (index, other)}) == 1:
+            continue
+        if doubles is None:
+            doubles = _scan(asm)[1]
+        if _NUMBER[_WORD.match(lines[index])['reg']] & ~1 not in doubles:
+            continue
+        lines.insert(index + 1, lines.pop(other))
+        for at in (index, index + 1):
+            word = _WORD.match(lines[at])
+            if _NUMBER[word['reg']] % 2 or _symbol_of(word['sym']) == symbol:
+                continue
+            lines[at] = lines[at].replace(f"%lo({word['sym']})", f'%lo({symbol} + 0x{WORD_BYTES:X})')
+    return '\n'.join(lines)
+
+
+def _symbol_of(reference: str) -> str:
+    return reference.split('+')[0].strip()
+
+
 def _is_save(op: str, number: int, operands: list[str]) -> bool:
     """A callee-saved register stored to or loaded from the stack frame in the prologue or epilogue (`sdc1 $f20,
     0x20($sp)`): the whole register is kept, whatever the function holds in it, so it says nothing about a double
