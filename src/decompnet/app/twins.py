@@ -1039,7 +1039,8 @@ class Twins:
         """Prefer a matched twin, then a better saved C draft from this ROM."""
         if fn['status'] != 'open':
             return None
-        matched = self.twin_of(proj, fn['id'])
+        # (like _deep_peers: an error report, the release repairs' job failed on ReadPending here)
+        matched = patiently(lambda: self.twin_of(proj, fn['id']), what='the twin fingerprints')
         if matched is not None:
             return matched, False
         if not self.net.is_rom(proj) or self.net.fork_slug(proj['slug']):

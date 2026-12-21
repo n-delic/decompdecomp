@@ -13,6 +13,7 @@ from pathlib import Path
 from .. import consoles
 from ..forks.project import ForkError
 from ..network import NetworkError
+from ..read_cache import ReadPending, patiently
 from .twins import ACROSS_MIN_BYTES, _declared, apply, renames, rom_renames
 
 log = logging.getLogger('decompdecomp')
@@ -193,7 +194,7 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
                 if not donors:
                     continue
                 prints = (twins._fork_prints(other, function_ids=[row['id'] for row in donors], job=job)
-                          if net.fork_slug(other['slug']) else twins.prints(other))
+                          if net.fork_slug(other['slug']) else patiently(lambda other=other: twins.prints(other), what='the twin fingerprints'))
                 for selected in donors:
                     if queued_count >= cap or (job and job.stop.is_set()):
                         break
@@ -225,6 +226,8 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
                         note = f"/* Partial candidate from function #{a['id']} in project #{other['id']}; rechecked locally. */\n"
                         queued_by_bid.setdefault(bid, []).append((other, a, source, signature, note))
                         queued_count += 1
+            except ReadPending:  # (after a minute) no trial was recorded, so the next pass tries this donor again
+                log.info('partial reuse: %s is still being prepared by another task; left for the next pass', other['slug'])
             except (NetworkError, ForkError, OSError, ValueError):
                 log.exception('partial reuse: unreadable project or candidate in %s', other['slug'])
         for bid, items in queued_by_bid.items():
@@ -253,7 +256,7 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
             if not donors:
                 continue
             prints = (twins._fork_prints(other,function_ids=[row['id'] for row in donors],job=job)
-                      if net.fork_slug(other['slug']) else twins.prints(other))
+                      if net.fork_slug(other['slug']) else patiently(lambda other=other: twins.prints(other), what='the twin fingerprints'))
             for selected in donors:
                 pa = prints.get(selected['id'])
                 if not pa or pa.asm or pa.size < ACROSS_MIN_BYTES:
@@ -286,6 +289,8 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
                     # atomically retains only improvements; the target's own exact judge alone can mark a match.
                     _, delta = _run_python_trial(net, agent, proj, other, a, b, bid, source, signature, note, job, budget_state)
                     matched += delta
+        except ReadPending:
+            log.info('partial reuse: %s is still being prepared by another task; left for the next pass', other['slug'])
         except (NetworkError, ForkError, OSError, ValueError):
             log.exception('partial reuse: unreadable project or candidate in %s', other['slug'])
     return matched

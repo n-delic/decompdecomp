@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 import httpx
 import pytest
 
-from decompnet import offload_worker
+from decompnet import offload_worker, read_cache
 from decompnet.app import cloud_offload, deep_permuter
 from decompnet.hosted_pack import digest, export_pack
 from decompnet.network import NetworkError
@@ -101,8 +101,16 @@ def test_a_cloud_run_judges_what_comes_back_here(tmp_path, worker, monkeypatch):
         for name, score in (("f1", 40), ("f2", 2), ("f5", 8)):
             db.execute("UPDATE functions SET best_source=?, best_score=? WHERE name=?", (f"int {name}(void);", score, name))
     cloud_offload.save_settings(net, url, TOKEN, 2)
-    judged = []
-    monkeypatch.setattr(net, "attempt", lambda agent, name, source, slug: judged.append((name, source)) or {"score": 1})
+    judged, busy = [], []
+
+    def attempt(agent, name, source, slug):
+        if not busy:  # another task builds the shared metadata: waited out (an error report: the whole run failed)
+            busy.append(name)
+            raise read_cache.ReadPending("Shared metadata is still being prepared.")
+        judged.append((name, source))
+        return {"score": 1}
+    monkeypatch.setattr(read_cache, "PATIENT_PAUSE", 0)
+    monkeypatch.setattr(net, "attempt", attempt)
 
     class Log:
         cancel_event = threading.Event()

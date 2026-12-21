@@ -5,6 +5,7 @@ import re
 import time
 
 from ..network import NetworkError
+from ..read_cache import patiently
 from .function_names import BUILTIN_NAMES, generated, record, state
 from .sdk_identity import identify, naming_prints
 
@@ -66,10 +67,11 @@ def _rename_functions(net, slug, job=None):
         return 0
     from . import sdk_assembly
     sdk_assembly.discover(net,proj)
-    hints = identify(net, proj, {}, include_asm=True)
+    # naming runs at startup and in jobs: wait out another task's build of the fingerprints (an error report)
+    hints = patiently(lambda: identify(net, proj, {}, include_asm=True), what='the SDK identities')
     if not hints:
         return 0
-    prints = naming_prints(net, proj)
+    prints = patiently(lambda: naming_prints(net, proj), what='the twin fingerprints')
     rows = net.project_store(proj['id']).all('SELECT id,name,meta,size,status FROM functions WHERE project_id=?', proj['id'])
     taken = {r['name'] for r in rows}
     if not fork:

@@ -2805,8 +2805,13 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
             log.check_cancel()
             with looking(net):
                 proj = net.project_row(slug, sync=False)
+                from ..read_cache import ReadPending
                 from .boundary_repairs import blocked
-                donor = twins.deep_donor(proj, fn) if fn['id'] not in blocked(net, proj) else None
+                try:
+                    donor = twins.deep_donor(proj, fn) if fn['id'] not in blocked(net, proj) else None
+                except ReadPending:  # an optional trial first, like the SDK look above: the search goes on without it
+                    donor = None
+                    log('Skipped the same-game twin trial: its fingerprints are still being prepared by another task.')
                 if donor:
                     agent, _ = net.local_agent('autopilot')
                     with compiler.cancellable(log.check_cancel):

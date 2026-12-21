@@ -87,3 +87,29 @@ def test_automatic_push_waits_out_a_pending_project_list(caplog):
     with caplog.at_level(logging.ERROR):
         autosave._push_loop()
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_a_deep_donor_waits_for_the_prints():
+    twins = Twins.__new__(Twins)
+    twins.net = SimpleNamespace(is_rom=lambda proj: False)
+    twins.prints = pending_then({})
+    assert twins.deep_donor({'id': 1, 'slug': 'game'}, {'id': 7, 'status': 'open'}) is None
+    assert len(twins.prints.calls) == 2
+
+
+@pytest.mark.parametrize('misses', [1, 99])
+@pytest.mark.parametrize('native', [False, True])
+def test_partial_reuse_waits_for_a_donors_prints_or_leaves_it_for_later(monkeypatch, caplog, native, misses):
+    from decompnet.app import native_reuse_judge, partial_reuse
+    store = SimpleNamespace(all=lambda *a: [{'id': 5, 'best_score': 1, 'n_insns': 9}], one=lambda *a: None)
+    net = SimpleNamespace(links={}, fork_slug=lambda slug: None, project_store=lambda pid: store,
+                          local_agent=lambda name: (None, None))
+    prints = pending_then({}, misses)
+    monkeypatch.setattr(partial_reuse, 'machine', lambda net, proj: ('mips', True))
+    monkeypatch.setattr(native_reuse_judge, 'enabled', lambda: native)
+    monkeypatch.setattr(native_reuse_judge, 'eligible_project', lambda net, proj: True)
+    with caplog.at_level(logging.ERROR):
+        partial_reuse.run(SimpleNamespace(net=net, prints=prints), {'id': 1, 'slug': 'a'}, {'key': [3]}, {},
+                          projects=[{'id': 2, 'slug': 'b'}])
+    assert len(prints.calls) == min(misses + 1, read_cache.PATIENT_ATTEMPTS)
+    assert not caplog.records

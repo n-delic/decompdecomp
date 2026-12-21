@@ -208,3 +208,21 @@ def test_constants_and_non_ram_pairs_are_not_taken_for_addresses():
     # lui t0, 0x8000 / ori: a constant; lui a0, 0x0100 / addiu: below RAM; a register rewritten before its use
     code = _mips(0x3C088000, 0x35080001, 0x3C040100, 0x24840800, 0x3C058001, 0x00A02821, 0x24A50010, 0x03E00008, 0)
     assert unrecorded_pairs(code, set(), True) == []
+
+
+def test_naming_waits_out_another_tasks_build_of_the_fingerprints(sdk_case, monkeypatch):
+    # An error report: the startup task failed on ReadPending.
+    from decompnet import read_cache
+    net, _, fid = sdk_case
+    monkeypatch.setattr(read_cache, 'PATIENT_PAUSE', 0)
+    renamed, asked, prints = [], [], net.twins.prints
+
+    def busy_once(proj):
+        asked.append(1)
+        if len(asked) == 1:
+            raise read_cache.ReadPending('Synthetic metadata is in flight')
+        return prints(proj)
+    monkeypatch.setattr(net.twins, 'prints', busy_once)
+    monkeypatch.setattr(net, 'rename_symbols', lambda agent, slug, pairs, message: renamed.extend(pairs) or '✅ Renamed')
+    assert name_functions(net, 'demo') == 1 and len(asked) > 1
+    assert [tuple(pair) for pair in renamed] == [('func_80001000', 'sdkHelper')]

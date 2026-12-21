@@ -21,6 +21,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from ..network import NetworkError
+from ..read_cache import patiently
 
 SETTINGS = "offload.json"
 SPOT_PARALLEL = 8  # a spot VM has 16 cores: at least this many searches, whatever the Cloud Run setting
@@ -325,7 +326,10 @@ def _search_all(net, slug, percent, minutes, variants, log, client, options, dea
             outcome["tested"] += int(reply.get("tested") or 0)
             outcome["worker_score"] = reply.get("best_score")
             if reply.get("source"):
-                judged = net.attempt(agent, row["name"], reply["source"], slug)  # this app's judge decides
+                # This app's judge decides. A paid search's answer waits out another task's build of shared metadata
+                # (an error report: the whole cloud run failed on ReadPending here).
+                judged = patiently(lambda source=reply["source"]: net.attempt(agent, row["name"], source, slug),
+                                   check_cancel=log.check_cancel)
                 if judged.get("score") is not None and judged["score"] < score:
                     source, score = reply["source"], judged["score"]  # the next chunk starts from it
                 outcome["score"] = score
