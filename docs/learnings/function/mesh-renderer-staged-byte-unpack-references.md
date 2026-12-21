@@ -19,8 +19,10 @@ What decided the match, with the score of the exact source when only that is tak
   coordinates move above the loops' strength-reduced pointers and get `$t3`-`$t8`. Without the cast
   (`s0 = uv >> 8; s0 <<= 4;`) cse reads the shifted word, the first set is dead before flow, and the counts stay low
   (54417).
-- **The same for byte loads** (190561): `s0 = p[0]; s0 *= 16;`, not `s0 = p[0] << 4;`. `<<= 4` in place of `*= 16` is
-  4771.
+- **The same for byte loads** (107171): `s0 = p[0]; s0 *= 16;`, not `s0 = p[0] << 4;`. Each load is followed by its own
+  scaling: all the loads first and then all the shifts is 190561. The operator matters too: `<<= 4` in place of `*= 16`
+  at every site is 131816.
+- With both kinds in one expression the exact source is 210193, and `byte_unpack_stage`'s first child of it is 0.
 - **Depths declared in each face's block**, not once for the function (525): the target has the first depth in a
   different register from one template to the next.
 - **A loop-invariant halfword in a local of the arm.** Two loops never store the palette number to its stack slot: it is
