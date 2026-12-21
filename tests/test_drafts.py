@@ -417,3 +417,34 @@ def test_machine_drafts_judge_only_while_autopilot_may_match(monkeypatch):
     net._autopilot_stopped.clear()  # what start_autopilot lifts
     drafter._one(None, proj, 7, st)
     assert judged == [7] and st.retried == 1
+
+
+def test_branch_targets_without_label_lines_get_them_on_their_instructions():
+    # an import that wrote `.L<address>_<segment>` operands and no label lines: each target that is one of the
+    # function's own instructions gets its label there, instead of every branch being drafted as a return
+    asm = ("glabel func_80169878\n"
+           "/* 7D968 80169878 3C01437F */  lui        $at, (0x437F0000 >> 16)\n"
+           "/* 7D96C 8016987C 44812000 */  mtc1       $at, $ft0\n"
+           "/* 7D970 80169880 00000000 */  nop\n"
+           "/* 7D974 80169884 4604603E */  c.le.s     $ft0, $fa0\n"
+           "/* 7D978 80169888 00000000 */  nop\n"
+           "/* 7D97C 8016988C 45000004 */  bc1f       .L801698A0_code_8015838C\n"
+           "/* 7D980 80169890 3C01437F */  lui        $at, (0x437F0000 >> 16)\n"
+           "/* 7D984 80169894 44816000 */  mtc1       $at, $fa0\n"
+           "/* 7D988 80169898 10000003 */  b          .L801698A8_code_8015838C\n"
+           "/* 7D98C 8016989C 00000000 */  nop\n"
+           "/* 7D990 801698A0 44806000 */  mtc1       $zero, $fa0\n"
+           "/* 7D994 801698A4 00000000 */  nop\n"
+           "/* 7D998 801698A8 46006006 */  mov.s      $fv0, $fa0\n"
+           "/* 7D99C 801698AC 03E00008 */  jr         $ra\n"
+           "/* 7D9A0 801698B0 00000000 */  nop\n"
+           "endlabel func_80169878\n")
+    placed = seeds.place_unlabelled_targets(asm)
+    assert ".L801698A0_code_8015838C:\n/* 7D990 801698A0" in placed
+    assert ".L801698A8_code_8015838C:\n/* 7D998 801698A8" in placed
+    assert seeds.place_unlabelled_targets(placed) == placed  # (defined labels stay as they are)
+    outside = asm.replace(".L801698A8_code_8015838C", ".L80169A00_code_8015838C")
+    assert ".L80169A00" not in seeds.place_unlabelled_targets(outside).replace("b          .L80169A00", "")
+    if seeds.available():
+        drafted = seeds.run_m2c(asm, "func_80169878", "mips-ido-c", strict=True)
+        assert drafted and seeds.OUTSIDE_BRANCH_NOTE not in drafted and "255.0f" in drafted and "else" in drafted

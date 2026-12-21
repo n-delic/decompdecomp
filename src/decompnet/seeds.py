@@ -1023,6 +1023,32 @@ def cut_outside_branches(asm_text: str) -> str:
     return out + "\n.Loutside_branch:\njr $ra\nnop\n" if outside else out
 
 
+_LABEL_ADDRESS = re.compile(r"(?<![\w.])(\.L([0-9A-Fa-f]{8})(?:_\w+)?)(?!\w)")
+_ASM_VRAM = re.compile(r"^\s*/\*\s*[0-9A-Fa-f]+\s+([0-9A-Fa-f]{8})\s+[0-9A-Fa-f]{8}\s*\*/")
+
+
+def place_unlabelled_targets(asm_text: str) -> str:
+    """A branch to `.L<address>` whose label line the function's text lacks, though the address is one of its own
+    instructions: the label goes on that instruction. A multi-overlay N64 racing game's import wrote its branch
+    targets with the segment's suffix (`.L801698A0_code_8015838C`) and no label lines at all, in some 390 functions
+    of 18 segments: every branch was drafted as a return (`cut_missing_label`), so an else-if ladder of float
+    clamps drafted as an empty `if` and a 21-row function scored 8,300 until it was written by hand."""
+    lines = asm_text.split("\n")
+    defined = {m[1] for line in lines if (m := re.match(r"^[ \t]*(\.L\w+):", line))}
+    at = {int(m[1], 16): index for index, line in enumerate(lines) if (m := _ASM_VRAM.match(line))}
+    places: dict[int, str] = {}
+    for line in lines:
+        if not re.match(r"^[ \t]*(?:/\*.*?\*/[ \t]*)?(?:b[a-z0-9]*|j)[ \t]", line):
+            continue
+        for found in _LABEL_ADDRESS.finditer(line.split("*/")[-1]):
+            label, address = found[1], int(found[2], 16)
+            if label not in defined and address in at and at[address] not in places:
+                places[at[address]] = label
+    for index in sorted(places, reverse=True):
+        lines.insert(index, f"{places[index]}:")
+    return "\n".join(lines)
+
+
 def cut_missing_label(asm_text: str, error: str) -> str | None:
     """A branch to a local label the function's text never defines (the split cut the function short, or data was
     filed as code): m2c drafts nothing. It becomes a branch to a return, as `cut_outside_branches` does."""
@@ -1046,7 +1072,7 @@ def run_m2c(asm_text: str, name: str, target: str, context_header: str = "", dat
     m2c refuses a label that a branch-likely handling puts on a delay slot ("refers to a delay slot: add a nop").
     A `nop` before that label is what it asks for and changes nothing the draft shows, so it is added and m2c runs
     again (a function can have several such labels)."""
-    asm_text = float_unsigned_conversions(asm_text)
+    asm_text = place_unlabelled_targets(float_unsigned_conversions(asm_text))
     if (cut := cut_outside_branches(asm_text)) != asm_text:
         drafted = run_m2c(cut, name, target, context_header, data_asm, timeout, valid, strict, options)
         note = OUTSIDE_BRANCH_NOTE if ".Loutside_branch" in cut else ""
