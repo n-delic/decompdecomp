@@ -2,7 +2,7 @@
 title: IDO 5.3 by-value 64-byte struct argument and staged-temp GBI word cursor
 kind: function
 compiler: ido-5.3 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul
-evidence: measured
+evidence: verified
 date: 2026-12-21
 ---
 

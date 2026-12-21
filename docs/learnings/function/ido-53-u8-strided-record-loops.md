@@ -1,6 +1,8 @@
 ---
+title: "IDO 5.3 u8-indexed circular doubly-linked record loops"
 kind: function
 compiler: ido-5.3 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul -woff 649,838,712
+evidence: verified
 date: 2026-12-21
 ---
 

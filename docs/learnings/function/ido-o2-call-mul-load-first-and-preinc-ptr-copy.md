@@ -1,4 +1,5 @@
 ---
+title: "IDO 7.1 -O2: call-bearing float multiply operand order and pre-increment loop pointer copy"
 kind: function
 compiler: ido-7.1 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul -woff 649,838,712
 arch: mips
@@ -6,6 +7,8 @@ console: n64
 score_before: 300
 score_after: 0
 repair_family: call_mul_commute_ptr_copy
+evidence: verified
+date: 2026-12-21
 ---
 
 # IDO 7.1 `-O2`: call-bearing float multiply operand order and pre-increment loop pointer copy
