@@ -113,6 +113,16 @@ def test_unit_refuses_an_array_assigned_through_another_type():
     assert pu.unit([first, other], 'entry') is None
 
 
+def test_unit_prefers_read_bearing_narrow_signedness_over_write_only():
+    writer = 'extern s8 gState;\nvoid p1(void) { gState = 0x61; }\n'
+    reader = 'extern u8 gState;\nvoid p2(void) { if (gState != 0x67) { gState = 0x67; } }\n'
+    entry = 'void entry(void) { while (1); }\n'
+    text = pu.unit([writer, reader, entry], 'entry')
+    assert text is not None
+    assert text.count('extern u8 gState;') == 2 and 'extern s8 gState;' not in text
+    assert 'if (gState != 0x67)' in text and '((u8) gState)' not in text
+
+
 def test_an_earlier_prototype_takes_the_later_definitions_header():
     first = 'void later(u32, char *, void *);\nvoid head(void) { later(1, 0, 0); }\n'
     second = 'void later(s32 a, s32 b, u8 *c) {\n}\nvoid entry(void) { while (1); }\n'

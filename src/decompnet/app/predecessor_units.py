@@ -148,6 +148,36 @@ def _is_array(words, name):
     return bool(re.search(r'\b' + re.escape(name) + r'\s*\[', words))
 
 
+_NARROW_WIDTH = {
+    's8': 8, 'u8': 8, 'char': 8, 'signed char': 8, 'unsigned char': 8,
+    's16': 16, 'u16': 16, 'short': 16, 'signed short': 16, 'unsigned short': 16,
+}
+
+
+def _narrow_int_width(words, name):
+    decl = _declarator(words, name)
+    if '*' in decl or '[' in decl:
+        return None
+    head = re.sub(r'\b' + re.escape(name) + r'\b', '', decl, count=1)
+    head = ' '.join(w for w in head.split() if w not in ('const', 'volatile'))
+    return _NARROW_WIDTH.get(head)
+
+
+def _is_read(text, after, name):
+    """Whether `text[after:]` reads `name` (as opposed to only assigning to it)."""
+    clean = _blank(text[after:])
+    for hit in re.finditer(r'(?<![\w.>])' + re.escape(name) + r'\b', clean):
+        start, end = hit.span()
+        before = clean[:start].rstrip()
+        after_tok = clean[end:].lstrip()
+        if (not (before.endswith('&') and not before.endswith('&&'))
+                and not before.endswith(('++', '--'))
+                and re.match(r'=(?!=)', after_tok)):
+            continue
+        return True
+    return False
+
+
 def _retyped_uses(text, name, words):
     """`text` with each use of data symbol `name` cast to the type `words` declares it with (see the docstring)."""
     decl = _declarator(words, name)
@@ -193,13 +223,28 @@ def unit(sources, entry):
     if entry not in defined:
         return None
     # One declaration per data symbol: the first scalar one (an array's decay and address cast back exactly).
-    canonical = {}
-    for _, items in parsed:
-        for _, _, kind, name, words in items:
+    # For same-width narrow integers (s8/u8, s16/u16), prefer a declaration from a file that actually reads the
+    # symbol over one that only writes it: `sb`/`sh` is identical for signed and unsigned, whereas casting a read
+    # `((u8) s8_var)` makes IDO emit `lb; andi` instead of `lbu` (+4 bytes, shifting the entry's epilogue padding).
+    canonical, canonical_read = {}, {}
+    for text, items in parsed:
+        for _, end, kind, name, words in items:
             if kind == 'data' and len(data[name]) > 1:
                 own = words.removeprefix('extern ').strip()
-                if name not in canonical or (_is_array(canonical[name], name) and not _is_array(own, name)):
+                reads = _is_read(text, end, name)
+                if name not in canonical:
                     canonical[name] = own
+                    canonical_read[name] = reads
+                elif _is_array(canonical[name], name) and not _is_array(own, name):
+                    canonical[name] = own
+                    canonical_read[name] = reads
+                elif canonical[name] == own:
+                    canonical_read[name] = canonical_read[name] or reads
+                else:
+                    w = _narrow_int_width(canonical[name], name)
+                    if w is not None and w == _narrow_int_width(own, name) and not canonical_read[name] and reads:
+                        canonical[name] = own
+                        canonical_read[name] = True
     out, declared, typedefs = [], set(), {}
     for index, (text, items) in enumerate(parsed):
         edits, renames, retyped = [], [], {}
