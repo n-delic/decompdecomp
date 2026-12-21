@@ -87,6 +87,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   saved best whose `if (A && B) { ... }` is the whole body:** the source had guard clauses, `if (!A) return; if (!B)
   return;` (the label after each `return` makes ugen reload), with a plain parameter and no copy (each alone worse,
   together 100 -> 0; decomp-repair `ido_guard_return_split`, docs/learnings/function/ido-o1-guard-returns-reload-parameter.md).
+- **IDO `-O1`, one whole-body `if (A && B && G != NULL)` and a single row where the body reloads a parameter the tests
+  read (`lbu $a2, 0x3b($sp)`; the saved best has `*&arg0` for it) while it keeps the global's register:** the leading
+  tests were one guard, `if (!A || !B) return; if (G != NULL) { ... }`, and the reload is the narrow read the tests
+  use (`(u8) arg0 - 1`); each alone worse, together 200 -> 0 (decomp-repair `ido_guard_prefix_return_narrow`,
+  docs/learnings/function/ido-o1-parameter-guard-prefix-narrow-reload.md).
 - **IDO `-O1`, register rows only, m2c's `register` temp stored to one global and then read as `temp + k`, and a global
   array spelled `D + k` several times:** the array was a `register T *base = D;` local and the temp was the global
   read back (`G = load; ... G + k`); each alone worse, together 145 -> 5 -> 0 (decomp-repair
