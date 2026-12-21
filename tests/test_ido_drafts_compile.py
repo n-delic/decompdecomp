@@ -132,6 +132,76 @@ def test_ido_double_to_unsigned_fence_becomes_a_double_truncation():
     assert "cfc1" not in out and "trunc.w.d $ft2, $ft1" in out and "mfc1 $s3, $ft2" in out
 
 
+MIPS1_FENCE = """glabel f
+  addiu      $sp, $sp, -0x8
+  sw         $a1, 0xC($sp)
+  lw         $t7, 0xC($sp)
+  cfc1       $t9, $31
+  addiu      $t0, $zero, 0x1
+  ctc1       $t0, $31
+  lwc1       $ft5, 0x0($a0)
+  nop
+  cvt.w.s    $ft0, $ft5
+  cfc1       $t0, $31
+  nop
+  andi       $at, $t0, 0x4
+  andi       $t0, $t0, 0x78
+  beqz       $t0, .L48
+  lui        $at, (0x4F000000 >> 16)
+  mtc1       $at, $ft0
+  addiu      $t0, $zero, 0x1
+  sub.s      $ft0, $ft5, $ft0
+  ctc1       $t0, $31
+  nop
+  cvt.w.s    $ft0, $ft0
+  cfc1       $t0, $31
+  nop
+  andi       $at, $t0, 0x4
+  andi       $t0, $t0, 0x78
+  bnez       $t0, .L40
+  nop
+  mfc1       $t0, $ft0
+  lui        $at, (0x80000000 >> 16)
+  b          .L58
+  or         $t0, $t0, $at
+.L40:
+  b          .L58
+  addiu      $t0, $zero, -0x1
+.L48:
+  mfc1       $t0, $ft0
+  nop
+  bltz       $t0, .L40
+  nop
+.L58:
+  lw         $t7, 0xC($sp)
+  ctc1       $t9, $31
+  andi       $t1, $t0, 0xFF
+  sb         $t1, 0x4($t7)
+  jr         $ra
+  addiu      $sp, $sp, 0x8
+endlabel f
+"""
+
+
+def test_float_to_unsigned_fence_keeps_its_result_and_what_was_scheduled_into_it():
+    from decompnet import seeds
+    out = seeds.float_unsigned_conversions(MIPS1_FENCE)
+    lines = [" ".join(line.split()) for line in out.split("\n")]
+    assert "mfc1 $t0, $ft0" in lines and "mfc1 $at, $ft0" not in lines  # (the first `andi` writes $at)
+    load, cut, move = (lines.index(x) for x in ("lwc1 $ft5, 0x0($a0)", "trunc.w.s $ft0, $ft5", "mfc1 $t0, $ft0"))
+    assert load < cut < move < len(lines) - 1 - lines[::-1].index("lw $t7, 0xC($sp)")
+    assert not any(line.startswith(("cfc1", "ctc1", "sub.s", "mtc1", "bltz", ".L")) for line in lines)
+    assert seeds.fence_guests_lost(MIPS1_FENCE)
+
+
+def test_plain_unsigned_fence_is_not_drafted_again():
+    from decompnet import seeds
+    plain = "\n".join([
+        "glabel f", "  cfc1       $t8, $31", "  ctc1       $t9, $31", "  cvt.w.s    $ft1, $fv0", "  cfc1       $t9, $31",
+        "  nop", "  andi       $t9, $t9, 0x78", "  ctc1       $t8, $31", "  jr $ra"])
+    assert not seeds.fence_guests_lost(plain) and not seeds.fence_guests_lost("glabel f\n  jr $ra")
+
+
 def test_float_dereferenced_as_a_base_and_parenthesised_pointer_words():
     from decompnet import seeds
     src = ("void f(f32 arg0, void *arg1) {\n    f32 temp;\n    temp = M2C_FIELD(arg0, f32 *, 4);\n"

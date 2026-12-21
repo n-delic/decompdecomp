@@ -853,6 +853,60 @@ def drop_float_saves(asm_text: str) -> str:
 
 
 _INSN = re.compile(r"^(?:[ \t]*/\*.*?\*/)?[ \t]*([a-z][\w.]*)[ \t]*(.*?)[ \t]*(?:#.*)?$")
+_FENCE_OPS = {"nop", "cfc1", "ctc1", "cvt.w.s", "cvt.w.d", "b", "beq", "bne", "beqz", "bnez", "beql", "bnel", "beqzl", "bnezl",
+              "bltz", "bltzl"}
+
+
+def _fence_result(ops: list[tuple[str, str]]) -> str | None:
+    """The register an unsigned conversion's result is in: the one whose exception bits (0x78) it tests. The -mips1 form
+    tests the inexact bit first, into $at (`andi $at, $t0, 0x4`), so the first `andi` isn't always it."""
+    tests = [re.split(r"\s*,\s*", args) for op, args in ops if op == "andi"]
+    return next((regs[0] for regs in tests if len(regs) == 3 and regs[2].lower() in ("0x78", "120")),
+                tests[0][0] if tests else None)
+
+
+def _fence_guests(ops: list[tuple[str, str]], result: str, converted: str) -> tuple[list[int], list[int]]:
+    """The instructions the scheduler put inside a conversion's fence that aren't part of it, before its first
+    `cvt.w` and after it (`lwc1` of the value itself, `lw` of the pointer the result is stored through)."""
+    own, first = {result, "$at", "$1", converted, converted + "f"}, next(i for i, (op, _) in enumerate(ops) if op.startswith("cvt.w."))
+    before, after = [], []
+    for i, (op, args) in enumerate(ops):
+        if not op or op in _FENCE_OPS:
+            continue
+        written = re.split(r"\s*,\s*", args)[0]
+        if op == "mtc1":  # (its destination comes second)
+            written = re.split(r"\s*,\s*", args)[-1]
+        stores = op in ("sb", "sh", "sw", "swc1", "sdc1", "swl", "swr")
+        # before the conversion only the rounding mode (`addiu $t0, $zero, 1`) is its own: the value may be loaded into
+        # the register that takes the result
+        mine = written == result if i < first else written in own and "%" not in args
+        if stores or not mine:
+            (before if i < first else after).append(i)
+    return before, after
+
+
+def fence_guests_lost(asm_text: str) -> bool:
+    """Whether an earlier draft of this assembly lost a conversion's result or an instruction inside its fence."""
+    if "cfc1" not in asm_text:
+        return False
+    parsed = [(_INSN.match(line) or [None, "", ""]) for line in asm_text.split("\n")]
+    ops = [(m[1], m[2]) for m in parsed]
+    for i, (op, args) in enumerate(ops):
+        if op != "cfc1":
+            continue
+        saved = args.split(",")[0].strip()
+        end = next((j for j in range(i + 1, min(i + 60, len(ops)))
+                    if ops[j][0] == "ctc1" and ops[j][1].replace(" ", "") == f"{saved},$31"), None)
+        inside = ops[i:end + 1] if end is not None else []
+        convert = next((a for o, a in inside if o.startswith("cvt.w.")), None)
+        result = _fence_result(inside)
+        if convert and result:
+            first = next(re.split(r"\s*,\s*", a)[0] for o, a in inside if o == "andi")
+            if first != result or any(_fence_guests(inside, result, re.split(r"\s*,\s*", convert)[0])):
+                return True
+    return False
+
+
 _LABEL_LINE = re.compile(r"^[ \t]*(\.?L\w+):[ \t]*$")
 
 
@@ -860,7 +914,8 @@ def float_unsigned_conversions(asm_text: str) -> str:
     """IDO's float-to-unsigned conversion is a fenced sequence (`cfc1 $t8, $31` ... a `cvt.w.s` (`cvt.w.d` for a double), a check of the FPU's
     exception bits, a second `cvt.w.s` of the value less 2^31, `ctc1 $t8, $31`), and m2c reads the control register
     as an unknown instruction: 124 functions of 60 games had no draft. The whole fence is the C cast, so it is written
-    as the truncation it converts with (`trunc.w.s` and the move to the result register), which m2c reads as a cast."""
+    as the truncation it converts with (`trunc.w.s` and the move to the result register), which m2c reads as a cast.
+    What the scheduler put inside the fence stays: a draft without it reads registers nothing set."""
     if "cfc1" not in asm_text:
         return asm_text
     lines = asm_text.split("\n")
@@ -880,11 +935,14 @@ def float_unsigned_conversions(asm_text: str) -> str:
                 outside = "\n".join(lines[k] for k in range(len(lines)) if k not in inside)
                 width = next((ops[k][0][-1] for k in inside if ops[k][0] in ("cvt.w.s", "cvt.w.d")), None)
                 convert = next((ops[k][1] for k in inside if ops[k][0] == f"cvt.w.{width}"), None)
-                result = next((re.split(r"\s*,\s*", ops[k][1])[0] for k in inside if ops[k][0] == "andi"), None)
+                result = _fence_result(ops[i:end + 1])
                 if (convert and result and not any(re.search(rf"(?<![\w.]){re.escape(n)}(?!\w)", outside) for n in names)
                         and "$31" not in "".join(ops[k][1] for k in inside if ops[k][0] not in ("cfc1", "ctc1"))):
                     fregs = re.split(r"\s*,\s*", convert)
+                    before, after = _fence_guests(ops[i:end + 1], result, fregs[0])
+                    out += [lines[i + k] for k in before]
                     out += [f"trunc.w.{width} {fregs[0]}, {fregs[1]}", f"mfc1 {result}, {fregs[0]}"]
+                    out += [lines[i + k] for k in after]
                     i, keep, changed = end + 1, False, True
         if keep:
             out.append(lines[i])
