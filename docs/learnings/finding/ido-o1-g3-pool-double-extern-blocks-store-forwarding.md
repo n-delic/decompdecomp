@@ -9,7 +9,7 @@ date: 2026-12-21
 What the function (or case) looked like and the exact compiler and flags:
 
 Ten functions of an N64 racing game, all `-g3 -O1 -mips1 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul -woff 649,838,712`;
-eight matched under ido-7.1 or ido-5.3. Three compiler facts decided rows that no spelling of the statements moved.
+all ten matched under ido-7.1 or ido-5.3. Three compiler facts decided rows that no spelling of the statements moved.
 
 1. **Pool doubles as externs change ugen's register cache (ido-7.1 and 5.3 alike).** A 294-instruction probe function
    stores a field into a global and then copies that global into a `Vec3`:
