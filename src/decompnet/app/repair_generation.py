@@ -98,12 +98,13 @@ def _bounded(function, args, kwargs):
         if request_limited:
             state.incomplete = True
         else:
-            stage = function.__module__.rsplit('.', 1)[-1]+'.'+function.__qualname__
+            family = (function.__module__.rsplit('.', 1)[-1]+'.'
+                      +(getattr(function, 'stage_name', '').rsplit('.', 1)[-1] or function.__qualname__))
             name = args[1] if len(args) > 1 and isinstance(args[1], str) else '?'
-            CUT_OFF.append((stage, name))
+            CUT_OFF.append((family, name))
             from . import rust_twins
             rust_twins.rescue(function.__module__)  # the next request for this family runs on its checked Rust twin
-            report_cut_off(((stage, name),))
+            report_cut_off(((family, name),))
         # (a generator's proposals so far are complete sources and stay; a list-returning family gives none)
     finally:
         signal.signal(signal.SIGALRM, previous)
@@ -162,11 +163,30 @@ def session(net, scope, deadline, families, *, accept=None, goal=0):
         ACTIVE.reset(token)
 
 
+def stage(function):
+    """The name a stage goes by: in the cache key, the partition, the crash marker and the skip list.
+
+    Normally the function's module and qualified name. Every JSON rule's function is the library's one closure
+    (`decomprepair.rules` / `repair.<locals>.variants`), so a rule carries its own name in `stage_name` (`for_repair`):
+    without it, inside a session the first rule run on a source answered for every later rule (repair request
+    1797894283-e712: a rule whose child was exact was never offered after a rule with no site)."""
+    return getattr(function, 'stage_name', None) or function.__module__+'.'+function.__qualname__
+
+
+def for_repair(repair, function=None):
+    """`function` (by default `repair.function()`) named as `repair`'s own stage, so declared repairs that share one
+    callable (the JSON rules) are cached, skipped and partitioned each by itself."""
+    function = repair.function() if function is None else function
+    if getattr(repair, 'rule', False):
+        function.stage_name = function.__module__+'.'+repair.module  # (one closure per rule: naming it touches no other)
+    return function
+
+
 def call(function, *args, **kwargs):
     if partition:=PARTITION.get():
         index,count=partition
-        stage=function.__module__+'.'+function.__qualname__
-        if int.from_bytes(hashlib.sha256(stage.encode()).digest()[:4],'big')%count!=index:return []
+        name=stage(function)
+        if int.from_bytes(hashlib.sha256(name.encode()).digest()[:4],'big')%count!=index:return []
         token=PARTITION.set(None)
         try:return _call(function,*args,**kwargs)
         finally:PARTITION.reset(token)
@@ -207,13 +227,13 @@ def _mark(stages):
 
 
 def _call(function,*args,**kwargs):
-    stage = function.__module__+'.'+function.__qualname__
-    if stage in SKIP_STAGES.get():
+    name = stage(function)
+    if name in SKIP_STAGES.get():
         state = ACTIVE.get()
         if state is not None:state.incomplete = True
         return []
     stages = _STAGES.__dict__.setdefault('stack', [])
-    stages.append(stage)
+    stages.append(name)
     _mark(stages)
     try:return _call_stage(function,*args,**kwargs)
     finally:
@@ -224,11 +244,11 @@ def _call(function,*args,**kwargs):
 def would_run(function, args=(), kwargs=None):
     """Whether `call(function, *args, **kwargs)` would run the stage now rather than answer [] or from the cache, so a caller that
     computes several stages at once (repair_batch) does no work this session would throw away. Mirrors `call` and `_call_stage`."""
-    stage = function.__module__+'.'+function.__qualname__
+    name = stage(function)
     partition = PARTITION.get()
-    if partition and int.from_bytes(hashlib.sha256(stage.encode()).digest()[:4],'big')%partition[1]!=partition[0]:
+    if partition and int.from_bytes(hashlib.sha256(name.encode()).digest()[:4],'big')%partition[1]!=partition[0]:
         return False
-    if stage in SKIP_STAGES.get():
+    if name in SKIP_STAGES.get():
         return False
     state = ACTIVE.get()
     if state is None:
@@ -239,7 +259,7 @@ def would_run(function, args=(), kwargs=None):
     if (state.goal and len(state.known) >= state.goal) or (state.deadline is not None and time.monotonic() >= state.deadline):
         return False
     if not any(hasattr(arg,'store') for arg in args):
-        key = hashlib.sha256(repr((state.scope, function.__module__, function.__qualname__, tuple(args), kwargs or {})).encode()).hexdigest()
+        key = hashlib.sha256(repr((state.scope, stage(function), tuple(args), kwargs or {})).encode()).hexdigest()
         with CACHE_LOCK:
             if key in state.cache:
                 return False
@@ -255,7 +275,7 @@ def _call_stage(function,*args,**kwargs):
     families = getattr(module, 'FAMILIES', ())
     if families and not state.families.intersection(families):
         return []
-    key = hashlib.sha256(repr((state.scope, function.__module__, function.__qualname__, args, kwargs)).encode()).hexdigest()
+    key = hashlib.sha256(repr((state.scope, stage(function), args, kwargs)).encode()).hexdigest()
     if state.goal and len(state.known) >= state.goal:
         state.incomplete = True
         return []

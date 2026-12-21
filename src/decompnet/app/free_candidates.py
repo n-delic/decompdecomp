@@ -92,7 +92,7 @@ def sdk_repairs(source, name, arch, asm, header, flags, stop=None):
             break
         if not getattr(repair, 'sdk', False):
             continue
-        choices = repair_generation.call(repair.function(), **repair.arguments(context))
+        choices = repair_generation.call(repair_generation.for_repair(repair), **repair.arguments(context))
         for family, text in registry.pairs(repair, choices):
             if text != source and (family, text) not in out:
                 out.append((family, text))

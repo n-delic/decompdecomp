@@ -132,6 +132,7 @@ class Served:
     def __init__(self, function, children):
         self.__module__ = function.__module__
         self.__qualname__ = function.__qualname__
+        self.stage_name = getattr(function, 'stage_name', None)  # (a JSON rule's own name: every rule shares one closure)
         self.children = children
 
     def __call__(self, **_kwargs):
@@ -142,13 +143,13 @@ def serve(repairs, context):
     """{module: stage} for the `repairs` the library answered for `context`. Missing modules are run by the caller as before."""
     pre = getattr(_PREFETCHED, 'answers', None)
     if pre is not None:
-        return {repair.module: Served(repair.function(), pre[repair.module])
+        return {repair.module: Served(repair_generation.for_repair(repair), pre[repair.module])
                 for repair in repairs if repair.module in pre}
     if len(repairs) < MINIMUM or not available():
         return {}
     pending, requests = [], []
     for repair in repairs:
-        function = repair.function()
+        function = repair_generation.for_repair(repair)
         arguments = repair.arguments(context)
         if not repair_generation.would_run(function, (), arguments):
             continue

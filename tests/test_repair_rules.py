@@ -153,3 +153,52 @@ def test_a_rule_file_the_pinned_library_refuses_is_named_not_silently_dropped(tm
     monkeypatch.setenv(rules.ENVIRONMENT, str(tmp_path / 'none'))
     rules_signature.clear()
     assert repair_rules.skipped_notes() == []
+
+
+def _rule(rule_id, match, replace, order):
+    return {'schema': 1, 'id': rule_id, 'families': [rule_id], 'order': order,
+            'sites': [{'match': match, 'replace': replace}], 'children': {'all': rule_id}}
+
+
+def test_inside_a_session_each_rule_gives_its_own_children(tmp_path, monkeypatch):
+    """Every rule's function is the library's one closure, so the session's stage cache keyed them all alike: the first
+    rule run on a source (here one with no site) answered for every later rule, and their children were never offered
+    (repair request 1797894283-e712: an exact child of a counted-loop rule after a rule that found nothing)."""
+    from decompnet.app import draft_repairs, repair_generation
+    folder = tmp_path / 'rules'
+    folder.mkdir()
+    made = {'no_site': _rule('no_site', r'^(?P<lead>[ \t]*)never_here\s*\(\s*\)\s*;', '{lead};', 1),
+            'plus_one': _rule('plus_one', r'^(?P<lead>[ \t]*)(?P<v>@IDENT@)\s*=\s*(?P=v)\s*\+\s*1\s*;', '{lead}{v}++;', 2),
+            'minus_one': _rule('minus_one', r'^(?P<lead>[ \t]*)(?P<v>@IDENT@)\s*=\s*(?P=v)\s*-\s*1\s*;', '{lead}{v}--;', 3)}
+    for rule_id, rule in made.items():
+        (folder / f'{rule_id}.json').write_text(json.dumps(rule))
+    monkeypatch.setenv(rules.ENVIRONMENT, str(folder))
+    rules_signature.clear()
+    source = 'void f(void)\n{\n    i = i + 1;\n    j = j - 1;\n}\n'
+    plus = source.replace('i = i + 1;', 'i++;')
+    minus = source.replace('j = j - 1;', 'j--;')
+    outside = draft_repairs.Labels()
+    expected = set(draft_repairs.variants(source, 'f', 'mips', limit=None, labels=outside))
+    assert {plus, minus} <= expected   # (no session: every rule runs)
+    labels = draft_repairs.Labels()
+    with repair_generation.session(SimpleNamespace(), 'scope', None, set(made)):
+        offered = draft_repairs.variants(source, 'f', 'mips', limit=None, labels=labels)
+    assert plus in offered and minus in offered
+    assert 'plus_one' in labels.names(plus) and 'minus_one' in labels.names(minus)
+    assert 'plus_one' not in labels.names(minus) and 'minus_one' not in labels.names(plus)
+
+
+def test_rules_served_by_the_batch_keep_their_own_stage_names(tmp_path, monkeypatch):
+    from decompnet.app import repair_batch, repair_generation
+    monkeypatch.setenv(rules.ENVIRONMENT, '')
+    rules_signature.clear()
+    first, second = (rules.repair(rules.compile_rule(_rule(rule_id, 'x', 'y', 1), rule_id))
+                     for rule_id in ('first_rule', 'second_rule'))
+    assert first.function().__qualname__ == second.function().__qualname__   # (the library's one closure)
+    names = {repair_generation.stage(repair_generation.for_repair(repair)) for repair in (first, second)}
+    assert names == {'decomprepair.rules.rule:first_rule', 'decomprepair.rules.rule:second_rule'}
+    served = repair_batch.Served(repair_generation.for_repair(first), [('first_rule', 'child')])
+    assert repair_generation.stage(served) == 'decomprepair.rules.rule:first_rule'
+    with repair_generation.session(SimpleNamespace(), 'scope', None, {'first_rule', 'second_rule'}):
+        assert repair_generation.call(served, source='s', name='f') == [('first_rule', 'child')]
+        assert repair_generation.would_run(repair_generation.for_repair(second), (), {'source': 's', 'name': 'f'})
