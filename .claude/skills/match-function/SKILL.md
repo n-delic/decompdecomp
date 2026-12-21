@@ -101,6 +101,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   view (`sp60.m30`; `sp60.m[3][0]` is addressed through a register at -O1), lay a one-line body out one statement per
   line first (as1 orders by line), then declarations in descending `spXX` order (119 -> 59 -> 53 -> 0; decomp-repair
   `packed_body_layout`, `frame_scalar_aggregate_member`, docs/learnings/function/ido-o1-matrix-translation-row-named-members.md).
+- **IDO `-O1`, a global byte pointer's sums `D + i * K + C` (an assignment and guard reads in one block) with the
+  counter's and the global's loads in each other's temporaries:** they are one record element past a pad, all written
+  at once as `((R *) D)->e[i].b` (+ the read's offset) with `typedef struct { u8 pad[C]; Bytes e[1]; } R;`; each site
+  alone is worse (270 -> 0; decomp-repair `byte_offset_record_element`,
+  docs/learnings/function/ido-o1-padded-record-element-shared-address.md).
 - **IDO `-O1`, register rows only at a counted loop's tail, the pointer stepped by the store (`*p++ = v; } while (++i <
   N);`) and the target reloading the counter first:** the steps go in written order, counter first: `for (i = 0; i < N; i++,
   p++) { ...; *p = v; }` (or `} while (++i, p++, i < N);`), 185 -> 0; decomp-repair `do_while_post_step_for`
