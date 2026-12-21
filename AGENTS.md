@@ -225,6 +225,12 @@ reads the release's rules from files (`app/native_library.py`, `use_shipped_rule
 repair that needs it goes on the machine's list (`repair_queue.py`) for a builder, and builds queue under a limit of their
 own (`warm_repair.sh`), so matching needs none.
 
+**Never run decomprepair's whole test suite** (`cargo test --release` with no `--test NAME` or `--lib -- <module>`),
+in a warm slot or any clone on a shared machine: it takes minutes of every core, several agents doing it stall the
+user's computer, and the slots refuse it (`could not compile ... (bin "diff" test)`, with `warm_repair:` further up the
+output: a refusal, not a broken build). A JSON rule needs no cargo at all. Otherwise run only the targets your change
+touches (the library's AGENTS.md lists them; the match-function skill, step 5) and leave the rest to its CI.
+
 The asset recognisers are a library of their own too, decompassets, in RetroReversing/decomp-assets (public,
 AGPL-3.0, history kept), pinned by tag the same way: the N64 recognisers (textures, sound banks, models, animation,
 fonts, resource directories), RNC, and the pixel/PCM/VAG readers every console shares. It uses only the standard
