@@ -203,7 +203,8 @@ def run(net, agent, slug, function, revision, families=None, steps=STEPS, childr
                                                   lambda sources: pool.judge_many(sources, check=check, chunk=WORKERS * 4),
                                                   _families(families), steps, children, check, max_judged)
                 errors = list(pool.errors)
-    return report(net, agent, slug, function, final, best, taken, notes, errors)
+    from . import repair_rules
+    return report(net, agent, slug, function, final, best, taken, notes + repair_rules.skipped_notes(), errors)
 
 
 def report(net, agent, slug, function, final, best, taken, notes, errors):

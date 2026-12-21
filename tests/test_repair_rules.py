@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from decompnet.agents.api import api_tool_schemas
-from decompnet.app import agent_tokens, repair_rules, tool_policy, tools
+from decompnet.app import agent_tokens, repair_rules, rules_signature, tool_policy, tools
 from decompnet.app.engine.core import Core
 from decompnet.network import NetworkError
 
@@ -139,3 +139,17 @@ def test_a_saved_rule_is_in_the_draft_pass_and_the_deep_permuters_local_calls(ne
     calls = [call for call in library_registry.local_calls(context) if call[1] == ('rule:plus_one',)]
     assert calls == [('decomprepair.registry.run', ('rule:plus_one',), {'source': SOURCE, 'name': 'f'})]
     assert 'plus_one' in library_registry.families()
+
+
+def test_a_rule_file_the_pinned_library_refuses_is_named_not_silently_dropped(tmp_path, monkeypatch):
+    (tmp_path / 'newer.json').write_text(json.dumps({'id': 'newer', 'schema': 1, 'families': ['x'], 'sites': [
+        {'match': 'a', 'guards': [{'no_such_guard_yet': 1}], 'children': {'one': 'b'}}]}))
+    (tmp_path / 'broken.json').write_text('not json')
+    monkeypatch.setenv(rules.ENVIRONMENT, str(tmp_path))
+    rules_signature.clear()
+    notes = repair_rules.skipped_notes()
+    assert len(notes) == 2 and all('needs a newer library pin' in note for note in notes)
+    assert any(note.startswith('rule file newer.json') for note in notes)
+    monkeypatch.setenv(rules.ENVIRONMENT, str(tmp_path / 'none'))
+    rules_signature.clear()
+    assert repair_rules.skipped_notes() == []

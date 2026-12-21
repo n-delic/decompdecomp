@@ -450,6 +450,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.max_judged < 0:
         ap.error("--max-judged takes a number of variants, or 0 for no cap")
+    from decompnet.app import repair_rules
+    for note in repair_rules.skipped_notes():  # a rule the pinned library refuses offers no children: say so
+        print(f"note: {note}", file=sys.stderr)
     claimlost.warn()  # a lost claim is said first, before minutes of scoring
     if a.source:
         source = Path(a.source).read_text()

@@ -51,6 +51,17 @@ def configure(home):
     return path
 
 
+def skipped_notes():
+    """One sentence per rule file the installed library refused (decomprepair.rules.skipped), for the places that list
+    what the lanes offer. A rule written for a newer rule engine than the pinned library's (a guard or key the pin lacks)
+    is skipped there while the Rust binary of the library's main runs it, so it offered no children and said nothing
+    (two shipped rules looked dead in prove_chain)."""
+    if rules is None:
+        return []
+    return [f'rule file {Path(path).name} is skipped by this app\'s repair library ({reason}); it needs a newer library '
+            f'pin, so its children are not offered here' for path, reason in sorted(rules.skipped().items())]
+
+
 def _parse(rule):
     if isinstance(rule, dict):
         return rule
