@@ -432,3 +432,31 @@ def test_tool_prints_the_newest_built_binary_that_knows_every_rule_on_main(env):
     build(b, 1, 0)  # newer, but it refuses the rule
     assert run(env, "tool").stdout.strip() == str(knows)
     assert "feat/a" in run(env, "list").stdout and "feat/b" in run(env, "list").stdout  # it takes no slot
+
+
+def test_tool_answers_when_tar_stops_reading_before_git_has_finished_writing(env):
+    """`git archive | tar` under `pipefail`: bsdtar left at the end-of-archive marker, git died of SIGPIPE writing the
+    padding after it, and `tool` exited 141 having said nothing. It is a race (8 runs of 8 on the real rules, rare on
+    small ones), so a stand-in git writes far more padding than a pipe holds and every run loses it."""
+    remote = Path(env["DECOMP_REPAIR_REMOTE"])
+    (remote / "rules").mkdir()
+    (remote / "rules" / "a.json").write_text("{}\n")
+    subprocess.run([*GIT, "-C", str(remote), "add", "."], check=True)
+    subprocess.run([*GIT, "-C", str(remote), "commit", "-qm", "rules"], check=True)
+    slots = Path(env["DECOMP_REPAIR_SLOTS"])
+    subprocess.run([*GIT, "clone", "-q", "--bare", str(remote), str(slots / "repo.git")], check=True)
+    subprocess.run([*GIT, "-C", str(slots / "repo.git"), "update-ref", "refs/remotes/origin/main", "main"], check=True)
+    built = slots / "1" / "dr" / "target" / "release" / "decomprepair"
+    built.parent.mkdir(parents=True)
+    built.write_text("#!/bin/sh\nexit 0\n")
+    built.chmod(0o755)
+    git = Path(env["FAKE_BIN"]) / "git"
+    git.write_text(f"""#!/bin/sh
+archive= out= prev=
+for a; do [ "$a" = archive ] && archive=1; [ "$prev" = -o ] && out="$a"; prev="$a"; done
+[ -n "$archive" ] || exec {shutil.which("git")} "$@"
+{shutil.which("git")} "$@" || exit
+if [ -n "$out" ]; then head -c 4194304 /dev/zero >>"$out"; else exec head -c 4194304 /dev/zero; fi
+""")
+    git.chmod(0o755)
+    assert run(env, "tool").stdout.strip() == str(built)

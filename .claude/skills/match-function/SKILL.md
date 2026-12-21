@@ -8,7 +8,9 @@ description: Match one or a batch of open functions by hand against the running 
 ## Never (read first)
 
 - Never print `connection.json` (it holds a bearer token).
-- Never delete `/tmp/dd-skill`; if it is missing, re-extract it with `git archive` (see "Start").
+- Never delete, extract into or run scripts from a shared `/tmp/dd-skill`, whatever a brief says: other sessions use it,
+  and it has been a link into the primary checkout. Extract your own copy (see "Start"), and never link a checkout's
+  folder into a scratch folder.
 - Never touch, restart or update the user's running app or the primary checkout.
 - No Deep Permuter and no `scratch_run.py` (see below).
 - **Haiku: never change the repo and never open a PR.** Write the repair report instead (the symptom, the exact C
@@ -307,10 +309,14 @@ pin follow by workflow, step 5). What runs candidates stays in `src/decompnet/ap
 
 ## Start: `setup.py` makes the session and ends it
 
-Scripts live in `.claude/skills/match-function/scripts/`; read the latest from origin/main without touching the primary
-checkout: `git fetch -q origin && git archive origin/main .claude/skills/match-function/scripts | tar -x -C /tmp/dd-skill`
-(`mkdir -p` it first), then run `python3 /tmp/dd-skill/.claude/skills/match-function/scripts/setup.py SLUG [FUNC]
---repo <primary checkout>`. It picks a holder, builds `/tmp/dd-<holder>/` with a worktree off origin/main (`repo/`, detached:
+Scripts live in `.claude/skills/match-function/scripts/`; extract the latest from origin/main into a new folder of your
+own, without touching the primary checkout:
+
+    git -C <primary checkout> fetch -q origin && D=$(mktemp -d /tmp/dd-skill.XXXXXX) && git -C <primary checkout> archive origin/main .claude/skills/match-function/scripts | tar -x -C "$D" && echo "$D"
+
+Then run `python3 <that folder>/.claude/skills/match-function/scripts/setup.py SLUG [FUNC] --repo <primary checkout>`
+(the folder is the one printed; write it out, since a shell variable does not outlast the command, and leave it in
+place while the session runs). It picks a holder, builds `/tmp/dd-<holder>/` with a worktree off origin/main (`repo/`, detached:
 `git switch -c <type>/<name>` there) and a private venv (synced to that worktree's lock file; after you `git pull`/rebase there, run `setup.py sync <holder>`; never `uv sync` the primary checkout; if setup's sync fails it now prints the `uv sync` error (rerun `uv sync` by hand in the session's repo, with the private `UV_PROJECT_ENVIRONMENT`, to see more); the sync sets `DECOMP_BUILD_GATEWAY=0` and `DECOMP_BUILD_RUST=0` so no session compiles the Rust gateway or library, so do the same if you sync by hand), creates the project-scoped MCP connection (token in
 `connection.json`, mode 0600, never printed), claims once (when none is given: the nearest open function, lowest saved score first, of at most 800 instructions;
 `--max-size N` changes the cap, 0 for any size; `--random` takes a random one instead) and renews the claim

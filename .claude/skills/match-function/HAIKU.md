@@ -6,8 +6,10 @@ One run is one function. Do not change the repository, open pull requests, or to
 
 Scripts: if you were not given a path, extract them first (never pull or edit the primary checkout):
 
-    git -C REPO fetch -q origin && mkdir -p /tmp/dd-skill && git -C REPO archive origin/main .claude/skills/match-function/scripts | tar -x -C /tmp/dd-skill
-    H=/tmp/dd-skill/.claude/skills/match-function/scripts/haiku.py
+    git -C REPO fetch -q origin && D=$(mktemp -d /tmp/dd-skill.XXXXXX) && git -C REPO archive origin/main .claude/skills/match-function/scripts | tar -x -C "$D" && echo "$D/.claude/skills/match-function/scripts/haiku.py"
+
+`$H` below is the path that prints: write it out (a shell variable does not outlast the command). Never extract into or
+run from `/tmp/dd-skill` itself, and never link a checkout's folder into `/tmp`.
 
 1. `python3 $H next SLUG --repo REPO` (add `FUNC` after SLUG if you were given one). It claims a function and prints
    everything: assembly, saved C, draft, any near-miss an earlier worker left, scores per profile, the matched twin's C,

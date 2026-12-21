@@ -457,7 +457,10 @@ tool() {  # the built `decomprepair` of any slot that accepts the most rules of 
   git -C "$SLOTS/repo.git" fetch -q origin || true
   rules="$(mktemp -d)"
   trap "rm -rf '$rules'" EXIT  # expanded now: the variable is gone when the script exits
-  git -C "$SLOTS/repo.git" archive origin/main rules | tar -x -C "$rules"
+  # Through a file, never `git archive | tar`: bsdtar stops at the end-of-archive marker while git is still writing the
+  # padding after it, so git died of SIGPIPE and `pipefail` ended `tool` with status 141 and not a word.
+  git -C "$SLOTS/repo.git" archive -o "$rules/rules.tar" origin/main rules
+  tar -x -f "$rules/rules.tar" -C "$rules"
   while IFS= read -r bin; do
     [ -x "$bin" ] || continue
     if "$bin" rules check "$rules"/rules/*.json >/dev/null 2>&1; then echo "$bin"; return; fi
