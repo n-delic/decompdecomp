@@ -1,11 +1,14 @@
 ---
+title: a u8 field store read back minus one, and an f32 argument staged in a register local (IDO 5.3 -O2)
 kind: function
 compiler: ido-5.3 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul
+evidence: verified
+date: 2026-12-21
 ---
 
 # IDO `-O2`: `u8` field readback delta, `u8` constant-store split, `register f32` arg staging, and `ido-5.3` block-copy `$at/$t7`
 
-Matched an 84-instruction N64 menu initializer (`resetMainMenu` in `aero-fighters-assaul`) from saved score 820 (under `ido-7.1 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul -woff 649,838,712`) to 0 (under `ido-5.3 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul`).
+Matched an 84-instruction N64 menu initializer (`resetMainMenu`) from saved score 820 (under `ido-7.1 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul -woff 649,838,712`) to 0 (under `ido-5.3 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul`).
 
 ## What moved the score
 
