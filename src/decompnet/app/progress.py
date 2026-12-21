@@ -3102,6 +3102,9 @@ class Progress:
             getattr(report, "check_cancel", lambda: None)()
             # Captured before any render: the folder's revision is compared with what the database wrote last.
             stored_revision = saves._stored_revision(net, proj)
+            # (and the newest note: one written after the render below isn't in it, so applying the folder's notes must
+            # not delete it)
+            note_mark = store.one("SELECT COALESCE(MAX(id),0) AS id FROM notes WHERE project_id=?", pid)["id"]
             # Preserve work on unrelated functions even if a helper finished while a contribution was pulled.
             comparison = None if before is not None else saves._render(net, slug)[0]
             if before is None:
@@ -3388,23 +3391,30 @@ class Progress:
                                    (f"saved_match_checks:{pid}", json.dumps(checks)))
                     # A source-only edit must not replay the whole note history. Compare
                     # with the fresh database render, retaining concurrent new notes too.
+                    # (#7531) Everything below was planned from a render of the database that can be seconds to
+                    # minutes old by now (the lane, the writer). Only what that render had and the folder left out is
+                    # removed: a note, an accepted fact or a private header added since is not the folder's to drop.
                     if restore_notes:
-                        db.execute("DELETE FROM notes WHERE project_id=?", (pid,))
-                    removed_knowledge = json.dumps(applied_manifest.get('knowledge', []))
+                        db.execute("DELETE FROM notes WHERE project_id=? AND id<=?", (pid, note_mark))
+                    planned = compared_manifest if isinstance(compared_manifest, dict) else {}
+                    removed_knowledge = json.dumps(sorted(set(planned.get('knowledge') or [])
+                                                          - set(applied_manifest.get('knowledge') or [])))
                     db.execute("DELETE FROM knowledge_support WHERE knowledge_id IN (SELECT id FROM knowledge "
-                               "WHERE project_id=? AND status='accepted' AND text NOT IN "
+                               "WHERE project_id=? AND status='accepted' AND text IN "
                                "(SELECT value FROM json_each(?)))", (pid, removed_knowledge))
                     db.execute("DELETE FROM knowledge WHERE project_id=? AND status='accepted' "
-                               "AND text NOT IN (SELECT value FROM json_each(?))", (pid, removed_knowledge))
+                               "AND text IN (SELECT value FROM json_each(?))", (pid, removed_knowledge))
                     units = set(applied_manifest.get("headers") or {})
+                    planned_units = set(planned.get("headers") or {})
                     for row in db.execute("SELECT DISTINCT unit FROM context_versions WHERE project_id=?",
                                           (pid,)).fetchall():
-                        if row["unit"] and row["unit"] not in units:
+                        if row["unit"] and row["unit"] not in units and row["unit"] in planned_units:
                             db.execute("DELETE FROM context_versions WHERE project_id=? AND unit=?",
                                        (pid, row["unit"]))
                     with compiler.cancellable(report.check_cancel):
                         by_name, _ = saves._apply_context(net, slug, folder, applied_manifest, report,
-                                                         files=applied_files, restore_notes=restore_notes, agents=agents)
+                                                         files=applied_files, restore_notes=restore_notes, agents=agents,
+                                                         base=planned, base_files=database_files or None)
                     report.check_cancel()
                     if not saves._publish(folder, pending, removed, expected=disk,
                                           chosen=bool(cfg.get("progress_folder")), guarded=disk.keys() | applied_changed,
@@ -3505,7 +3515,17 @@ class Progress:
             missing_headers = {name: text for name, text in rendered.items()
                                if name.startswith("include/") and name not in disk}
             foreground_files.update(missing_headers)
-            if promoted or demoted or moved or missing_headers or (recheck is not None and recheck.foreground):
+            # (#7531) The settings and headers the database moved to while the judge ran (a bundle approved meanwhile:
+            # a function's profile and its private header). The baseline below records this render as published, so
+            # left unwritten the folder kept the older manifest while the record said otherwise, and the next import
+            # read the difference as the folder deleting that profile: it was removed from the project's settings.
+            moved_headers = {name: text for name, text in rendered.items()
+                             if name.startswith("include/") and name in disk and text != disk[name]}
+            foreground_files.update(moved_headers)
+            moved_manifest = (saves.MANIFEST in disk and rendered[saves.MANIFEST] != disk[saves.MANIFEST]
+                              and not saves.only_stamp_differs(rendered[saves.MANIFEST], disk[saves.MANIFEST]))
+            if (promoted or demoted or moved or missing_headers or moved_headers or moved_manifest
+                    or (recheck is not None and recheck.foreground)):
                 obsolete = {"best/"+name[4:]: disk["best/"+name[4:]] for name in promoted}
                 obsolete.update({"src/"+name[5:]: disk["src/"+name[5:]] for name in demoted})
                 obsolete.update({name: text for name, text in disk.items()

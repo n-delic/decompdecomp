@@ -259,10 +259,15 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     startup.add('Move repair evidence',lambda log:migrate_repairs(net,log),with_log=True)
     from . import cloud_offload
     startup.add('Go on with interrupted cloud runs',lambda log:cloud_offload.resume(net,jobs,log),with_log=True)
+    def restore_lost_profiles(slug, log):
+        from . import lost_profiles
+        lost_profiles.restore(net, slug, log)
+
     net.project_activity.maintain(startup, [
         ('Console upgrades', console_start),
         ('SDK naming', lambda slug, log: (log.check_cancel(), name_functions(net, slug))),
         ('Archive verified matches', lambda slug, log: net.match_library.backfill(log, only_changed=True, slug=slug)),
+        ('Restore lost compiler profiles', restore_lost_profiles),
     ])
     startup.start()
     from . import public_progress as progress_page

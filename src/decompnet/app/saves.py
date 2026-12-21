@@ -1458,8 +1458,14 @@ def _context_agents(net, store, manifest: dict, check_cancel=lambda: None, *, re
 @phase('progress_import')
 def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
                    files: dict[str, str] | None = None, *, restore_notes: bool = True,
-                   agents: dict[str, int] | None = None) -> tuple[dict, dict]:
-    """Put back everything a save changes before its C is judged: layout, names, settings, notes, set-aside."""
+                   agents: dict[str, int] | None = None, base: dict | None = None,
+                   base_files: dict[str, str] | None = None) -> tuple[dict, dict]:
+    """Put back everything a save changes before its C is judged: layout, names, settings, notes, set-aside.
+
+    `base` and `base_files`: what the database itself rendered when the sync planned this import (its manifest, its
+    files). A setting or header the manifest leaves as the database had it is the database's, not the folder's: it
+    is left as the database has it *now*, so work committed between that render and this transaction survives. Without
+    them (a restore), the manifest's settings replace the project's."""
     store = _knowledge_store(net, slug)
     check_cancel = getattr(log, "check_cancel", lambda: None)
     if agents is None:
@@ -1496,9 +1502,50 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
     net._syms.pop(pid, None)
     _restore_set_aside(store, pid, manifest.get("set_aside") or [])
 
+    def changed(key):
+        """Whether the folder changed `key` from what the database had when this import was planned."""
+        return base is None or manifest.get(key) != base.get(key)
+
     def setup(cfg):
-        if manifest.get("compiler") and toolchains.installed(manifest["compiler"].get("toolchain") or "") is not None:
+        # (#7531: a sync renders the database, waits seconds to minutes for its lane and the writer, and applies its
+        # merge here. A bundle approved meanwhile, a match's own function profile and private header, was overwritten
+        # with the render's settings: 12 matches of an N64 game lost theirs in one afternoon, and a recheck would
+        # have reopened them. Only what the folder changed is applied, against the settings as they are now.)
+        if (changed("compiler") and manifest.get("compiler")
+                and toolchains.installed(manifest["compiler"].get("toolchain") or "") is not None):
             cfg["compiler"] = manifest["compiler"]
+        if changed("compiler_ranges"):
+            _set_saved_ranges(cfg)
+        if base is None:
+            cfg['function_compilers'] = {key: value for key, value in (manifest.get('function_compilers') or {}).items()
+                                         if toolchains.known(str(value.get('toolchain') or ''))}
+        else:
+            # one function's entry at a time: a pull that changed one profile leaves the others as they are now
+            old, new = base.get('function_compilers') or {}, manifest.get('function_compilers') or {}
+            profiles = dict(cfg.get('function_compilers') or {})
+            for key in old.keys() | new.keys():
+                if old.get(key) == new.get(key):
+                    continue
+                if key not in new:
+                    profiles.pop(key, None)
+                elif toolchains.known(str(new[key].get('toolchain') or '')):
+                    profiles[key] = new[key]
+            cfg['function_compilers'] = profiles
+        if changed("instructions"):
+            cfg["instructions"] = manifest.get("instructions") or ""
+        if changed("claim_order"):
+            order = manifest.get("claim_order") or ""
+            cfg["claim_order"] = order if order in CLAIM_ORDERS else ""
+        if changed("priority"):
+            cfg["priority"] = manifest.get("priority") or []
+        if changed("auto_compiler"):
+            cfg["auto_compiler"] = manifest.get("auto_compiler")
+        if manifest.get("released") and changed("released"):
+            cfg["released"] = manifest["released"]
+        if changed("knowledge_auto"):
+            cfg["knowledge_auto"] = bool(manifest.get("knowledge_auto"))
+
+    def _set_saved_ranges(cfg):
         ranges = manifest.get("compiler_ranges") or []
         # a save can come from a computer whose project used a compiler decompdecomp doesn't have: keeping that range
         # would make every function in it fail to compile with the registry's "unknown toolchain" error (#118)
@@ -1512,16 +1559,6 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
             log("left out saved compiler ranges whose compiler decompdecomp doesn't have: " + ", ".join(
                 f"0x{int(r.get('start') or 0):X}-0x{int(r.get('end') or 0):X} {r.get('toolchain')}" for r in gone))
         cfg["compiler_ranges"] = kept
-        cfg['function_compilers']={key:value for key,value in (manifest.get('function_compilers') or {}).items()
-                                   if toolchains.known(str(value.get('toolchain') or ''))}
-        cfg["instructions"] = manifest.get("instructions") or ""
-        order = manifest.get("claim_order") or ""
-        cfg["claim_order"] = order if order in CLAIM_ORDERS else ""
-        cfg["priority"] = manifest.get("priority") or []
-        cfg["auto_compiler"] = manifest.get("auto_compiler")
-        if manifest.get("released"):
-            cfg["released"] = manifest["released"]
-        cfg["knowledge_auto"] = bool(manifest.get("knowledge_auto"))
     net._update_cfg(slug, setup)
     if manifest.get("title"):
         with store.tx() as db:
@@ -1530,7 +1567,10 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
         for unit, file in (manifest.get("headers") or {}).items():
             check_cancel()
             header = _saved_source(folder, files, "include/" + file)
-            if header is not None and header != net._context(pid, unit)["header"]:
+            if base_files is not None and header == base_files.get("include/" + file):
+                continue  # the database's own header when the import was planned: a newer one stays
+            current = net._context(pid, unit)
+            if header is not None and (current is None or header != current["header"]):
                 db.execute("INSERT INTO context_versions(project_id,version,header,agent_id,message,created_at,unit) "
                            "VALUES(?,?,?,?,?,?,?)", (pid, net._next_version(db, pid), header, agents['restored'],
                                                      "restored from a save", time.time(), unit))
@@ -1538,10 +1578,14 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
         # Restore that binding before compilation; older saves have no bindings.
         for name, unit in (manifest.get("function_headers") or {}).items():
             check_cancel()
+            if base is not None and (base.get("function_headers") or {}).get(name) == unit:
+                continue  # the database's binding when the import was planned
             if isinstance(unit, str) and unit.startswith(PRIVATE_HEADERS) and unit in (manifest.get("headers") or {}):
                 db.execute("UPDATE functions SET unit=? WHERE project_id=? AND name=?", (unit, pid, name))
         for text in manifest.get("knowledge") or []:
             check_cancel()
+            if base is not None and text in (base.get("knowledge") or []):
+                continue  # accepted when the import was planned: a decision since is the database's
             exists = db.execute("SELECT id,status FROM knowledge WHERE project_id=? AND text=? "
                                 "ORDER BY status='accepted' DESC,id LIMIT 1", (pid, text)).fetchone()
             if not exists:
