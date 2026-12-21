@@ -549,7 +549,7 @@ $("removeStopped").onclick = async () => {
 
 /* ------------------------------------------------------------------ the launcher: agent, model, how many */
 const LZ = { kind: null, model: "", customModel: false, apiSingleModel: null, apiCustomModel: "", models: [],
-  multiple: false, endpointModels: {}, byKind: {}, count: 1, per: null, effort: "", task: "", selection: {}, automaticAssignment: false, focusNearMatches: false };
+  multiple: false, endpointModels: {}, byKind: {}, count: 1, per: null, effort: "", task: "", selection: { model_untried: true }, automaticAssignment: true, focusNearMatches: false };
 const QUEUE_STRATEGIES = [
   ["", "Automatic (recommended)", "Uses default/adaptive routing: easiest for ROM projects, finish source files for imported projects."],
   ["easiest", "Easiest first", "Favours reusable matches and smaller functions; deprioritises abandoned functions and poorly performing regions."],
@@ -772,7 +772,7 @@ async function startAgents(a, model, count, btn, extra = {}, models = []) {
       if(run)options.asset_run=run;
       options.asset_scope=scope;
     }
-    if (!LZ.task && LZ.automaticAssignment) options.automatic_assignment = true;
+    if (!LZ.task && !replacement && LZ.automaticAssignment) options.automatic_assignment = true;
     if (!LZ.task && LZ.focusNearMatches) options.focus_near_matches = true;
     if (!LZ.task) options.selection = btn?.closest(".lz-body")?.querySelector("[data-selection-strategy]")
       ? readSelection(btn.closest(".lz-body")) : LZ.selection;
@@ -799,7 +799,7 @@ async function startAgents(a, model, count, btn, extra = {}, models = []) {
     const total = LZ.multiple ? models.length * count : count;
     toast(replacement ? "Agent replaced. The original history and saved work are kept." : `${esc(a.uses_endpoints ? "Your API model" : a.name)}: ${total} ${total === 1 ? "agent is" : "agents are"} starting. ${LZ.task === "readable" ? "Matched functions get real names, types and a comment, one by one" : LZ.task === "globals" ? "Globals get real names, C types and descriptions in the Globals tab" : LZ.task === "filing" ? "Polished functions are filed in source folders; the next export writes them there" : LZ.task === "playthrough" ? "Verified controller milestones save to build/playthrough/script.json" : LZ.task==="assets" ? "Review discoveries in ROM Explorer" : LZ.task==="data" ? "Port readiness counts the data in C" : LZ.task==="port" ? "Port readiness counts what still doesn't build for a PC" : LZ.task==="boot" ? "Porting → Dev boot shows the recipe once a run proves it" : "Watch the map fill in"}; Agents says what each one does.`, "match");
     if(LZ.task==='assets'&&S.slug===slug&&S.tab==='rom'){loadAssetAgents();if(typeof loadRomExplorer==='function'&&(!romView().report||romView().report.stale))loadRomExplorer();}
-    LZ.automaticAssignment = false;
+    LZ.automaticAssignment = true;
   LZ.focusNearMatches = false;
     LZ.focusNearMatches = false;
     poll(false);
@@ -1214,7 +1214,7 @@ function showLaunch() {
 function hideLaunch(back = false) {
   if ($("launchPop").hidden) return;
   $("launchPop").hidden = true;
-  LZ.automaticAssignment = false;
+  LZ.automaticAssignment = true;
   LZ.replacement = null;
   LZ.assetRun = '';
   LZ.assetSlug = '';

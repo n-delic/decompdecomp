@@ -160,7 +160,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
     requireOk(workSettingsMarkup.includes(`data-${option}`), `${option} belongs inside agent work settings`);
     requireOk(box.querySelectorAll(`[data-${option}]`).length === 1, `${option} appears only once`);
     const checkbox = box.querySelector(`[data-${option}]`);
-    requireOk(!checkbox.checked, `${option} starts unchecked`);
+    requireOk(checkbox.checked === (option === "automatic-assignment"), `${option} starts ${option === "automatic-assignment" ? "checked" : "unchecked"}`);
     checkbox.checked = true;
     checkbox.onchange();
   }
@@ -173,6 +173,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   await apiStart.onclick();
   const apiCall = calls.find((call) => call.url === "/api/agents/start" && call.body.kind === "api");
   requireOk(apiCall.body.options.automatic_assignment === true, "the launch sends the selected assignment mode");
+  requireOk(apiCall.body.options.selection.model_untried === true, "the launch defaults to functions this model has not tried");
   requireOk(apiCall.body.options.focus_near_matches === true, "the launch sends the selected near-match mode");
   requireOk(apiCall.body.background === true, "launcher must use nonblocking agent creation");
   requireOk(apiCall && apiCall.body.options.multiple_models && apiCall.body.options.models[0].endpoint === "e1" &&
@@ -188,7 +189,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   apiCustom.oninput();
   await box.querySelector('[data-act="start"]').onclick();
   const apiSingleCall = calls.filter((call) => call.url === "/api/agents/start" && call.body.kind === "api").at(-1);
-  requireOk(!apiSingleCall.body.options.automatic_assignment, "a subsequent launch can use manual claims");
+  requireOk(apiSingleCall.body.options.automatic_assignment === true, "a subsequent launch defaults to automatic assignment again");
   requireOk(apiSingleCall.body.options.model === "manual-api-model" && apiSingleCall.body.options.endpoints[0] === "e1",
     "API single-model fallback must send the typed model on its saved endpoint");
 
