@@ -88,9 +88,11 @@ def premature(manager, session, agent, compiles):
         return False
 
 
-CONTINUATION = ('The previous session ended early while eligible work remained. Claims, releases and notes do not '
-                'count as compilation. Make an evidence-backed attempt with the ordinary compiler, or run a bounded '
-                'try_local_repairs pass, then continue to another eligible function while capacity remains. '
+CONTINUATION = ('The previous session ended early while eligible work remained. Claims, releases, notes and '
+                'try_local_repairs(compare=true) passes that keep the starting candidate do not count as compilation: '
+                'a repair pass that found nothing better is not the end of the work. Write your own change to the C '
+                'and compile it with the ordinary compiler through compile_patch or compile_and_diff, reading the diff for the first mismatch, then '
+                'continue to another eligible function while capacity remains. '
                 'Low effort or difficulty alone is not a reason to stop. If inputs are unavailable, explain the '
                 'specific blocker and release the claim; do not invent changes or compile merely to meet a quota.')
 

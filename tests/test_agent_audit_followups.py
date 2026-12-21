@@ -290,3 +290,12 @@ def test_successful_provider_session_automatically_releases_observed_cooldown(tm
     monkeypatch.setattr(manager,'_run_cli',run)
     manager._run(s)
     assert runs==[1,1] and not session_followups.active_limit(manager,s)
+
+
+def test_continuation_does_not_offer_a_repair_pass_as_the_compile():
+    # A try_local_repairs(compare=true) pass that keeps the baseline records no attempt, so the nudge must not
+    # present it as a way to satisfy "compile something" (cal-speed: sessions repeated it, then paused).
+    text = session_followups.CONTINUATION
+    assert 'compile_patch' in text and 'compile_and_diff' in text
+    assert 'or run a bounded' not in text
+    assert 'keep the starting candidate do not count' in text
