@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import threading
 import time
+import weakref
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -581,6 +582,14 @@ class Store:
                 raise CorruptDatabaseError(self.path) from error
             raise
 
+    def _answer_migration_admin(self):
+        """The SQL function that says whether a migration is writing. It keeps no reference to this Store, nor may any
+        other callback the Store holds: project_files counts references to know whether anyone still uses a project's
+        database before it closes it."""
+        store = weakref.ref(self)
+        self.conn.create_function('storage_migration_admin', 0,
+                                  lambda: int(getattr(store(), '_migration_admin', False)))
+
     def _attach(self):
         """Open a database the app has already set up (ATTACH_ONLY): its connection functions, none of its DDL."""
         from .payload_storage import Connection
@@ -588,7 +597,7 @@ class Store:
                                     isolation_level=None, factory=Connection, cached_statements=STATEMENT_CACHE)
         self.conn.row_factory = sqlite3.Row
         self._migration_admin = False
-        self.conn.create_function('storage_migration_admin',0,lambda:int(self._migration_admin))
+        self._answer_migration_admin()
         if self.repair_archive is not None:
             self.conn.repair_archive = self.repair_archive
             from .repair_archive import register
@@ -604,13 +613,13 @@ class Store:
         self.header_codec.register(self.conn)
         self.conn.execute("PRAGMA foreign_keys=ON")
         tune(self.conn, READER_CACHE_KIB)
-        self.read_cache = ReadCache(lambda: getattr(getattr(self, '_local', None), 'in_tx', False))
+        self._local = local = threading.local()
+        self.read_cache = ReadCache(lambda: getattr(local, 'in_tx', False))  # (not `self`: see _answer_migration_admin)
         self._slow_queries = {}
         self._last_writer = None  # (where, when) the last write transaction ended: named by a writer that waited
         self._wal_watch = None  # a reader process never checkpoints (ATTACH_ONLY)
         self.project_rows_tracked = False  # (a database an older app made may lack the revision's triggers)
         self.lock = threading.RLock()
-        self._local = threading.local()
 
     def _initialize(self):
         from .payload_storage import Connection
@@ -618,7 +627,7 @@ class Store:
         self.conn = sqlite3.connect(location, uri=self.require_existing, check_same_thread=False, isolation_level=None,factory=Connection,cached_statements=STATEMENT_CACHE)
         self.conn.row_factory = sqlite3.Row
         self._migration_admin = False
-        self.conn.create_function('storage_migration_admin',0,lambda:int(self._migration_admin))
+        self._answer_migration_admin()
         if self.repair_archive is not None:
             self.conn.repair_archive = self.repair_archive
             from .repair_archive import register
@@ -786,7 +795,9 @@ class Store:
         # savepoint below fail until Python happens to collect the cursor.
         self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").close()
         self.conn.execute("CREATE TABLE IF NOT EXISTS read_revisions(kind TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
-        self.read_cache = ReadCache(lambda: getattr(getattr(self, '_local', None), 'in_tx', False))
+        # per thread: the reading connection it borrowed, and whether it's inside tx()
+        self._local = local = threading.local()
+        self.read_cache = ReadCache(lambda: getattr(local, 'in_tx', False))  # (not `self`: see _answer_migration_admin)
         for table, columns in (
                 ('functions', 'target,relocs,asm,seed,name,unit,vram,n_insns,size,status,best_source,best_score,matched_source,meta,project_id,gone_mark,aside_mark'),
                 ('projects', 'config,arch,big_endian,root'), ('symbols', None), ('context_versions', None)):
@@ -879,7 +890,6 @@ class Store:
         install_polish_names(self.conn)
         self._optimize()
         self.lock = threading.RLock()
-        self._local = threading.local()  # per thread: the reading connection it borrowed, and whether it's inside tx()
 
     def _optimize(self):
         """Statistics for the query planner, gathered once when the process opens the database: no project

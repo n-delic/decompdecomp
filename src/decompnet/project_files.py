@@ -54,7 +54,6 @@ class Files:
         # don't, this names the scan that opened them.
         self.openers = {}
         self.used = {}  # project id -> when its store was last asked for
-        self._refs = {}  # project id -> references a Store holds to itself when nobody else holds it (close_cold)
         self.closed = 0  # cold stores closed so far (/api/debug/memory)
         self.borrows = {}  # how borrowed() ended: closed, or why the store stayed open
         self._scopes = []  # borrowing(): the projects each scope's work opened
@@ -115,12 +114,14 @@ class Files:
         except Exception:  # advisory: when in doubt, keep it open
             return 'active'
         with self.lock:
-            # One reference here, one from `opened` and the argument; any more is someone else's.
-            if self.opened.get(pid) is not store or sys.getrefcount(store) > self._refs.get(pid, 0) + 3 + extra:
+            # One reference here, one from `opened` and the argument; any more is someone else's: a Store holds none to
+            # itself. What it held was measured as it opened, before, and a thread sampler (thread_cpu, lane_watch) that
+            # caught the opening keeps its frames for a moment: counted as the Store's own, they later hid a real holder,
+            # and disconnecting a manual connection found the database closed under it (three error reports).
+            if self.opened.get(pid) is not store or sys.getrefcount(store) > 3 + extra:
                 return 'held'
             del self.opened[pid]
             self.used.pop(pid, None)
-            self._refs.pop(pid, None)
             self.slugs = {k: v for k, v in self.slugs.items() if v != pid}
             self.closed += 1
         try:
@@ -398,8 +399,6 @@ class Files:
         except CorruptDatabaseError as error:
             raise CorruptDatabaseError(path,project=row['slug']) from error
         store.project_slug = row['slug']
-        import sys
-        own = sys.getrefcount(store) - 2  # the Store's references to itself (its read cache's callback)
         if not store.one('SELECT 1 FROM projects WHERE id=? AND slug=?',row['id'],row['slug']):
             store.conn.close()
             raise ValueError('The project database belongs to a different project. Restore a consistent backup.')
@@ -412,7 +411,6 @@ class Files:
             self.slugs[row['slug']] = row['id']
             self.used[row['id']] = time.monotonic()
             if existing is store:
-                self._refs[row['id']] = own
                 for opened in self._scopes:opened.add(row['id'])
             needs_trim = len(self.opened) > MAX_HOT_STORES
         if existing is not store:store.conn.close()

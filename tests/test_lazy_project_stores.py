@@ -660,3 +660,30 @@ def test_a_project_writer_keeps_the_smaller_page_cache(tmp_path):
         assert net.store.conn.execute('PRAGMA cache_size').fetchone()[0] == -storage.WRITER_CACHE_KIB
     finally:
         close(net)
+
+
+def test_a_store_held_since_a_sampled_opening_is_not_closed(tmp_path, monkeypatch):
+    """Error reports: disconnecting a manual connection failed with "Cannot operate on a closed database". A thread
+    sampler that held the frames of a project's opening made the Store's references look like its own, and once it let
+    go, a caller still using the Store no longer counted."""
+    import sys
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    try:
+        files, sampled = net._project_files, []
+
+        class Sampled(project_files.Store):
+            def __init__(self, *args, **kwargs):
+                sampled.append(sys._getframe())  # as sys._current_frames() does from another thread
+                super().__init__(*args, **kwargs)
+        monkeypatch.setattr(project_files, 'Store', Sampled)
+        with files.borrowing():
+            stores = net.project_stores()  # what release_stopped goes through
+            sampled.clear()
+        for store, _ in stores:
+            with store.tx() as db:
+                assert db.execute('SELECT 1').fetchone()[0] == 1
+        del store, db, stores
+        assert files.close_cold(keep=1, now=1e9) == 1  # nobody holds it now: closed, as before
+    finally:
+        close(net)
