@@ -167,7 +167,8 @@ def test_give_ups_are_recounted_once_without_decomp_wtfs_own_expiries(tmp_path):
     db = sqlite3.connect(path)
     from decompnet.payload_storage import register
     register(db)  # Raw maintenance connections must understand the stored text codecs.
-    db.execute("DELETE FROM settings WHERE key='abandons_recounted'")  # a database from before
+    # a database from before (which also has no record that this code set its schema up: store.SCHEMA_STAMP)
+    db.execute("DELETE FROM settings WHERE key IN ('abandons_recounted', 'schema-stamp:store')")
     db.execute("INSERT INTO agents(id,name,token_hash,created_at) VALUES(1,'autopilot','x',0),(2,'claude-1','y',0)")
     db.execute("INSERT INTO projects(id,slug,root,config) VALUES(1,'p','/','{}')")
     db.execute("INSERT INTO functions(project_id,name,abandons) VALUES(1,'f',5),(1,'g',3)")

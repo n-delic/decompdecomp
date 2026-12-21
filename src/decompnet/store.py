@@ -554,6 +554,30 @@ class _ThreadReader:
         finally:lock.release()
 
 
+# A write-ahead log this large was left by a run that ended without emptying it (SQLite empties it on its own past
+# about 4 MB): such a database is set up in full, which moves the log into the database, as every open used to.
+WAL_LEFTOVER_BYTES = 8 * 1024 * 1024
+SCHEMA_STAMP = 'schema-stamp:store'  # (settings, beside schema_stamp.py's) which code set this database's schema up last, and its schema cookie then
+_code_stamp = None
+
+
+def code_stamp() -> str | None:
+    """A digest of the code that can change a database's schema: this package's own modules (the schema, its
+    migrations and every `install` they call live here). None when the source can't be read: every open sets up."""
+    global _code_stamp
+    if _code_stamp is None:
+        import hashlib
+        digest = hashlib.sha256()
+        try:
+            for file in sorted(Path(__file__).parent.glob('*.py')):
+                digest.update(file.name.encode())
+                digest.update(file.read_bytes())
+            _code_stamp = digest.hexdigest()[:32]
+        except OSError:
+            _code_stamp = ''
+    return _code_stamp or None
+
+
 class Store:
     project_slug = None  # set on a project's own database, for diagnostics (db_diagnostics)
 
@@ -573,9 +597,10 @@ class Store:
         try:
             if ATTACH_ONLY and self.path != IN_MEMORY and Path(self.path).is_file():
                 self._attach()
-            else:
+            elif not self._attach_current():
                 with self.writer_gate.hold():
                     self._initialize()
+                    self._mark_current()
         except BaseException as error:
             if hasattr(self,'conn'):self.conn.close()
             if isinstance(error, sqlite3.DatabaseError) and corrupt_database(error):
@@ -620,6 +645,54 @@ class Store:
         self._wal_watch = None  # a reader process never checkpoints (ATTACH_ONLY)
         self.project_rows_tracked = False  # (a database an older app made may lack the revision's triggers)
         self.lock = threading.RLock()
+
+    def _schema_cookie(self):
+        return sqlite3.Connection.execute(self.conn, "PRAGMA schema_version").fetchone()[0]
+
+    def _attach_current(self) -> bool:
+        """Open a database whose schema this same code has already set up, without setting it up again.
+
+        Setting up runs the whole schema, every migration check, some clean-up deletes and a checkpoint, under the
+        database's writer gate: 15-40 ms for a project, against 3.5 for the connection alone. One Autopilot worker
+        opens every other game of the home as a donor, and each worker is a new process: on a home of 650 projects
+        that was a sixth of the processor time of its reuse pass, and a wait at the gate of every database another
+        worker was writing. The stamp names the code and the database's schema cookie, which SQLite changes with
+        every schema change: a database another version touched, or one whose tables changed since, is set up."""
+        stamp = code_stamp()
+        if stamp is None or self.path == IN_MEMORY or not Path(self.path).is_file():
+            return False
+        try:
+            if Path(self.path + '-wal').stat().st_size > WAL_LEFTOVER_BYTES:
+                return False
+        except OSError:
+            pass
+        try:
+            self._attach()
+            row = sqlite3.Connection.execute(self.conn, "SELECT value FROM settings WHERE key=?", (SCHEMA_STAMP,)).fetchone()
+            current = bool(row) and row[0] == f"{stamp}:{self._schema_cookie()}"
+        except (sqlite3.DatabaseError, ValueError):  # not set up at all, or not this project's: _initialize says which
+            current = False
+        if not current:
+            if hasattr(self, 'conn'):
+                self.conn.close()
+                del self.conn
+            return False
+        # What a writing process has that a reader (ATTACH_ONLY) doesn't.
+        self.conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}").close()
+        tune(self.conn, WRITER_CACHE_KIB if self.project_namespace is None else PROJECT_WRITER_CACHE_KIB)
+        self.project_rows_tracked = True
+        from .db_diagnostics import WalWatch
+        self._wal_watch = WalWatch(self.path)
+        return True
+
+    def _mark_current(self):
+        stamp = code_stamp()
+        if stamp is None or self.path == IN_MEMORY:
+            return
+        try:
+            self.conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (SCHEMA_STAMP, f"{stamp}:{self._schema_cookie()}"))
+        except sqlite3.DatabaseError:  # (a read-only file: it is set up at each open, as before)
+            pass
 
     def _initialize(self):
         from .payload_storage import Connection

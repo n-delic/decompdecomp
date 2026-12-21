@@ -85,6 +85,16 @@ action, including locks and after-commit callbacks. Do not parse SQL to choose a
 file or use a thread-local current project. Global feeds merge bounded metadata
 queries; shared labels are resolved from the catalog before project writes.
 
+Opening a database sets its schema up once per version of the code, not at every
+open. `Store` records in `settings` (`schema-stamp:store`) a digest of the package's
+own modules and SQLite's schema cookie, which changes with every schema change. An
+open that finds both unchanged makes its connection and skips the schema, the
+migration checks, the clean-up deletes, the checkpoint and the writer gate
+(`Store._attach_current`): about 4 ms instead of 15-40 for a project. This matters
+because each Autopilot worker is a new process whose reuse pass opens every other
+game of the home as a donor. A database another version touched, one whose tables
+changed, and one in memory are set up as before.
+
 Packing, garbage collection, size reporting, retention and compaction discover all
 active operational and transcript files. Pruning checks references within each
 owner's transaction. Compaction holds one file writer at a time and maintains each

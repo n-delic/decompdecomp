@@ -9,7 +9,7 @@ import time
 
 from decompnet.app.engine import RomNetwork
 from decompnet.app.engine import core as engine_core
-from decompnet.store import WAL_SIZE_LIMIT_BYTES, Store
+from decompnet.store import WAL_LEFTOVER_BYTES, WAL_SIZE_LIMIT_BYTES, Store
 
 GCC = {"toolchain": "ee-gcc-2.95.3", "flags": ["-O2", "-G8"]}
 
@@ -74,16 +74,18 @@ def test_the_log_starts_empty_and_stays_small(tmp_path):
     Store(path)
     raw = sqlite3.connect(path)
     raw.execute("PRAGMA wal_autocheckpoint=0")  # what the last run left
-    raw.executemany("INSERT INTO settings(key, value) VALUES(?, ?)", [(str(i), "x" * 1000) for i in range(500)])
+    # (more than store.WAL_LEFTOVER_BYTES: a smaller log is left to SQLite's own checkpoints, so that opening a
+    # database this code already set up stays cheap, Store._attach_current)
+    raw.executemany("INSERT INTO settings(key, value) VALUES(?, ?)", [(str(i), "x" * 1000) for i in range(12000)])
     raw.commit()
     wal = tmp_path / "app.db-wal"
     before = wal.stat().st_size
-    assert before > 100_000
+    assert before > WAL_LEFTOVER_BYTES
     store = Store(path)
     # Schema/revision installation may append a few new metadata pages after truncation.
     assert wal.stat().st_size < before // 2
     assert store.conn.execute("PRAGMA journal_size_limit").fetchone()[0] == WAL_SIZE_LIMIT_BYTES
-    assert store.one("SELECT COUNT(*) AS n FROM settings WHERE value LIKE 'x%'")["n"] == 500
+    assert store.one("SELECT COUNT(*) AS n FROM settings WHERE value LIKE 'x%'")["n"] == 12000
     raw.close()
 
 
