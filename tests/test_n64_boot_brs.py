@@ -88,7 +88,7 @@ def test_boot_ranges_are_recovered_before_the_replacement(tmp_path, monkeypatch,
     monkeypatch.setattr(boot_gzip, 'add', lambda *args: captured.append(args[4]) or 'game.unpacked.z64')
     add = code.add_segments
 
-    def recover_first(config, workdir, image, log, *, skip_replacing_boot=False):
+    def recover_first(config, workdir, image, log, *, skip_replacing_boot=False, **_):
         if skip_replacing_boot:
             return image
         return add(config, workdir, image, log)

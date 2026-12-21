@@ -336,6 +336,40 @@ def detected_entries(workdir, image, console):
     return set(_detected_functions(workdir, image, console))
 
 
+def _restore_segments(config, original_config, missing, sizes):
+    """Put the segments that hold lost entries back as they were before recovery, keeping it in every other segment.
+
+    A 2-D party game's 1 MB packed program had three entries its first split cut mid-body, which re-disassembly
+    dropped; discarding the whole recovery for them lost 544 functions of another program. Returns the restored
+    segments' names, or [] when restoring them would leave nothing of the recovery."""
+    from . import split
+
+    before = yaml.safe_load(original_config)
+    after = yaml.safe_load(config.read_text(encoding='utf-8'))
+    owners = set()
+    for key in missing:
+        rom, vram, _ = key
+        held = [s.name for s in split.segments_from_config_data(before)
+                if s.rom_start <= rom < s.rom_end and s.vram + rom - s.rom_start == vram]
+        if len(held) != 1:
+            return []
+        owners.add(held[0])
+    original = {s.get('name'): s for s in before.get('segments', []) if isinstance(s, dict)}
+    segments, restored = [], []
+    for segment in after.get('segments', []):
+        name = segment.get('name') if isinstance(segment, dict) else None
+        if name in owners and name in original:
+            if segment != original[name]:
+                restored.append(name)
+            segment = original[name]
+        segments.append(segment)
+    after['segments'] = segments
+    if not restored or after == before:
+        return []
+    split.write_config_atomic(config, yaml.safe_dump(after, sort_keys=False))
+    return sorted(restored)
+
+
 def _anchor_lost_overlay_entries(config, missing, sizes):
     """Retry scoped banks whose existing entries disappeared after a split elsewhere."""
     from . import split
@@ -402,6 +436,17 @@ def run(config, workdir, image, console, log=print):
             clear_generated(workdir/'asm', log)
             out+='\n'+split._splat(['split',config.name],workdir,log,timeout=REFINE_TIMEOUT)
             missing = original_entries - detected_entries(workdir,image,console)
+        if missing and (kept := _restore_segments(config, original_config, missing, original_sizes)):
+            # Keep the recovery where it lost nothing: only the segments that lost entries go back.
+            clear_generated(workdir/'asm', log)
+            out+='\n'+split._splat(['split',config.name],workdir,log,timeout=REFINE_TIMEOUT)
+            missing = original_entries - detected_entries(workdir,image,console)
+            if not missing:
+                notes=json.loads(coverage_path.read_text()) if coverage_path.is_file() else []
+                message=(f"Mixed-code recovery left {', '.join(kept)} as first split: re-disassembly there changed an "
+                         'existing entry, so its split was retained for review.')
+                notes.append(message);coverage_path.write_text(json.dumps(notes),encoding='utf-8');log(message)
+                break
         if missing:
             config.write_bytes(original_config)
             clear_generated(workdir/'asm', log)

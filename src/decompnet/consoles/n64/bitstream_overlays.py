@@ -68,35 +68,49 @@ def find(rom: bytes, taken) -> list[tuple[int, int, int, bytes, int, int]]:
     return found
 
 
-def add(config: Path, workdir: Path, image: str, rom: bytes, overlays, log) -> str | None:
+def add(config: Path, workdir: Path, image: str, rom: bytes, overlays, log, *, prefix='packed_overlay',
+        exclusive=EXCLUSIVE, what='packed program overlays', replaces=False) -> str | None:
     """`image` (whose bytes are `rom`) with each overlay `find` gave appended as a code segment, after the resident code
-    is mapped; None when none is left. An overlay whose addresses a mapped segment already uses is left out."""
+    is mapped; None when none is left. An overlay whose addresses a mapped segment already uses is left out; with
+    `replaces`, one that covers mapped segments wholly is kept, and shares an `exclusive_ram_id` with them."""
     import yaml
 
     from ...rom import split
 
-    mapped = [(s.vram, s.vram+s.rom_end-s.rom_start) for s in split.segments_from_config(config) if s.vram]
-    overlays = [item for item in overlays if not any(lo < item[2]+len(item[3]) and item[2] < hi for lo, hi in mapped)]
+    mapped = [(s.name, s.vram, s.vram+s.rom_end-s.rom_start) for s in split.segments_from_config(config) if s.vram]
+    kept, replaced = [], set()
+    for item in overlays:
+        lo, hi = item[2], item[2]+len(item[3])
+        touched = [(name, a, b) for name, a, b in mapped if a < hi and lo < b]
+        if not touched:
+            kept.append(item)
+        elif replaces and all(lo <= a and b <= hi for _, a, b in touched):
+            kept.append(item)
+            replaced.update(name for name, *_ in touched)
+    overlays = kept
     if not overlays:
         return None
     addresses = [vram for _, _, vram, *_ in overlays]
     shared = {vram for vram in addresses if addresses.count(vram) > 1}
     cfg = yaml.safe_load(config.read_text(encoding='utf-8'))
     segments = [s for s in cfg['segments'] if not isinstance(s, list) or len(s) != 1]
+    for segment in segments:
+        if isinstance(segment, dict) and segment.get('name') in replaced:
+            segment['exclusive_ram_id'] = exclusive
     expanded = bytearray(rom)
     for offset, _, vram, data, text, memory in overlays:
         expanded.extend(bytes(-len(expanded) % 16+0x2000))  # apart, so no search joins two blocks
         start = len(expanded)
         expanded.extend(data)
-        name = f'packed_overlay_{offset:X}'
+        name = f'{prefix}_{offset:X}'
         parts = [[start, 'c', name]]
         if text < len(data):
             parts.append([start+text, 'data', name])
         segment = dict(name=name, type='code', start=start, vram=vram, subsegments=parts)
         if memory > len(data):
             segment['bss_size'] = memory-len(data)
-        if vram in shared:
-            segment.update(exclusive_ram_id=EXCLUSIVE, symbol_name_format=f'$VRAM_{name}',
+        if vram in shared or replaced:
+            segment.update(exclusive_ram_id=exclusive, symbol_name_format=f'$VRAM_{name}',
                            symbol_name_format_no_rom=f'$VRAM_{name}')
         segments.append(segment)
     expanded.extend(bytes(-len(expanded) % 16))
@@ -107,8 +121,11 @@ def add(config: Path, workdir: Path, image: str, rom: bytes, overlays, log) -> s
     cfg['sha1'] = hashlib.sha1(expanded).hexdigest()
     cfg['segments'] = segments
     config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding='utf-8')
-    notes = [f'Includes {len(overlays)} packed program overlay(s) the resident loader decodes: '
-             + ', '.join(f'ROM {offset:#x} at {vram:#x}' for offset, _, vram, *_ in overlays) + '.']
-    (workdir/'analysis-coverage.json').write_text(json.dumps(notes), encoding='utf-8')
-    log(f'Unpacked {len(overlays)} packed program overlays ({sum(len(item[3]) for item in overlays)//1024} KiB)')
+    coverage = workdir/'analysis-coverage.json'
+    notes = json.loads(coverage.read_text(encoding='utf-8')) if coverage.exists() else []
+    notes = notes if isinstance(notes, list) else []
+    notes.append(f'Includes {len(overlays)} {what} the resident code loads: '
+                 + ', '.join(f'ROM {offset:#x} at {vram:#x}' for offset, _, vram, *_ in overlays) + '.')
+    coverage.write_text(json.dumps(notes), encoding='utf-8')
+    log(f'Unpacked {len(overlays)} {what} ({sum(len(item[3]) for item in overlays)//1024} KiB)')
     return filename

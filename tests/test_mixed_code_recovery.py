@@ -491,3 +491,27 @@ def test_mixed_code_resplit_waits_for_finder_metadata(tmp_path, monkeypatch):
     mixed_code.run(config, tmp_path, 'rom.bin', get('n64'), log=lambda *_: None)
     assert len(attempts) == 2
     assert folder.is_dir()
+def test_only_the_segments_that_lost_entries_go_back_to_their_first_split(tmp_path):
+    """A 1 MB packed program lost three entries its first split had cut mid-body; another program kept its recovery."""
+    import yaml as _yaml
+
+    from decompnet.rom import mixed_code as recovery
+
+    def config(a, b):
+        return {'segments': [{'name': 'one', 'type': 'code', 'start': 0x1000, 'vram': 0x80000000, 'subsegments': a},
+                             {'name': 'two', 'type': 'code', 'start': 0x2000, 'vram': 0x80100000, 'subsegments': b},
+                             [0x3000]]}
+
+    before = config([[0x1000, 'c', 'one']], [[0x2000, 'c', 'two']])
+    after = config([[0x1000, 'c', 'one'], [0x1100, 'c', 'one_1100']], [[0x2000, 'c', 'two'], [0x2200, 'c', 'two_2200']])
+    path = tmp_path/'game.yaml'
+    path.write_text(_yaml.safe_dump(after), encoding='utf-8')
+    original = _yaml.safe_dump(before).encode()
+    lost = {(0x2040, 0x80100040, 'func')}
+    assert recovery._restore_segments(path, original, lost, {}) == ['two']
+    assert _yaml.safe_load(path.read_text(encoding='utf-8')) == config(after['segments'][0]['subsegments'],
+                                                                      before['segments'][1]['subsegments'])
+    # Losses in every changed segment leave nothing to keep; a loss no segment holds can't be placed.
+    path.write_text(_yaml.safe_dump(after), encoding='utf-8')
+    assert recovery._restore_segments(path, original, lost | {(0x1040, 0x80000040, 'f')}, {}) == []
+    assert recovery._restore_segments(path, original, {(0x5000, 0x80500000, 'f')}, {}) == []

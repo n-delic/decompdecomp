@@ -617,7 +617,7 @@ def _with_runtime_code(workdir, original, rom, taken, found, known, sources, log
 
 
 def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_replacing_boot=False,
-                 skip_paged=False, skip_bitstream=False) -> str:
+                 skip_paged=False, skip_bitstream=False, skip_chunked=False) -> str:
     """An N64 game's code outside the main segment (n64code.py), added to splat's config as code segments of their
     own. Compressed code (Rare's, Yaz0, RNC method 1) is unpacked first and appended to a working copy of the ROM, which splat then
     reads instead (and an export rebuilds). Code the search can't place is then found by running the game, when the
@@ -635,6 +635,7 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         boot_paired_rle,
         boot_rnx,
         boot_xor,
+        chunked_programs,
         copied_overlays,
         dma_overlays,
         indexed_overlays,
@@ -667,7 +668,8 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     if taken and not skip_paged and indexed_tlb_code.find(rom, taken):
         # Keep all ordinary cartridge mappings first. The paged program is an
         # addition, not a replacement for independently discovered ROM code.
-        base = add_segments(config, workdir, image, log, skip_replacing_boot=skip_replacing_boot, skip_paged=True)
+        base = add_segments(config, workdir, image, log, skip_replacing_boot=skip_replacing_boot, skip_paged=True,
+                            skip_bitstream=skip_bitstream, skip_chunked=skip_chunked)
         if base != original:
             return base
         taken = split.code_ranges(config)
@@ -676,18 +678,30 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     if taken and (result := resident_deflate.add(config,workdir,image,rom,taken,log)):
         return result
     # The loader can sit past the code ranges splat's first look marks: read the declared segments whole.
+    if taken and not skip_chunked and chunked_programs.streams(rom):
+        # An addition too, and its loader may be code only the usual mapping finds: map first, then look.
+        base = add_segments(config, workdir, image, log, skip_replacing_boot=skip_replacing_boot,
+                            skip_paged=skip_paged, skip_bitstream=skip_bitstream, skip_chunked=True)
+        mapped = [(s.rom_start, s.rom_end, s.vram) for s in split.segments_from_config(config)
+                  if s.rom_end <= len(rom)]
+        if programs := chunked_programs.find(rom, mapped):
+            return bitstream_overlays.add(config, workdir, base, (workdir / base).read_bytes(), programs, log,
+                                          prefix='packed_program', exclusive='chunked_programs',
+                                          what='chunked RNC programs', replaces=True) or base
+        return base
     if taken and not skip_bitstream and (packed_overlays := bitstream_overlays.find(rom, [
             (s.rom_start, s.rom_end, s.vram) for s in split.segments_from_config(config)])):
         # Like the paged program above, the overlays are an addition: map the resident code the usual way first.
         base = add_segments(config, workdir, image, log, skip_replacing_boot=skip_replacing_boot,
-                            skip_paged=skip_paged, skip_bitstream=True)
+                            skip_paged=skip_paged, skip_bitstream=True, skip_chunked=skip_chunked)
         return bitstream_overlays.add(config, workdir, base, (workdir / base).read_bytes(), packed_overlays, log) or base
     if taken and not skip_replacing_boot and (boot_huffman.streamed(rom, boot_gzip._coalesce_boot_ranges(taken))
                                                or boot_rnx.present(rom) or boot_paired_rle.present(rom)
                                                or boot_chunked_bits.find(rom, boot_gzip._coalesce_boot_ranges(taken))):
         # The same loader also DMA-loads raw code elsewhere. Keep those banks
         # before adding the independently verified expanded program.
-        base = add_segments(config, workdir, image, log, skip_replacing_boot=True)
+        base = add_segments(config, workdir, image, log, skip_replacing_boot=True, skip_paged=skip_paged,
+                            skip_bitstream=skip_bitstream, skip_chunked=skip_chunked)
         if base == original:
             if result := boot_gzip.add(config, workdir, image, rom, split.code_ranges(config), log):
                 return result
@@ -695,7 +709,8 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     if taken and not skip_replacing_boot and (boot_brs.find(rom, taken) or boot_xor.find(rom, taken)):
         # The replacement program reuses the boot addresses. Recover the boot
         # code first, before the expanded image introduces overlapping banks.
-        base = add_segments(config, workdir, image, log, skip_replacing_boot=True)
+        base = add_segments(config, workdir, image, log, skip_replacing_boot=True, skip_paged=skip_paged,
+                            skip_bitstream=skip_bitstream, skip_chunked=skip_chunked)
         if base == original:
             taken = split.code_ranges(config)
             if result := boot_gzip.add(config, workdir, image, rom, taken, log):
