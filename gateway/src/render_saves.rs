@@ -654,12 +654,29 @@ fn read_text_or_blob(
     }
 }
 
-fn next_revision(cfg: &PyJson, folder: &Path) -> i64 {
+/// `saves._next_revision`: one more than the highest of the project's counter (`project_counters`, a row of the
+/// project database's settings), its settings' older value and the folder's manifest. The counter was left out, so a
+/// save whose folder lagged the database got a lower revision here than in Python.
+fn next_revision(store: &Connection, pid: i64, cfg: &PyJson, folder: &Path) -> i64 {
     let mut revision = cfg
         .get("progress_revision")
         .and_then(PyJson::as_i64_strict)
         .filter(|&v| v >= 0)
         .unwrap_or(0);
+    let counter: Option<String> = store
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [format!("project-progress_revision:{pid}")],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(stored) = counter
+        .and_then(|text| PyJson::parse(&text).ok())
+        .and_then(|v| v.as_i64_strict())
+        .filter(|&v| v >= 0)
+    {
+        revision = revision.max(stored);
+    }
     if let Ok(text) = std::fs::read_to_string(folder.join("decompdecomp.json")) {
         if let Ok(prev) = PyJson::parse(&text) {
             if let Some(r) = prev.get("revision").and_then(PyJson::as_i64_strict).filter(|&v| v >= 0) {
@@ -668,6 +685,147 @@ fn next_revision(cfg: &PyJson, folder: &Path) -> i64 {
         }
     }
     revision + 1
+}
+
+// ---------------------------------------------------------------------------
+// Build copies (app/build_copies.py): a full repository's save keeps no copy of a match its build holds as the same
+// C. Its manifest entry names the build file (`build`) and the save writes no `src/` file for it. Without this, every
+// save of such a game dropped each mark, and every progress commit wrote ~2,000 matches' C back under the lock.
+// ---------------------------------------------------------------------------
+
+static SYNC_WRAP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\A#include "decompdecomp_sync_[0-9a-f]+\.h"\n#line 1 "func\.c"\n"#).unwrap()
+});
+static SYNC_HEADER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""decompdecomp_sync_[0-9a-f]+\.h""#).unwrap());
+
+/// (root, name, build path, file mtime ns, file size, matched_at, stored matched_source) -> same C.
+type SameKey = (PathBuf, String, String, i128, u64, Option<String>, Vec<u8>);
+static SAME_CACHE: LazyLock<std::sync::Mutex<HashMap<SameKey, bool>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+const SAME_CACHE_MAX: usize = 200_000;
+
+/// `build_copies.root_of`: the full repository a progress folder is nested in.
+fn build_root(folder: &Path) -> Option<PathBuf> {
+    if folder.file_name().and_then(|n| n.to_str()) != Some("progress") {
+        return None;
+    }
+    let root = folder.parent()?.to_path_buf();
+    let full = root.join("build.json").is_file()
+        && root.join("build.py").is_file()
+        && root.join("progress").join("decompdecomp.json").is_file();
+    full.then_some(root)
+}
+
+/// `build_copies.index`: function name -> its file in the build.
+fn build_index(root: &Path) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(root.join("build.json")) else { return found };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else { return found };
+    let Some(functions) = value.get("functions").and_then(Value::as_array) else { return found };
+    for item in functions {
+        let Some(name) = item.get("name").and_then(Value::as_str) else { continue };
+        let c = item.get("c").filter(|v| match v {
+            Value::Null | Value::Bool(false) => false,
+            Value::String(s) => !s.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            Value::Object(o) => !o.is_empty(),
+            Value::Number(n) => n.as_f64() != Some(0.0),
+            _ => true,
+        });
+        let relative = match c {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => None,
+            None => match item.get("seg").filter(|v| !matches!(v, Value::Null | Value::Bool(false)))
+                .and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string)) {
+                Some(seg) => Some(format!("src/{seg}/{name}.c")),
+                None => None,
+            },
+        };
+        if let Some(relative) = relative {
+            if relative.starts_with("src/") && !relative.split('/').any(|part| part == "..") {
+                found.insert(name.to_string(), relative);
+            }
+        }
+    }
+    found
+}
+
+/// `build_copies.read` with `strip`: the project's C of a build file.
+fn build_text(root: &Path, relative: &str) -> Option<String> {
+    let parts: Vec<&str> = relative.split('/').collect();
+    if parts.first() != Some(&"src") || parts.iter().any(|p| *p == ".." || p.is_empty()) || relative.contains('\\') {
+        return None;
+    }
+    let text = std::fs::read_to_string(root.join(relative)).ok()?;
+    let unwrapped = SYNC_WRAP.replace(&text, "");
+    Some(SYNC_HEADER.replace_all(&unwrapped, "\"context.h\"").into_owned())
+}
+
+/// `build_copies.in_build`: matched function name -> its build path, for each match the build holds unchanged.
+fn build_copies(
+    store: &Connection,
+    pid: i64,
+    folder: &Path,
+    cache: &mut PayloadCache,
+) -> Result<HashMap<String, String>, String> {
+    let mut held = HashMap::new();
+    let Some(root) = build_root(folder) else { return Ok(held) };
+    let files = build_index(&root);
+    if files.is_empty() {
+        return Ok(held);
+    }
+    let mut stmt = store
+        .prepare(
+            "SELECT name, matched_at, matched_source FROM main.functions WHERE project_id=?1 \
+             AND status='matched' AND matched_source IS NOT NULL AND matched_source != ''",
+        )
+        .map_err(|e| format!("build copies query: {e}"))?;
+    let mut rows = stmt.query([pid]).map_err(|e| format!("build copies exec: {e}"))?;
+    while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+        let name: String = r.get(0).map_err(|e| e.to_string())?;
+        let Some(relative) = files.get(&name) else { continue };
+        let Ok(info) = std::fs::metadata(root.join(relative)) else { continue };
+        let mtime = info
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos() as i128);
+        let matched_at: Option<String> = match r.get_ref(1).map_err(|e| e.to_string())? {
+            ValueRef::Null => None,
+            ValueRef::Integer(v) => Some(v.to_string()),
+            ValueRef::Real(v) => Some(v.to_string()),
+            ValueRef::Text(b) | ValueRef::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        };
+        let raw = r.get_ref(2).map_err(|e| e.to_string())?;
+        let stored = match raw {
+            ValueRef::Text(b) | ValueRef::Blob(b) => b.to_vec(),
+            _ => Vec::new(),
+        };
+        let key: SameKey = (root.clone(), name.clone(), relative.clone(), mtime, info.len(), matched_at, stored);
+        let known = SAME_CACHE.lock().ok().and_then(|c| c.get(&key).copied());
+        let same = match known {
+            Some(v) => v,
+            None => {
+                let source = read_text_or_blob(store, raw, cache)?;
+                let value = match (build_text(&root, relative), source) {
+                    (Some(b), Some(s)) => b.trim_end_matches('\n') == s.trim_end_matches('\n'),
+                    _ => false,
+                };
+                if let Ok(mut c) = SAME_CACHE.lock() {
+                    if c.len() > SAME_CACHE_MAX {
+                        c.clear();
+                    }
+                    c.insert(key, value);
+                }
+                value
+            }
+        };
+        if same {
+            held.insert(name, relative.clone());
+        }
+    }
+    Ok(held)
 }
 
 fn gone_flag(meta: Option<&str>) -> bool {
@@ -807,6 +965,9 @@ fn render_partial(
         }
     }
 
+    // Matches a full repository's build already holds: listed with `build`, no copy in the save (build_copies).
+    let held = build_copies(store, pid, Path::new(&req.folder), cache)?;
+
     // Build `functions` dict and counts.
     let mut functions_entries: Vec<(String, PyJson)> = Vec::new();
     let mut matched_count: i64 = 0;
@@ -818,11 +979,15 @@ fn render_partial(
                 .and_then(|id| agent_names.get(&id))
                 .cloned()
                 .unwrap_or_default();
-            let entry = PyJson::Object(vec![
+            let mut fields = vec![
                 ("vram".into(), r.vram.map_or(PyJson::Null, PyJson::Int)),
                 ("matched_by".into(), PyJson::Str(by)),
                 ("readable".into(), PyJson::Bool(r.readable != 0)),
-            ]);
+            ];
+            if let Some(relative) = held.get(&r.name) {
+                fields.push(("build".into(), PyJson::Str(relative.clone())));
+            }
+            let entry = PyJson::Object(fields);
             obj_set(&mut functions_entries, r.name.clone(), entry);
         } else if r.has_best && r.best_score.is_some() {
             let by = r
@@ -1025,7 +1190,7 @@ fn render_partial(
 
     // Assemble joined manifest in exact `manifest_text(manifest)` key order!
     let folder = Path::new(&req.folder);
-    let rev = next_revision(&cfg, folder);
+    let rev = next_revision(store, pid, &cfg, folder);
     let saved_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1149,7 +1314,9 @@ fn render_partial(
                 let best_score: Option<i64> = r.get(2).map_err(|e| e.to_string())?;
                 let has_matched: bool = r.get::<_, i64>(5).map_err(|e| e.to_string())? != 0;
                 let has_best: bool = r.get::<_, i64>(6).map_err(|e| e.to_string())? != 0;
-                if status == "matched" && has_matched {
+                if status == "matched" && has_matched && held.contains_key(&name) {
+                    // (the build holds it: no copy in the save, as `saves._source_files`)
+                } else if status == "matched" && has_matched {
                     let src = read_text_or_blob(store, r.get_ref(3).map_err(|e| e.to_string())?, cache)?
                         .ok_or("matched_source unexpectedly null")?;
                     files.insert(format!("src/{}", source_file(&name)), source_text(&src));

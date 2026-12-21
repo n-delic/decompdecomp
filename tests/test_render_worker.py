@@ -360,17 +360,42 @@ def test_python_fallback_worker_shuts_down_when_idle(workers, monkeypatch):
     assert renderers.workers[0].process.pid != proc.pid
 
 
-def test_a_full_repositorys_save_never_renders_in_rust(workers, monkeypatch):
-    """The Rust render lists every match without `build` (render_saves.rs): a full repository's saves dropped each
-    build copy's mark, and every progress commit wrote ~2,000 matches' C back under the project's lock."""
-    from decompnet.app import build_copies
+def test_rust_render_lists_build_copies_as_python_does(workers, monkeypatch, tmp_path):
+    """A full repository's save keeps no copy of a match its build holds as the same C (build_copies.py). The Rust
+    render listed every match with its C and no `build`, so each save dropped every mark and every progress commit
+    wrote ~2,000 matches' C back under the project's lock."""
+    import shutil
     net, folder, renderers = workers
-    asked = []
-    monkeypatch.setattr(renderers.rust_worker, "ask", lambda request: asked.append(request))
-    monkeypatch.setattr(build_copies, "root_of", lambda found: folder.parent)  # (a save nested in a full repository)
-    change(net)
-    files, counts = renderers.render("game", folder, full=False, names=["g"])
-    assert asked == [] and saves.MANIFEST in files and counts["matched"] == 1
-    monkeypatch.setattr(build_copies, "root_of", lambda found: None)  # a save of its own still renders in Rust
-    renderers.render("game", folder, full=False, names=["g"])
-    assert len(asked) == 1
+    monkeypatch.delenv("DECOMP_MCP_GATEWAY", raising=False)
+    if render_worker._gateway_exe() is None:
+        pytest.skip("decomp-mcp-gateway render-saves not built")
+    big = "/* " + ("m" * 700) + " */\nvoid g(void) {}"  # (stored packed: the Rust render reads the payload)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source=?,best_source=NULL WHERE name='g'", (big,))
+        db.execute("UPDATE functions SET status='matched',matched_source='int f(void) { return 1; }',"
+                   "best_source=NULL WHERE name='f'")
+    root = tmp_path / "repo"
+    (root / "src" / "main").mkdir(parents=True)
+    shutil.copytree(folder, root / "progress")
+    (root / "build.py").write_text("")
+    (root / "build.json").write_text(json.dumps({"functions": [
+        {"name": "g", "seg": "main"}, {"name": "f", "c": "src/main/f_edited.c"}]}))
+    # g: the build's copy is the match (the sync's own wrapping aside); f: someone edited the build's copy
+    (root / "src/main/g.c").write_text('#include "decompdecomp_sync_0a1b.h"\n#line 1 "func.c"\n' + big + "\n")
+    (root / "src/main/f_edited.c").write_text("int f(void) { return 2; }\n")
+    target = root / "progress"
+    # (the project's revision counter ahead of the folder's: the Rust render read only the settings' older value)
+    from decompnet.app import project_counters
+    project_counters.update(net, net._project("game"), project_counters.REVISION, lambda value: 41)
+    for names in (["g", "f"], []):
+        py_files, py_counts = saves._render_partial(net, net._project("game"), target, names, write_readme=False)
+        rs_files, rs_counts = renderers.render("game", target, full=False, names=names)
+        assert rs_counts == py_counts and set(rs_files) == set(py_files)
+        assert _strip_saved_at(rs_files[saves.MANIFEST]) == _strip_saved_at(py_files[saves.MANIFEST])
+        assert all(rs_files[key] == py_files[key] for key in py_files if key != saves.MANIFEST)
+        functions = json.loads(rs_files[saves.MANIFEST])["functions"]
+        assert functions["g"]["build"] == "src/main/g.c" and "build" not in functions["f"]
+    rs_files, _ = renderers.render("game", target, full=False, names=["g", "f"])
+    assert "src/g.c" not in rs_files and "src/f.c" in rs_files
+    assert renderers.rust_served >= 3 and renderers.rust_fallbacks == 0
+    assert all(w.process is None for w in renderers.workers)
