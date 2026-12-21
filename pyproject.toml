@@ -84,6 +84,7 @@ known-first-party = ["decompnet", "decomprepair", "decompassets"]
 # ~10,000 tests: run them in parallel. loadscope keeps a module's tests on one worker, so its
 # module-scoped fixtures are built once instead of once per worker. Override with `-n 0` for a
 # single process when debugging a test that needs it.
+# `auto` is at most 6 workers outside CI, at low priority, so a run gives way to the user's app (tests/conftest.py).
 addopts = "-n auto --dist loadscope --timeout 1200"
 # A cap on a stuck test (deadlocked Event.wait, hung tool). 1200 s leaves room for the demo builds
 # that already pass timeout=900 to build.py; tighten it once those are marked and given their own cap.

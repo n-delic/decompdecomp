@@ -67,6 +67,10 @@ uv run pytest tests/test_forks.py -q   # one file
 uv run ruff check src tests projects   # the linter (CI runs it and the tests)
 ```
 
+Test runs use at most 6 workers at low priority (`nice` 10), so several sessions' runs give way to the user's app
+(tests/conftest.py). On an idle computer, `uv run pytest -n 12 ...` asks for more workers and `DECOMP_TEST_NICE=0`
+for normal priority; don't use either while the app has agents working.
+
 Normal `uv sync` in a Git checkout builds the Rust gateway when Cargo is installed. For worktree tests unrelated
 to the gateway, use `DECOMP_BUILD_GATEWAY=0 uv sync` to avoid unnecessary parallel builds (docs/MCP_GATEWAY.md).
 

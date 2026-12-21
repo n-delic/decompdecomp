@@ -10,6 +10,26 @@ _python_paths = [str(_CHECKOUT / "src"), str(_CHECKOUT)]
 _python_paths.extend(str(Path(p or ".").resolve()) for p in os.environ.get("PYTHONPATH", "").split(os.pathsep))
 os.environ["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(_python_paths))
 
+# Test runs share the computer with the user's app and its helpers, often several at once from different worktrees.
+# At normal priority, three runs of 18 workers each took their turns ahead of the app: one-row database reads waited
+# seconds, and an agent's calls averaged 40 s. Workers, and the compilers they start, inherit this; it only gives way
+# (an idle computer runs them as fast). DECOMP_TEST_NICE sets it (0: off); CI has nobody to give way to.
+TEST_NICE = int(os.environ.get("DECOMP_TEST_NICE", "0" if os.environ.get("CI") else "10"))
+if TEST_NICE > 0 and hasattr(os, "nice") and os.nice(0) < TEST_NICE:  # (a worker inherits its run's: not added again)
+    os.nice(TEST_NICE - os.nice(0))
+# Most workers `-n auto` starts, for the same reason: a run took as many as there are cores.
+MAX_TEST_WORKERS = 6
+
+
+def pytest_xdist_auto_num_workers(config):
+    """`-n auto` (addopts): at most MAX_TEST_WORKERS on a user's computer. PYTEST_XDIST_AUTO_NUM_WORKERS (xdist's own)
+    or `-n 12` asks for more, and CI uses every core."""
+    cores = os.cpu_count() or 1
+    if named := os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+        return int(named)
+    return cores if os.environ.get("CI") else min(MAX_TEST_WORKERS, cores)
+
+
 # the apps the tests start never look for updates on the network (tests/test_updates.py checks that part offline)
 os.environ.setdefault("DECOMP_UPDATES", "off")
 # Post-match compiler analysis is explicitly exercised with fake workers in its own tests.
