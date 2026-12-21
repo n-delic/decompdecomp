@@ -53,6 +53,24 @@ def word_load_through_at(words) -> bool:
     return False
 
 
+def moves_with_daddu(words) -> bool:
+    """The register copies (`move`) written as 64-bit `daddu rd, rs, $zero`, never as `addu`/`or`: the assembler that
+    built it expands `move` to daddu. KMC GCC 2.7.2's GNU as 2.6 expands it to addu under `-mgp32`, so no flag of that
+    pack writes it: on two KMC games 9,047 open functions had this form and none had ever matched (68,153 matched
+    functions of KMC games all write addu). gcc-2.8.1-pm (GCC 2.8.1 and its GNU as) with the function's own flags wrote
+    it: 585 of 2,615 open functions of one of them were exact with their saved C and no source edit."""
+    daddu = other = False
+    for word in words:
+        if word >> 26 != 0 or (word >> 16) & 31 != 0 or not (word >> 11) & 31:
+            continue  # only SPECIAL `rd = rs op $zero` with a real destination
+        funct = word & 63
+        if funct == 0x2D:
+            daddu = True
+        elif funct in (0x21, 0x25):
+            other = True
+    return daddu and not other
+
+
 def uses_ldc1(words) -> bool:
     return any(word >> 26 == 0x35 for word in words)
 

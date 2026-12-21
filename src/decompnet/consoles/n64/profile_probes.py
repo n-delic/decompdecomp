@@ -12,6 +12,10 @@ game needed a profile of its own, and each had a tell in the target:
 - an integer load from a symbol plus a register whose address the assembler built in `$at` with the destination free,
   on a function whose own pack assembles with GNU as (KMC GCC 2.7.2, gcc-2.8.1-pm): an SN assembler wrote it, so
   `sn-n64-272-0001-as0004` and `gcc-2.8.1-pm-sn-as` with the function's own flags (a KMC game: 15 -> 0, no source edit);
+- register copies written as `daddu rd, rs, $zero` (no `addu`/`or` move), on a function whose own pack is KMC GCC
+  2.7.2: its GNU as 2.6 writes addu under `-mgp32`, gcc-2.8.1-pm's assembler writes daddu, so `gcc-2.8.1-pm` with the
+  function's own flags (two KMC games had 9,047 such open functions and no match among them; 585 of one game's 2,615
+  open functions were exact that way with their saved C);
 - library code (libultra's `osXxx`, rmon and scheduler blocks): KMC GCC 2.7.2 with `-G0 -mips3 -O2 -mgp32 -mfp32`,
   the SDK's own compiler (46 of 49 library functions of that game matched with it);
 - a division with no `break 7` check after it, on a function whose own pack is an original SN one: its own compiler and
@@ -33,6 +37,7 @@ KMC_LIBRARY_FLAGS = ['-G0', '-mips3', '-O2', '-mgp32', '-mfp32']
 AS0004 = 'sn-n64-272-0001-as0004'  # 0001's compiler, 0004's assembler: the one that writes `ldc1`
 # the pack's flag sets, in the order to judge them: the game's own, then the two older SN 2.7.2 ones
 SN_AS_281 = 'gcc-2.8.1-pm-sn-as'
+PM_281 = 'gcc-2.8.1-pm'  # GCC 2.8.1 with its own GNU as, which writes `move` as daddu
 # the packs that assemble with GNU as, and the SN-assembler packs to try for each, nearest compiler first
 GNU_AS = {KMC: (AS0004, SN_AS_281), 'gcc-2.8.1-pm': (SN_AS_281, AS0004)}
 # the packs the SN driver runs cc1n64 and asn64 for (sn64.py's compile_source), where `-mno-check-zero-division` works
@@ -62,6 +67,10 @@ def probes(facts) -> list[dict]:
             out.append({'toolchain': toolchain, 'flags': list(facts.own.get('flags') or ()), 'family': 'sn_assembler',
                         'lead': True, 'why': 'its target loads from a symbol plus a register through `$at` with the '
                                              'destination free, which only an SN assembler writes'})
+    if own == KMC and rules.moves_with_daddu(facts.words):
+        out.append({'toolchain': PM_281, 'flags': list(facts.own.get('flags') or ()), 'family': 'gcc281_assembler',
+                    'lead': True, 'why': 'its target copies registers with `daddu rd, rs, $zero`, which KMC GCC 2.7.2\'s '
+                                         'assembler never writes (it writes addu) and gcc-2.8.1-pm\'s does'})
     if own == SN_281 and rules.ends_jr_ra_nop(facts.words):
         order = list(SN_272)
         for toolchain in order:

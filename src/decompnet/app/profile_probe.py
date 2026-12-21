@@ -84,7 +84,8 @@ RESERVE = 3  # compiles left in a search's allowance before one more profile: it
 # run again (cached verdicts need no compile) and hand it to the search
 # v12: a closer neighbours' profile that was not adopted (no automatic compiler changes, or the function was held) is
 # searched under too (neighbour_lead_unadopted)
-SIGNATURE = 'profile-probe-v12:'
+# v13: a KMC function whose target copies registers with daddu is probed under gcc-2.8.1-pm (profile_probes.py)
+SIGNATURE = 'profile-probe-v13:'
 FP_FLAGS = ('-mfp32', '-mfp64')
 # libultra's own names: osXxx, __osXxx, __rmon*, __sc*, the routines whose compiler was the library's, not the game's
 LIBRARY_NAME = re.compile(r'^_{0,2}(?:os[A-Z]|rmon|sc[A-Z])')

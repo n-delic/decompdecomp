@@ -1130,3 +1130,28 @@ def test_a_closer_profile_of_an_unsearched_family_is_only_noted():
     planned = [{'toolchain': 'gcc', 'flags': ['-mfp32'], 'family': 'fp'},
                {'toolchain': 'ido-5.3', 'flags': ['-O2'], 'family': 'project'}]
     assert profile_probe.climb_keys(planned, []) == {profile_probe.key(planned[1])}
+
+
+DADDU_S1_A0 = 0x0080882D  # daddu $s1, $a0, $zero: `move` as GCC 2.8.1's GNU as writes it
+ADDU_S1_A0 = 0x00808821  # addu $s1, $a0, $zero: as KMC GCC 2.7.2's GNU as 2.6 writes it under -mgp32
+DADDU_V0_A0_A1 = 0x0085102D  # daddu $v0, $a0, $a1: a real 64-bit add, no move
+
+
+def test_moves_written_as_daddu_are_another_assemblers():
+    assert evidence.moves_with_daddu([DADDU_S1_A0, JR, NOP]) is True
+    assert evidence.moves_with_daddu([ADDU_S1_A0, JR, NOP]) is False
+    assert evidence.moves_with_daddu([DADDU_S1_A0, ADDU_S1_A0]) is False  # both forms: not the tell
+    assert evidence.moves_with_daddu([DADDU_V0_A0_A1, JR, NOP]) is False
+
+
+def test_a_kmc_function_whose_moves_are_daddu_leads_with_gcc_281_under_its_own_flags():
+    """Two KMC games had 9,047 open functions copying registers with daddu and no match among them; their saved C was
+    exact under gcc-2.8.1-pm with the function's own flags (585 of one game's 2,615 open functions)."""
+    plan = profile_probe.plan(N64, facts(own=KMC_O1, words=[DADDU_S1_A0, JR, NOP]))
+    first = plan[0]
+    assert (first['toolchain'], first['flags'], first['family'], first.get('lead')) == (
+        'gcc-2.8.1-pm', list(KMC_O1['flags']), 'gcc281_assembler', True)
+    assert all(p['family'] != 'gcc281_assembler'
+               for p in profile_probe.plan(N64, facts(own=KMC_O1, words=[ADDU_S1_A0, JR, NOP])))
+    assert all(p['family'] != 'gcc281_assembler'
+               for p in profile_probe.plan(N64, facts(own=SN, words=[DADDU_S1_A0, JR, NOP])))
