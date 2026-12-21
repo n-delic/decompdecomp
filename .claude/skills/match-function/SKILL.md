@@ -138,6 +138,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   argument local and takes over its `$a0` preference (global.c `expand_preferences`). Write the call in each leaf with the
   values themselves, no locals (20 -> 0; decomp-repair `leaf_assigned_call_arguments`,
   docs/learnings/function/sn-menu-loop-call-in-every-leaf.md).
+- **SN GCC 2.7.2, register rows in the prologue only, and the target copies one argument register into two saved ones**
+  (`addu $s1,$a2,$zero` in the prologue, `addu $s4,$a2,$zero` in the entry guard's delay slot): the parameter is narrow and
+  so is the local copied from it (`s16 startX` with `s16 x = startX;`); the parameter alone 600, the local alone 45, both
+  0 (decomp-repair `narrow_parameter_copy_pair`,
+  docs/learnings/finding/narrow-parameter-and-its-copy-both-read-the-argument-register.md).
 - **Jump table one entry larger than the cases:** an empty `case`. A switch on a call's result inside a switch: an inner switch.
 - **A few stores or loads in the wrong order:** a store-order grid (`grid.py`). More than 8 statements: a move-one-line hill
   climb, not a full grid.

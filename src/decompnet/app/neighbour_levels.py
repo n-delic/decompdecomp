@@ -20,10 +20,11 @@ its low-priority worker group, "Drafts under other profiles" in Background work,
   judged at that level already beats its best (`wanted`), never when it is near-exact (`near`); a neighbour matched
   under the project's default with no profile of its own counts for neither level (`neutral`);
 - the closest of those is then repaired under that level (draft_repairs.variants, REPAIR_ROUNDS rounds, at most
-  REPAIR_BUDGET compiles), each child judged through deep_profiles.probe: an exact one is rechecked and applied for this
-  function only through `suggest` and the project's own rule for automatic compiler changes, never a range, never a
-  default. The closest that isn't exact is kept as the function's closest attempt under another profile
-  (profile_attempts.py), and its score recorded (`remember`) for the brief's line (`brief_lines`).
+  REPAIR_BUDGET compiles; CLOSE_ROUNDS and CLOSE_BUDGET when it scores at most CLOSE_SCORE), each child judged through
+  deep_profiles.probe: an exact one is rechecked and applied for this function only through `suggest` and the
+  project's own rule for automatic compiler changes, never a range, never a default. The closest that isn't exact is
+  kept as the function's closest attempt under another profile (profile_attempts.py), and its score recorded
+  (`remember`) for the brief's line (`brief_lines`).
 
 ROM mode only, like the drafts under other profiles it runs in: a project-mode build gives each source file its
 compiler and flags (ROADMAP.md, "Neighbour-level drafts in project mode").
@@ -46,6 +47,12 @@ FAR_SCORE = 5000  # the same without an instruction count
 NEAR_SCORE = 100  # a best score at most this (one instruction's worth) is near-exact: never redrafted elsewhere
 REPAIR_ROUNDS = 3  # rounds of draft repairs on the closest text under the neighbours' level
 REPAIR_BUDGET = 32  # compiles those rounds may spend on one function in one pass
+# A text this close under the other profile is a few edits from exact, and the edits sit deep in the proposals: a
+# 45-instruction N64 string drawer kept at 125 under SN GCC 2.7.2 needed the 41st child, then the 56th (65, 60, 45), and
+# 32 compiles never reached the first, so every later pass skipped it. It gets more, spent a batch at a time.
+CLOSE_SCORE = 200
+CLOSE_ROUNDS = 6
+CLOSE_BUDGET = 400
 SIGNATURE = "neighbour-level-v1:"
 
 
@@ -180,9 +187,16 @@ def recalled(net, proj, fn, found) -> dict | None:
         return None
 
 
+def allowance(score) -> tuple[int, int]:
+    """(rounds, compiles) the repairs of a text that scores `score` under the other profile may spend."""
+    return (CLOSE_ROUNDS, CLOSE_BUDGET) if score is not None and score <= CLOSE_SCORE else (REPAIR_ROUNDS, REPAIR_BUDGET)
+
+
 def repair(search, agent, proj, fn, profile, parent, score, judge) -> tuple[int | None, str]:
-    """Draft repairs on `parent` under `profile`, round after round while a child scores better, within REPAIR_BUDGET
-    compiles: (best score, its C). `judge(text)` is deep_profiles.probe's verdict (0 exact; an exact child stops)."""
+    """Draft repairs on `parent` under `profile`, round after round while a child scores better, within the
+    `allowance` of its score: (best score, its C). `judge(text)` is deep_profiles.probe's verdict (0 exact; an exact
+    child stops). A round judges its children REPAIR_BUDGET at a time and goes on from the first batch with a better
+    one, so a close text spends its larger allowance only while nothing improves."""
     from . import draft_repairs, repair_asm
     try:
         header = search.net._context(proj["id"], fn["unit"])["header"]
@@ -190,8 +204,9 @@ def repair(search, agent, proj, fn, profile, parent, score, judge) -> tuple[int 
         header = ""
     arch = proj["arch"] if "arch" in proj.keys() else "mips"
     spent = 0
-    for _ in range(REPAIR_ROUNDS):
-        left = REPAIR_BUDGET - spent
+    rounds, budget = allowance(score)
+    for _ in range(rounds):
+        left = budget - spent
         if left <= 0:
             break
         try:
@@ -202,16 +217,20 @@ def repair(search, agent, proj, fn, profile, parent, score, judge) -> tuple[int 
             log.info("neighbour level: no repairs of %s", fn["name"], exc_info=True)
             break
         from . import native_draft_judge
-        batch = children[:left]
-        native_draft_judge.prefetch_profiles(search.net, proj, fn, [profile], batch)
+        children = children[:left]
         better = None
-        for child in batch:
-            spent += 1
-            verdict = judge(child)
-            if verdict == 0:
-                return 0, child
-            if verdict is not None and (score is None or verdict < score) and (better is None or verdict < better[0]):
-                better = (verdict, child)
+        for start in range(0, len(children), REPAIR_BUDGET):
+            batch = children[start:start + REPAIR_BUDGET]
+            native_draft_judge.prefetch_profiles(search.net, proj, fn, [profile], batch)
+            for child in batch:
+                spent += 1
+                verdict = judge(child)
+                if verdict == 0:
+                    return 0, child
+                if verdict is not None and (score is None or verdict < score) and (better is None or verdict < better[0]):
+                    better = (verdict, child)
+            if better is not None:
+                break
         if better is None:
             break
         score, parent = better

@@ -10,7 +10,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from decompnet.app import deep_permuter, deep_profiles, draft_repairs, drafts, profile_attempts, profile_drafts
+from decompnet.app import (
+    deep_permuter,
+    deep_profiles,
+    draft_repairs,
+    drafts,
+    neighbour_levels,
+    profile_attempts,
+    profile_drafts,
+)
 
 SN = {'toolchain': 'sn-n64-281', 'flags': '-G0 -mips3 -O2 -mgas -meb -mcpu=VR4300 -mhard-float -mfp64'.split()}
 KMC = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O2']}
@@ -222,6 +230,29 @@ def test_a_closer_pair_is_repaired_and_its_better_child_kept(monkeypatch):
                                              children={'S': ['S1'], 'S1': []})
     assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'tried'
     assert kept == [(20, 'S1')]
+
+
+def test_a_close_attempt_is_repaired_past_the_first_batch_and_through_several_rounds(monkeypatch):
+    """A 45-instruction string drawer kept at 125 under SN 2.7.2: the child that led to the match was the 41st, and the
+    pass stopped at 32 compiles, so the function counted as finished and nothing tried it again."""
+    first = [f'A{n}' for n in range(50)]
+    second = [f'B{n}' for n in range(60)]
+    children = {'K': first, 'A40': second, 'B55': ['C0'], 'C0': ['D0']}
+    prior = {**SN, 'score': 125, 'source': 'K'}
+    scores = {('-mfp64', 'A40'): 65, ('-mfp64', 'B55'): 60, ('-mfp64', 'C0'): 45, ('-mfp64', 'D0'): 0}
+    net, store, held, judged, kept = arrange(monkeypatch, scores, children=children, prior=prior)
+    assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'matched'
+    assert judged[-1] == ('-mfp64', 'D0')
+    assert len([text for _, text in judged if text[0] in 'ABCD']) <= neighbour_levels.CLOSE_BUDGET
+
+
+def test_a_close_attempts_allowance_is_bounded_and_a_farther_ones_is_the_small_one(monkeypatch):
+    many = [f'A{n}' for n in range(1000)]
+    for score, budget in ((125, neighbour_levels.CLOSE_BUDGET), (250, neighbour_levels.REPAIR_BUDGET)):
+        net, store, held, judged, kept = arrange(monkeypatch, {}, children={'K': many},
+                                                 prior={**SN, 'score': score, 'source': 'K'})
+        assert profile_drafts.run_one(net, None, PROJ, FN, used((SN, 40))) == 'tried'
+        assert len([text for _, text in judged if text.startswith('A')]) == budget
 
 
 def test_nothing_is_repaired_under_another_profile_when_no_attempt_there_beats_the_best(monkeypatch):

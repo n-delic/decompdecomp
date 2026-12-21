@@ -30,7 +30,7 @@ What runs, for each open function, smallest first:
   repaired under it (draft repairs, bounded), an exact child applied the same way, for that function only;
 - otherwise, when the closest pair, or the attempt kept under another profile (an agent's try_compiler or a trial),
   beats the function's own best, that text is repaired under its profile the same way (bounded, an exact child applied
-  for that function only). A function at 465 under its KMC profile had a 50 kept under SN 2.8.1 whose two-register swap
+  for that function only; an attempt within neighbour_levels.CLOSE_SCORE gets a larger allowance). A function at 465 under its KMC profile had a 50 kept under SN 2.8.1 whose two-register swap
   one library child closed (a `do { } while (0)` on one assignment), and nothing ever repaired it: the agents' search
   and the Deep Permuter run under the function's own profile only;
 - the closest pair that was not exact is kept as the function's closest attempt under another profile
@@ -159,6 +159,9 @@ def marker(fn, profiles, kept=None) -> str:
               sorted(key(p) for p in profiles))
     if kept:
         inputs += (kept["toolchain"], tuple(kept["flags"]), kept["score"], _digest(kept["source"]))
+        if kept["score"] is not None and kept["score"] <= neighbour_levels.CLOSE_SCORE:
+            # (passes finished before close attempts had their larger allowance are worth one more look; no others are)
+            inputs += (neighbour_levels.CLOSE_BUDGET,)
     return SIGNATURE + hashlib.sha256(repr(inputs).encode()).hexdigest()
 
 
@@ -265,7 +268,7 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
         if not candidates:  # (a draft or saved C changes the marker, and then it is looked at again)
             _record(net, proj, fn, profiles, "nothing", None, prior)
             return "skip"
-        repairs = neighbour_levels.REPAIR_BUDGET  # (the level's or the closer profile's: one of them at most)
+        repairs = neighbour_levels.CLOSE_BUDGET  # (the level's or the closer profile's: one of them, at its largest allowance)
         search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs + 1,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
