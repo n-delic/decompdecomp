@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 import time
 from collections import Counter
 
@@ -32,6 +33,8 @@ CHAIN_CHILDREN = 100  # ... judging at most this many children a step
 USUAL_NEIGHBOUR = 1  # profiles of matched neighbours given a repair chain although the current C scores worse there
 USUAL_COMMON = 2  # ... and the project's most used per-function profiles
 USUAL_COMPILES = 2 * CHAIN_CHILDREN  # compiles one such chain may spend
+OPENED_FIRST = 24  # children with fewer one-shot fences that a chain under another compiler judges before anything else
+ONE_SHOT = re.compile(r'\bwhile\s*\(\s*0\s*\)')
 FP_FIRST = ('float_literal', 'double_literal', 'operand_order')  # families whose names say they fix FP constants/operands
 
 
@@ -198,7 +201,8 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
         if score:
             search.log(f'Repair chain under {key}, which matched functions use, from score {score}.')
             best_source, best, _ = repair_chain(search, agent, proj, fn, start, score, profile, budget, check,
-                                                header, key)
+                                                header, key,
+                                                opened_first=profile['toolchain'] != own['toolchain'])
         search.profile_bests[key] = (best, best_source)
         if best == 0:
             deep_profiles.probe(search, agent, proj, fn, best_source, profile)
@@ -343,12 +347,27 @@ def _proposals(search, args, options, check):
     return texts, labels
 
 
-def repair_chain(search, agent, proj, fn, source, score, profile, budget, check, header, key):
+def opened_children(source, options):
+    """The (family, child) pairs of `options` with fewer `do { } while (0)` fences than `source`, each child once."""
+    fences = len(ONE_SHOT.findall(source))
+    opened = {}
+    for family, child in options if fences else ():
+        if len(ONE_SHOT.findall(child)) < fences:
+            opened.setdefault(child, family)
+    return [(family, child) for child, family in opened.items()]
+
+
+def repair_chain(search, agent, proj, fn, source, score, profile, budget, check, header, key, *, opened_first=False):
     """Best-child greedy chain of the registered repair families, judged under `profile` (the flipped floating-point
     profile): what prove_chain does from a saved best, inside the climb. A match under the flipped profile alone is
     what profile_detection records; this is for the functions whose source also needs a repair there (float literals
     written inline, a commutative swap) which neither the profile nor the repair reaches alone: four N64 functions
     of one game were 70, 75 and 60 under -mfp64, 45, 40 and 30 under -mfp32 and exact under -mfp32 with the repair.
+
+    `opened_first` (the profile is another compiler's): the source's children with a one-shot fence opened are judged
+    before the chain. A search put the fences there for the own compiler, and opening one alone is often worse, so only a
+    child that opens it and makes its partner edit is exact. An N64 allocator's (fence_unwrap_slide, 225 -> 0) came
+    161st of the chain's children, close to the end of its budget; judged first it is exact on the 14th compile.
 
     Each step judges the children (in batches of CHAIN_CHILDREN, FP families first) and keeps the best one that beats the
     current score, up to CHAIN_STEPS steps and `budget` compiles. Returns (best source, best score, compiles spent).
@@ -360,10 +379,14 @@ def repair_chain(search, agent, proj, fn, source, score, profile, budget, check,
     args_for = lambda text: (text, fn['name'], proj['arch'],  # noqa: E731
                              repair_asm.current(search.net, proj, fn['asm'] or '', text), profile['flags'])
 
+    generated = {}
+
     def generate(text):
-        options = proposal_options(search, proj, fn, text, header)
-        texts, labels = _proposals(search, args_for(text), options, check)
-        return _fp_first([(labels.get(child, 'unlabelled'), child) for child in texts])
+        if text not in generated:
+            options = proposal_options(search, proj, fn, text, header)
+            texts, labels = _proposals(search, args_for(text), options, check)
+            generated[text] = _fp_first([(labels.get(child, 'unlabelled'), child) for child in texts])
+        return generated[text]
 
     def judge(sources):
         scores, done = [], False
@@ -388,6 +411,14 @@ def repair_chain(search, agent, proj, fn, source, score, profile, budget, check,
         check()
         if spent[0] >= budget:
             raise TimeoutError  # (chain's own signal for "out of time": its budget is compiles here)
+
+    if opened_first:
+        # (their scores stay in `known`: the chain below judges none of them twice)
+        opened = opened_children(source, generate(source))[:OPENED_FIRST]
+        if 0 in (scores := judge([child for _, child in opened])):
+            family, exact = opened[scores.index(0)]
+            search.log(f'Under {key}: 0 ({family}; a fence opened)')
+            return exact, 0, spent[0]
 
     batch_size = min(budget, max(CHAIN_CHILDREN, 160)) if budget > CHAIN_CHILDREN else max(1, budget)
     final, best, taken, notes = chain(source, generate, judge, None, CHAIN_STEPS, batch_size, limit)

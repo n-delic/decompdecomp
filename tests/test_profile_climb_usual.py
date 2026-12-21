@@ -77,3 +77,47 @@ def test_the_rust_searchs_first_moves_include_the_usual_profiles(net, monkeypatc
         assert 'prepass' not in result and result['reason'] == deep_permuter.PROFILE_LEAD
     else:
         assert result['prepass'] is True
+
+
+FENCED = 'do { a = b; } while (0); c = d;'
+
+
+def crowd(count):
+    """One child of each of `count` families that keeps the fence; the first improves a little."""
+    return [(f'family_{k}', f'{FENCED} /* {k} */') for k in range(count)]
+
+
+def fenced_search(monkeypatch, children, scores, own, profile=OTHER):
+    given, probed = setup(monkeypatch, {FENCED: children})
+    monkeypatch.setattr('decompnet.project.compiler_for', lambda cfg, vram, fn: {'toolchain': own, 'flags': ['-O2']})
+    usual(monkeypatch, [profile], None)
+    search = Search({FENCED: 225, f'{FENCED} /* 0 */': 220, **scores}, limit=800)
+    found = profile_climb.explore_usual(search, None, PROJ, FN, FENCED, 160, check=lambda: None)
+    return found, probed, search, given
+
+
+def test_children_that_open_a_fence_are_judged_first_under_another_compiler(monkeypatch):
+    # an N64 allocator: 160 under its own build, 225 under the one it needed, where opening the fence and moving its
+    # statement was exact: 161st in the chain's order there, past what a smaller compile allowance reaches
+    children = [*crowd(300), ('fence_open', 'a = b; c = d;'), ('fence_unwrap_slide', 'c = d; a = b;')]
+    found, probed, search, given = fenced_search(monkeypatch, children, {'c = d; a = b;': 0, 'a = b; c = d;': 435}, own='sn')
+    assert found is True
+    assert probed == [('c = d; a = b;', OTHER)]
+    assert len(search.judged) == 3  # the saved C and the two that open the fence
+    assert len(given) == 1
+
+
+def test_an_opened_fence_that_is_not_exact_costs_nothing_twice(monkeypatch):
+    children = [*crowd(3), ('fence_open', 'a = b; c = d;')]
+    found, _, search, _ = fenced_search(monkeypatch, children, {'a = b; c = d;': 435}, own='sn')
+    assert found is False
+    judged = [source for _, source in search.judged]
+    assert judged.count('a = b; c = d;') == 1
+    assert search.profile_bests['other -O2'][0] == 220  # the chain went on as before
+
+
+def test_the_functions_own_compiler_keeps_the_order(monkeypatch):
+    children = [*crowd(3), ('fence_open', 'a = b; c = d;')]
+    profile = {'toolchain': 'sn', 'flags': ['-O1']}
+    _, _, search, _ = fenced_search(monkeypatch, children, {'a = b; c = d;': 435}, own='sn', profile=profile)
+    assert search.judged[1][1] == f'{FENCED} /* 0 */'
