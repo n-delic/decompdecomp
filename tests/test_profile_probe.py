@@ -633,7 +633,6 @@ def test_every_other_level_of_the_compiler_is_planned_with_the_other_flags_kept(
 
 
 @pytest.mark.parametrize('toolchain, flags, expected', [
-    ('ido-7.1', ['-O2', '-mips2'], ['-O0', '-O1', '-O3', '-g']),
     ('mwcps2-3.0.1', ['-O4,p'], ['-O0,p', '-O1,p', '-O2,p', '-O3,p']),
     ('pspsnc-1.2.7503', ['-O2'], ['-O0', '-O1', '-O4']),
     ('agbcc', ['-mthumb-interwork', '-O2'], ['-O0', '-O1', '-O3', '-Os']),
@@ -642,6 +641,56 @@ def test_each_compiler_family_has_its_own_levels(toolchain, flags, expected):
     got = opt_levels.variants(toolchain, flags)
     assert [next(f for f in v if f not in ('-mips2', '-mthumb-interwork')) for v in got] == expected
     assert len(got) <= opt_levels.LEVELS_MAX
+
+
+@pytest.mark.parametrize('toolchain', ['ido-7.1', 'ido-5.3'])
+def test_an_ido_function_is_judged_with_g3_too(toolchain):
+    """Four N64 games have about 2,200 matches at `-O2 -g3`; nothing tried -g3 in a fifth whose near-misses needed it."""
+    at_o1 = opt_levels.variants(toolchain, ['-O1', '-mips1'])
+    assert at_o1 == [['-g3', '-O1', '-mips1'], ['-O0', '-mips1'], ['-O2', '-mips1'], ['-O3', '-mips1'],
+                     ['-g', '-mips1'], ['-g3', '-O2', '-mips1']]
+    at_o3 = opt_levels.variants(toolchain, ['-O3'])
+    assert at_o3[0] == ['-g3', '-O3'] and at_o3[-2:] == [['-g3', '-O2'], ['-g3', '-O1']]
+    assert len(at_o3) <= opt_levels.LEVELS_MAX
+    # a function that has -g3 is judged without it
+    assert ['-O2', '-mips2'] in opt_levels.variants(toolchain, ['-O2', '-g3', '-mips2'])
+    # no optimiser, no scheduling to change
+    assert opt_levels.ido_debug_twin(['-O0', '-mips1']) is None and opt_levels.ido_debug_twin(['-g', '-mips1']) is None
+
+
+def test_an_ido_function_built_g_gets_real_levels():
+    """IDO ignores the -O level beside -g, so `-g -O1` was the function's own build judged again."""
+    got = opt_levels.variants('ido-7.1', ['-g', '-mips1'])
+    assert ['-O1', '-mips1'] in got and ['-g3', '-O2', '-mips1'] in got and not any('-g' in flags for flags in got)
+
+
+def test_g3_is_no_level_of_another_compiler():
+    assert not any('-g3' in flags for flags in opt_levels.variants('gcc-2.7.2-kmc', ['-O2']))
+
+
+def test_ido_g3_keeps_the_argument_order_no_spelling_gives(tmp_path):
+    """The real compiler (skips without it): the first argument's constant is loaded before the call only with -g3."""
+    import subprocess
+
+    from capstone import CS_ARCH_MIPS, CS_MODE_32, CS_MODE_BIG_ENDIAN, Cs
+    from elftools.elf.elffile import ELFFile
+
+    from decompnet import toolchains
+    if not toolchains.installed('ido-7.1'):
+        pytest.skip('IDO 7.1 is not installed')
+    (tmp_path / 'b.c').write_text('int f(); int g();\nint b(int x, int y) {\n    int r;\n    r = f(6, 2);\n'
+                                  '    g(r, g(x, y));\n    return r;\n}\n')
+    base = ['-O1', '-mips1', '-G', '0', '-non_shared']
+    first = {}
+    for flags in (base, opt_levels.variants('ido-7.1', base)[0]):
+        if subprocess.run([str(toolchains.path('ido-7.1') / 'cc'), '-c', *flags, 'b.c', '-o', 'b.o'], cwd=tmp_path,
+                          capture_output=True).returncode:
+            pytest.skip('IDO does not run here')
+        with open(tmp_path / 'b.o', 'rb') as file:
+            code = ELFFile(file).get_section_by_name('.text').data()
+        text = [f'{i.mnemonic} {i.op_str}' for i in Cs(CS_ARCH_MIPS, CS_MODE_32 | CS_MODE_BIG_ENDIAN).disasm(code, 0)]
+        first['-g3' in flags] = next(t for t in text if t in ('addiu $a0, $zero, 6', 'addiu $a1, $zero, 2'))
+    assert first == {False: 'addiu $a1, $zero, 2', True: 'addiu $a0, $zero, 6'}
 
 
 def test_flags_that_name_no_level_get_one_added_and_a_custom_command_has_none():

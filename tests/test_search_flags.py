@@ -30,6 +30,15 @@ def test_the_variants_change_one_flag_each():
     assert not any("-Os" in v or "-fno-strength-reduce" in v for v in snc)
 
 
+def test_ido_search_tries_g3_once_and_lets_an_agent_name_it():
+    net = RomNetwork(":memory:", ".")
+    variants = net.flag_variants("ido-7.1", ["-O1", "-mips1"])
+    assert variants.count(["-g3", "-O1", "-mips1"]) == 1 and len(variants) == len({tuple(v) for v in variants})
+    assert net.debug_flag_variants("ido-7.1", ["-O2", "-g3"]) == [["-O2", "-g3"], ["-O2"]]
+    assert net.debug_flag_variants("ido-7.1", ["-g", "-mips2"]) == [["-g", "-mips2"]]
+    assert ["-O1", "-mips1", "-g3"] in net.named_flag_variants("ido-7.1", ["-O1", "-mips1"], "-g3")
+
+
 def test_kmc_search_tests_both_scheduler_passes_and_removes_existing_overrides():
     net = RomNetwork(":memory:", ".")
     flags = ['-O1', '-g3', '-fno-schedule-insns', '-fno-strength-reduce']

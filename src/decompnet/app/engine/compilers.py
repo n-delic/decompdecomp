@@ -64,7 +64,8 @@ FLAG_EXTRAS = {"gcc": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-sche
                        "-fno-expensive-optimizations", "-fno-schedule-insns -fno-schedule-insns2",
                        "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fno-delayed-branch"),
                "ee": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-common"),
-               "ido": (), "mwcps2": (), "snc": ("-Xsched=0",),  # SNC's instruction scheduling off
+               "ido": ("-g3",),  # its assembler keeps the code generator's order (app/opt_levels.py)
+               "mwcps2": (), "snc": ("-Xsched=0",),  # SNC's instruction scheduling off
                # agbcc (GCC 2.95 for the GBA) refuses the usual scheduling switches; -fprologue-bugfix is its own
                "agbcc": ("-fno-strength-reduce", "-fno-expensive-optimizations",
                          "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fprologue-bugfix"),
@@ -1117,7 +1118,12 @@ class CompilerMixin:
 
     @staticmethod
     def debug_flag_variants(toolchain: str, base: list[str]) -> list[list[str]]:
-        """Old GCC's debug labels affect assembler scheduling: try no debug, -g and -g3 independently."""
+        """Old GCC's debug labels affect assembler scheduling: try no debug, -g and -g3 independently. IDO's -g3 does
+        too (its -g is a level, FLAG_LEVELS)."""
+        from ..opt_levels import family, ido_debug_twin
+        if family(toolchain) == "ido":
+            twin = ido_debug_twin(base)
+            return [base, twin] if twin else [base]
         if not toolchain.startswith(("gcc", "ee-gcc")) and toolchains.compiler_family(toolchain) != "gcc":
             return [base]
         plain = [f for f in base if not re.fullmatch(r"-g[0-3]?", f)]
@@ -1153,7 +1159,8 @@ class CompilerMixin:
             interwork = "-mthumb-interwork"
             out.append([f for f in base if f != interwork] if interwork in base else [interwork, *base])
         out += [v for v in CompilerMixin.debug_flag_variants(toolchain, base) if v not in out]
-        out += [[*base, *extra.split()] for extra in extras if not set(extra.split()) <= set(base)]
+        if family != "ido":  # (debug_flag_variants has just added IDO's one extra, -g3)
+            out += [[*base, *extra.split()] for extra in extras if not set(extra.split()) <= set(base)]
         return out[:MAX_FLAG_VARIANTS]
 
     def named_flag_variants(self, toolchain: str, base: list[str], named: str, more: tuple[str, ...] = ()) -> list[list[str]]:

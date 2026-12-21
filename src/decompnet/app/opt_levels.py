@@ -3,6 +3,12 @@
 A game built `-O2` by default had about 355 of its 820 matched functions at `-O1`, and dozens of "stuck" open ones
 turned out to be among them, so the level is a thing to try for every function, not only where something points at it.
 The levels of a compiler family are the ones flag search knows (engine/compilers.FLAG_LEVELS), plus `-O0`.
+
+IDO's `-g3` counts as a level of its own. It keeps the optimiser but the assembler then leaves independent instructions
+in the order the code generator wrote them (`li $a0,6; jal; li $a1,2`, where without it the second argument is loaded
+first), which no spelling of the C reproduces. About 2,200 matched functions of four N64 games are `-O2 -g3`; in a fifth
+game, whose default had no `-g3`, a dozen near-misses of 20 to 180 were exact as they stood with it added. `-g` is
+another thing: IDO then ignores the `-O` level (docs/learnings/finding/ido-g3-keeps-codegen-order.md).
 """
 from __future__ import annotations
 
@@ -11,7 +17,8 @@ import re
 from .. import toolchains
 
 LEVEL = re.compile(r'-O(?:\d|s|g)?(,[ps])?')  # (CodeWarrior writes -O4,p: the suffix stays)
-LEVELS_MAX = 5  # the most other levels a family has: what an allowance for them has to hold
+LEVELS_MAX = 7  # the most other levels a family has: what an allowance for them has to hold
+IDO_G3_LEVELS = ('-O2', '-O1')  # the levels -g3 is tried at besides the function's own, the most used first
 
 
 def family(toolchain: str) -> str:
@@ -26,18 +33,32 @@ def levels(toolchain: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(('-O0', *known))) if known else ()
 
 
+def ido_debug_twin(flags) -> list[str] | None:
+    """IDO flags with `-g3` added, or taken away when they have it. None where it changes nothing: without an
+    optimisation level, at `-O0`, and beside `-g`, which turns the level off."""
+    flags = list(flags)
+    level = next((f for f in reversed(flags) if LEVEL.fullmatch(f)), None)
+    if level in (None, '-O0') or any(f in ('-g', '-g2') for f in flags):
+        return None
+    return [f for f in flags if f != '-g3'] if '-g3' in flags else ['-g3', *flags]
+
+
 def variants(toolchain: str, flags) -> list[list[str]]:
     """`flags` at each other level of the compiler: the level is replaced where it stands (added when the flags name
-    none) and every other flag is kept."""
+    none) and every other flag is kept. For IDO, also the function's own level and -O2/-O1 with `-g3` the other way."""
     flags = flags.split() if isinstance(flags, str) else list(flags)
+    known, ido = levels(toolchain), family(toolchain) == 'ido'
     current = next((f for f in reversed(flags) if LEVEL.fullmatch(f)), None)
-    suffix = (LEVEL.fullmatch(current)[1] or '') if current else ''
-    out = []
-    for level in levels(toolchain):
-        if current and current.split(',')[0] == level:
-            continue
+    if ido and not current and '-g' in flags:
+        current = '-g'  # IDO's -g stands where its level does: `-g -O1` builds as -g, so a level added beside it is no probe
+    suffix = (LEVEL.fullmatch(current)[1] or '') if current and current != '-g' else ''
+
+    def at(level: str) -> list[str]:
         new = level + suffix if level.startswith('-O') else level  # (IDO's -g stands where its level did)
-        changed = [new if LEVEL.fullmatch(f) else f for f in flags] if current else [*flags, new]
-        if changed != flags and changed not in out:
-            out.append(changed)
-    return out
+        return [new if f == current or LEVEL.fullmatch(f) else f for f in flags] if current else [*flags, new]
+    out = [at(level) for level in known if not (current and current.split(',')[0] == level)]
+    if ido:
+        # the own level's twin first: the saved C was written for that level, so it is the likeliest to be exact
+        out[:0] = [twin for twin in [ido_debug_twin(flags)] if twin]
+        out += [twin for level in IDO_G3_LEVELS if level != current and (twin := ido_debug_twin(at(level)))]
+    return [v for i, v in enumerate(out) if v != flags and v not in out[:i]]

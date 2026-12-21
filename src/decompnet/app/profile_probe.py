@@ -30,8 +30,8 @@ does it where the permuter and the autopilot already are, with no model:
    under -O1 hid a draft at 250 under -O1 that three repairs made exact.
 
 Cost, once per function, saved C and build inputs, for a GCC function at -O2 (-O0, -O1, -O3, -Os): up to 4 compiles
-for the saved C, 4 for the draft and 1 for the draft under its own settings; a saved C with scaffolding adds one per
-profile of another compiler. A verdict the sweep or an earlier pass
+for the saved C, 4 for the draft and 1 for the draft under its own settings (IDO: 6 and 6, with its -g3 twins); a
+saved C with scaffolding adds one per profile of another compiler. A verdict the sweep or an earlier pass
 kept is not compiled again. The search under a closer level comes out of the pass's own allowance (at most a quarter of
 what is left, profile_climb).
 
@@ -89,7 +89,8 @@ RESERVE = 3  # compiles left in a search's allowance before one more profile: it
 # v13: a KMC function whose target copies registers with daddu is probed under gcc-2.8.1-pm (profile_probes.py)
 # v14: the saved C's plain form is judged under other compilers' profiles too (plain_form)
 # v15: a KMC function that releases its frame before `jr ra; nop` is probed under SN 2.7.2's builds (profile_probes.py)
-SIGNATURE = 'profile-probe-v15:'
+# v16: IDO's -g3 is judged like a level (opt_levels.py), and an IDO function built -g gets its -O levels without the -g
+SIGNATURE = 'profile-probe-v16:'
 FP_FLAGS = ('-mfp32', '-mfp64')
 # libultra's own names: osXxx, __osXxx, __rmon*, __sc*, the routines whose compiler was the library's, not the game's
 LIBRARY_NAME = re.compile(r'^_{0,2}(?:os[A-Z]|rmon|sc[A-Z])')

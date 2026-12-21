@@ -44,6 +44,11 @@ Most matches in a 1,000-function session came from this order, not from clever s
 4. **Other compilers.** The target ends `jr ra; nop` (gcc-2.8.1 always fills that slot), or the stretch was built by SN GCC
    2.7.2: try the `sn-n64-272-0001`, `-0004` and `-0006` trials (`-G8 -mips2 -O2`, or `-G0 -mips2` / `-G0 -mips3`).
    libultra and other SDK code: KMC 2.7.2 `-G0 -mips3 -O2 -mgp32 -mfp32`.
+   **An IDO function: try `-g3` added to its flags before anything else** (`fast_judge.py BEST.c --toolchain ido-7.1
+   --replace-flags='-g3 -O1 -mips1 ...'`, the rest as they are): order-only rows, above all a call's constants (`li $a0;
+   jal; li $a1` in the target, the other way round in ours) or an epilogue that restores `$ra` after the result's load.
+   No spelling gives them; a dozen near-misses of 20-180 were exact with no C change
+   (docs/learnings/finding/ido-g3-keeps-codegen-order.md). `-g` is not `-g3`: it turns the `-O` level off.
 5. **Then hand edits** from the fix catalog below.
 
 Rules for the trials:
