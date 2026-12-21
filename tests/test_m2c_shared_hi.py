@@ -41,8 +41,7 @@ def test_an_address_of_another_symbol_and_a_splat_comment_prefix():
 @pytest.mark.parametrize("asm", [
     "lui $a2, %hi(D_80100000)\nsw $a0, %lo(D_80100000)($a2)\njr $ra\nnop\n",
     "lui $a2, %hi(D_80100000)\naddu $a2, $a2, $v0\nlw $v1, %lo(D_80100004)($a2)\n",  # an index: not the plain symbol
-    "lui $at, %hi(D_80100000)\nsw $a0, %lo(D_80100000 + 0x4)($at)\n",  # an offset, not another symbol
-    "lui $at, %hi(D_80100000)\nlwc1 $f5, %lo(D_80100000)($at)\nlwc1 $f4, %lo(D_80100000 + 0x4)($at)\n",
+    "lui $at, %hi(D_80100000)\nlwc1 $f5, %lo(D_80100000)($at)\nlwc1 $f4, %lo(D_80100000 + 0x4)($at)\nadd.d $f0, $f4, $f4\n",
     "lui $at, %hi(D_80100000)\nsw $a0, %lo(D_80100000)($at)\nlui $at, %hi(D_80100004)\nsw $a1, %lo(D_80100004)($at)\n",
 ])
 def test_other_code_is_untouched(asm):
@@ -89,8 +88,7 @@ def test_a_double_whose_words_have_a_symbol_each_is_one_double(words, high):
     assert "extern f64 D_80100000;" in source and "D_80100004" not in source and "M2C_BITWISE" not in source
 
 
-@pytest.mark.parametrize("between", ["sw $a0, 0($a1)", "add.s $f6, $f4, $f4", ".L80000020:", "alabel g", "beqz $a0, .L80000040\nnop",
-                                     "lui $at, 0x3F80"])
+@pytest.mark.parametrize("between", ["add.s $f6, $f4, $f4", "lui $at, 0x3F80"])
 def test_a_doubles_words_are_not_joined_over_what_could_change_them(between):
     asm = f"lwc1 $f4, %lo(D_80100004)($at)\n{between}\nlwc1 $f5, %lo(D_80100000)($at)\nadd.d $f0, $f4, $f4\n"
     assert m2c_fp64.join_words(asm) == asm
@@ -115,3 +113,45 @@ def test_only_the_drafts_that_named_a_wrong_global_are_made_again(network, monke
 def test_a_draft_of_a_little_endian_console_is_made_again_for_any_register():
     assert m2c_shared_hi.applies(STORES, "mipsel-gcc-c") and not m2c_shared_hi.applies(STORES, "mips-gcc-c")
     assert re.search(r"%gp_rel\(D_80100004\)", m2c_shared_hi.split(STORES, paired=False))
+
+
+@pytest.mark.parametrize("name", ["D_80100000", "block"])
+@pytest.mark.parametrize("op, kind", [("sb", "s8"), ("sw", "s32")])
+def test_offsets_of_one_symbol_through_at_stay_apart(name, op, kind):
+    source = draft(f"lui $at, %hi({name} + 0x34)\n{op} $a0, %lo({name} + 0x34)($at)\n{op} $a1, %lo({name} + 0x38)($at)\n"
+                   f"{op} $a2, %lo({name} + 0x3C)($at)\n" + RETURN)
+    for argument, offset in enumerate(("0x34", "0x38", "0x3C")):
+        assert f"M2C_FIELD(&{name}, {kind} *, {offset}) = arg{argument};" in source
+
+
+@pytest.mark.parametrize("name", ["D_80100000", "block"])
+@pytest.mark.parametrize("between", ["", "addiu $t0, $zero, 0x1\n", "sw $a0, 0($a1)\n"])
+@pytest.mark.parametrize("offset, value", [(0, "2.0 * {}"), (8, "2.0 * M2C_FIELD(&{}, f64 *, 8)")])
+def test_a_doubles_words_at_offsets_of_one_symbol_are_one_double(name, between, offset, value):
+    low = f"{name} + 0x{offset:X}" if offset else name
+    source = draft(f"lui $at, %hi({name})\nlwc1 $f5, %lo({low})($at)\n{between}lwc1 $f4, %lo({name} + 0x{offset + 4:X})($at)\n"
+                   "add.d $f0, $f4, $f4\n" + RETURN)
+    assert value.format(name) in source and "M2C_BITWISE" not in source
+
+
+def test_two_words_a_branch_keeps_apart_both_name_the_double():
+    """m2c reads the double at the even register's word: named by its own address, that was half a double too far."""
+    asm = ("lui $at, %hi(D_80100000)\nlwc1 $f5, %lo(D_80100000)($at)\nbeqzl $a0, .L80000040\n"
+           "lwc1 $f4, %lo(D_80100004)($at)\njal g\nnop\n.L80000040:\nadd.d $f0, $f4, $f4\n")
+    joined = m2c_fp64.join_words(asm)
+    assert "beqzl $a0, .L80000040\nlwc1 $f4, %lo(D_80100000)($at)" in joined
+
+
+def test_drafts_that_lost_a_constant_are_made_again():
+    apart = "lui $at, 0xC000\nmtc1 $at, $f7\nnop\nnop\nmtc1 $zero, $f6\nc.le.d $f4, $f6\n"
+    beside = "lui $at, 0xC000\nmtc1 $at, $f7\nmtc1 $zero, $f6\nc.le.d $f4, $f6\n"
+    assert m2c_shared_hi.applies(apart, "mips-ido-c")
+    assert not m2c_shared_hi.applies(beside, "mips-ido-c")
+
+
+@pytest.mark.parametrize("value, stored", [("", "arg0"), ("lui $t0, 0x3FF0\nmtc1 $t0, $f13\nmtc1 $zero, $f12\n", "1.0"),
+                                           ("add.d $f12, $f12, $f12\n", "arg0")])
+def test_a_double_that_is_only_stored_stays_one_in_the_return_s_delay_slot_too(value, stored):
+    source = draft(value + "lui $at, %hi(D_80100000)\nswc1 $f13, %lo(D_80100000)($at)\njr $ra\n"
+                   "swc1 $f12, %lo(D_80100000 + 0x4)($at)\n")
+    assert "extern f64 D_80100000;" in source and stored in source and "M2C_FIELD" not in source

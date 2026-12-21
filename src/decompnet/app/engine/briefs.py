@@ -160,7 +160,7 @@ class BriefMixin:
         if target.startswith('mips-') and re.search(r'\bjr\s+\$(?!(?:ra|31)\b)\w+', fn['asm'] or ''):
             inputs.append('draft jump-table aliases')
         if target.startswith('mips') and m2c_shared_hi.applies(fn['asm'] or '', target):
-            inputs.append('globals that share a lui')  # (only these are drafted again: about 1 open function in 150 of thirteen N64 games)
+            inputs.append('globals and doubles as the code reaches them')  # (only drafts that had one wrong)
         if own["toolchain"] == 'ido-7.1':
             from decomprepair import (
                 ido_buffer_drafts,

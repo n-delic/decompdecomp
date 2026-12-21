@@ -94,10 +94,9 @@ def _zero_pairs(moves: list[tuple[int, str, int, list[str]]]) -> set[int]:
 
 _WORD = re.compile(r'^\s*(?:/\*.*?\*/\s*)?(?P<op>[ls]wc1)\s+\$(?P<reg>\w+),\s*%lo\((?P<sym>[^()]+)\)\((?P<base>\$\w+)\)\s*$')
 # a split's name for an address, whatever it took the bytes for (`D_80100000`, `.L80100004_code`)
-_ADDRESS = re.compile(r'^(?:\w*?_|\.L)(?P<address>[0-9A-Fa-f]{8})(?:_\w+)?(?:\s*\+\s*(?P<add>0x[0-9A-Fa-f]+|\d+))?$')
+_ADDRESS = re.compile(r'^(?:\w*?_|\.L)(?P<address>[0-9A-Fa-f]{8})(?:_\w+)?$')
+_REFERENCE = re.compile(r'^\s*(?P<sym>[.\w]+)\s*(?P<add>[+-]\s*(?:0x[0-9A-Fa-f]+|\d+))?\s*$')
 _JUMP = re.compile(r'^\s*(?:/\*.*?\*/\s*)?[bj]\w*\s')
-_ARITHMETIC = {'sll', 'srl', 'sra', 'sllv', 'srlv', 'srav', 'slt', 'slti', 'sltu', 'sltiu', 'sub', 'subu',
-               'sub.s', 'sub.d', 'sqrt.s', 'sqrt.d'}  # start with an s and store nothing
 WORD_BYTES = 4
 PAIR_WINDOW = 8  # instructions; IDO moves one or two of a double's neighbours between its words
 
@@ -112,60 +111,90 @@ def double_words(first: str, second: str) -> str | None:
     if None in numbers or numbers[0] ^ 1 != numbers[1]:
         return None
     low, high = (one, two) if numbers[0] % 2 else (two, one)
-    a, b = _ADDRESS.match(low['sym']), _ADDRESS.match(high['sym'])
-    if a and b:
-        distance = int(b['address'], 16) + int(b['add'] or '0', 0) - int(a['address'], 16) - int(a['add'] or '0', 0)
-        return low['sym'] if distance == WORD_BYTES else None
-    return None
+    a, b = _position(low['sym']), _position(high['sym'])
+    return low['sym'] if a and b and a[0] == b[0] and b[1] - a[1] == WORD_BYTES else None
 
 
-def _other_word(lines: list[str], index: int) -> int | None:
-    """The line with the other word of the double that `lines[index]` loads, when IDO scheduled other instructions
-    between the two and the load can be made at `index` as well: no label, branch, store or use of its registers."""
-    first = _WORD.match(lines[index])
-    if not first or index and _JUMP.match(lines[index - 1]):  # (nothing joins a delay slot)
+def _position(reference: str) -> tuple[str, int] | None:
+    """(what the offset counts from, offset) of a `%lo` reference: `D_80100000 + 0x4` counts from address 0, a name
+    without an address from itself."""
+    found = _REFERENCE.match(reference)
+    if not found:
         return None
-    number = _NUMBER.get(first['reg'])
+    offset = int((found['add'] or '0').replace(' ', ''), 0)
+    address = _ADDRESS.match(found['sym'])
+    return ('', int(address['address'], 16) + offset) if address else (found['sym'], offset)
+
+
+def next_word(reference: str) -> str:
+    """The `%lo` reference of the word after `reference`'s, from the same symbol."""
+    found = _REFERENCE.match(reference)
+    offset = int((found['add'] or '0').replace(' ', ''), 0) + WORD_BYTES
+    return f"{found['sym']} {'-' if offset < 0 else '+'} 0x{abs(offset):X}"
+
+
+def _other_word(lines: list[str], index: int) -> tuple[int, bool] | None:
+    """(the line with the other word of the double that `lines[index]` loads or stores, whether it can be done at
+    `index` as well), when IDO scheduled other instructions between the two. A branch or a label between keeps them
+    apart, unless the word is in that branch's delay slot (it runs on both ways); a store does not: the compiler put it inside one access to the double, so it touches something else."""
+    first = _WORD.match(lines[index])
+    if not first or first['reg'] not in _NUMBER:
+        return None
+    number = _NUMBER[first['reg']]
+    together = not (index and _JUMP.match(lines[index - 1]))  # (nothing joins a delay slot)
     for at in range(index + 1, min(index + 1 + PAIR_WINDOW, len(lines))):
         if double_words(lines[index], lines[at]):
-            return at
+            return at, together
         between = _LINE.match(lines[at])
-        if (first['op'] != 'lwc1' or number is None or not between or 'label' in between['op']
-                or between['op'][0] in 'bjs' and between['op'] not in _ARITHMETIC or first['base'] in lines[at]
-                or any(_NUMBER[found] | 1 == number | 1 for found in _REGISTER.findall(lines[at]))):
+        in_slot = at + 1 < len(lines) and double_words(lines[index], lines[at + 1]) and between and not _LIKELY.match(
+            between['op'])
+        if not between or 'label' in between['op'] or _JUMP.match(lines[at]) and not in_slot:
+            together = False
+        if first['base'] in lines[at] or any(_NUMBER[found] | 1 == number | 1 for found in _REGISTER.findall(lines[at])):
             return None
     return None
 
 
 def join_words(asm: str) -> str:
-    """`asm` with a double's second word beside its first and named from it (`%lo(D_80100000 + 0x4)`), where the split
-    gave the word a symbol of its own: `pair_free` pairs two words by their symbol, and took the halves of such a
-    double for a double and a single in one register pair. Only registers that a double instruction uses."""
+    """`asm` with a double's second word beside its first (m2c takes only neighbours for a double) and named from it
+    (`%lo(D_80100000 + 0x4)`) where the split gave the word a symbol of its own: `pair_free` pairs two words by their
+    symbol, and took the halves of such a double for a double and a single in one register pair. Two loads that must
+    stay apart both name the first word: m2c reads the double at the address of the even register's word. Only
+    registers that hold a double."""
     if 'wc1' not in asm or '%lo(' not in asm:
         return asm
     lines, doubles = asm.split('\n'), None
     for index in range(len(lines) - 1):
-        other = _other_word(lines, index) if 'wc1' in lines[index] else None
-        symbol = double_words(lines[index], lines[other]) if other else None
-        if not symbol or '+' in symbol or symbol.startswith('.'):
+        found = _other_word(lines, index) if 'wc1' in lines[index] else None
+        if not found:
             continue
-        if len({_symbol_of(_WORD.match(lines[at])['sym']) for at in (index, other)}) == 1:
+        other, together = found
+        symbol = double_words(lines[index], lines[other])
+        one_symbol = len({_symbol_of(_WORD.match(lines[at])['sym']) for at in (index, other)}) == 1
+        if symbol.startswith('.') or one_symbol and other == index + 1 or not together and 'swc1' in lines[index]:
             continue
         if doubles is None:
-            doubles = _scan(asm)[1]
+            doubles = _scan(asm)[1] | _word_pairs(asm)
         if _NUMBER[_WORD.match(lines[index])['reg']] & ~1 not in doubles:
             continue
-        lines.insert(index + 1, lines.pop(other))
-        for at in (index, index + 1):
+        if together:
+            word = lines[other]
+            if _JUMP.match(lines[other - 1]):
+                lines[other] = 'nop'
+            else:
+                del lines[other]
+            lines.insert(index + 1, word)
+            other = index + 1
+        for at in (index, other):
             word = _WORD.match(lines[at])
-            if _NUMBER[word['reg']] % 2 or _symbol_of(word['sym']) == symbol:
-                continue
-            lines[at] = lines[at].replace(f"%lo({word['sym']})", f'%lo({symbol} + 0x{WORD_BYTES:X})')
+            if _NUMBER[word['reg']] % 2 == 0 and not (together and one_symbol):
+                name = next_word(symbol) if together else symbol
+                lines[at] = lines[at].replace(f"%lo({word['sym']})", f'%lo({name})')
     return '\n'.join(lines)
 
 
 def _symbol_of(reference: str) -> str:
-    return reference.split('+')[0].strip()
+    return re.split(r'[+-]', reference)[0].strip()
 
 
 def _is_save(op: str, number: int, operands: list[str]) -> bool:
@@ -205,9 +234,65 @@ def _scan(asm: str):
     return uses, doubles, singles, composed
 
 
-def pair_free(asm: str) -> str:
-    """`asm` with its doubles moved out of odd registers and away from a neighbour in use, or `asm` itself."""
+_COMPARE = 'c.'
+_LIKELY = re.compile(r'b\w+l$')  # beql, bc1fl, ...: the delay slot runs only when the branch is taken
+_NOT_LIKELY = {'bal'}
+
+
+def _word_pairs(asm: str) -> set[int]:
+    """Even registers that hold a double as two words, so the function is 32-bit code. Either a double instruction
+    reads one after a word was last written to each of the pair (`mtc1`, `lwc1`), however far apart and in either
+    order: in a 64-bit register file that read would be meaningless. Or both are stored to one double (`swc1`, the
+    odd register at the lower address) and hold two loaded words, a double's result or a double argument, in a
+    function that computes with no odd register."""
+    found, stored, last, stores = set(), set(), dict.fromkeys((12, 13, 14, 15), 'argument'), []
+    jumped = skipped = odd_single = False  # (the line is the delay slot of a jump, of a branch-likely)
+    for index, line in enumerate(asm.splitlines()):
+        match = _LINE.match(line)
+        if not match or 'label' in match['op']:
+            continue
+        op, operands = match['op'], _operands(match['rest'])
+        slot_of_jump, slot_of_likely = jumped, skipped
+        jumped = op in ('j', 'jr', 'b')
+        skipped = bool(_LIKELY.match(op)) and op not in _NOT_LIKELY
+        floating = [_NUMBER[o[1:]] for o in operands if _REGISTER.fullmatch(o)]
+        roles = _roles(op, len(floating)) if floating else None
+        if roles:
+            odd_single |= op not in _SINGLE_MOVES and any(number % 2 for number in floating)
+            reads_all = op.startswith(_COMPARE) or op in ('swc1', 'sdc1', 'mfc1', 'dmfc1')
+            reads = list(zip(floating, roles))[0 if reads_all else 1:]
+            found |= {number for number, role in reads if role == 'd' and not number % 2
+                      and last.get(number) == last.get(number + 1) == 'word'}
+            if op == 'swc1' and _WORD.match(line) and last.get(floating[0]) == last.get(floating[0] ^ 1) in ('word', 'double', 'argument'):
+                if any(index - at <= PAIR_WINDOW and double_words(earlier, line) for at, earlier in stores):
+                    stored.add(floating[0] & ~1)
+                stores.append((index, line))
+            if not reads_all and not slot_of_likely:
+                last[floating[0]] = 'word' if op in ('mtc1', 'lwc1') else 'double' if roles[0] == 'd' else 'single'
+                if roles[0] == 'd':
+                    last[floating[0] ^ 1] = 'double'
+                stores = [(at, earlier) for at, earlier in stores if _WORD.match(earlier)['reg'] != operands[0][1:]]
+        if slot_of_jump:  # nothing falls through: what comes next is reached from somewhere else
+            last, stores = {}, []
+    return found if odd_single else found | stored
+
+
+def renamed_word(asm: str) -> bool:
+    """Whether `pair_free` renamed registers of 32-bit code before it knew it by `_word_pairs`: m2c then printed 0.0,
+    or a register nobody set, for a double whose two words are not adjacent."""
+    return pair_free(asm, word_pairs=False) != asm and pair_free(asm) == asm
+
+
+def pair_free(asm: str, *, word_pairs: bool = True) -> str:
+    """`asm` with its doubles moved out of odd registers and away from a neighbour in use, or `asm` itself.
+
+    32-bit code (`_word_pairs`) is never renamed: there an odd register is always the other half of the even one, and
+    m2c follows both. IDO schedules other instructions between a constant's two words (`mtc1 $at, $f7; ...;
+    mtc1 $zero, $f6`), and the high word, taken for a single, was renamed: the draft compared with 0.0 where the code
+    compares with -2.0. `word_pairs=False`: without that, as drafts were made before (m2c_shared_hi.applies)."""
     uses, doubles, singles, composed = _scan(asm)
+    if word_pairs and not any(number % 2 for number in doubles) and _word_pairs(asm):
+        return asm
     # An odd register that holds a double, or a single beside a double that is not made of two singles, only
     # exists in a 64-bit register file; otherwise an odd register is half of the even one before it.
     clash = {n for n in doubles if n % 2 == 0 and n + 1 in singles and n not in composed}

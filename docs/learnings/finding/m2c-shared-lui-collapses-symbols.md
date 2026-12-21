@@ -18,6 +18,7 @@ help an access through `$at`). Controlled on a synthetic assembly: two stores an
 `$at` is the common case: IDO's assembler shares one `lui $at` between two globals in one aligned 8-byte unit
 (`sw`, `swc1`, and the two `lwc1` of a `-mips1` double whose words the split named apart). About 250 of 40,000 open
 functions in thirteen N64 projects, nearly all IDO's. GCC and SN games rarely do it.
+Offsets of one symbol through `$at` (`%lo(D_A + 0x34)`, `+ 0x38`) collapse the same way and are written out too.
 Judged on 53 real drafts of such functions, before and after, under each function's saved profile: 18 better, 33 worse,
 2 the same. A right draft can score worse, for two reasons. The target's `lwc1` pair says `-mips1` and the profile
 still says `-mips2`: under `-mips1` two of these drafts, wrong at 425 and 235 before, are exact. And two `extern`

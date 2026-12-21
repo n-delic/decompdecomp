@@ -32,10 +32,6 @@ _AT = ("$at", "$1")
 _INDEXED = object()  # a high half with an index added: its accesses are not the plain symbol's
 
 
-def _symbol(text: str) -> str:
-    return re.split(r"[+-]", text)[0].strip()
-
-
 def _rewrite(asm: str, paired: bool) -> tuple[str, set[str]]:
     """(`asm` with each access through another symbol's `lui` naming its own, the base registers of those accesses).
     `paired`: the floats are the N64's, where two words in an even register and the odd one after it are one double."""
@@ -56,11 +52,10 @@ def _rewrite(asm: str, paired: bool) -> tuple[str, set[str]]:
         if hit and isinstance(high := held.get(hit["reg"]), str):
             # m2c reads a double from its lower word's operand alone, and only when both words have one base register
             symbol = low_words.get(i, hit["sym"])
-            offset_through_at = hit["reg"] in _AT and _symbol(high) == _symbol(symbol)
             own = hit["sym"]
             if own.startswith("."):  # a local label the split gave to data is no name in C
-                own = f"{symbol} + 0x{m2c_fp64.WORD_BYTES:X}"
-            if high != symbol and not offset_through_at and not symbol.startswith("."):
+                own = symbol if symbol.startswith(".") else m2c_fp64.next_word(symbol)
+            if high != symbol and not symbol.startswith("."):
                 reference = f"%gp_rel({own})"
                 lines[i] = (f"{hit['prefix']}{hit['op']}{reference}($gp)" if use
                             else f"{hit['prefix']}{hit['op']}$gp, {reference}")
@@ -90,19 +85,24 @@ def _rewrite(asm: str, paired: bool) -> tuple[str, set[str]]:
 
 
 def split(asm: str, paired: bool = True) -> str:
-    """`asm` with every access through another symbol's `lui` naming its own symbol, or `asm` itself. Two offsets
-    from one symbol through `$at` stay: nearly all are the two words of a double, which m2c reads itself."""
+    """`asm` with every access through another symbol's `lui` naming its own symbol, or `asm` itself. An offset
+    from the `lui`'s own symbol counts as another symbol (m2c drops the offset too: a split that names a whole block
+    by its first label drafted three stores as one), except in the second word of a double, which m2c never reads."""
     return _rewrite(asm, paired)[0]
 
 
 def applies(asm: str, target: str) -> bool:
-    """Whether a draft made before `$at` (and, off the N64, any register) was read this way named a wrong global:
-    only those drafts are made again (engine/briefs.py, `_draft_plan`)."""
+    """Whether m2c read a wrong global or a wrong double in this function before the assembly it gets was prepared
+    here and in m2c_fp64 (`join_words`, `_word_pairs`): only those drafts are made again (engine/briefs.py,
+    `_draft_plan`)."""
     n64 = target.startswith("mips-")
-    if n64 and (joined := m2c_fp64.join_words(asm)) != asm:
-        moved = [line.partition("%lo")[0] for line in joined.split("\n")] != [
-            line.partition("%lo")[0] for line in asm.split("\n")]
-        if moved or m2c_fp64.pair_free(asm) != asm:  # (else m2c already read both words as one double)
+    if n64:
+        if m2c_fp64.renamed_word(asm):
             return True
+        joined = m2c_fp64.join_words(asm)
+        if joined is not asm and [line.partition("%lo")[0] for line in joined.split("\n")] != [
+                line.partition("%lo")[0] for line in asm.split("\n")]:
+            return True
+        asm = m2c_fp64.pair_free(joined)  # (two singles that were renamed apart are no double)
     shared = _rewrite(asm, n64)[1]
     return bool(shared.intersection(_AT) if n64 else shared)
