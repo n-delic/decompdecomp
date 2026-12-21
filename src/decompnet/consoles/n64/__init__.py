@@ -290,6 +290,9 @@ class Nintendo64(Console):
     def profile_probes(self, facts):
         return profile_probes.probes(facts)
 
+    def library_profiles(self, own_toolchain, words):
+        return profile_probes.library(own_toolchain, words)
+
     def progress_image_spans(self, image):
         from .inline_data import data_spans
         from .rsp_prefix import audio_spans, graphics_spans

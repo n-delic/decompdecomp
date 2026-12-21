@@ -95,7 +95,8 @@ RESERVE = 3  # compiles left in a search's allowance before one more profile: it
 # v14: the saved C's plain form is judged under other compilers' profiles too (plain_form)
 # v15: a KMC function that releases its frame before `jr ra; nop` is probed under SN 2.7.2's builds (profile_probes.py)
 # v16: IDO's -g3 is judged like a level (opt_levels.py), and an IDO function built -g gets its -O levels without the -g
-SIGNATURE = 'profile-probe-v16:'
+# v17: a library function of an IDO game is probed under libultra's own flags (profile_probes.py)
+SIGNATURE = 'profile-probe-v17:'
 FP_FLAGS = ('-mfp32', '-mfp64')
 # libultra's own names: osXxx, __osXxx, __rmon*, __sc*, the routines whose compiler was the library's, not the game's
 LIBRARY_NAME = re.compile(r'^_{0,2}(?:os[A-Z]|rmon|sc[A-Z])')
@@ -389,6 +390,20 @@ def supported(net, proj) -> bool:
     return profile_detection.supported(net, proj)
 
 
+def library_function(net, proj, fn) -> bool:
+    """Library code by its name (libultra's own) or by library detection's finding."""
+    row = dict(fn)
+    if LIBRARY_NAME.match(row['name']):
+        return True
+    if json.loads(row.get('meta') or '{}').get('sdk_display'):
+        return True
+    try:
+        from . import sdk_assembly
+        return row['id'] in sdk_assembly.detected(net, proj)
+    except Exception:  # noqa: BLE001 - library identity only adds trials
+        return False
+
+
 def gather(net, proj, fn, source, own=None) -> Facts | None:
     """The facts of one open function: its target, the diff of `source` under its own profile (one judge compile when
     no diff was kept), its library identity and its matched neighbours. None when it has no profile to compare with.
@@ -406,13 +421,7 @@ def gather(net, proj, fn, source, own=None) -> Facts | None:
     big = bool(proj['big_endian']) if 'big_endian' in proj.keys() else True
     votes, read = profile_detection.neighbours(net, proj, cfg, fn)
     common = Counter(key(p) for p in (cfg.get('function_compilers') or {}).values() if p.get('toolchain'))
-    sdk = bool(LIBRARY_NAME.match(row['name']))
-    if not sdk:
-        try:
-            from . import sdk_assembly
-            sdk = row['id'] in sdk_assembly.detected(net, proj)
-        except Exception:  # noqa: BLE001 - library identity only orders the probes
-            sdk = False
+    sdk = library_function(net, proj, row)
     context = net._context(proj['id'], row['unit']) if hasattr(net, '_context') else None
     return Facts(own=own, words=words_of(bytes(row.get('target') or b''), big), arch=arch, big_endian=big,
                  rows=profile_detection.saved_rows(net, proj, fn, own) if arch == 'mips' else [],

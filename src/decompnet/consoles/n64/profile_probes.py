@@ -22,6 +22,10 @@ game needed a profile of its own, and each had a tell in the target:
   functions had been matched under KMC `-g`; that leaves the register saves' order to a one-shot fence);
 - library code (libultra's `osXxx`, rmon and scheduler blocks): KMC GCC 2.7.2 with `-G0 -mips3 -O2 -mgp32 -mfp32`,
   the SDK's own compiler (46 of 49 library functions of that game matched with it);
+- library code of a game built with IDO (`library`): the SDK's libultra was built its own way, not the game's. One
+  IDO 7.1 `-O2 -mips2` game had about 28 controller pak, EEPROM and motor routines exact from the stock reference C
+  that needed only a per-function profile: `-O2 -mips1` (IDO 5.3 or 7.1; a `nop` after loads and no branch-likely) or
+  IDO 5.3 `-O1 -mips2` (locals kept on the stack);
 - a division with no `break 7` check after it, on a function whose own pack is an original SN one: its own compiler and
   flags with the SN driver's `-mno-check-zero-division` (sn64.py), as the game code of one SN 2.8.1 game was built.
 
@@ -46,12 +50,38 @@ PM_281 = 'gcc-2.8.1-pm'  # GCC 2.8.1 with its own GNU as, which writes `move` as
 GNU_AS = {KMC: (AS0004, SN_AS_281), 'gcc-2.8.1-pm': (SN_AS_281, AS0004)}
 # the packs the SN driver runs cc1n64 and asn64 for (sn64.py's compile_source), where `-mno-check-zero-division` works
 SN_ORIGINAL = (SN_281, *SN_272, AS0004)
+IDO_LIBRARY_FLAGS = ['-G', '0', '-non_shared', '-Xcpluscomm']
+IDO_MIPS1_FLAGS = ['-O2', '-mips1', *IDO_LIBRARY_FLAGS, '-Wab,-r4300_mul', '-woff', '649,838,712']
+IDO_O1_FLAGS = ['-O1', '-mips2', *IDO_LIBRARY_FLAGS]
 AS0004_FLAGS = (['-G0', '-mips3', '-O2', '-mgas', '-meb', '-mhard-float'], ['-G8', '-mips2', '-O2'], ['-G0', '-mips2', '-O2'])
+
+
+def _branch_likely(word) -> bool:
+    """A MIPS II branch-likely (`beql`, `bltzl`, `bc1fl`...), which `-mips1` never writes."""
+    op, rs, rt = word >> 26, (word >> 21) & 31, (word >> 16) & 31
+    return 0x14 <= op <= 0x17 or (op == 1 and rt in (2, 3, 18, 19)) or (op == 0x11 and rs == 8 and bool(rt & 2))
+
+
+def _locals_on_stack(words) -> bool:
+    """Two or more `lw` of a temporary register from the frame: what `-O1` does with locals. Only orders the trials."""
+    temporaries = {*range(8, 16), 24, 25}
+    return sum(w >> 26 == 0x23 and (w >> 21) & 31 == 29 and (w >> 16) & 31 in temporaries for w in words) >= 2
+
+
+def library(own_toolchain, words) -> list[dict]:
+    """The profiles libultra was built with, for a library function of an IDO game, the likeliest first."""
+    if not str(own_toolchain).startswith('ido-'):
+        return []
+    mips1 = [] if any(map(_branch_likely, words)) else [('ido-5.3', IDO_MIPS1_FLAGS), ('ido-7.1', IDO_MIPS1_FLAGS)]
+    o1 = [('ido-5.3', IDO_O1_FLAGS)]
+    return [{'toolchain': toolchain, 'flags': list(flags), 'family': 'libultra_ido',
+             'why': "it is library code, and libultra's IDO builds used their own flags"}
+            for toolchain, flags in (o1 + mips1 if _locals_on_stack(words) else mips1 + o1)]
 
 
 def probes(facts) -> list[dict]:
     own = facts.own['toolchain']
-    out = []
+    out = library(own, facts.words) if facts.sdk else []
     if rules.uses_ldc1(facts.words):
         # A double loaded with `ldc1` (2.7.2's 0001 assembler splits it into two `lwc1`): the 0004 assembler writes it,
         # and 0001's compiler is the one games used with it. This holds on any profile and with any epilogue: a delay slot
@@ -87,7 +117,7 @@ def probes(facts) -> list[dict]:
             for flags in SN_272_FLAGS:
                 out.append({'toolchain': toolchain, 'flags': list(flags), 'family': 'sn272',
                             'why': 'its epilogue is `jr ra; nop`, which SN GCC 2.8.1 never leaves (it fills the slot)'})
-    if own != KMC and facts.sdk:
+    if own != KMC and facts.sdk and not own.startswith('ido-'):
         out.append({'toolchain': KMC, 'flags': list(KMC_LIBRARY_FLAGS), 'family': 'kmc_library',
                     'why': "it is library code, and libultra was built with KMC GCC 2.7.2"})
     if own in SN_ORIGINAL and rules.divides_without_traps(facts.words):

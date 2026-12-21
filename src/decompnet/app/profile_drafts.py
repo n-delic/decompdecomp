@@ -16,7 +16,9 @@ What runs, for each open function, smallest first:
 - the profiles (`plan`): the ones the project's matched functions use now (compiler_profile_usage: per-function
   profiles, ranges and the default), the most used first, never the function's own; then those of the matched
   functions beside it that the most used ones leave out (`neighbour_profiles`: a file or library built its own way
-  is a few functions of a large project, so counting the whole project never reaches its profile); and for a MIPS GCC function whose
+  is a few functions of a large project, so counting the whole project never reaches its profile); for a library
+  function (by name or library detection), before the used ones, the profiles the console's SDK library was built with
+  (`Console.library_profiles`: libultra under IDO), which no matched function need use yet; and for a MIPS GCC function whose
   target's float registers point to the other register file (fp_fingerprints.why), the other `-mfp` flag of its own
   profile and of each of those;
 - the profile the compiler comparison scored the function's C best under, when that C was far from matching and
@@ -126,12 +128,25 @@ def _fp_variant(arch, profile, code, big_endian) -> list[str] | None:
     return fp_fingerprints.flipped(flags) if fp_fingerprints.why(flags, code, (), big_endian) else None
 
 
-def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None) -> list[dict]:
+def library_profiles(net, proj, fn, own) -> list[dict]:
+    """The installed profiles the console's SDK library was built with, when `fn` is library code."""
+    from ..arch.mips_profile_evidence import words_of
+    from . import profile_probe
+    row = dict(fn)
+    big = bool(proj["big_endian"]) if "big_endian" in proj.keys() else True
+    if not profile_probe.library_function(net, proj, row):
+        return []
+    found = net.console(proj).library_profiles(own["toolchain"], words_of(bytes(row.get("target") or b""), big))
+    return [p for p in found if _ready(p["toolchain"])]
+
+
+def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None, library=()) -> list[dict]:
     """The profiles to judge one function's texts under, in order: the used ones (at most MAX_USED), those of its
     matched neighbours (`near`) not among them, then the other float-register file of its own profile and of each of
     those. Never its own profile, never one twice. `level` (neighbour_levels.finding) goes first: the function's own
     flags at the level most of its nearest matched neighbours share. `lead` (comparison_leads.lead) comes next,
-    whether or not it is among the most used: the profile the compiler comparison scored the function's C best under."""
+    whether or not it is among the most used: the profile the compiler comparison scored the function's C best under.
+    `library` (library_profiles): what the SDK library was built with, for a library function, before the used ones."""
     seen, out = {key(own)}, []
 
     def add(profile, why):
@@ -140,6 +155,8 @@ def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None)
             out.append({"toolchain": profile["toolchain"], "flags": list(profile["flags"]), "why": why})
     if level is not None:
         add(level["profile"], f"{level['count']} of its {level['of']} nearest matched neighbours use {level['level']}")
+    for profile in library:
+        add(profile, profile["why"])
     if lead is not None and _ready(lead["profile"]["toolchain"]):
         add(lead["profile"], f"the compiler comparison scored its C {lead['best']:.1f}% under it, {lead['before']:.1f}% "
                              "under its own settings")
@@ -257,7 +274,7 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     # closer attempt and then nothing more, however many automatic attempts it had at the project's level.)
     probe_level = found or (None if neighbour_levels.near(fn) else neighbour_levels.finding(net, proj, cfg, fn, own))
     profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used),
-                    probe_level, comparison_leads.lead(net, proj, fn, own))
+                    probe_level, comparison_leads.lead(net, proj, fn, own), library_profiles(net, proj, fn, own))
     exact = exact_kept(net, fn, own)
     if exact is not None:  # (judged first, and its profile is part of the marker: a new exact attempt means a new pass)
         profiles = [{"toolchain": exact["toolchain"], "flags": list(exact["flags"]),

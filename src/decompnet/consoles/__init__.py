@@ -583,6 +583,12 @@ class Console:
         `-G`) are in the app; what is this console's own (which older or library compiler its games mixed in) is here."""
         return []
 
+    def library_profiles(self, own_toolchain: str, words: list[int]) -> list[dict]:
+        """The per-function profiles the platform's SDK library was built with, for a library function of a game built
+        with `own_toolchain` (app/profile_drafts.py judges its drafts and saved C under them): [{"toolchain", "flags",
+        "why"}], the likeliest first. `words`: the target's instructions."""
+        return []
+
     def progress_image_spans(self, image: bytes) -> dict[str, list[tuple[int, int]]]:
         """Verified data and coprocessor code ranges keyed by progress category, at ROM offsets."""
         return {}
