@@ -848,6 +848,16 @@ function renderCompilerLine(ov) {
    view's (a suggestion without a compiler stays there). */
 const compilerSuggestions = (ov) => (ov.suggestions || []).filter((s) => s.toolchain);
 
+/* What waits for the user's decision, as the Agents view's "Waiting for you" and the compiler panel count it:
+   changes agents proposed, function-end reports, suggestions, and compiler changes. `agents` is how many of them
+   are in the Agents view (the rest are the compiler's, in Settings). */
+function waitingForYou(ov) {
+  const counts = [[ov.proposals || 0, "proposed change"], [(ov.boundaries || []).length, "function-end report"],
+    [(ov.suggestions || []).filter((s) => !s.toolchain).length, "suggestion"], [compilerSuggestions(ov).length, "compiler change"]];
+  const total = counts.reduce((sum, [n]) => sum + n, 0);
+  return { total, agents: total - counts[3][0], parts: counts.filter(([n]) => n).map(([n, word]) => plural(n, word)) };
+}
+
 /* What to do next, so a first project is plug and play. */
 function renderNext(ov) {
   const box = $("nextStep");
@@ -881,6 +891,22 @@ function renderNext(ov) {
       toast("Measuring the whole project with objdiff…");
       try { const { job } = await api("/api/fork/check", { method: "POST", body: { slug: S.slug } }); await followJob(job, log); toast("Measured.", "match"); await refreshMap(); }
       catch (e) { showJobError(log, e.message); } finally { finish(); }
+    };
+    return;
+  }
+  // What agents found and can't change themselves is listed at the foot of the Agents view and in Settings →
+  // Compiler; once agents ran, nothing on the Overview said it was there. It comes before starting more agents.
+  const waiting = waitingForYou(ov);
+  if (waiting.total) {
+    const where = waiting.agents ? "agents" : "settings";
+    box.hidden = false;
+    setHtml(box, `<div class="next-text"><b>${plural(waiting.total, "decision")} waiting for you</b><span class="muted small">${esc(waiting.parts.join(" · "))}. Agents found these and can't change them themselves; nothing changes until you decide.</span></div>
+      <button class="primary small-btn" id="nextWaiting" type="button">Review</button>`);
+    $("nextWaiting").onclick = () => {
+      location.hash = `#/p/${S.slug}/${where}`;
+      const panel = $(waiting.agents ? "suggestPanel" : "compilerWaiting");
+      // after the route has shown the pane
+      setTimeout(() => { if (panel && !panel.hidden) panel.scrollIntoView({ block: "start", behavior: "smooth" }); }, 100);
     };
     return;
   }
