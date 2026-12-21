@@ -16,6 +16,8 @@ does it where the permuter and the autopilot already are, with no model:
    level of its compiler, on any processor.
    A function that left an IDO project's compiler is judged under the project's flags with `-g3` too
    (`project_default_twins`).
+   An IDO function whose code shows the other instruction set than its flags name (`-mips1` puts a `nop` after a load
+   that is used next, `-mips2` never does) gets its levels with that one instead (`level_probes`).
 2. judge (`run`): each profile through deep_profiles.probe, the same call the permuter's profile sweep uses, so a result
    is cached durably per (function, saved C, build inputs, profile) and never compiled twice, and an EXACT pair is
    rechecked and applied for that function only through `suggest`, with the project's own rule for automatic compiler
@@ -216,6 +218,23 @@ def unoptimised_hint(arch, own, code, big_endian=True) -> str:
             f"{unoptimised}; an exact result there is applied for this function only.")
 
 
+def ido_isa_hint(arch, own, code, big_endian=True) -> str:
+    """One line for an open function's brief when its target was built for the other MIPS instruction set than its IDO
+    flags name, or ''. In a game whose default is `-O2 -mips2`, 565 of 852 open functions had `-mips1` code: no C written
+    under the default can be exact there, and the brief said nothing."""
+    from . import opt_levels
+    if arch != 'mips' or own.get('cmd') or not own.get('toolchain'):
+        return ''
+    flags = opt_levels.ido_isa(own['toolchain'], own.get('flags') or (), words_of(bytes(code or b''), big_endian))
+    if flags is None:
+        return ''
+    tell = ('it has a nop after a load, which IDO writes only for MIPS I' if '-mips1' in flags else
+            'it uses loaded values at once or has MIPS II instructions')
+    return (f"Compiler check (do this before rewriting source): the target was built {'-mips1' if '-mips1' in flags else '-mips2'} "
+            f"({tell}), not with this function's flags. Judge your C with compiler_experiments under {' '.join(flags)}, and "
+            f"with -O1, -O2 and -g3 there; an exact result is applied for this function only.")
+
+
 def unscheduled_hint(arch, own, code, big_endian=True) -> str:
     """One line for an open function's brief when its target's prologue was not scheduled and its profile schedules
     it, or ''. The probe judges -O1 by itself, but only in a pass over C that exists: a saved C at 5112 under the
@@ -296,9 +315,19 @@ def project_default_twins(own, default) -> list[list[str]]:
 
 
 def project_default(facts) -> list[dict]:
+    default = _shown_isa(facts.default, facts.words)
     return [probe({'toolchain': facts.default['toolchain'], 'flags': flags}, 'project_default',
                   "the project's own compiler with -g3: this function was moved to another compiler, whose levels leave it out")
-            for flags in project_default_twins(facts.own, facts.default)]
+            for flags in project_default_twins(facts.own, default)]
+
+
+def _shown_isa(profile, words):
+    """`profile` with the instruction set the target's code shows, when it is IDO's and names the other (opt_levels.ido_isa)."""
+    from . import opt_levels
+    if not profile or profile.get('cmd') or not profile.get('toolchain'):
+        return profile
+    flags = opt_levels.ido_isa(profile['toolchain'], profile.get('flags') or (), words)
+    return {**profile, 'flags': flags} if flags else profile
 
 
 def plan(console, facts) -> list[dict]:
@@ -321,13 +350,21 @@ def plan(console, facts) -> list[dict]:
 
 
 def level_probes(facts) -> list[dict]:
-    """The function's own flags at each other -O level of its compiler: no evidence needed, and on every processor."""
+    """The function's own flags at each other -O level of its compiler: no evidence needed, and on every processor.
+
+    An IDO function whose code shows the other instruction set is judged under that one, at its own level first: with the
+    one its flags name nothing is exact. Five near-misses of 160 and 200 in one game were `-mips1` functions on a `-mips2` profile,
+    a `nop` short whatever the level, and exact as they stood under `-mips1 -g3`."""
     from . import opt_levels
     own = facts.own
     if own.get('cmd') or not own.get('toolchain') or not facts.ready(own['toolchain']):
         return []
-    return [probe({'toolchain': own['toolchain'], 'flags': flags}, 'level', 'another optimisation level of its compiler')
-            for flags in opt_levels.variants(own['toolchain'], own['flags'])]
+    shown = _shown_isa(own, facts.words) if facts.arch == 'mips' else own
+    flag_sets = opt_levels.variants(shown['toolchain'], shown['flags'])
+    why = 'another optimisation level of its compiler'
+    if shown is not own:
+        flag_sets, why = [shown['flags'], *flag_sets], "the target's loads show the other MIPS instruction set"
+    return [probe({'toolchain': own['toolchain'], 'flags': flags}, 'level', why) for flags in flag_sets]
 
 
 def with_levels(planned, levels) -> list[dict]:
@@ -451,14 +488,21 @@ def neighbour_lead(net, proj, fn, own) -> tuple | None:
 
 
 def marker_lead(net, proj, fn, own):
-    """What a pass's marker says besides its inputs: the neighbours' profile, and that the project's `-g3` was planned
-    (project_default_twins). Only functions it applies to are probed again for it, so no new SIGNATURE is needed."""
+    """What a pass's marker says besides its inputs: the neighbours' profile, that the project's `-g3` was planned
+    (project_default_twins), and that the target shows another instruction set (opt_levels.ido_isa). Only functions it applies to are probed again for it, so no new SIGNATURE is needed."""
     lead = neighbour_lead(net, proj, fn, own)
     try:
         twins = project_default_twins(own, net.cfg(proj).get('compiler'))
     except Exception:  # noqa: BLE001 - it only decides whether to look again
         twins = []
-    return (lead, 'project -g3') if twins else lead
+    lead = (lead, 'project -g3') if twins else lead
+    try:
+        row = dict(fn)
+        words = words_of(bytes(row.get('target') or b''), bool(dict(proj).get('big_endian', True)))
+        shown = [_shown_isa(p, words) is not p for p in ([own, net.cfg(proj).get('compiler')] if twins else [own])]
+    except Exception:  # noqa: BLE001 - as above
+        shown = []
+    return (lead, 'isa') if any(shown) else lead
 
 
 def marker_key(net, fn, source, own, lead=None) -> str:

@@ -161,3 +161,61 @@ def divides_without_traps(words) -> bool:
         if not any(after >> 26 == 0 and after & 63 in TRAPS for after in words[index + 1:index + 4]):
             return True
     return False
+
+
+INTEGER_LOADS = (0x20, 0x21, 0x23, 0x24, 0x25)  # lb lh lw lbu lhu
+LWC1 = 0x31
+
+
+def _general_reads(word) -> set[int]:
+    """The general registers an instruction reads (the ones a load before it could have written)."""
+    op, rs, rt = word >> 26, (word >> 21) & 31, (word >> 16) & 31
+    if op == 0:
+        return {rs, rt} if word & 63 > 3 else {rt}  # (sll, srl and sra take their amount from the word)
+    if op in (0x02, 0x03, 0x0F):  # j, jal, lui
+        return set()
+    if op in (0x10, 0x11, 0x12):  # a coprocessor instruction reads one only to move it there
+        return {rt} if rs in (4, 5, 6) else set()
+    return {rs, rt} if op in (0x04, 0x05, 0x14, 0x15) or 0x28 <= op <= 0x2E else {rs}
+
+
+def _float_reads(word) -> set[int]:
+    """The float registers an instruction reads, both halves of a double."""
+    op, form, ft, fs = word >> 26, (word >> 21) & 31, (word >> 16) & 31, (word >> 11) & 31
+    if op == 0x39:  # swc1
+        return {ft}
+    if op != 0x11 or form < 16:
+        return {fs} if op == 0x11 and form == 0 else set()  # mfc1
+    read = {fs, ft} if word & 63 < 4 or word & 63 >= 0x30 else {fs}  # the arithmetic and the comparisons take two
+    return read | {r | 1 for r in read} if form == 17 else read
+
+
+def _transfers(word) -> bool:
+    op = word >> 26
+    return op in (1, 2, 3, 4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 0 and word & 63 in (8, 9)) \
+        or (op == 0x11 and (word >> 21) & 31 == 8)
+
+
+def mips_isa(words) -> str | None:
+    """'-mips1' or '-mips2', the instruction set IDO built the code for, or None when nothing in it says.
+
+    A MIPS I processor doesn't wait for a load, so its assembler puts a `nop` between a load and an instruction that uses the
+    value when it finds nothing else to put there (after a result's load before the epilogue too). For MIPS II it never does.
+    MIPS II code uses the value at once, and has branch-likely, `ldc1`/`sdc1` and `trunc.w`. Of the 17,148 matched
+    IDO functions of 19 N64 projects, all 682 with the first tell were built `-mips1` and all 6,300 with the second `-mips2`. A `nop` after `mtc1`/`mfc1` says nothing: both have it. Code with both kinds says nothing."""
+    one = two = False
+    for index, word in enumerate(words):
+        op, form = word >> 26, (word >> 21) & 31
+        if op in (0x14, 0x15, 0x16, 0x17, 0x35, 0x3D) or (op == 0x11 and form == 8 and word >> 17 & 1) \
+                or (op == 0x11 and form in (16, 17) and word & 63 == 0x0D):
+            two = True
+        target = (word >> 16) & 31
+        if not (op == LWC1 or (op in INTEGER_LOADS and target)) or index + 1 == len(words) \
+                or (index and _transfers(words[index - 1])):  # (in a delay slot what runs next is not what stands next)
+            continue
+        after = words[index + 1]
+        if after == NOP:
+            one = True
+        elif target in (_float_reads if op == LWC1 else _general_reads)(after):
+            two = True
+    return None if one == two else '-mips1' if one else '-mips2'

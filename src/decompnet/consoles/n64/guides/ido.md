@@ -8,6 +8,10 @@ may need a different version (5.3 vs 7.1) or flags: tell the user, they can swit
 before any respelling (`compiler_experiments`, then `suggest`), and `-O1 -g3` in place of a `-g` profile. `-g3` keeps the
 optimiser on, unlike `-g`, and changes only the assembler's scheduling (docs/learnings/finding/ido-g3-keeps-codegen-order.md).
 
+**A `nop` right after a load that is not in a branch's slot** (`lw $t0; nop; addu ..., $t0`, `lhu $v0; nop; lw $ra`): the function is `-mips1`; `-mips2` never writes that `nop`. A value used right after its load, `beql`/`bnel`,
+`ldc1` or `trunc.w` means `-mips2`. Judge the C with that flag swapped, `-g3` too, before any respelling. A `nop` after
+`mtc1`/`mfc1` says nothing (docs/learnings/finding/ido-load-delay-nop-tells-mips1-from-mips2.md).
+
 **A four-entry jump table** (`sltiu $at, $t6, 4` then `jr` through a table): no released IDO tables fewer than five
 cases, so no C spelling makes it. Write the plain four-case `switch` (no extra labels) and ask for the per-function
 profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/finding/ido-four-case-switch-never-a-jump-table.md).

@@ -12,9 +12,9 @@ import logging
 
 from . import deep_permuter, opt_levels, profile_probe
 
-# the plan and the -O levels for the saved C and for the machine draft, the draft under its own settings, their widened
+# the plan and the -O levels (one more when the target shows the other instruction set) for the saved C and for the machine draft, the draft under its own settings, their widened
 # sources' share, the apply rechecks
-PROBES = 2 * (profile_probe.MAX_PROBES + opt_levels.LEVELS_MAX) + 1 + 2 * profile_probe.RESERVE
+PROBES = 2 * (profile_probe.MAX_PROBES + opt_levels.LEVELS_MAX + 1) + 1 + 2 * profile_probe.RESERVE
 
 
 def run(net, agent, proj, fn):

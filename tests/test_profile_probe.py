@@ -686,6 +686,87 @@ def test_only_a_function_moved_off_ido_is_probed_again_for_it(monkeypatch):
     assert profile_probe.marker_lead(net, PROJ, FN, KMC) == (('ido-7.1', ('-O1',)), 'project -g3')
 
 
+LW_V0, LW_T0, JR_SLOT = 0x8FA20004, 0x8D080000, 0x27BD0008  # lw $v0, 4($sp); lw $t0, 0($t0); addiu $sp, $sp, 8
+USE_T0 = 0x25090001  # addiu $t1, $t0, 1
+LWC1_F4, ADD_F4, CVT_D4 = 0xC4840000, 0x46062100, 0x46202120  # lwc1 $f4; add.s $f4, $f4, $f6; cvt.s.d $f4, $f4
+
+
+@pytest.mark.parametrize('words, isa', [
+    ([LW_T0, NOP, USE_T0], '-mips1'),
+    ([LW_V0, NOP, JR, JR_SLOT], '-mips1'),  # a result just loaded, before the return
+    ([LWC1_F4, NOP, ADD_F4], '-mips1'),
+    ([0xC4850000, NOP, CVT_D4], '-mips1'),  # lwc1 $f5: the other half of the double
+    ([LW_T0, USE_T0], '-mips2'),
+    ([LWC1_F4, ADD_F4], '-mips2'),
+    ([0x51000003, NOP], '-mips2'), ([LDC1], '-mips2'), ([0x4600208D], '-mips2'),  # beql, ldc1, trunc.w.s
+    ([LW_T0, NOP, USE_T0, LW_T0, USE_T0], None),  # both kinds: not one build
+    ([0x97A2001E, NOP, 0x8FBF0014], '-mips1'),  # lhu $v0, 0x1e($sp); nop; lw $ra: the result's load, then the epilogue
+    ([0x10000003, LW_T0, USE_T0], None),  # a branch's slot: the next word does not run next
+    ([0x0C000000, LW_T0, NOP], None),  # a call's slot, and a nop of something else
+    ([0x44882000, NOP, ADD_F4], None),  # mtc1 waits in MIPS II code too
+    ([], None),
+])
+def test_a_load_that_is_waited_for_tells_mips1_from_mips2(words, isa):
+    assert evidence.mips_isa(words) == isa
+
+
+def test_an_ido_function_is_judged_under_the_instruction_set_its_loads_show():
+    """Five near-misses of one game were exact as they stood under `-mips1`, which no probe tried on a `-mips2` default."""
+    got = profile_probe.level_probes(facts(own=IDO_PROJECT, words=[LW_T0, NOP, USE_T0]))
+    assert got[0]['flags'] == ['-O2', '-mips1'] and ['-g3', '-O1', '-mips1'] in [p['flags'] for p in got]
+    assert all('-mips1' in p['flags'] and p['family'] == 'level' for p in got) and len(got) <= opt_levels.LEVELS_MAX + 1
+    back = profile_probe.level_probes(facts(own={'toolchain': 'ido-7.1', 'flags': ['-O1', '-mips1']}, words=[LW_T0, USE_T0]))
+    assert back[0]['flags'] == ['-O1', '-mips2']
+    # nothing shown, or nothing to change: the function's own instruction set, as before
+    for words, own in (([], IDO_PROJECT), ([LW_T0, USE_T0], IDO_PROJECT)):
+        assert [p['flags'] for p in profile_probe.level_probes(facts(own=own, words=words))] == \
+            opt_levels.variants(own['toolchain'], own['flags'])
+    assert opt_levels.ido_isa('gcc-2.7.2-kmc', ['-O2', '-mips2'], [LW_T0, NOP, USE_T0]) is None
+    assert opt_levels.ido_isa('ido-7.1', ['-O2', '-mips3'], [LW_T0, NOP, USE_T0]) is None
+    # a function moved to another compiler: the project's flags get it too
+    moved = profile_probe.project_default(facts(own=KMC, default=IDO_PROJECT, words=[LW_T0, NOP, USE_T0]))
+    assert [p['flags'] for p in moved] == [['-g3', '-O2', '-mips1'], ['-g3', '-O1', '-mips1']]
+
+
+def test_only_a_function_with_the_other_instruction_set_is_probed_again_and_may_be_searched(monkeypatch):
+    from decompnet.app import profile_climb
+    net = SimpleNamespace(cfg=lambda proj: {'compiler': IDO_PROJECT})
+    monkeypatch.setattr(profile_probe, 'neighbour_lead', lambda *a: None)
+    fn = lambda *words: {**FN, 'vram': 0x80000400, 'target': struct.pack(f'>{len(words)}I', *words)}
+    assert profile_probe.marker_lead(net, PROJ, fn(LW_T0, NOP, USE_T0), IDO_PROJECT) == (None, 'isa')
+    assert profile_probe.marker_lead(net, PROJ, fn(LW_T0, USE_T0), IDO_PROJECT) is None
+    level = {'toolchain': 'ido-7.1', 'flags': ['-g3', '-O1', '-mips1']}
+    search = SimpleNamespace(net=net)
+    assert profile_climb.level_variant(search, PROJ, fn(LW_T0, NOP, USE_T0), level)
+    assert not profile_climb.level_variant(search, PROJ, fn(LW_T0, USE_T0), level)
+
+
+def test_the_brief_names_the_instruction_set_the_target_shows():
+    hint = lambda own, *words: profile_probe.ido_isa_hint('mips', own, struct.pack(f'>{len(words)}I', *words))
+    assert 'built -mips1' in hint(IDO_PROJECT, LW_T0, NOP, USE_T0) and '-O2 -mips1' in hint(IDO_PROJECT, LW_T0, NOP, USE_T0)
+    assert hint(IDO_PROJECT, LW_T0, USE_T0) == '' == hint(KMC, LW_T0, NOP, USE_T0) == hint({'cmd': ['cc']}, LW_T0, NOP, USE_T0)
+
+
+def test_ido_writes_the_load_delay_only_for_mips1(tmp_path):
+    """The real compiler (skips without it): the same C, read back by the rule."""
+    import subprocess
+
+    from elftools.elf.elffile import ELFFile
+
+    from decompnet import toolchains
+    if not toolchains.installed('ido-7.1'):
+        pytest.skip('IDO 7.1 is not installed')
+    (tmp_path / 'b.c').write_text('int b(int **p) {\n    return **p + 1;\n}\n')
+    for level in ('-O1', '-O2'):
+        for isa in ('-mips1', '-mips2'):
+            if subprocess.run([str(toolchains.path('ido-7.1') / 'cc'), '-c', level, isa, '-G', '0', '-non_shared', 'b.c', '-o', 'b.o'],
+                              cwd=tmp_path, capture_output=True).returncode:
+                pytest.skip('IDO does not run here')
+            with open(tmp_path / 'b.o', 'rb') as file:
+                code = ELFFile(file).get_section_by_name('.text').data()
+            assert evidence.mips_isa(evidence.words_of(code)) == isa
+
+
 def test_g3_is_no_level_of_another_compiler():
     assert not any('-g3' in flags for flags in opt_levels.variants('gcc-2.7.2-kmc', ['-O2']))
 

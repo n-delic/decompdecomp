@@ -43,6 +43,18 @@ def ido_debug_twin(flags) -> list[str] | None:
     return [f for f in flags if f != '-g3'] if '-g3' in flags else ['-g3', *flags]
 
 
+def ido_isa(toolchain: str, flags, words) -> list[str] | None:
+    """IDO flags with the instruction set the target's code shows (mips_profile_evidence.mips_isa) in place of the other
+    one, or None when they agree, nothing shows, or the compiler isn't IDO. The wrong one of `-mips1` and `-mips2` is at
+    least one `nop` off at every load that is waited for, whatever the C: no level and no spelling is exact with it."""
+    from ..arch.mips_profile_evidence import mips_isa
+    flags = flags.split() if isinstance(flags, str) else list(flags)
+    if family(toolchain) != 'ido' or not {'-mips1', '-mips2'} & set(flags):
+        return None
+    isa = mips_isa(words)
+    return None if isa is None or isa in flags else [isa if f in ('-mips1', '-mips2') else f for f in flags]
+
+
 def variants(toolchain: str, flags) -> list[list[str]]:
     """`flags` at each other level of the compiler: the level is replaced where it stands (added when the flags name
     none) and every other flag is kept. For IDO, also the function's own level and -O2/-O1 with `-g3` the other way."""

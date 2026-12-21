@@ -49,6 +49,8 @@ Most matches in a 1,000-function session came from this order, not from clever s
    jal; li $a1` in the target, the other way round in ours) or an epilogue that restores `$ra` after the result's load.
    No spelling gives them; a dozen near-misses of 20-180 were exact with no C change
    (docs/learnings/finding/ido-g3-keeps-codegen-order.md). `-g` is not `-g3`: it turns the `-O` level off.
+   A target with a `nop` right after a load (`lw $t0; nop; ...`, outside a branch's slot) is `-mips1`, whatever its flags say: swap `-mips2`
+   too, or no level and no spelling is exact (docs/learnings/finding/ido-load-delay-nop-tells-mips1-from-mips2.md).
 5. **Then hand edits** from the fix catalog below.
 
 Rules for the trials:

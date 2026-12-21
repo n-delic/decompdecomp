@@ -530,6 +530,7 @@ class BriefMixin:
         if fn['status'] == 'open' and self.is_rom(proj):
             from ..profile_probe import (
                 float_profile_hint,
+                ido_isa_hint,
                 neighbour_profile_hint,
                 unoptimised_hint,
                 unscheduled_hint,
@@ -541,6 +542,8 @@ class BriefMixin:
                 review += '\n\n' + o0_hint
             elif o1_hint := unscheduled_hint(proj['arch'], own, fn['target'] or b'', bool(proj['big_endian'])):
                 review += '\n\n' + o1_hint
+            if isa_hint := ido_isa_hint(proj['arch'], own, fn['target'] or b'', bool(proj['big_endian'])):
+                review += '\n\n' + isa_hint
             if neighbour_hint := neighbour_profile_hint(self, proj, self.cfg(proj), fn, own):
                 review += '\n\n' + neighbour_hint
         from ..wrapper_contracts import brief as wrapper_hint

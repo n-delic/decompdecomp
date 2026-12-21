@@ -281,11 +281,16 @@ def fp_variant(search, proj, fn, profile) -> bool:
 def level_variant(search, proj, fn, profile) -> bool:
     """True when `profile` is the function's own settings at another -O level."""
     try:
+        from ..arch.mips_profile_evidence import words_of
         from ..project import compiler_for
         from . import opt_levels
         own = compiler_for(search.net.cfg(proj), fn['vram'], fn)
-        return own['toolchain'] == profile['toolchain'] and list(profile['flags']) in opt_levels.variants(
-            own['toolchain'], own['flags'])
+        if own['toolchain'] != profile['toolchain']:
+            return False
+        row = dict(fn)
+        words = words_of(bytes(row.get('target') or b''), bool(dict(proj).get('big_endian', True)))
+        shown = opt_levels.ido_isa(own['toolchain'], own['flags'], words)
+        return list(profile['flags']) in [*([shown] if shown else []), *opt_levels.variants(own['toolchain'], shown or own['flags'])]
     except Exception:  # noqa: BLE001 - not knowing the function's settings is not being a level variant
         return False
 
