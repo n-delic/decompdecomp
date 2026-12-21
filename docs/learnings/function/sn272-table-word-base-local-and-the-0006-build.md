@@ -32,8 +32,9 @@ The source change, and the measured result before and after (isolated judge; the
   `ori` of `0xE`, `0x6E`, `0x2E`: cse folds the second update from the value just stored. m2c's snapshot local gives
   the same bytes.
 
-The repair: decomp-repair rule `indexed_word_table_base_local` (the base local and m2c's doubled index scale together);
-the float arguments are `float_bits_call_argument`, which does not accept m2c's `M2C_UNK` prototypes yet.
+The repair: decomp-repair rule `indexed_word_table_base_local` (the base local and m2c's doubled index scale together),
+then `float_argument_prototype` for the float arguments: draft 990 -> 240 -> 0. Without the rule a chain over every
+family stops at 125 (400 variants judged), and `symbol_address_local` plus `float_argument_prototype` at 150.
 
 Failed experiments that would otherwise be repeated:
 
