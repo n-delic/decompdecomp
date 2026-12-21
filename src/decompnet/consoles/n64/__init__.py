@@ -32,6 +32,7 @@
 - boot_gzip.py, boot_compact_mio.py, boot_raw_deflate.py, boot_brs.py, boot_refpack.py, boot_rnc2.py, boot_rnx.py, boot_erz.py, boot_byte_lz.py, boot_variable_lz.py, boot_huffman.py, boot_chunked_bits.py, boot_paired_rle.py, boot_xor.py: encoded programs placed by the boot loader; packed_mapping.py recovers linked addresses in other compressed code blocks. runtime_byte_cipher.py recovers an audited in-place runtime decoder.
 - boot_mapping.py: returning TLB boot stubs separated from code with a strongly supported later load mapping.
 - sdk_assembly.py: exact self-contained libultra body fingerprints, classified before C claims.
+- sdk_sample.py: the SDK sample's audio DMA callback, recognised from its target and written with the project's symbols as a starting source.
 - profile_probes.py: the per-function compiler profiles its open functions are judged under automatically (SN 2.7.2 builds, KMC for libultra).
 - port.py: its port kit, libultraship and Torch: what they replace and which graphics microcode they render.
 - crc.py: N64 ROM header CIC checksum recomputation for shifted rebuilds.
@@ -51,7 +52,7 @@ from pathlib import Path
 
 from ...rom import Picked, RomError
 from .. import EXPORT, RECOMMENDED, ROM, Compiler, Console
-from . import emulator, profile_probes, recomp, runtime_textures, sdk_assembly, sdk_linked, sdk_shapes
+from . import emulator, profile_probes, recomp, runtime_textures, sdk_assembly, sdk_linked, sdk_sample, sdk_shapes
 from .port import KIT as PORT_KIT
 from .port import SCHEDULER
 
@@ -286,6 +287,13 @@ class Nintendo64(Console):
     sdk_globals_table = str(Path(__file__).with_name("sdk_globals.toml"))
     sdk_functions_table = str(Path(__file__).with_name("sdk_functions.toml"))
     sdk_global_relocs_table = str(Path(__file__).with_name("ultralib_global_relocs.tsv"))
+
+    def start_sources(self, target, name_at, name, own):
+        found = sdk_sample.recognise([int.from_bytes(target.code[i:i + 4], target.order) for i in range(0, len(target.code) - 3, 4)],
+                                     target.relocs, name_at)
+        if found is None:
+            return []
+        return [(text, profile) for text in sdk_sample.sources(found, name) for profile in sdk_sample.profiles(own)]
 
     def profile_probes(self, facts):
         return profile_probes.probes(facts)

@@ -575,6 +575,14 @@ class Console:
     def after_import(self, net, slug: str, *, chosen: bool, log=print) -> None:
         """Work a new project gets once (`chosen`: the user picked its compiler)."""
 
+    def start_sources(self, target, name_at, name, own) -> list[tuple[str, dict]]:
+        """Sources worth judging an open function with before any search, written from what its target shows: a routine
+        of the console's own SDK that its games copied but no library detection names (app/sdk_sample_starts.py).
+        `target`: the ROM target (code, relocs with absolute addresses); `name_at(address)`: (symbol, offset) in the
+        project; `own`: the profile its saved C is judged under. [(source, profile)], the likeliest first, none for
+        nearly every function."""
+        return []
+
     def profile_probes(self, facts) -> list[dict]:
         """Per-function compiler profiles worth judging an open function's saved C under, from what its target shows
         (app/profile_probe.py: `facts` has the profile it is judged under, its instruction words, the diff, its library

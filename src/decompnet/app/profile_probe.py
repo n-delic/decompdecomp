@@ -714,7 +714,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
     -O level. True when one was exact (applied, or the exact pair is waiting on the project page: the search says
     which). Compiles count against the search's own allowance and stop with its Stop."""
     from .. import consoles
-    from . import deep_profiles, library_units, project_activity
+    from . import deep_profiles, library_units, project_activity, sdk_sample_starts
     from .function_names import canonical_source
     net = search.net
     if not (supported(net, proj) and source and fn['status'] == 'open' and project_activity.active(net, proj['slug'])):
@@ -730,6 +730,8 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
         return False
     # (before the finished mark: a unit's verdicts are cached on their own, and nearly every function has none)
     if library_units.run(search, agent, proj, fn, source, facts.header, facts.own):
+        return True
+    if sdk_sample_starts.run(search, agent, proj, fn, facts.own):
         return True
     try:
         before = finished(net, proj, fn, source, facts.own)
