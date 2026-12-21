@@ -1598,10 +1598,14 @@
       </div>
       <div class="row fn-header-actions">
         <span class="badge" id="fnStatus"></span><span class="badge polished" id="fnPolished" hidden title="Polished C that still matches">polished</span><button class="ghost small-btn" id="fnClaimHandover" type="button" hidden>Let agents work on this</button>
-        <button class="ghost small-btn" id="fnRename" type="button" title="Give this function a name of your own">Rename…</button>
         <button class="ghost small-btn pin" id="fnPin" type="button" title="Agents take this function next">★ Next</button>
-        <button class="ghost small-btn" id="fnSourceFolder" type="button" hidden title="Which folder of the exported source this function's C goes in (src/&lt;folder&gt;/&lt;name&gt;.c). It still compiles on its own.">Source folder</button>
-        <button class="ghost small-btn" id="fnSetAside" type="button" hidden title="You know no C makes this function (hand-written assembly, a piece of another function): set it aside now, without waiting for agents to agree. It turns red, leaves agents' work and the percentage, and Give it back to the agents undoes it.">Set aside: no C makes it</button>
+        <details class="agent-menu" id="fnMoreMenu"><summary aria-label="More actions for this function" title="More actions">⋮</summary><div class="agent-menu-items">
+          <button id="fnRename" type="button" title="Give this function a name of your own">Rename…</button>
+          <button id="fnSourceFolder" type="button" hidden title="Which folder of the exported source this function's C goes in (src/&lt;folder&gt;/&lt;name&gt;.c). It still compiles on its own.">Source folder</button>
+          <button id="fnRomData" type="button" title="Open the ROM Explorer at the data this function reads">Explore referenced data</button>
+          <button id="fnSetAside" type="button" hidden title="You know no C makes this function (hand-written assembly, a piece of another function): set it aside now, without waiting for agents to agree. It turns red, leaves agents' work and the percentage, and Give it back to the agents undoes it.">Set aside: no C makes it</button>
+        </div></details>
+        <span class="small muted" id="fnMenuStatus" role="status" hidden></span>
       </div>
       <div class="row fn-header-navigation">
         <button class="ghost icon" id="fnExpand" type="button" aria-label="Expand function view" aria-pressed="false" title="Expand function view">⤢</button>
@@ -1631,7 +1635,6 @@
         <summary>Other projects and local SDKs</summary>
         <div class="collapsible-box-body"><div id="fnProjectPeersContent"></div></div>
       </details>
-      <button type="button" class="ghost small-btn" id="fnRomData">Explore referenced data</button>
       <details class="more" id="fnMachineDraft" hidden><summary>Starting C diagnostics</summary><pre class="small" id="fnMachineDraftReport"></pre></details>
       <details class="more" id="fnSignatureReview" hidden>
         <summary>Review matched signature</summary>

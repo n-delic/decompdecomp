@@ -1049,3 +1049,12 @@ def test_local_matching_settings_panels_fill_when_local_matching_opens():
     project = (static / "js" / "project.js").read_text(encoding="utf-8")
     assert 'if (tab === "matching") {' in project
     assert "renderLocalMatchingSettings()" in project.split('if (tab === "matching") {', 1)[1].split("}", 1)[0]
+
+
+def test_function_drawer_groups_secondary_actions_in_one_menu():
+    """The drawer's header showed five buttons in a row (rename, next, source folder, set aside, hand over) and a
+    stray one below it. The occasional ones are in the shared overflow menu now (tests/gui_function_menu.js)."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name('gui_function_menu.js'))], check=True,
+                   capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)

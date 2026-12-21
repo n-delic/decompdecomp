@@ -489,13 +489,13 @@ async function refreshFn(first) {
     folderBtn.onclick = async () => {
       const folder = prompt(`Folder under src/ for ${d.name}'s C in the export (for example audio/sfx). Leave empty for its segment's folder.`, d.source_folder || "");
       if (folder === null) return;
-      folderBtn.disabled = true; folderBtn.textContent = "Saving folder…";
+      folderBtn.disabled = true; fnMenuBusy("Saving folder…");
       try {
         const r = await api("/api/source-folder", { method: "POST", body: { slug: S.slug, name: d.name, folder } });
         toast(esc(r.said));
         await refreshFn(false);
-      } catch (e) { toast(esc(e.message), "err"); folderBtn.textContent = d.source_folder ? `Source folder: src/${d.source_folder}/` : "Source folder: segment"; }
-      finally { folderBtn.disabled = false; }
+      } catch (e) { toast(esc(e.message), "err"); }
+      finally { folderBtn.disabled = false; fnMenuBusy(""); }
     };
     $("fnSetAside").onclick = async () => {
       const why = prompt(library
@@ -503,12 +503,14 @@ async function refreshFn(first) {
         : `Why does no C make ${d.name}? (optional: agents and you read it on its page)`,
         library ? "SDK or compiler runtime routine" : "hand-written assembly");
       if (why === null) return;
+      $("fnSetAside").disabled = true; fnMenuBusy("Setting aside…");
       try {
         await api("/api/setaside", { method: "POST", body: { slug: S.slug, name: d.name, why, library } });
         toast(`<code>${esc(d.name)}</code> is set aside: agents aren't handed it.`);
         await refreshFn(false);
         await refreshMap(true);
       } catch (e) { toast(esc(e.message), "err"); }
+      finally { $("fnSetAside").disabled = false; fnMenuBusy(""); }
     };
     $("fnBoundaryReview").hidden = !d.boundary_review;
     $("fnBoundaryRepair").hidden = !d.boundary_review;
@@ -948,6 +950,18 @@ function stepFn(delta) {
   const next = order[(k + delta + order.length) % order.length];
   if (next) openFn(next.name);
 }
+/* The drawer's ⋮ menu holds the actions used now and then (rename, source folder, referenced data, set aside), so the
+   header keeps only the status, handing the function to agents and ★ Next. The menu closes when an action is chosen,
+   so what a chosen action is doing shows beside it, not on a button nobody can see. Outside clicks and Escape close
+   it with every other .agent-menu (agents.js). */
+function fnMenuBusy(text) {
+  const status = $("fnMenuStatus");
+  status.textContent = text || ""; status.hidden = !text;
+}
+$("fnMoreMenu").querySelectorAll("button").forEach((button) => button.addEventListener("click", () => {
+  const menu = $("fnMoreMenu");
+  menu.open = false; menu.querySelector("summary").focus();
+}));
 $("fnPrev").onclick = () => stepFn(-1);
 $("fnNext").onclick = () => stepFn(1);
 
