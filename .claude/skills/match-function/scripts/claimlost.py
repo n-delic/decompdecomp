@@ -10,6 +10,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import slots  # noqa: E402
+
 MARKER = "LOST"
 
 
@@ -76,6 +79,7 @@ def warning(root=None):
 def warn(root=None):
     """Print the warning of a lost claim and say so (True). A function this session matched itself is no loss: it is
     said once, in one line."""
+    slots.heartbeat(session_root(root))  # a command of the session ran: it keeps its matcher slot
     marker = read(root)
     if marker.get("ours"):
         if not marker.get("said"):

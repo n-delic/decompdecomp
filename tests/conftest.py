@@ -40,6 +40,9 @@ os.environ["DECOMP_REPAIR_ANALYSIS"] = "off"
 os.environ["DECOMP_HOME"] = tempfile.mkdtemp(prefix="decomp-tests-")
 # and the app looks for installed agents in the background as it starts: here it only looks where they are, and
 # never runs one (agents.detect)
+# the match-function skill's machine-wide matcher slots (slots.py): never the user's own queue and limit
+os.environ["DD_MATCHER_SLOTS_DIR"] = tempfile.mkdtemp(prefix="decomp-test-slots-")
+os.environ.pop("DD_MATCHER_SLOTS", None)
 os.environ["DECOMP_DETECT_AGENTS"] = "off"
 os.environ["DECOMP_AUTO_TOOLS"] = "off"  # no test downloads a tool (permute.ensure_available)
 os.environ["DECOMP_ERROR_REPORTS_URL"] = ""  # no test sends a crash report

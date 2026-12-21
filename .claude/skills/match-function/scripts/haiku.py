@@ -321,12 +321,15 @@ def next_function(args):
         said = io.StringIO()
         try:
             with contextlib.redirect_stdout(said):  # setup's own summary: not this screen
-                setup.start(start)
+                waiting = setup.start(start)
         except SystemExit:
             print(said.getvalue(), end="")
             if (root / "connection.json").exists():
                 print(f"The session is kept: run `haiku.py next {args.slug} --holder {holder}` again.")
             raise
+        if waiting:  # no matcher slot free on this machine yet (slots.py): nothing was built
+            print(said.getvalue().replace("the same command again with --holder", f"`haiku.py next {args.slug}` again with --holder"), end="")
+            sys.exit(waiting)
     info = setup.read_session(root)
     if not info.get("function"):
         sys.exit(f"{holder} holds no function any more: run `haiku.py next {args.slug}` without --holder")

@@ -297,6 +297,10 @@ checkout: `git fetch -q origin && git archive origin/main .claude/skills/match-f
 `--max-size N` changes the cap, 0 for any size; `--random` takes a random one instead) and renews the claim
 every 5 minutes until it matches. It prints the environment; use that worktree's own `scripts/` and venv python from then
 on. In Codex, use `mcp.py` and `setup.py try` with your holder; they already use the session's MCP connection.
+**The machine runs a limited number of sessions at once** (4 unless the user changed it; `setup.py slots` lists them),
+whoever started them: when all are in use, `setup.py` waits 90 seconds, then prints NO MATCHER SLOT YET and exits 75
+having built and claimed nothing. Run the same command again with the same `--holder` (your place in the queue is kept
+for 15 minutes) until it starts; never match without a session, and never change the limit yourself.
 If configuring a client directly, read its connection details privately. Finish with `setup.py stop <holder>`: it stops the renewal,
 revokes the connection (that frees the claim even with no compile yet) and removes the whole folder. Release with notes
 through MCP first when you learned something.

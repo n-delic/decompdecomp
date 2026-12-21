@@ -4,6 +4,7 @@ A stand-in for the app answers the three calls the skill's judge.py makes (funct
 touches a real app or claims a real function."""
 import importlib.util
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -1016,3 +1017,72 @@ def test_check_does_not_call_a_claim_lost_while_the_app_cannot_say_whether_it_is
         assert asked and all(asked)  # only the quick record
     finally:
         setup.main(["stop", "claude-m4"])
+
+
+@pytest.fixture
+def slots(world, tmp_path, monkeypatch):
+    """The matcher slots of this test alone: its own queue and limit, read by the setup module the world loaded."""
+    monkeypatch.setenv("DD_MATCHER_SLOTS_DIR", str(tmp_path / "slots"))
+    monkeypatch.delenv("DD_MATCHER_SLOTS", raising=False)
+    return sys.modules["slots"]
+
+
+def test_the_machine_runs_only_its_limit_of_sessions_and_the_next_one_waits_its_turn(world, slots, capsys):
+    """Four coordinators each kept their own pool of four, so one machine ran seventeen matchers: the limit is the
+    machine's, whoever starts the session."""
+    setup, app, home, primary = world
+    assert setup.main(["slots", "--limit", "1"]) == 0
+    assert start(setup, home, primary, "--holder", "first") == 0
+    capsys.readouterr()
+    creates = len(app.creates)
+    assert start(setup, home, primary, "--holder", "second", "--slot-wait", "0") == slots.BUSY
+    out, err = capsys.readouterr()
+    assert "NO MATCHER SLOT YET" in out and "--holder second" in out
+    assert "1 of 1 in use on this machine (first), you are next" in err
+    assert not setup.session_dir("second").exists() and len(app.creates) == creates  # nothing built, nothing claimed
+    assert [holder for holder, _ in slots.waiting()] == ["second"]
+
+    # a third start queues behind the second, and is not let in ahead of it when the slot frees
+    assert start(setup, home, primary, "--holder", "third", "--slot-wait", "0") == slots.BUSY
+    assert setup.stop_session("first") == 0
+    assert start(setup, home, primary, "--holder", "third", "--slot-wait", "0") == slots.BUSY
+    assert "1 ahead of you" in capsys.readouterr().err
+    assert start(setup, home, primary, "--holder", "second", "--slot-wait", "0") == 0
+    assert [holder for holder, _ in slots.waiting()] == ["third"]
+    capsys.readouterr()
+
+    assert setup.main(["slots"]) == 0
+    report = capsys.readouterr().out
+    assert "1 of 1 in use" in report and "second" in report and "waiting 1: third" in report
+    assert setup.stop_session("second") == 0
+
+
+def test_a_session_made_by_older_scripts_holds_a_slot_and_an_abandoned_one_does_not(world, slots, capsys):
+    setup, app, home, primary = world
+    slots.set_limit(1)
+    old = setup.TMP / "dd-older"
+    old.mkdir()
+    (old / "connection.json").write_text(json.dumps({"slug": "demo", "function": "func_1"}))
+    (setup.TMP / "dd-skill").mkdir()  # a scratch folder that only shares the prefix: no slot
+    assert [s["holder"] for s in slots.sessions(setup.TMP) if s["counted"]] == ["older"]
+    assert start(setup, home, primary, "--holder", "new", "--slot-wait", "0") == slots.BUSY
+
+    stale = time.time() - slots.IDLE_SECONDS - 60  # its agent died without `stop`: nothing touched the folder since
+    for path in (old / "connection.json", old):
+        os.utime(path, (stale, stale))
+    assert setup.main(["slots"]) == 0
+    assert "abandoned?" in capsys.readouterr().out
+    assert start(setup, home, primary, "--holder", "new", "--slot-wait", "0") == 0
+    slots.heartbeat(old)  # a command of the session runs after all: it counts again
+    assert {s["holder"] for s in slots.sessions(setup.TMP) if s["counted"]} == {"older", "new"}
+    assert setup.stop_session("new") == 0
+
+
+def test_the_slot_limit_comes_from_the_environment_the_saved_file_or_the_default(slots, monkeypatch):
+    assert slots.limit() == slots.DEFAULT_LIMIT == 4
+    slots.set_limit(7)
+    assert slots.limit() == 7
+    monkeypatch.setenv("DD_MATCHER_SLOTS", "0")  # no limit
+    assert slots.limit() == 0
+    taken = []
+    assert slots.try_take("anyone", Path(os.environ["DD_MATCHER_SLOTS_DIR"]), lambda: taken.append(1))[0] and taken

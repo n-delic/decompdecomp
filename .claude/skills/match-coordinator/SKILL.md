@@ -15,8 +15,14 @@ around it.
    whether stalled near-matches go to a stronger model (default Opus). Haiku gets
    `match-function/HAIKU.md` as its brief, one function per agent run. Use Opus for
    stuck near-misses and large functions (over 100 instructions), Sonnet for builders and sweeps.
-   Pool sizes that worked: about 4 Opus + 4 Haiku + 2 builders at once. That is the machine limit; each agent runs one
+   Pool sizes that worked: about 4 Opus + 4 Haiku + 2 builders at once. Each agent runs one
    judge process at a time (parallel grids overloaded it twice), so tell them so.
+   **The limit on matchers is the machine's, not your pool's**: `setup.py` gives a session one of the machine's
+   matcher slots (default 4 at once, whoever started them; four coordinators that each kept "their" four ran seventeen
+   matchers and a load of 85 on 18 cores). Run `python3 .claude/skills/match-function/scripts/setup.py slots` before
+   starting the pool and before every replacement: it lists who holds the slots and who waits. Start only as many
+   agents as there are free slots; with another coordinator at work your pool is smaller than you asked for, so say so
+   to the user instead of queueing agents that only wait. Only the user changes the limit (`setup.py slots --limit N`).
 2. Find the running app (AGENTS.md, "Find the running app"). Confirm it runs current main; if not, tell the user
    scores won't agree with the agents' local judge until they restart it and run Check again. Never restart it
    yourself.
@@ -32,7 +38,8 @@ around it.
 > open PRs (the repair report goes in `report_repair` and your final report: symptom, C before/after, profile). Read the latest match-function skill WITHOUT touching the primary checkout and follow it exactly:
 > `git -C REPO fetch -q origin && git -C REPO show origin/main:.claude/skills/match-function/SKILL.md`, plus
 > AGENTS.md from origin/main. Claim as the skill says. If the function is enormous, release it and claim another
-> — once; then stick with it. Keep every file under your own /tmp/dd-<holder>/. Don't tidy a matched source —
+> — once; then stick with it. If `setup.py` answers NO MATCHER SLOT YET (exit 75), the machine is full: run the
+> same command again with the same --holder until it starts, and do no matching work without a session. Keep every file under your own /tmp/dd-<holder>/. Don't tidy a matched source —
 > polishing does that. Leave no background jobs running when done. Never stop with the score above 0 to ask.
 > Commits end with the model's Co-Authored-By line; PR bodies end with the Claude Code line.
 > Report: function, final score as the app records it, any profile change, edit list, all PR links, scaffolding
@@ -82,7 +89,9 @@ Verify before you relay anything. A report is not proof.
   ideas tried with scores, scaffolding, compiler findings, the confirmed compiler rules from earlier handovers).
   If it stopped early or far from 0, send it back to keep going. If it drew an enormous function and gave up, start
   a fresh matcher.
-- Then start a replacement so the pool stays full.
+- Then start a replacement so the pool stays full, if `setup.py slots` shows a free slot (the finished agent's
+  `setup.py stop` frees its own; a session listed as `abandoned?` belongs to an agent that died: stop it if it was
+  yours).
 - Agents that keep waking only to say "nothing changed" (a stale find/monitor finishing): stop them with `TaskStop`
   once their work is verified; stale monitor timers keep waking you otherwise.
 - Watch machine load (`uptime`). If agents overlap grids, tell them to run one process at a time.

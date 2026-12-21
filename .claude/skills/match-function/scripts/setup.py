@@ -33,6 +33,9 @@ read a function's status.
                                                         claim another function (FUNC, or the nearest/random one, as at
                                                         start) and renew that one from now on; a released function is
                                                         refused; the previous function's start/ files are removed
+    setup.py slots [--limit N]                          the machine's matcher slots (slots.py): who holds them, who
+                                                        waits, and the limit (default 4 sessions at once on this
+                                                        machine, whoever started them; --limit N changes it, 0: none)
     setup.py stop HOLDER                                stop the renewal (SIGTERM, then SIGKILL, checked gone), revoke the connection (that frees its
                                                         claim, even with no compile yet), remove /tmp/dd-HOLDER/
                                                         (a refused revoke keeps the folder and exits 1: run it again)
@@ -46,6 +49,10 @@ What it makes in /tmp/dd-HOLDER/:
                        claude mcp add --transport http dd-HOLDER URL --header "Authorization: Bearer $(jq -r .token connection.json)"
     LOST               written by the renewal when the claim is lost (someone else holds the function, or it is matched)
     renew.pid, renew.log   the background process that renews the claim every 5 minutes until the function matches
+A session takes one of the machine's matcher slots (slots.py) before anything is built. With none free it waits its
+turn (--slot-wait SECONDS, default 90), then exits with status 75 and says so: run the same command again, the place
+in the queue is kept for 15 minutes. `stop` frees the slot.
+
 It prints the environment to use. Release with notes through MCP (`release_function`) first when you learned something;
 `stop` frees whatever is left. Run `stop` from outside that folder; it works from the primary checkout too because it only
 ever *adds* a worktree there (never pulls, checks out or syncs).
@@ -69,6 +76,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claimlost  # noqa: E402
 import judge  # noqa: E402  (the app's connection file, and its window API for creating a connection)
+import slots  # noqa: E402  (the machine's matcher slots)
 
 ORIENT_SECONDS = 180  # each orientation script after a claim; a slow app must not hold the session's start
 ORIENT_SCRIPTS = (
@@ -97,7 +105,7 @@ CLAIMED_BY = re.compile(r"is claimed by (.+?)(?: for another|$)", re.M)
 # on a line of its own: the app puts a "Continuation state: ..." line above it
 MATCH_VERDICT = re.compile(r"^\s*\u2705 MATCH!", re.M)
 MATCHED_BY = re.compile(r"^MATCHED by (\S+)", re.M)  # the app's brief of a matched function (ROM mode)
-COMMANDS = ("check", "status", "sync", "try", "env", "release", "reclaim", "stop")
+COMMANDS = ("check", "status", "sync", "try", "env", "release", "reclaim", "stop", "slots")
 RENEW_CALL_SECONDS = 120  # one renewal attempt waits this long for the app; the loop tries again
 RENEW_RETRIES = 4  # a failed renewal is tried again at once this many times, RETRY_SECONDS apart
 RETRY_SECONDS = 10
@@ -463,6 +471,7 @@ def renew_loop(root, interval):
     last_good = time.time()
     while not stop and (root / "renew.pid").exists():
         pause = interval
+        slots.heartbeat(root)  # the session is alive: it keeps its matcher slot
         try:
             current = json.loads((root / "connection.json").read_text())
             function = current.get("function") or ""
@@ -974,8 +983,18 @@ def start(args):
               f"connection and collecting it (the identical request, so it is never claimed twice)", flush=True)
         asked = info["claim_request"]
     else:
-        root.mkdir(parents=True)
-        root.chmod(0o700)
+        def take():  # under the slots' lock: the folder is the slot
+            root.mkdir(parents=True)
+            root.chmod(0o700)
+            (root / "slot").write_text(json.dumps({"holder": holder, "slug": args.slug, "at": time.time()}))
+
+        if not slots.acquire(holder, TMP, take, wait=getattr(args, "slot_wait", 90),
+                             say=lambda line: print(line, file=sys.stderr, flush=True)):
+            print(f"NO MATCHER SLOT YET: this machine runs {slots.limit()} matching sessions at once and all are in "
+                  f"use (`setup.py slots` lists them). Nothing was built or claimed. Run the same command again with "
+                  f"--holder {holder} to keep waiting: your place in the queue is kept for "
+                  f"{slots.WAITER_SECONDS // 60} minutes. Don't start work without a session.", flush=True)
+            return slots.BUSY
         asked = {"function": args.function or "", "random": bool(args.random), "max_size": args.max_size}
         info = {"holder": holder, "slug": args.slug, "function": "", "home": home,
                 "port": app.c["port"], "gateway_url": url, "primary": str(repo), "repo": str(root / "repo"),
@@ -1073,6 +1092,16 @@ def main(argv):
         args = parser.parse_args(argv[1:])
         return reclaim_session(holder_name(args.holder), args.function, "random" if args.random else "nearest",
                                args.max_size)
+    if argv[:1] == ["slots"]:
+        parser = argparse.ArgumentParser(prog="setup.py slots")
+        parser.add_argument("--limit", type=int, help="how many sessions may run at once on this machine (0: no limit)")
+        args = parser.parse_args(argv[1:])
+        if args.limit is not None:
+            if args.limit < 0:
+                sys.exit("--limit takes 0 (no limit) or a positive number")
+            slots.set_limit(args.limit)
+        print(slots.report(TMP))
+        return 0
     if argv[:1] == ["stop"]:
         if len(argv) != 2:
             sys.exit(__doc__)
@@ -1088,6 +1117,9 @@ def main(argv):
                         help="with no FUNC: a random open function instead of the nearest (lowest saved score) one")
     parser.add_argument("--max-size", type=int, default=NEAREST_MAX_INSNS, metavar="N",
                         help=f"with no FUNC: only functions of at most N instructions (default {NEAREST_MAX_INSNS}; 0: any)")
+    parser.add_argument("--slot-wait", type=int, default=90, metavar="SECONDS",
+                        help="how long to wait for a free matcher slot before exiting with status 75 (default 90: an "
+                             "agent's command must return; the same command again keeps its place)")
     parser.add_argument("--no-sync", action="store_true", help="skip the venv's `uv sync` (tests)")
     parser.add_argument("--no-claim", action="store_true",
                         help="open the session without claiming: for tools that need no claim (propose_change apply=true "
