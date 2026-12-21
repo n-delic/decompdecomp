@@ -62,9 +62,61 @@ def shared_helpers(text, callers) -> list[str]:
 
 def only(text, callers) -> str:
     """The file without its other exported functions: a library's file often has more of them than a unit may hold, and
-    another caller among them would be a body the game need not have at a known address."""
+    another caller among them would be a body the game need not have at a known address. A dropped function the kept
+    ones call stays as its prototype (`only_variants` has the choices)."""
+    return only_variants(text, callers)[0]
+
+
+MAX_FREE_EXPORTS = 3   # exported helpers tried both ways (prototype or static): 2**3 texts, past that two extremes
+
+
+def only_variants(text, callers) -> list[str]:
+    """`only`, once per way of keeping the exported functions that the kept bodies call. Dropping one outright leaves an
+    undeclared call (a helper that read 575 for want of its prototype). Keeping its body as `static` lets IDO inline it
+    (a float helper inlined into a rate reader: dropped and called, 4859; kept static, 0 and no fifth body), which is
+    right for one the game's own helper does not `jal`; the one it does call needs only a prototype. The judge says which,
+    so every choice is a text. The all-prototype text comes first: it adds no body to a unit with four already."""
     from ..port.csource import items
-    return ''.join(chunk for chunk, name, static in items(text) if name is None or static or name in callers)
+    parts = items(text)
+    kept = [(chunk, name, static) for chunk, name, static in parts if name is None or static or name in callers]
+    dropped = {name: chunk for chunk, name, static in parts if name and not static and name not in callers}
+    wanted = []   # the dropped functions the kept bodies call, then those they call (a static one pulls in its callees)
+
+    def reach(bodies):
+        for name in dropped:
+            if name not in wanted and any(_calls(body, name) for body in bodies):
+                wanted.append(name)
+                reach([dropped[name].split('{', 1)[-1]])
+
+    reach([chunk.split('{', 1)[-1] for chunk, name, _ in kept if name])
+    if not wanted:
+        return [''.join(chunk for chunk, _, _ in kept)]
+    if len(wanted) > MAX_FREE_EXPORTS:
+        choices = [frozenset(), frozenset(wanted)]
+    else:
+        choices = [frozenset(w for i, w in enumerate(wanted) if bits >> i & 1) for bits in range(2 ** len(wanted))]
+    out = []
+    for static_ones in choices:
+        extra = []
+        for name in wanted:
+            chunk = dropped[name]
+            if name in static_ones:
+                extra.append(_static(chunk))
+            else:
+                extra.append(chunk.split('{', 1)[0].rstrip() + ';\n')
+        # prototypes and static bodies go before the code that calls them, after the file's own preprocessor lines
+        first = next((i for i, (_, name, _) in enumerate(parts) if name), len(parts))
+        head = ''.join(chunk for chunk, name, static in parts[:first])
+        rest = ''.join(chunk for chunk, name, static in parts[first:] if name is None or static or name in callers)
+        out.append(head + ''.join(extra) + rest)
+    return out
+
+
+def _static(chunk) -> str:
+    """A function's text with `static` in front of its declaration (after the comments and blank lines that lead it)."""
+    body = chunk.lstrip()
+    lead = chunk[:len(chunk) - len(body)]
+    return chunk if re.match(r'static\b', body) else lead + 'static ' + body
 
 
 @lru_cache(maxsize=16)
@@ -119,8 +171,10 @@ def evidence(net, proj, fn) -> list[str]:
     if not text:
         return []
     callers = {row['name'] for row in rows}
-    text = only(text, callers)
-    return [rename_identifiers(text, {helper: fn['name']}) for helper in shared_helpers(text, callers)]
+    out = []
+    for variant in only_variants(text, callers):
+        out += [rename_identifiers(variant, {helper: fn['name']}) for helper in shared_helpers(variant, callers)]
+    return out
 
 
 def profiles(own) -> list[dict]:
@@ -147,6 +201,71 @@ def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:
             if unit not in units:
                 units.append(unit)
     return [(unit, profile) for profile in under for unit in units]
+
+
+R_MIPS_26 = 4
+
+
+def _jal_targets(net, row, obj, found, name):
+    """[(unit symbol, project address)] for each `jal` of the unit's body `name` whose target the game's own copy of
+    that body (`row`) calls at the same offset: the pairing that names a static helper the project calls by address."""
+    from ..elfobj import extract_function
+    body = extract_function(obj, name)
+    target = net._rom_target(row).code
+    if body is None or len(target) < len(body.code):
+        return []
+    pairs = []
+    for reloc in body.relocs:
+        at = reloc.offset
+        if reloc.type != R_MIPS_26 or at + 4 > len(target):
+            continue
+        symbol = reloc.symbol
+        if symbol not in found:   # a call to a static function is a reloc against its section: the offset is in the word
+            offset = (int.from_bytes(body.code[at:at + 4], 'big' if body.big_endian else 'little') & 0x3FFFFFF) << 2
+            symbol = next((n for n, (_, start, _) in found.items() if start == offset), None)
+        if symbol is None:
+            continue
+        word = int.from_bytes(target[at:at + 4], 'big' if body.big_endian else 'little')
+        pairs.append((symbol, ((row['vram'] + at) & 0xF0000000) | (word & 0x3FFFFFF) << 2))
+    return pairs
+
+
+def named_unit(net, proj, fn, unit, profile, header) -> str:
+    """The unit with every static helper of it that the project has a function for under that function's name.
+
+    The library's file calls its helpers by their own names, the project by address (`func_80001000`), and the judge looks
+    every body of a unit up by the project's name (`private_unit`). `evidence` names the one helper it was asked about;
+    the others (the caller's other statics, and what those call) are read from the compiled unit: each body that is the
+    project's own function is compared with the game's copy, and its `jal`s that agree in place name the callee, which is
+    then followed the same way. A pair whose sizes disagree is left as it is, so the judge refuses it with its own words."""
+    from .. import compiler
+    from ..project import compiler_config
+    from ..toolchains import ToolchainError
+    from . import predecessor_context
+    from .function_names import rename_identifiers
+    try:
+        result = compiler.compile_source(compiler_config(Path(proj['root']), {'compiler': {**profile, 'timeout': 20}}),
+                                         header, unit)
+        if not result.ok:
+            return unit
+        found = predecessor_context.entries(result.obj)
+    except (ToolchainError, OSError):
+        return unit
+    store = net.project_store(proj['id'])
+    rows = {name: row for name in found if (row := predecessor_context.named_row(net, proj, name)) is not None}
+    renames, queue = {}, list(rows)
+    while queue:
+        name = queue.pop()
+        for symbol, address in _jal_targets(net, rows[name], result.obj, found, name):
+            if symbol in rows or symbol in renames:
+                continue
+            callee = store.one('SELECT * FROM functions WHERE project_id=? AND vram=?', proj['id'], address)
+            if callee is None or callee['size'] != found[symbol][2]:
+                continue
+            renames[symbol] = callee['name']
+            rows[symbol] = callee   # followed under the unit's own name; the unit is renamed once, at the end
+            queue.append(symbol)
+    return rename_identifiers(unit, renames) if renames else unit
 
 
 def accepted(net, proj, fn, unit, profile, header) -> bool:
@@ -183,6 +302,7 @@ def run(search, agent, proj, fn, source, header, own) -> bool:
         if search.limit - search.tested < RESERVE:
             break
         search.tested += 1
+        unit = named_unit(search.net, proj, fn, unit, profile, header)
         if not accepted(search.net, proj, fn, unit, profile, header):
             continue
         if deep_profiles.probe(search, agent, proj, fn, unit, profile, scored=True, review_variants=False) == 0:

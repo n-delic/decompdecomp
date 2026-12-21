@@ -195,3 +195,56 @@ def test_the_unit_takes_its_registers_from_the_callers_at_o3(tmp_path, toolchain
         assert result.ok, result.log
         listings.append(scoring.asm_text(extract_function(result.obj, FN['name'])))
     assert '$t0' in listings[0] and '$t0' not in listings[1]
+
+
+EXPORTS = '''float _ldexpf(float x, int e) { return x * e; }
+float _frexpf(float x, int *e) { *e = 1; return x; }
+int alParam(int x) { return x + 1; }
+static float rate(float x) { int e; return _ldexpf(_frexpf(x, &e), e) + rate2(x); }
+int caller(float x) { return (int)rate(x) + (int)rate(x + 1); }
+'''
+
+
+def test_an_exported_function_the_kept_ones_call_is_a_prototype_or_a_static_body_never_dropped():
+    both = library_units.only_variants(EXPORTS, {'caller'})
+    assert len(both) == 4 and all('alParam' not in text for text in both)   # unused: rightly dropped
+    assert len(set(both)) == 4
+    for text in both:   # each used export is declared before its use, by a prototype or by its own body
+        assert ('float _ldexpf(float x, int e);' in text) != ('static float _ldexpf(float x, int e) {' in text)
+        assert ('float _frexpf(float x, int *e);' in text) != ('static float _frexpf(float x, int *e) {' in text)
+    assert library_units.only(EXPORTS, {'caller'}) == both[0] and 'static float _ldexpf' not in both[0]
+
+
+def test_a_file_with_nothing_dropped_that_is_used_has_one_text():
+    assert library_units.only_variants(FILE, {'first', 'second'}) == [library_units.only(FILE, {'first', 'second'})]
+
+
+def test_the_other_static_helpers_take_the_names_the_game_calls_them_by(monkeypatch):
+    """The unit's `jal`s that agree in place with the game's copy of the caller name the helper, and so on down."""
+    from decompnet import compiler, elfobj, project
+    from decompnet.app import predecessor_context
+
+    def jal(address):
+        return (0x0C000000 | address >> 2 & 0x3FFFFFF).to_bytes(4, 'big')
+
+    found = {'caller': (1, 0, 16), '_pull': (1, 16, 12), '_rate': (1, 28, 8)}
+    rows = {'caller': {'name': 'caller', 'vram': 0x80000000, 'size': 16, 'code': (b'\0' * 4 + jal(0x80000010)).ljust(16, b'\0')},
+            0x80000010: {'name': 'func_80000010', 'vram': 0x80000010, 'size': 12, 'code': (b'\0' * 4 + jal(0x8000001C)).ljust(12, b'\0')},
+            0x8000001C: {'name': 'func_8000001C', 'vram': 0x8000001C, 'size': 8, 'code': bytes(8)}}
+    bodies = {'caller': [elfobj.Reloc(4, 4, '_pull', 0)], '_pull': [elfobj.Reloc(4, 4, '.text', 0)], '_rate': []}
+    codes = {'caller': b'\0' * 4 + (0x0C000000 | 16 >> 2).to_bytes(4, 'big') + bytes(8),
+             '_pull': b'\0' * 4 + (0x0C000000 | 28 >> 2).to_bytes(4, 'big') + bytes(4), '_rate': bytes(8)}
+    monkeypatch.setattr(compiler, 'compile_source', lambda cfg, header, unit: SimpleNamespace(ok=True, obj=b'obj'))
+    monkeypatch.setattr(project, 'compiler_config', lambda root, config: {})
+    monkeypatch.setattr(predecessor_context, 'entries', lambda obj: found)
+    monkeypatch.setattr(predecessor_context, 'named_row', lambda net, proj, name: rows.get(name) if name == 'caller' else None)
+    monkeypatch.setattr(elfobj, 'extract_function', lambda obj, name: SimpleNamespace(
+        code=codes[name], relocs=bodies[name], big_endian=True))
+    by_vram = {r['vram']: r for r in rows.values()}
+    store = SimpleNamespace(one=lambda sql, pid, vram: by_vram.get(vram))
+    net = SimpleNamespace(project_store=lambda pid: store, _rom_target=lambda row: SimpleNamespace(code=row['code']))
+    unit = 'static int _rate(void){return 1;} static int _pull(void){return _rate();} int caller(void){return _pull();}'
+    fn = {'name': 'func_8000001C'}
+    named = library_units.named_unit(net, {'id': 1, 'root': '/x'}, fn, unit, {}, '')
+    assert named == ('static int func_8000001C(void){return 1;} static int func_80000010(void){return func_8000001C();} '
+                     'int caller(void){return func_80000010();}')
