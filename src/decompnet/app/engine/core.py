@@ -365,14 +365,15 @@ class Core(Network):
                 if isinstance(self._syms, OrderedDict):
                     self._syms.move_to_end(project_id)
                 return table
+        # The symbols alone, in address order (the order idx_symbols_addr gave them in, now said: at an address that
+        # overlays share, the last one read is the address's name). This also looked every symbol up among the
+        # functions, to add a function's name as an alias when the table lacked it; the table keeps every name it is
+        # given (SymbolTable adds with alias=True), so that never added one, and the lookup was two thirds of the
+        # query: 1.15 s of 1.5 s over a home's 235 ROM games (954,000 symbols). A donor search visits more games
+        # than the cache keeps (MAX_SYMS), in every Autopilot worker, so tables are built all the time.
         rows = self.project_store(project_id).all(
-            "SELECT s.name, s.address, s.size, s.kind, f.id IS NOT NULL AS fn FROM symbols s "
-            "LEFT JOIN functions f ON f.project_id=s.project_id AND f.name=s.name "
-            "WHERE s.project_id=?", project_id)
+            "SELECT name, address, size, kind FROM symbols WHERE project_id=? ORDER BY address, rowid", project_id)
         table = SymbolTable([Symbol(r["name"], r["address"], r["size"], r["kind"]) for r in rows])
-        for row in rows:
-            if row["fn"] and row["name"] not in table.by_name:
-                table.alias(Symbol(row["name"], row["address"], row["size"], row["kind"]))
         with cache_lock:
             if isinstance(self._syms, OrderedDict):
                 _lru_put(self._syms, project_id, table, MAX_SYMS)
