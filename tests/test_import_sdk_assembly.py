@@ -478,6 +478,15 @@ def test_a_relocated_libgcc_division_body_requires_its_exact_image():
     assert new_digest not in sdk_linked._KNOWN[image]
 
 
+def test_an_sn_gcc_shooters_libgcc_division_body_requires_its_exact_image():
+    from decompnet.consoles.n64 import sdk_linked
+
+    image = '7c670b224acfa960df902c866febb679806cb3fb'
+    digest = '03337f41ec00bd0832b2737f23cedb8b6d86db30758e4a3363d1d47204cf3e4c'
+    assert sdk_linked._KNOWN[image] == {digest: ('__udivmoddi4', 1596)}
+    assert all(digest not in entries for key, entries in sdk_linked._KNOWN.items() if key != image)
+
+
 def test_owned_linked_runtime_identity_and_changed_bytes():
     from decompnet.consoles.n64 import sdk_linked
 
