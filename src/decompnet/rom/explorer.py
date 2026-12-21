@@ -120,7 +120,7 @@ def _archive_clues(image, check):
     return clues
 
 
-def _offset_table_clues(image, functions, big_endian, check):
+def _offset_table_clues(image, functions, big_endian, check, inside=()):
     """Name the files a run of rising offsets divides the image into.
 
     An N64 puzzle game keeps ~210 compressed resources behind a plain table of offsets and a second archive behind a
@@ -130,6 +130,8 @@ def _offset_table_clues(image, functions, big_endian, check):
     least MIN_TABLE_BYTES. Offsets are absolute, or, when the first is 0, counted from the table's start or from a
     base the loader keeps in its code (that game's counts from 0xBDBF0, found by _padded_base). Each entry ends where
     the next begins, so the last word is the end of the last file. Contents are not checked: the files stay tentative.
+    Words inside `inside` (validated assets' spans) are those assets' own fields: a 2-D party game's sound bank lists
+    its instruments as rising pointers, which read as one 8 MB file.
     """
     size=len(image);fmt='>' if big_endian else '<'
     words=struct.unpack_from(f'{fmt}{size//4}I',image)
@@ -156,8 +158,13 @@ def _offset_table_clues(image, functions, big_endian, check):
     def padded(files):
         return sum(1 for lo,_ in files[1:] if not image[lo-1])
 
+    inside=sorted(inside);inside_starts=[a for a,_ in inside];inside_ends=[]
+    for a,b in inside:inside_ends.append(max(inside_ends[-1] if inside_ends else 0,b))
+
     def table(start,values):
         """The table's clues, or [] when these words don't describe files."""
+        i=bisect.bisect_right(inside_starts,start)-1
+        if i>=0 and start<inside_ends[i]:return []
         # A leading 0 is the first file counted from a base, or a word of padding before an absolute table: of the
         # readings that make files, keep the one whose files most often begin right after padding.
         readings=[(start,values,0)] if values[0] else [(start+4,values[1:],0),(start,values,start)]
@@ -303,6 +310,26 @@ def _continuations(segments, functions, symbols, assets, size):
     return result
 
 
+def _decoded_program_clues(assets, size):
+    """The decoded copy of each packed program the analysis image carries: what no function or symbol covers there is
+    the program's data, which loads with it. Only bytes nothing else explains take it: text and loose code keep theirs.
+
+    An import appends a packed program's decoded bytes to its working image and maps the code it finds; a 2-D party
+    game's 0.8 MB program left 348 KB of its tables after the last function unknown. A clue, not an asset, so formats
+    inside the copy are still looked for and preferred.
+    """
+    clues = []
+    for asset in assets:
+        start = (asset.get('resource_fields') or {}).get('expanded_image_offset')
+        expanded = (asset.get('compression') or {}).get('expanded_bytes')
+        if start is None or not expanded or not 0 <= start < start+expanded <= size:
+            continue
+        clues.append(dict(offset=start, size=expanded, confidence='tentative', label='Decoded program image', decoded_program=True,
+                          reason=f"The decoded copy of the packed program at {asset['offset']:#x}: bytes no function "
+                                 'or symbol covers are its data, which loads with it.'))
+    return clues
+
+
 def _instructions(code, address, capstone):
     """Whether `code` is wholly instructions with a jump or branch in it: code that no function covers.
 
@@ -396,7 +423,7 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
             symbol_spans.append(entry)
             span(lo, hi, 'symbol', len(symbol_spans)-1)
     assets = [*assets, *_archive_clues(image, check)]
-    clues = [dict(asset) for asset in assets]
+    clues = [dict(asset) for asset in assets] + _decoded_program_clues(assets, size)
     asset_starts = sorted(c['offset'] for c in assets)
     asset_ends = []
     for c in sorted(assets,key=lambda c:c['offset']):
@@ -423,7 +450,9 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
                     if clue['confidence']=='validated':contained_end=max(contained_end,clue['offset']+clue['size'])
         progress(dict(phase='Reading image',done=min(size,lo+PAGE_BYTES),total=size))
     # After the signature scan, so a format header inside a table's file is still found and preferred.
-    for clue in _offset_table_clues(image, functions, big_endian, check):
+    validated_spans = [(c['offset'], c['offset']+c['size']) for c in assets
+                       if c.get('confidence') == 'validated' and c.get('size')]
+    for clue in _offset_table_clues(image, functions, big_endian, check, validated_spans):
         clues.append(clue);cuts.update((clue['offset'],clue['offset']+clue['size']))
     for i,c in enumerate(clues):
         span(c['offset'],min(size,c['offset']+c.get('size',16)),'clue',i)
@@ -514,6 +543,8 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
                 kind, confidence = 'data', 'tentative'
                 evidence.append(dict(label='Loads with its segment', confidence='tentative',
                                      reason=f'Inside {segment}, between what its functions and symbols cover.'))
+        if kind == 'unknown' and any(e.get('decoded_program') for e in evidence):
+            kind, confidence = 'data', 'tentative'
         if not owners:
             if STRINGS.search(sample):evidence.append(dict(label='Text',confidence='tentative',reason='Printable, NUL-terminated text in the sample.'))
             if entropy >= 7.5:evidence.append(dict(label='High entropy',confidence='tentative',reason='Could be compressed, encrypted or dense raw data. Entropy alone cannot identify a format.'))

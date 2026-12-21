@@ -66,6 +66,21 @@ def test_bytes_between_segments_at_one_offset_load_with_them():
     assert all(not r['mappings'] for r in report['regions'] if 64<=r['start']<128)
 
 
+def test_a_decoded_program_copy_past_its_mapped_code_is_its_data():
+    """A 2-D party game's decoded program left 348 KB of tables after its last function unknown."""
+    image=bytes(range(256))*4
+    program=dict(offset=0,size=256,kind='compressed',confidence='validated',label='Packed program image',
+                 resource_fields=dict(expanded_image_offset=512),compression=dict(expanded_bytes=512))
+    report=analyse(image,[mapping(start=512,end=640)],[],[],assets=[program])
+    tail=[r for r in report['regions'] if r['start']>=640]
+    assert tail and all((r['kind'],r['confidence'])==('data','tentative') for r in tail)
+    assert any(e.get('label')=='Decoded program image' for e in tail[0]['evidence'])
+    # Without the copy's place, the same bytes are unknown.
+    del program['resource_fields']['expanded_image_offset']
+    report=analyse(image,[mapping(start=512,end=640)],[],[],assets=[program])
+    assert all(r['kind']=='unknown' for r in report['regions'] if r['start']>=640)
+
+
 def test_loose_bytes_inside_a_segment_are_code_when_they_decode_and_data_otherwise():
     """A packed shooter's entry routine, a function its list missed and floats between functions were unknown."""
     from decompnet import arch
@@ -1122,6 +1137,15 @@ def test_offset_tables_name_the_files_they_divide_the_image_into(layout):
     assert [files[f'{name}/{i}'] for i in range(20)]==[(data+a,data+b) for a,b in zip(offsets,offsets[1:])]
     assert any(e['label']=='Offset table (20 files)' for r in rows if r['start']==TABLE_AT for e in r['evidence'])
     assert not [r for r in rows if data<=r['start']<data+offsets[-1] and r['kind']=='unknown']
+
+
+def test_rising_words_inside_a_validated_asset_are_its_fields_not_a_file_table():
+    """A 2-D party game's sound bank lists its instruments as rising pointers, which read as one 8 MB file."""
+    image,data,offsets=_offset_table_image('absolute')
+    bank=dict(offset=TABLE_AT-16,size=0x80,kind='audio',confidence='validated',label='Sound bank')
+    rows=analyse(image,[],[],[],assets=[bank])['regions']
+    assert not any(r['archive_path'] for r in rows)
+    assert not any(e.get('label','').startswith('Offset table') for r in rows for e in r['evidence'])
 
 
 def test_rising_numbers_that_are_not_files_stay_unknown():
