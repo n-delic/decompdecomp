@@ -42,7 +42,7 @@ def test_the_worker_describes_a_function_so_a_search_needs_only_its_name(tmp_pat
 
 def test_the_worker_serves_the_function_op_and_returns_the_apps_rows_on_request(tmp_path, monkeypatch):
     net = project(tmp_path)
-    rows = SimpleNamespace(score=12, render=lambda **kw: "1 register\n- jr $ra | + jr $v0")
+    rows = SimpleNamespace(score=12, percent=88.0, render=lambda **kw: "1 register\n- jr $ra | + jr $v0")
     monkeypatch.setattr(net, "_judge_with", lambda proj, fn, toolchain, flags, source: (False, rows, ""))
     target = bytes([1, 3, 0xE0, 8]).hex()
     request = {"slug": "game", "function": {"name": "f1", "vram": 0x80001100, "target": target},
@@ -94,7 +94,7 @@ def test_fast_judge_resolves_the_target_header_and_profile_itself(tmp_path, monk
 def test_the_worker_shows_sixty_rows_by_default_and_all_of_them_on_request(tmp_path, monkeypatch):
     net = project(tmp_path)
     rows = [("|", f"addu $t0, $t0, $t{i % 8}", f"addu $t1, $t1, $t{i % 8}") for i in range(200)]
-    diff = SimpleNamespace(score=5, render=lambda **kw: scoring.render_rows(rows, **kw))
+    diff = SimpleNamespace(score=5, percent=95.0, render=lambda **kw: scoring.render_rows(rows, **kw))
     monkeypatch.setattr(net, "_judge_with", lambda proj, fn, toolchain, flags, source: (False, diff, ""))
     target = bytes([1, 3, 0xE0, 8]).hex()
     request = {"slug": "game", "function": {"name": "f1", "vram": 0x80001100, "target": target}, "diff": True,
@@ -252,3 +252,42 @@ def test_diff_says_the_judges_reason_before_the_rows():
     assert fast.diff_report({"detail": why, "diff": "1 operand"}) == [why, "1 operand"]
     assert fast.diff_report({"detail": "", "diff": "1 operand"}) == ["1 operand"]
     assert fast.diff_report({"detail": why}) == [why]
+
+
+def test_a_judge_that_is_dropped_or_closed_ends_and_reaps_its_worker(tmp_path, monkeypatch):
+    """A script that made a Judge per function left a worker behind for each one it never closed: the worker ends
+    only when its stdin closes, and Python keeps the pipes of a dropped process object whose child still runs."""
+    import gc
+
+    fast = stub_decomp(tmp_path, monkeypatch)
+    judge = fast.Judge("game", "f1")
+    worker = judge.proc
+    del judge
+    gc.collect()
+    assert worker.returncode is not None  # ended and reaped, not left running or as a zombie
+
+    with fast.Judge("game", "f1") as judge:
+        worker = judge.proc
+        assert judge.score("other") == 30
+    assert worker.returncode is not None
+    judge.close()  # closing twice is harmless
+
+
+def test_a_judge_whose_first_request_fails_leaves_no_worker(tmp_path, monkeypatch):
+    import gc
+
+    fast = stub_decomp(tmp_path, monkeypatch)
+    workers = []
+    started = fast.subprocess.Popen
+    monkeypatch.setattr(fast.subprocess, "Popen", lambda *a, **k: workers.append(started(*a, **k)) or workers[-1])
+    asked = fast.Judge.ask
+
+    def refused(self, request):  # as the worker's "no project" reply: ask() raises SystemExit with the worker running
+        asked(self, request)
+        raise SystemExit("no project")
+
+    monkeypatch.setattr(fast.Judge, "ask", refused)
+    with pytest.raises(SystemExit):
+        fast.Judge("game", "f1")
+    gc.collect()
+    assert len(workers) == 1 and workers[0].returncode is not None

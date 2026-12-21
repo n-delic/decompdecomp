@@ -31,6 +31,7 @@ import json
 import os
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,7 +61,25 @@ def find_decomp(explicit=None):
     return next((c for c in candidates if c and os.path.exists(c)), candidates[-1])
 
 
+def stop_worker(proc):
+    """End a judge worker and reap it. The worker only ends when its stdin closes, and Python keeps the pipes of a
+    process object that was dropped while its child ran (subprocess._active), so a Judge that was never closed (one
+    whose first request failed, in a loop that makes a Judge per function) left a worker behind per iteration until
+    the script ended; one that was only terminated stayed as a zombie."""
+    for pipe in (proc.stdin, proc.stdout):
+        try:
+            pipe.close()
+        except OSError:  # a worker that already died: nothing to flush to
+            pass
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
 class Judge:
+    """One judge worker for one function. `close()` it, or use it as `with Judge(...) as j:`; a Judge that is dropped
+    or outlives the script ends its worker too (stop_worker)."""
+
     def __init__(self, slug, name, vram=None, target_hex=None, toolchain=None, flags=None, decomp=None, home=None,
                  extra_flags=None):
         self.slug, self.name = slug, name
@@ -102,8 +121,11 @@ class Judge:
 
     def ask(self, request):
         if self.proc is None or self.proc.poll() is not None:
+            self.close()  # a worker that died: reap it before starting the next
             self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL, text=True, env=self.env)
+            # runs once: at close(), when this Judge is collected, or when the script exits
+            self.stop = weakref.finalize(self, stop_worker, self.proc)
         self.proc.stdin.write(json.dumps(request) + "\n")
         self.proc.stdin.flush()
         reply = json.loads(self.proc.stdout.readline())
@@ -139,7 +161,13 @@ class Judge:
 
     def close(self):
         if self.proc:
-            self.proc.kill()
+            self.stop()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
 
 def add_profile_arguments(ap):
