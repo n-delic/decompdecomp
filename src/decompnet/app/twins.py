@@ -570,6 +570,7 @@ class Twins:
         self.net = net
         self._prints: OrderedDict[int, tuple[float, tuple | None, dict[int, Print]]] = OrderedDict()  # (when, ROM layout, prints)
         self._index_stamps: dict[int, tuple] = {}
+        self._fork_keys: dict[int, tuple] = {}  # project id -> (version, (matched keys, other keys)): fork_keys
         self._donors = DonorIndex()  # what each game offers as look-alikes (suggestions)
         self._print_generations = defaultdict(int)
         self._index_lock = threading.Lock()  # full refresh and new matches cannot erase each other's rows
@@ -696,9 +697,70 @@ class Twins:
                 pass
         return out
 
+    FORK_KEYS_VERSION = 1
+
+    def fork_keys(self, proj) -> tuple[frozenset | None, frozenset | None] | None:
+        """The fingerprints an imported project has: (of its matched functions, of the others), hand-written
+        assembly left out. A side is None while one of its functions has no fingerprint yet (its object isn't
+        built), and the whole is None when they can't be told now: the caller then reads the project as before.
+
+        A donor search asked each imported donor for its fingerprints by reading its `twins.json` (megabytes: 120 MB
+        over the 54 imported games of one home), its build's units and a stat of every target object (37,000), in
+        every Autopilot worker and up to three times a pass (same code, shared code, unfinished code); only eight
+        parsed files are kept. For most games 38 to 54 of those 54 donors share no fingerprint with the open
+        functions at all. The keys are kept in the donor's own database (view_snapshots.persistent), so telling that
+        costs one small read. They are read again when the donor's functions change (their name, unit, status or
+        code: the `assembly_report` revision), when its build is configured again (objdiff.json), and once a day,
+        which is when rebuilt target objects are noticed."""
+        from .view_snapshots import persistent
+        pid = proj['id']
+        try:
+            store = self.net.project_store(pid)
+            try:
+                st = (Path(proj['root']) / 'objdiff.json').stat()
+                build = [st.st_mtime_ns, st.st_size]
+            except (OSError, TypeError):
+                build = None
+            version = [_CACHE_VERSION, self.FORK_KEYS_VERSION, build, store.read_version('assembly_report', pid),
+                       int(time.time() // 86400)]
+            with self._lock:
+                hit = self._fork_keys.get(pid)
+            if hit is not None and hit[0] == version:
+                return hit[1]
+
+            def read():
+                prints = self._fork_prints(proj)
+                sides = {'matched': set(), 'other': set()}
+                whole = {'matched': True, 'other': True}
+                for row in store.all('SELECT id,status FROM functions WHERE project_id=?', pid):
+                    side = 'matched' if row['status'] == 'matched' else 'other'
+                    found = prints.get(row['id'])
+                    if found is None:
+                        whole[side] = False
+                    elif not found.asm:
+                        sides[side].add(found.key)
+                return {side: sorted(keys) if whole[side] else None for side, keys in sides.items()}
+            saved = persistent(store, ['fork-keys', pid], version, read)
+            found = tuple(None if saved[side] is None else frozenset(saved[side]) for side in ('matched', 'other'))
+        except (NetworkError, ReadPending, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            return None
+        with self._lock:
+            self._fork_keys[pid] = (version, found)
+        return found
+
+    def fork_shares(self, other, keys, *, matched=True, others=False) -> bool:
+        """Whether the imported project `other` may have a function with one of the fingerprints `keys`, among its
+        matched functions and/or the others. False only when it is known to have none."""
+        found = self.fork_keys(other)
+        if found is None:
+            return True
+        return any(side is None or not side.isdisjoint(keys)
+                   for side, asked in zip(found, (matched, others)) if asked)
+
     def forget(self, proj) -> None:
         with self._lock:
             self._prints.pop(proj["id"], None)
+            self._fork_keys.pop(proj["id"], None)
             self._print_generations[proj['id']] += 1
 
     # ------------------------------------------------------------------ who's whose twin
@@ -1808,6 +1870,10 @@ class Twins:
         """
         from .. import consoles
 
+        # Only a function with one of the wanted fingerprints is tried (a manual search also looks inside merged
+        # functions and past relocation layouts): a donor with none is not read at all (fork_keys).
+        if not getattr(job, 'cross_exhaustive', False) and not self.fork_shares(other, wanted):
+            return 0
         _, fp, cfg = self.net.forks.get(other["slug"])
         console = consoles.of(cfg)
         if console.arch != proj["arch"] or console.big_endian != bool(proj["big_endian"]):

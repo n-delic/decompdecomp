@@ -92,6 +92,9 @@ def discover(twins, proj, *, job=None, force=False, donors=None, matched_only=Fa
         # Borrowed: a donor that was closed is closed again (project_files.Files.borrowed); this ran after every
         # match and opened all of a home's projects.
         with borrowed(other['id']):
+            # An imported donor with none of the wanted fingerprints is not read (Twins.fork_keys).
+            if net.cfg(other).get("kind") == "fork" and not twins.fork_shares(other, wanted, others=not matched_only):
+                continue
             donor_rows = net.project_store(other['id']).all('SELECT id,name,status FROM functions WHERE project_id=?'
                                       + (" AND status='matched'" if matched_only else ''), other['id'])
             if not donor_rows:

@@ -188,6 +188,8 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
             try:
                 if machine(net, other) != target_machine:
                     continue
+                if net.fork_slug(other['slug']) and not twins.fork_shares(other, wanted, matched=False, others=True):
+                    continue  # an imported donor with none of the wanted fingerprints is not read (Twins.fork_keys)
                 donor_store = net.project_store(other['id'])
                 donors = donor_store.all("SELECT id,best_score,n_insns FROM main.functions WHERE project_id=? AND status='open' "
                                          'AND best_source IS NOT NULL AND best_score IS NOT NULL ORDER BY best_score,id', other['id'])
@@ -247,6 +249,8 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
         try:
             if machine(net, other) != target_machine:
                 continue
+            if net.fork_slug(other['slug']) and not twins.fork_shares(other, wanted, matched=False, others=True):
+                continue  # an imported donor with none of the wanted fingerprints is not read (Twins.fork_keys)
             donor_store = net.project_store(other['id'])
             # Selection needs only scalar scores/IDs. Saved C can be a large
             # compressed payload, and most donors have no eligible target here.
