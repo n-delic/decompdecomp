@@ -1129,8 +1129,15 @@ For each manual step that moved the score, answer: **could the permuter have don
   ```bash
   tool=$(scripts/warm_repair.sh tool)                 # a built binary; a note names any rule of main it is too old for
   "$tool" rules check rules/<id>.json                 # its problems, or ok
-  DECOMP_REPAIR_RULES=rules "$tool" run rule:<id> FILE.c --function F   # its children, from the C before your fix
+  DECOMP_REPAIR_RULES=rules "$tool" run rule:<id> FILE.c --function F --asm TARGET.s   # its children, from the C before your fix
   ```
+  **Pass the target's assembly (`--asm`) when the rule reads it** (`gate.asm_has`, `asm_matches`): without it `run`, and
+  `propose FILE.c --function F --asm TARGET.s --arch mips --only rule:<id>` alike, find no instructions, print no
+  children and exit 0, which looks like a rule that does not fit.
+  **A changed copy of a rule the binary already ships is not what runs**: the compiled-in rule keeps the id, and your
+  file is skipped (`rules check` still says ok; `rules list` says "already used by builtin:..."). When you extend a
+  rule, try it from a copy outside `rules/` with a scratch `id` (`<id>_scratch.json`, in a folder of its own named by
+  `DECOMP_REPAIR_RULES`), then move the change back into the real file.
   Run it on the C before your fix (the child must be the fix, and `fast_judge` must give it the score you got by hand)
   and on C without the shape (no child). Put both in the PR, say that nothing was compiled, and merge: the library's
   `release` workflow tests every shipped rule before it tags. If `tool` finds no binary recent enough, a matcher
