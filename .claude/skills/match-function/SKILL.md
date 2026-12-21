@@ -1121,7 +1121,7 @@ For each manual step that moved the score, answer: **could the permuter have don
   **Checking a rule: no cargo build, no cargo test, no warm slot.** Use a `decomprepair` that is already built, in any
   light clone of decomp-repair (`git clone --depth 1`) for the branch and the PR:
   ```bash
-  tool=$(scripts/warm_repair.sh tool)                 # a built binary that knows every rule on origin/main
+  tool=$(scripts/warm_repair.sh tool)                 # a built binary; a note names any rule of main it is too old for
   "$tool" rules check rules/<id>.json                 # its problems, or ok
   DECOMP_REPAIR_RULES=rules "$tool" run rule:<id> FILE.c --function F   # its children, from the C before your fix
   ```

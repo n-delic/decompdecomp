@@ -382,6 +382,34 @@ def test_the_wrapper_refuses_a_test_run_that_names_no_target(env, tmp_path):
     assert cargo_run("test", "--release", DECOMP_REPAIR_FULL_TESTS="1").stdout.strip() == "compiled"  # a person's way through
 
 
+def test_tool_falls_back_to_the_build_that_refuses_the_fewest_rules(env):
+    """One rule using a brand-new engine key left every matcher without a checker, and matchers build nothing."""
+    remote = Path(env["DECOMP_REPAIR_REMOTE"])
+    (remote / "rules").mkdir()
+    for name in ("old", "newer", "newest"):
+        (remote / "rules" / f"{name}.json").write_text(f'{{"key": "{name}"}}')
+    subprocess.run([*GIT, "-C", str(remote), "add", "."], check=True)
+    subprocess.run([*GIT, "-C", str(remote), "commit", "-qm", "rules"], check=True)
+
+    def build(slot, refuses, age):
+        path = Path(slot) / "target" / "release" / "decomprepair"
+        path.parent.mkdir(parents=True)
+        path.write_text(f'#!/bin/sh\nshift 2\ncat "$@" | grep -qE \'"({refuses})"\' && exit 1\nexit 0\n')
+        path.chmod(0o755)
+        os.utime(path, (time.time() - age,) * 2)
+        return path
+
+    env["DECOMP_REPAIR_SLOT_MAX"] = "3"
+    a, b, c = (run(env, "claim", f"feat/{x}").stdout.strip() for x in "abc")
+    build(a, "old|newer|newest", 0)  # refuses everything: broken, never handed out
+    assert run(env, "tool", check=False).returncode == 1
+    build(b, "newer|newest", 50)
+    closest = build(c, "newest", 100)
+    result = run(env, "tool")
+    assert result.stdout.strip() == str(closest)
+    assert "newest.json" in result.stderr and "newer.json" not in result.stderr
+
+
 def test_tool_prints_the_newest_built_binary_that_knows_every_rule_on_main(env):
     """The newest builds of several slots refused a rule that main already had: it used a guard added after them."""
     remote = Path(env["DECOMP_REPAIR_REMOTE"])

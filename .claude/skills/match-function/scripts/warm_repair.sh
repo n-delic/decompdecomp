@@ -451,18 +451,30 @@ list() {
   waiting | awk '{ print "waiting " NR ": " $2 }'
 }
 
-tool() {  # the newest built `decomprepair` of any slot that accepts every rule on origin/main; only reads the slots
-  local rules bin
+tool() {  # the built `decomprepair` of any slot that accepts the most rules of origin/main; only reads the slots
+  local rules bin refused best="" fewest=""
   [ -d "$SLOTS/repo.git" ] || { echo "no slots yet: nothing is built here" >&2; exit 1; }
   git -C "$SLOTS/repo.git" fetch -q origin || true
   rules="$(mktemp -d)"
   trap "rm -rf '$rules'" EXIT  # expanded now: the variable is gone when the script exits
   git -C "$SLOTS/repo.git" archive origin/main rules | tar -x -C "$rules"
   while IFS= read -r bin; do
-    # an older build refuses a rule that uses a guard added since, and would refuse the caller's too
-    if [ -x "$bin" ] && "$bin" rules check "$rules"/rules/*.json >/dev/null 2>&1; then echo "$bin"; return; fi
+    [ -x "$bin" ] || continue
+    if "$bin" rules check "$rules"/rules/*.json >/dev/null 2>&1; then echo "$bin"; return; fi
+    # One rule written for an engine nobody has built yet must not leave every matcher without a checker (they build
+    # nothing), so keep the build that refuses the fewest, the newest of equals, and say which rules it can't read.
+    refused="$(for f in "$rules"/rules/*.json; do "$bin" rules check "$f" >/dev/null 2>&1 || basename "$f"; done)"
+    # refusing everything is a broken or ancient build, not one that is a little behind
+    [ "$(wc -l <<<"$refused")" -lt "$(ls "$rules"/rules/*.json | wc -l)" ] || continue
+    if [ -z "$fewest" ] || [ "$(wc -l <<<"$refused")" -lt "$(wc -l <<<"$fewest")" ]; then best="$bin"; fewest="$refused"; fi
   done < <(ls -t "$SLOTS"/[0-9]*/dr/target/release/decomprepair 2>/dev/null)
-  echo "no built decomprepair here knows every rule on origin/main. Build one once, in a slot:" \
+  if [ -n "$best" ]; then
+    echo "note: this build is older than some rules on origin/main and refuses" $fewest"." \
+      "It checks every other rule; a rule that uses the same new keys needs a newer build (a builder's next one)." >&2
+    echo "$best"
+    return
+  fi
+  echo "no built decomprepair here can check rules. A builder makes one, in a slot:" \
     "cargo build --release --bin decomprepair" >&2
   exit 1
 }
