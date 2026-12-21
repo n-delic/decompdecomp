@@ -1606,6 +1606,7 @@ owner's judge decides, so it only misleads the contributor).
   Planned: run both on a PS1, PS2 and PSP game, and boundary proposals for other processors and project mode once
   boundary repair reaches them.
 
+  Agents can also propose `reopen` (a set-aside function that C makes after all; not one the project's library setting or library detection put aside; undo files it again) and `set_aside_sdk` on a function filed as plain assembly that is really library code.
 - **The Deep Permuter detects which compiler built a near-match.** An N64 game built with KMC GCC 2.7.2 had eight
   near-matches stuck at score 10 that were SN GCC 2.8.1 code. Under SN their saved C was exact, or one edit away. The
   first sweep tried one compiler per family, and SN and KMC are both GCC. It also listened only for an exact match.

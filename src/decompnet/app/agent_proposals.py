@@ -34,9 +34,11 @@ SET_ASIDE = {'set_aside': False, 'set_aside_sdk': True}  # action: Network.set_a
 # the `decomp boundary` command).
 BOUNDARY = ('delay_slot', 'join_previous', 'adjust', 'padding', 'data', 'keep', 'trim_start', 'split_end', 'split_gap',
             'extend_start')
-ACTIONS = (*SET_ASIDE, *BOUNDARY)
+REOPEN = 'reopen'  # the reverse: a set-aside function that C makes after all (given back to the agents)
+ACTIONS = (*SET_ASIDE, REOPEN, *BOUNDARY)
 WITH_END = ('adjust', 'trim_start', 'split_end', 'split_gap')
 LABELS = {'set_aside': 'Set aside: hand-written assembly', 'set_aside_sdk': 'Set aside: SDK or library code',
+          'reopen': 'Give it back to the agents: C makes it',
           'delay_slot': 'Include the missing delay slot', 'join_previous': 'Join with the preceding function',
           'adjust': 'Move the end', 'padding': 'Archive as padding', 'data': 'Archive as data',
           'keep': 'Keep as a separate entry', 'trim_start': 'Start later: archive the words before the entry',
@@ -131,10 +133,16 @@ def propose(net, agent, slug, function, action, evidence, end='', entry='', appl
         raise NetworkError(f'{fn["name"]} is archived; there is nothing to change.')
     end_at, entry_at = _address(end, 'end'), _address(entry, 'entry')
     if action in SET_ASIDE:
-        allowed = ('open', 'matched') if SET_ASIDE[action] else ('open',)
+        allowed = ('open', 'matched', 'asm') if SET_ASIDE[action] else ('open',)
         if fn['status'] not in allowed:
             raise NetworkError(f'{fn["name"]} is {fn["status"]}: only an open function can be set aside'
                                + (' (a matched one only as SDK or library code: set_aside_sdk)' if fn['status'] == 'matched' else '') + '.')
+        if fn['status'] == 'asm' and not net.refilable_as_library(fn):
+            raise NetworkError(f'{fn["name"]} is already set aside as library code, or by the project\'s library setting: '
+                               'there is nothing to refile.')
+        prints, extent = [_row_print(fn)], None
+    elif action == REOPEN:
+        _reopenable(fn)
         prints, extent = [_row_print(fn)], None
     else:
         if action in WITH_END and end_at is None:
@@ -173,6 +181,17 @@ def propose(net, agent, slug, function, action, evidence, end='', entry='', appl
             'approves or dismisses it under "Waiting for you". Release the function and work on another.')
 
 
+def _reopenable(fn):
+    """A function filed as assembly by a verdict or a rule, not one the project's library setting put aside (that is the
+    user's choice, not a wrong verdict) and not one library detection identified (library code is not C to match here)."""
+    meta = json.loads(fn['meta'] or '{}')
+    if fn['status'] != 'asm':
+        raise NetworkError(f'{fn["name"]} is {fn["status"]}: only a set-aside function can be given back.')
+    if meta.get('set_aside') or meta.get('verified_assembly'):
+        raise NetworkError(f'{fn["name"]} is set aside as library code by the project\'s setting or library detection: '
+                           'that is the user\'s choice. To match it anyway, the user turns the setting off.')
+
+
 def _apply_now(net, slug, item, agent) -> str:
     """Apply a proposal the agent asked to apply itself; on a refusal it stays pending for the user."""
     lines = []
@@ -184,7 +203,7 @@ def _apply_now(net, slug, item, agent) -> str:
     with net.project_store(proj['id']).tx() as db:
         net._event(db, proj['id'], agent.id, 'proposal', f'{item["function"]}: {LABELS[item["action"]]} (applied by the agent)')
     return (f'Applied: {LABELS[item["action"]]} for {item["function"]}. The user can undo it from the proposals list'
-            + (' or Repair history.' if item['action'] not in SET_ASIDE else '.')
+            + (' or Repair history.' if item['action'] not in (*SET_ASIDE, REOPEN) else '.')
             + ' Claim the function(s) it opened and match them.')
 
 
@@ -214,7 +233,7 @@ def listing(net, slug) -> dict:
         public = {k: item.get(k) for k in ('id', 'function', 'action', 'end', 'entry', 'extent', 't', 'status',
                                            'decided', 'result', 'error')}
         public['label'] = LABELS.get(item['action'], item['action'])
-        public['kind'] = 'set_aside' if item['action'] in SET_ASIDE else 'boundary'
+        public['kind'] = 'set_aside' if item['action'] in (*SET_ASIDE, REOPEN) else 'boundary'
         public['agents'] = [{'name': name, **said} for name, said in sorted(item['agents'].items(), key=lambda kv: kv[1]['t'])]
         public['stale'] = _stale(net, slug, item) if item['status'] == 'pending' else ''
         public['undoable'] = item['status'] == 'approved' and bool(item.get('result'))
@@ -255,6 +274,13 @@ def approve(net, slug, pid, log=print, by='') -> dict:
         log(f'Setting {item["function"]} aside…')
         net.set_aside_by_you(item['function'], slug, _why(item, by)[:1500], library=SET_ASIDE[action])
         result = {'function': item['function']}
+    elif action == REOPEN:
+        log(f'Giving {item["function"]} back to the agents…')
+        fn = net._function(item['function'], slug)
+        _reopenable(fn)
+        before = json.loads(fn['meta'] or '{}')
+        net.reopen(item['function'], slug)
+        result = {'function': item['function'], 'meta': before}
     else:
         plan = boundary_repairs.preview(net, slug, item['function'], action, item['end'], entry=item['entry'])
         extent = {k: plan[k] for k in item['extent']}
@@ -265,7 +291,7 @@ def approve(net, slug, pid, log=print, by='') -> dict:
                                         item['end'], _why(item, by), log, entry=item['entry'])
     item.update(status='approved', decided=time.time(), result=result, by=by or 'you')
     _save(net, proj, key, item)
-    log('Approved. It can be undone from this list' + (' or Repair history.' if action not in SET_ASIDE else
+    log('Approved. It can be undone from this list' + (' or Repair history.' if action not in (*SET_ASIDE, REOPEN) else
                                                        ' or the function page (Give it back to the agents).'))
     return {'approved': item['id'], 'result': result}
 
@@ -284,7 +310,9 @@ def undo(net, slug, pid, log=print) -> dict:
     proj, key, item = _find(net, slug, pid)
     if item['status'] != 'approved' or not item.get('result'):
         raise NetworkError('Only an approved proposal can be undone.')
-    if item['action'] in SET_ASIDE:
+    if item['action'] == REOPEN:
+        net.set_aside_again(item['function'], slug, item['result']['meta'])
+    elif item['action'] in SET_ASIDE:
         fn = _function(net, slug, item['function'])
         if fn is None or fn['status'] != 'asm':
             raise NetworkError(f'{item["function"]} is no longer set aside; there is nothing to undo.')

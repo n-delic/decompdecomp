@@ -2291,10 +2291,13 @@ class Network:
         to the agents opens it again."""
         fn = self._function(function, project)
         store = self.project_store(fn["project_id"])
-        allowed = ("open", "matched") if library else ("open",)
+        allowed = ("open", "matched", "asm") if library else ("open",)
         if fn["status"] not in allowed:
             raise NetworkError(f"{fn['name']} isn't open (it's {fn['status']}): only an open function can be set aside"
                                + (" (a matched one only as library code)" if fn["status"] == "matched" else ""))
+        if fn["status"] == "asm" and not self.refilable_as_library(fn):
+            raise NetworkError(f"{fn['name']} is already set aside as library code, or by the project's library setting: "
+                               "there is nothing to refile.")
         why = why.strip() or ("library or runtime code, not the game's own" if library else "no C makes it")
         meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k != "reopened"}
         meta["not_c"] = {**meta.get("not_c", {}), "you": {"model": "you", "why": why[:NOTE_CHARS], "t": time.time()}}
@@ -2305,6 +2308,16 @@ class Network:
             db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
             db.execute("UPDATE functions SET status='asm', meta=? WHERE id=? AND status=?", (json.dumps(meta), fn["id"], fn["status"]))
             self._event(db, fn["project_id"], None, "not_c", f"{fn['name']}: set aside by you ({why[:120]})")
+
+    @staticmethod
+    def refilable_as_library(fn) -> bool:
+        """Whether a set-aside function is filed as plain hand-written assembly (an agents' verdict, a set-aside rule, or the
+        user's word) and could be library code instead: libultra's exception handler and its dispatcher were filed by
+        `asm_reason` as assembly, and nothing could say what they are. Not one already identified as SDK code, set aside
+        by the project's library setting, or filed as library code."""
+        meta = json.loads(fn["meta"] or "{}")
+        return (fn["status"] == "asm" and bool(meta.get("asm_code")) and not meta.get("verified_assembly")
+                and not meta.get("set_aside") and "library code" not in str(meta["asm_code"]))
 
     def joined(self, function: str, project: str | None = None) -> None:
         """Pieces were joined to `function`: what set it aside (its shape, agents' verdicts) was about a piece of it,
@@ -2333,6 +2346,17 @@ class Network:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'",
                        (json.dumps({**meta, "reopened": True}), fn["id"]))
             self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (you gave it back to the agents)")
+
+    def set_aside_again(self, function: str, project: str | None, meta: dict) -> None:
+        """Undo of `reopen`: the function is filed as it was (`meta` is what `reopen` took off it), when nothing has
+        happened to it since: it is still open and unclaimed."""
+        fn = self._function(function, project)
+        if fn["status"] != "open" or self.project_store(fn["project_id"]).one(
+                "SELECT 1 FROM claims WHERE function_id=?", fn["id"]):
+            raise NetworkError(f"{fn['name']} is not open and free any more; there is nothing to file again.")
+        with self.project_store(fn["project_id"]).tx() as db:
+            db.execute("UPDATE functions SET status='asm', meta=? WHERE id=? AND status='open'", (json.dumps(meta), fn["id"]))
+            self._event(db, fn["project_id"], None, "not_c", f"{fn['name']}: set aside again (the agents' reopening was undone)")
 
     def release_stopped(self, agent_ids, *, project: str | None = None) -> list[str]:
         """The claims of agents whose process is gone, released at once instead of holding their

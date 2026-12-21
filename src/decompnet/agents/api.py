@@ -713,11 +713,11 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
               end=st("Exclusive hex end for adjust and split_gap; the real entry for trim_start and split_end"),
               confidence=st("strong, tentative, unclear"), entry=st("split_gap: where the next function starts"))),
         "propose_change": ("Propose a change with evidence; it waits for the user unless apply=true applies it now (undoable). "
-                           "set_aside (hand-written assembly), set_aside_sdk (SDK, driver or library code), or a boundary "
+                           "set_aside (hand-written assembly), set_aside_sdk (SDK, driver or library code; also for a function filed as plain assembly), reopen (a set-aside function that C makes after all), or a boundary "
                            "change (mapped MIPS ROM): delay_slot, join_previous, adjust, padding, data, keep, trim_start, "
                            "split_end, split_gap (end after the return, entry at the next prologue; stray words between "
                            "stay out of any function).",
-            s(function=st("function", True), action=st("set_aside, set_aside_sdk, delay_slot, join_previous, adjust, padding, data, keep, trim_start, split_end, split_gap", True),
+            s(function=st("function", True), action=st("set_aside, set_aside_sdk, reopen, delay_slot, join_previous, adjust, padding, data, keep, trim_start, split_end, split_gap", True),
               evidence=st("instructions and addresses that show it, and what you could not rule out", True),
               end=st("hex address: adjust's new end, trim_start/split_end's real entry, split_gap's end"),
               entry=st("split_gap: hex address where the next function starts"),

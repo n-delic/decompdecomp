@@ -333,3 +333,59 @@ def test_an_agent_extends_a_start_to_a_prologue_word_left_in_no_function(tmp_pat
     assert fn['vram'] == BASE and fn['size'] == 16 and fn['target'] == image
     proposals.undo(net, 'game', _only(net)['id'])
     assert net._function('late', 'game')['vram'] == BASE + 4
+
+
+EVIDENCE = ('0x80001000 saves no register, the loads are $a0-relative and the exit is the plain return: nothing '
+            'the compiler would not write, and its unit compiles to the same bytes')
+
+
+def _filed_as_assembly(net, **meta):
+    """`merged` filed as plain assembly by a rule (an asm_code reason only), with whatever else `meta` adds."""
+    row = net._function('merged', 'game')
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='asm', meta=? WHERE id=?",
+                   (json.dumps({'asm_code': 'writes s0 before saving it', **meta}), row['id']))
+
+
+def test_a_function_filed_as_plain_assembly_can_be_refiled_as_library_code(game):
+    net, agent = game
+    _filed_as_assembly(net)
+    said = proposals.propose(net, agent, 'game', 'merged', 'set_aside_sdk', EVIDENCE, apply=True)
+    assert said.startswith('Applied'), said
+    row = net._function('merged', 'game')
+    assert row['status'] == 'asm' and 'library code' in json.loads(row['meta'])['asm_code']
+    # now it is library code already: refiling again has nothing to do
+    with pytest.raises(NetworkError, match='already set aside as library code'):
+        proposals.propose(net, agent, 'game', 'merged', 'set_aside_sdk', EVIDENCE)
+
+
+@pytest.mark.parametrize('meta', [{'set_aside': 'library'}, {'verified_assembly': {'kind': 'sdk'}}])
+def test_what_the_project_or_library_detection_filed_is_not_refiled_or_reopened(game, meta):
+    net, agent = game
+    _filed_as_assembly(net, **meta)
+    with pytest.raises(NetworkError, match='already set aside as library code|library setting'):
+        proposals.propose(net, agent, 'game', 'merged', 'set_aside_sdk', EVIDENCE)
+    with pytest.raises(NetworkError, match='library'):
+        proposals.propose(net, agent, 'game', 'merged', 'reopen', EVIDENCE)
+
+
+def test_an_agent_gives_a_wrongly_set_aside_function_back_and_it_is_filed_again_by_undo(game):
+    net, agent = game
+    _filed_as_assembly(net)
+    before = json.loads(net._function('merged', 'game')['meta'])
+    said = tools.call(net, agent, 'game', 'propose_change', {'function': 'merged', 'action': 'reopen', 'evidence': EVIDENCE})
+    assert said.startswith('Proposal saved') and net._function('merged', 'game')['status'] == 'asm'
+    item = _only(net)
+    assert item['label'].startswith('Give it back') and item['kind'] == 'set_aside'
+    proposals.approve(net, 'game', item['id'])
+    row = net._function('merged', 'game')
+    assert row['status'] == 'open' and json.loads(row['meta']).get('reopened') and 'asm_code' not in json.loads(row['meta'])
+    proposals.undo(net, 'game', item['id'])
+    row = net._function('merged', 'game')
+    assert row['status'] == 'asm' and json.loads(row['meta']) == before
+
+
+def test_only_a_set_aside_function_can_be_given_back(game):
+    net, agent = game
+    with pytest.raises(NetworkError, match='only a set-aside function'):
+        proposals.propose(net, agent, 'game', 'merged', 'reopen', EVIDENCE)
