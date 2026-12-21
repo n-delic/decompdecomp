@@ -3,6 +3,7 @@ import re
 import struct
 from types import SimpleNamespace
 
+from ..network import NetworkError
 from ..rom.symbols import address_name
 
 MAX_SYMBOLS = 16  # constants and strings; jump tables don't count (below)
@@ -16,8 +17,10 @@ MAX_CHECKED_CASES = 4096
 # `lw $v0, %lo(D_80183198)($at)` followed by `jr $v0`: a dispatch through a table the symbol list calls data.
 _DISPATCH = re.compile(r'\blw\s+(\$\w+),\s*%lo\((D_[0-9A-Fa-f]{8})\)\(\$\w+\)[^\n]*\n(?:[^\n]*\n){0,2}?[^\n]*\bjr\s+\1(?!\w)')
 # A table the disassembler spelled from a symbol it lies inside (`%lo(func_80001500 + 0x20)`): the splitter filed
-# the data holding it as part of that symbol.
-_OFFSET_REF = re.compile(r'%(?:hi|lo)\(\s*([A-Za-z_]\w*)\s*\+\s*(0x[0-9A-Fa-f]+|\d+)\s*\)')
+# the data holding it as part of that symbol. In an overlay game the symbol carries its segment
+# (`D_801902B8_code_8018F070 + 0x558`), or is a local label of the code before it.
+_TABLE_REF = re.compile(r'%lo\(\s*([.A-Za-z_][\w.]*)\s*(?:\+\s*(0x[0-9A-Fa-f]+|\d+)\s*)?\)')
+_LOCAL_NAME = re.compile(r'\.L([0-9A-Fa-f]{8})(?:_\w+)?')
 _TABLE_JUMP = re.compile(r'\bjr\s+\$(?!ra\b|31\b)\w+')
 _RANGE_CHECK = re.compile(r'\bsltiu\s+\$\w+,\s*\$\w+,\s*(0x[0-9A-Fa-f]+|\d+)')
 DISPATCH_WINDOW = 10  # lines before a `jr` that load its table's address and check its index
@@ -30,18 +33,18 @@ def case_limit(asm):
 
 
 def offset_dispatches(asm):
-    """[(symbol, offset, range-check bound or None)] of each table spelled `symbol + offset` before a `jr`. A lead
+    """[(symbol, offset, range-check bound or None)] of each table loaded before a `jr`, however it is spelled. A lead
     only: `read` takes it for a table when the words there are this function's own instruction addresses."""
     lines, found = asm.splitlines(), {}
     for number, line in enumerate(lines):
         if not _TABLE_JUMP.search(line):
             continue
         window = '\n'.join(lines[max(0, number - DISPATCH_WINDOW):number])
-        refs = _OFFSET_REF.findall(window)
+        refs = _TABLE_REF.findall(window)
         if not refs:
             continue
         checks = _RANGE_CHECK.findall(window)
-        found[(refs[-1][0], int(refs[-1][1], 0))] = int(checks[-1], 0) if checks else None
+        found[(refs[-1][0], int(refs[-1][1] or '0', 0))] = int(checks[-1], 0) if checks else None
     return [(symbol, offset, bound) for (symbol, offset), bound in found.items()]
 
 
@@ -140,6 +143,20 @@ def beside_code_reader(rom, fn, reader):  # (`rom`: the bytes, or a function tha
     return read
 
 
+def quiet_reader(net, proj, fn):
+    """The function's reader, with an address that several overlays cover at different ROM offsets read as missing: the
+    judge must refuse it, but here it stopped the whole draft (and with it the background drafter's look for drafts
+    to remake) over one constant."""
+    reader = net.reader(proj, fn)
+
+    def read(address, size):
+        try:
+            return reader(address, size)
+        except NetworkError:
+            return None
+    return read
+
+
 def delta_readers(net, proj, fn):
     """Readers of the ROM at each segment's own ROM-to-address offset, for a table in data no segment lists: a game
     whose boot image holds its data after the code (a jump table at 0x800AD078, 79 functions) has them at the boot
@@ -159,20 +176,22 @@ def delta_readers(net, proj, fn):
     return [reader(delta) for delta in deltas]
 
 
-def offset_tables(net, proj, fn, syms, asm, instruction_addresses, endian):
-    """The tables `offset_dispatches` names, each as `jtbl_<address>` data with a comment saying which spelling in
-    the assembly it stands for (seeds renames those references, and m2c then drafts the whole switch). Without this
-    m2c cut the switch: a sound library's three functions whose tables sat inside the symbol before them."""
+def offset_tables(net, proj, fn, syms, asm, instruction_addresses, endian, supplied=()):
+    """The tables `offset_dispatches` names and `read` has not supplied yet, each as `jtbl_<address>` data with a
+    comment saying which spelling in the assembly it stands for (seeds renames those references, and m2c then drafts
+    the whole switch). Without this m2c cut the switch: a sound library's three functions whose tables sat inside the
+    symbol before them, and an overlay game's, spelled with their segment (`D_801902B8_code_8018F070 + 0x558`) or as
+    a local label of the function before them."""
     out, reader, beside = [], None, None
     for symbol, offset, bound in offset_dispatches(asm)[:MAX_TABLES]:
         known = syms.by_name.get(symbol)
-        spelled = re.fullmatch(r'(?:func|D|jtbl)_([0-9A-Fa-f]{8})', symbol)
+        spelled = address_name(symbol) or _LOCAL_NAME.fullmatch(symbol)
         base = known.address if known else int(spelled[1], 16) if spelled else None
-        if base is None:
+        if base is None or base + offset in supplied:
             continue
         name = 'jtbl_%08X' % (base + offset)
         if reader is None:
-            reader = net.reader(proj, fn)
+            reader = quiet_reader(net, proj, fn)
             beside = beside_code_reader(lambda: net._rom(proj)[0], fn, reader)
         limit = bound if bound and 2 <= bound <= MAX_CHECKED_CASES else MAX_CASES
         for candidate in (beside, *delta_readers(net, proj, fn)):
@@ -182,6 +201,17 @@ def offset_tables(net, proj, fn, syms, asm, instruction_addresses, endian):
                 out.extend(['/* table-alias %s+0x%X %s */' % (symbol, offset, name), 'dlabel ' + name,
                             *('.word .L%08X' % case_target(w, instruction_addresses) for w in words)])
                 break
+    return out
+
+
+def table_lines(lines):
+    """The jump tables among `read`'s lines: their labels and words, without the constants and strings."""
+    out, inside = [], False
+    for line in lines:
+        if line.startswith('dlabel '):
+            inside = line.startswith('dlabel jtbl_')
+        if inside and line.startswith(('dlabel ', '.word ')):
+            out.append(line)
     return out
 
 
@@ -216,7 +246,7 @@ def read(net, proj, fn):
         symbol = syms.by_name.get(name)
         if (not symbol or not symbol.size) and name.startswith('jtbl_'):
             if reader is None:
-                reader = net.reader(proj, fn)
+                reader = quiet_reader(net, proj, fn)
             for candidate in (table_reader(), *delta_readers(net, proj, fn)):
                 if extent := jump_table_extent(name, candidate, instruction_addresses, endian, bounds.get(name, longest)):
                     symbol = SimpleNamespace(address=extent[0], size=extent[1], kind='jtbl')
@@ -235,7 +265,7 @@ def read(net, proj, fn):
         if not table and (count >= MAX_SYMBOLS or used + size > MAX_TOTAL):
             break
         if reader is None:
-            reader = net.reader(proj, fn)
+            reader = quiet_reader(net, proj, fn)
         data = (found_readers.get(name) or (table_reader() if table else reader))(symbol.address, size)
         if data is None or len(data) != size:
             continue
@@ -246,6 +276,8 @@ def read(net, proj, fn):
             words = [w for (w,) in struct.iter_unpack(endian+'I', data)]
             while len(words) > 2 and words[-1] == 0:
                 words.pop()  # alignment padding the data file counted into the table; m2c rejects it as a case
+            if instruction_addresses and case_target(words[0], instruction_addresses) is None:
+                continue  # another overlay's bytes at this address: m2c refuses them, and offset_tables tries the rest
             body = ['.word .L%08X' % case_target(w, instruction_addresses) if case_target(w, instruction_addresses) else '.word 0x%08X' % w
                     for w in words]
         elif string and b'\0' in data:
@@ -264,5 +296,9 @@ def read(net, proj, fn):
             tables += 1
         else:
             count += 1; used += len(data)
-    out.extend(offset_tables(net, proj, fn, syms, asm, instruction_addresses, endian))
+    supplied = {int(found[1], 16) for line in out if (found := address_name(line.removeprefix('dlabel ')))
+                and line.startswith('dlabel jtbl_')}
+    supplied |= {syms.by_name[name].address for line in out if line.startswith('dlabel ')
+                 and (name := line.removeprefix('dlabel ')) in syms.by_name}
+    out.extend(offset_tables(net, proj, fn, syms, asm, instruction_addresses, endian, supplied))
     return out

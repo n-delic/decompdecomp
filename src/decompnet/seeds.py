@@ -787,7 +787,7 @@ _MIPS_TABLE_LABEL = re.compile(r"^[ \t]*dlabel[ \t]+((jtbl_|D_)([0-9A-Fa-f]{8}))
 _MIPS_DATA_RELOC = re.compile(r"(%(?:hi|lo)\()D_([0-9A-Fa-f]{8})(\))")
 
 
-_MIPS_OFFSET_ALIAS = re.compile(r"^/\* table-alias ([A-Za-z_]\w*)\+0x([0-9A-Fa-f]+) (jtbl_[0-9A-Fa-f]{8}) \*/$", re.M)
+_MIPS_OFFSET_ALIAS = re.compile(r"^/\* table-alias ([.A-Za-z_][\w.]*)\+0x([0-9A-Fa-f]+) (jtbl_[0-9A-Fa-f]{8}) \*/$", re.M)
 
 
 def _mips_table_aliases(asm: str, data: str) -> str:
@@ -795,7 +795,8 @@ def _mips_table_aliases(asm: str, data: str) -> str:
     offset from the symbol it lies inside (draft_data.offset_tables records those)."""
     for symbol, offset, table in _MIPS_OFFSET_ALIAS.findall(data):
         offset = int(offset, 16)
-        spelled = re.compile(r"(%(?:hi|lo)\()\s*" + symbol + r"\s*\+\s*(?:0x0*" + f"{offset:X}" + rf"|{offset})\s*(\))",
+        added = rf"\s*\+\s*(?:0x0*{offset:X}|{offset})"
+        spelled = re.compile(r"(%(?:hi|lo)\()\s*" + re.escape(symbol) + (added if offset else f"(?:{added})?") + r"\s*(\))",
                              re.I)
         asm = spelled.sub(rf"\g<1>{table}\g<2>", asm)
     aliases = {}
@@ -891,8 +892,10 @@ def float_unsigned_conversions(asm_text: str) -> str:
     return "\n".join(out) if changed else asm_text
 
 
-_MISSING_TABLE = ("jump table is not provided", "jtbl list must not be empty", "a name starting with")
-MISSING_SWITCH_NOTE = ("/* the jump table's data is not in the project: the switch below is cut where its jump was and its "
+_MISSING_TABLE = ("jump table is not provided", "jtbl list must not be empty", "a name starting with",
+                  "Cannot find jtbl target")
+CUT_SWITCH = "the switch below is cut where its jump was"  # (in the note: engine/briefs.py finds these drafts by it)
+MISSING_SWITCH_NOTE = (f"/* the jump table's data is not in the project: {CUT_SWITCH} and its "
                        "cases are not drafted (import the table's bytes, e.g. memory_regions.json for an overlay, and "
                        "regenerate) */\n")
 

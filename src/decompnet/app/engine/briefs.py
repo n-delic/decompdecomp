@@ -334,7 +334,24 @@ class BriefMixin:
         if refresh := generation(self,fn['id'],project_id=proj['id']):
             inputs.append(('regeneration',refresh))
         key = hashlib.sha1(json.dumps(inputs).encode()).hexdigest()[:16]
-        return key, own["toolchain"], context
+        return key + self._recovered_tables(fn, proj), own["toolchain"], context
+
+    def _recovered_tables(self, fn, proj) -> str:
+        """What a draft's key adds when its switch was cut for want of a jump table (seeds.MISSING_SWITCH_NOTE) and the
+        table can be read now: such a draft is a wrong program, and nothing remade it when the symbols, a memory
+        region or a better reader brought the table (1,076 of the 2,342 cut drafts in one home). A draft that has
+        its switch keeps what its key had, so it is made once, and one whose table is still missing adds nothing."""
+        if not {'seed', 'seed_key'} <= set(fn.keys()):
+            return ''
+        if seeds.CUT_SWITCH not in (fn['seed'] or ''):
+            _, mark, tables = (fn['seed_key'] or '').partition('+')
+            return mark + tables
+        from ..draft_data import table_lines
+        try:
+            tables = table_lines(self._jtbl_asm(proj, fn))
+        except (NetworkError, OSError):  # (the ROM is away: nothing new to read)
+            return ''
+        return '+' + hashlib.sha1('\n'.join(tables).encode()).hexdigest()[:8] if tables else ''
 
     def _seed_for(self, fn, proj, prepared=None) -> str | None:
         """m2c draft, made the first time someone opens the function or the background drafter gets to it, and again

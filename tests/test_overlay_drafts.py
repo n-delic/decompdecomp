@@ -250,3 +250,49 @@ def test_a_label_m2c_finds_on_a_delay_slot_gets_the_nop_it_asks_for_and_m2c_runs
     monkeypatch.setattr(seeds, '_run_m2c', lambda *a: (_ for _ in ()).throw(seeds.DraftError('Cannot find branch target x')))
     with pytest.raises(seeds.DraftError):
         seeds.run_m2c(text, NAME, 'mips-gcc-c', strict=True)
+
+
+def test_a_cut_switch_is_drafted_again_once_when_its_table_can_be_read(network, monkeypatch):
+    """A draft whose switch was cut for want of its jump table is a wrong program, and nothing in its key said the
+    table had been found since: 1,076 drafts stayed without their switch."""
+    net, proj, fn = network
+    drafts, tables = [], []
+
+    def generate(asm, name, toolchain, context, data_asm, **kwargs):
+        drafts.append(data_asm)
+        return f'void {name}(void) {{ switch (1) {{ case 0: ; }} }}' if 'jtbl_' in data_asm else (
+            seeds.MISSING_SWITCH_NOTE + f'void {name}(void) {{ }}')
+    monkeypatch.setattr(seeds, 'available', lambda: True)
+    monkeypatch.setattr(seeds, 'generate_from_asm', generate)
+    monkeypatch.setattr(net, '_jtbl_asm', lambda *_: ['.section .rodata', *tables])
+
+    def row():
+        return net.store.one('SELECT * FROM functions WHERE id=?', fn['id'])
+    net._seed_for(fn, proj)
+    cut_key = row()['seed_key']
+    assert not net.stale_drafts(proj)  # the table is still missing: nothing to gain
+    tables += ['dlabel RO_80001100', '.byte 0x00']
+    assert not net.stale_drafts(proj)  # (a constant is no table)
+    tables += ['dlabel jtbl_80001000', '.word .L80001010', '.word .L80001014']
+    assert net.stale_drafts(proj) == [fn['id']]
+    net._seed_for(row(), proj)
+    assert 'switch (' in row()['seed'] and row()['seed_key'].startswith(cut_key + '+')
+    assert not net.stale_drafts(proj) and len(drafts) == 2
+    monkeypatch.setattr(briefs, 'DRAFT_REVISION', briefs.DRAFT_REVISION + 1)
+    assert net.stale_drafts(proj) == [fn['id']]  # what every draft is made again for still counts
+
+
+def test_a_draft_still_cut_with_its_table_is_not_made_again_and_again(network, monkeypatch):
+    net, proj, fn = network
+    monkeypatch.setattr(seeds, 'available', lambda: True)
+    monkeypatch.setattr(seeds, 'generate_from_asm', lambda asm, name, *a, **k: seeds.MISSING_SWITCH_NOTE + 'void f(void) { }')
+    monkeypatch.setattr(net, '_jtbl_asm', lambda *_: ['dlabel jtbl_80001000', '.word .L80001010'])
+    net._seed_for(fn, proj)
+    for _ in range(2):  # (the first was made before the key knew it was a cut one)
+        net._seed_for(net.store.one('SELECT * FROM functions WHERE id=?', fn['id']), proj)
+    assert not net.stale_drafts(proj)
+
+    def away(*_):
+        raise FileNotFoundError('rom.z64')
+    monkeypatch.setattr(net, '_jtbl_asm', away)
+    net.stale_drafts(proj)  # a ROM that is away stops nothing

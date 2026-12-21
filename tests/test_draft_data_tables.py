@@ -208,3 +208,43 @@ def test_a_table_longer_than_the_usual_cap_is_read_as_far_as_the_range_check_say
     lines = draft_data.read(net, {"id": 1}, {"asm": asm})
     assert sum(line.startswith(".word") for line in lines) == draft_data.MAX_CASES
     assert draft_data.case_limit("sltiu $v0, $v1, 0x7FFF\n") == draft_data.MAX_CASES
+
+
+@pytest.mark.parametrize("spelling", ["D_800E1DC8_code_800E0000 + 0x20", "func_800E1DE8_code_800E0000",
+                                      ".L800E1DE8_code_800E0000", ".L800E1DC8 + 0x20"])
+def test_an_overlay_table_spelled_with_its_segment_or_a_local_label_is_read_and_renamed(spelling):
+    """A table in another overlay segment's data was named from that segment's symbol, and its switch was cut."""
+    asm = ASM + (f"sltiu $at, $t6, 0x3\nlui $at, %hi({spelling})\naddu $at, $at, $t6\n"
+                 f"lw $t6, %lo({spelling})($at)\nnop\njr $t6\n")
+    net = SimpleNamespace(symbols=lambda _: SimpleNamespace(by_name={}), cfg=lambda _: {},
+                          reader=lambda *_: _reader(CASES), _rom=lambda _: (b"", []))
+    lines = draft_data.read(net, {"id": 1}, {"asm": asm})
+    assert draft_data.table_lines(lines) == ["dlabel jtbl_800E1DE8", *(".word .L%08X" % w for w in CASES)]
+    renamed = seeds._mips_table_aliases(asm, "\n".join(lines))
+    assert renamed.count("(jtbl_800E1DE8)") == 2 and spelling not in renamed
+
+
+def test_a_table_already_supplied_is_not_supplied_twice():
+    asm = ASM + "sltiu $at, $t6, 0x3\nlui $at, %hi(jtbl_800E1DE8)\nlw $t6, %lo(jtbl_800E1DE8)($at)\njr $t6\n"
+    net = SimpleNamespace(symbols=lambda _: SimpleNamespace(by_name={}), cfg=lambda _: {},
+                          reader=lambda *_: _reader(CASES), _rom=lambda _: (b"", []))
+    assert "\n".join(draft_data.read(net, {"id": 1}, {"asm": asm})).count("dlabel") == 1
+
+
+def test_bytes_that_are_no_case_of_the_function_are_not_its_table():
+    listed = {"jtbl_800E1DE8": SimpleNamespace(address=BASE, size=12, kind="jtbl")}
+    net = SimpleNamespace(symbols=lambda _: SimpleNamespace(by_name=listed), cfg=lambda _: {},
+                          reader=lambda *_: _reader((0x29C10088, 0x14200008, 0)), _rom=lambda _: (b"", []))
+    asm = ASM + "sltiu $at, $t6, 0x3\nlui $at, %hi(jtbl_800E1DE8)\nlw $t6, %lo(jtbl_800E1DE8)($at)\njr $t6\n"
+    assert draft_data.read(net, {"id": 1}, {"asm": asm}) == [".section .rodata"]
+
+
+def test_an_address_several_overlays_cover_is_missing_and_does_not_stop_the_draft():
+    from decompnet.network import NetworkError
+
+    def ambiguous(*_):
+        raise NetworkError("multiple ROM overlays cover this address")
+    net = SimpleNamespace(symbols=lambda _: SimpleNamespace(by_name={}), cfg=lambda _: {},
+                          reader=lambda *_: ambiguous, _rom=lambda _: (b"", []))
+    asm = ASM + "lui $at, %hi(jtbl_800E1DE8)\nlw $t6, %lo(jtbl_800E1DE8)($at)\njr $t6\nlwc1 $f0, %lo(FLT_80200000)($at)\n"
+    assert draft_data.read(net, {"id": 1}, {"asm": asm}) == [".section .rodata"]
