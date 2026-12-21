@@ -19,7 +19,7 @@ import re
 import time
 
 from ..network import GAME_CODE, NetworkError
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 from . import global_types, globals_view
 
 TASK = "globals"
@@ -118,7 +118,7 @@ def requeue_incomplete(net, proj) -> int:
                 new_type_source = None
             new_polished = polished
             if polished and (
-                AUTO_NAME.match(r["name"])
+                address_name(r["name"])
                 or not new_c_type
                 or globals_view.is_placeholder_type(new_c_type)
             ):
@@ -286,7 +286,7 @@ def queue(net, proj) -> list[int]:
         return []
     game_counts = ref_counts(net, proj, candidates, game_only=True)
     all_counts = ref_counts(net, proj, candidates, game_only=False)
-    is_auto = {c["address"]: bool(AUTO_NAME.match(c["name"])) for c in candidates}
+    is_auto = {c["address"]: bool(address_name(c["name"])) for c in candidates}
     referenced = [c["address"] for c in candidates if all_counts.get(c["address"], 0) > 0]
     if not referenced:
         return []
@@ -534,7 +534,7 @@ def polish(
 
     new_name = (new_name or "").strip()
     final_name = new_name or current_name
-    if AUTO_NAME.match(final_name):
+    if address_name(final_name):
         raise NetworkError(
             f"`{final_name}` is still an auto-generated address name: pass a human-readable `new_name` "
             "(for example `gPlayerHealth` or `gMenuCursor`) before marking this global polished, or call "

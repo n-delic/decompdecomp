@@ -2,7 +2,7 @@
 
 Two backends, chosen once per process by `DECOMP_REPAIR_BACKEND` (docs/RUST_REPAIR_MIGRATION.md):
 
-- `python` (the default for now): every name is the installed Python package's own module, the very same object
+- `python` (the default for now): every name but `symbols` (`owned/`) is the installed Python package's own module, the very same object
   (`decompnet.repairs.integer_abi is decomprepair.integer_abi`), so nothing changes, a monkeypatch through either name is
   seen through both, and `rust_twins`, `repair_batch` and the package's own Rust speed-ups behave as before.
 - `rust`: every name is answered by the pure-Rust library (libdecomprepair_core, built from repair_library.toml's pin) through
@@ -23,6 +23,7 @@ import os
 import sys
 
 BACKENDS = ('python', 'rust')
+OWNED = frozenset({'symbols'})  # served by the app's own Python copy (owned/): classes and data the ABI can't carry
 
 
 def backend() -> str:
@@ -36,6 +37,8 @@ BACKEND = backend()
 
 
 def _load(name: str):
+    if name in OWNED:  # the app's own copy, whichever backend (owned/)
+        return importlib.import_module(f'{__name__}.owned.{name}')
     if BACKEND == 'python':
         return importlib.import_module(f'decomprepair.{name}')
     from . import _rust

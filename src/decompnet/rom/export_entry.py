@@ -12,7 +12,7 @@ from elftools.elf.elffile import ELFFile
 
 try:
     from decompnet.rom import match, split
-    from decompnet.rom.symbols import Symbol, SymbolTable
+    from decompnet.rom.symbols import Symbol, SymbolTable, layout_scopes
 except ImportError:  # without decompdecomp, build.py only uses object_for
     match = split = Symbol = SymbolTable = None
 
@@ -112,6 +112,7 @@ def write(root, manifest, fn, path):
                       [Symbol(d['name'],d['vram'],d.get('size',0),'data') for d in manifest.get('data',[])]+
                       [Symbol(n,a,0,'data') for n,a in manifest.get('labels',{}).items() if n not in manifest['symbols']]+
                       [Symbol(f['name'],f['vram'],0,'func') for f in manifest['functions']])
+    table.scopes=layout_scopes(manifest.get('segments',[]))
     target=match.target_from_split(split.parse_function(root/fn['asm'],fn['seg'],manifest['big_endian']),table.resolve,
                                    manifest['big_endian'],manifest.get('gp') or 0)
     target=shared_delay_target(image,manifest,fn,target)

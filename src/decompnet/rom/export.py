@@ -92,15 +92,19 @@ def _entry_reads_available(reads, image, segments, mappings):
     return True
 
 
-def _auto_addresses(texts, defined) -> dict[str, int]:
+def _auto_addresses(texts, defined, segments=()) -> dict[str, int]:
     """The automatic names (func_8C000000, D_800A1234) these sources use that nothing defines, each at the address
-    its name carries, so the standalone link can resolve them."""
+    its name carries, so the standalone link can resolve them. `segments`: the split's segment names, any of which
+    can follow the address (D_80120578_packed_overlay_EE2870)."""
     found = {}
+    scope = "|".join(["_code_[0-9A-Fa-f]{8}(?:_[0-9A-Fa-f]+)?", *("_" + re.escape(name) for name in segments)])
+    names = re.compile(rf"\b[A-Za-z]\w*_[0-9A-Fa-f]{{1,8}}(?:{scope}|_)?\b")
+    suffix = re.compile(rf"(?:{scope})$")
     for text in texts:
-        for word in set(re.findall(r"\b[A-Za-z]\w*_[0-9A-Fa-f]{1,8}(?:_code_[0-9A-Fa-f]{8}(?:_[0-9A-Fa-f]+)?|_)?\b", text)):
+        for word in set(names.findall(text)):
             # Inferred overlay scopes append their segment name after the
             # address; the suffix names a scope, not a second address.
-            base = re.sub(r'_code_[0-9A-Fa-f]{8}(?:_[0-9A-Fa-f]+)?$', '', word).removesuffix('_')
+            base = suffix.sub('', word).removesuffix('_')
             if (m := AUTO_NAME.fullmatch(base)) and word not in defined:
                 found.setdefault(word, int(m.group(1), 16))
     return found
@@ -853,19 +857,20 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
             for m in re.finditer(r"^\s*(\w+)\s*=\s*(0x[0-9A-Fa-f]+)\s*;", p.read_text(encoding="utf-8"), re.M):
                 if m.group(1) not in defined:
                     absolute.setdefault(m.group(1), int(m.group(2), 16))
+    overlays_named = [seg["name"] for seg in segments if seg.get("type") == "code" and seg.get("name")]
     # automatic names matched C uses that no symbol has (a twin's data, D_088EA738): the judge reads their address
     # from the name (SymbolTable.resolve), and so does the link
     for name, address in _auto_addresses((rows[(f["vram"], f["rom"])]["matched_source"] for f in functions if f["kind"] == "c"),
-                                         defined).items():
+                                         defined, overlays_named).items():
         absolute.setdefault(name, address)
     # automatic names the assembly points at but nothing defines: splat names a data word that looks like an
     # address outside every segment (func_8C000000 in a game's data, a hardware or cached-mirror address) without
     # defining it, and undefined_funcs_auto.txt can miss it. The name carries the address, as for the C above.
-    for name, address in _auto_addresses(asm_texts, defined).items():
+    for name, address in _auto_addresses(asm_texts, defined, overlays_named).items():
         absolute.setdefault(name, address)
     # automatic names the data's C points at
     for name, address in _auto_addresses(((out / d["src"]).read_text(encoding="utf-8") for d in data_c),
-                                         defined).items():
+                                         defined, overlays_named).items():
         absolute.setdefault(name, address)
     fn_json = []
     for f in functions:

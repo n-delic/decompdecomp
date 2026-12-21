@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from ..network import IN_BUILD, Network, NetworkError
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 
 _COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
@@ -275,14 +275,14 @@ def _readiness(net, slug: str, full: bool = True) -> dict:
         text = _code(r["matched_source"])
         for name in set(_IDENT.findall(text)):
             symbol = symbols.by_name.get(name)
-            if name in functions or (symbol is None and not AUTO_NAME.match(name)):
+            if name in functions or (symbol is None and symbols.resolve(name) is None):
                 continue
             if symbol is not None and symbol.kind == "func":
                 continue
             if symbol is None and not name.startswith(("D_", "B_")):
                 continue  # an automatic name for code (func_, jtbl_) or a local the split doesn't know
             data.add(name)
-            if AUTO_NAME.match(name):
+            if address_name(name):
                 automatic.add(name)
         found = [v for v in (int(m.group(1), 16) for m in _HEX.finditer(text)) if high > low and low <= v < high]
         if found:

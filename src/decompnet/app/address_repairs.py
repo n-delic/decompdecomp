@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 
 SYMBOL = re.compile(r'%(hi|lo)\(([A-Za-z_]\w*)\)')
 
@@ -41,7 +41,7 @@ def variants(source, report, target, big, known_symbols):
         votes[old].add(new)
         halves[old, new].add(a[1])
     names = {old: next(iter(values)) for old, values in votes.items()
-             if len(values) == 1 and old not in values and (next(iter(values)) in known_symbols or AUTO_NAME.fullmatch(next(iter(values))))
+             if len(values) == 1 and old not in values and (next(iter(values)) in known_symbols or address_name(next(iter(values))))
              and halves[old, next(iter(values))] == {'hi', 'lo'}}
     addends = addend_variants(source, report)
     if len(names) > 2:
@@ -49,7 +49,7 @@ def variants(source, report, target, big, known_symbols):
     # Token replacement preserves comments, strings and identifier substrings, and handles swaps simultaneously.
     addresses = {}
     for old, new in names.items():
-        a, b = AUTO_NAME.fullmatch(old), AUTO_NAME.fullmatch(new)
+        a, b = address_name(old), address_name(new)
         if a and b and int(a[1], 16) >= 0x10000000:
             addresses.setdefault(int(a[1], 16), set()).add(int(b[1], 16))
     def replace(token):

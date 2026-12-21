@@ -146,15 +146,15 @@ def pairs(net, proj, other):
 
 def source_symbols(syms, source):
     """Automatic C identifiers may name exact addresses absent from the splitter's label table."""
-    from ..rom.symbols import AUTO_NAME, Symbol, SymbolTable
+    from ..rom.symbols import Symbol, SymbolTable
     from .similar_matches import TOKENS
 
     extra = []
     for token in TOKENS.finditer(source):
-        m = AUTO_NAME.fullmatch(token.group())
-        if m and token.group() not in syms.by_name:
-            extra.append(Symbol(token.group(), int(m[1],16)))
-    return SymbolTable([*syms.by_name.values(), *extra]) if extra else syms
+        name = token.group()
+        if name not in syms.by_name and (address := syms.resolve(name)) is not None:
+            extra.append(Symbol(name, address))
+    return SymbolTable([*syms.by_name.values(), *extra], syms.scopes) if extra else syms
 
 
 def variant(twins, proj, fn, source):

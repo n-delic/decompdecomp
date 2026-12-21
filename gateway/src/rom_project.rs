@@ -21,6 +21,9 @@ struct Layout {
     #[serde(default)]
     slot_images: Vec<(i64, i64, i64)>,
     names: HashMap<String, i64>,
+    /// `SymbolTable.scopes`: each segment's name and the addresses it holds (.bss included), for names with its suffix.
+    #[serde(default)]
+    scopes: HashMap<String, (i64, i64)>,
     addresses: BTreeMap<i64, (String, i64)>,
 }
 
@@ -183,6 +186,7 @@ impl Project {
             .get(name)
             .copied()
             .or_else(|| automatic_address(name))
+            .or_else(|| scoped_address(name, &self.layout.scopes))
     }
 
     fn name_at(&self, address: i64) -> (String, i64) {
@@ -199,6 +203,22 @@ impl Project {
         };
         (name, 0)
     }
+}
+
+/// `SymbolTable.resolve` for a name with its overlay's suffix (`D_8014D820_code_801445C0`): the address it spells, when the suffix
+/// is a segment of the project and that segment holds the address.
+fn scoped_address(name: &str, scopes: &HashMap<String, (i64, i64)>) -> Option<i64> {
+    let (prefix, tail) = name.split_once('_')?;
+    if !matches!(prefix, "func" | "D" | "B" | "jtbl" | "RO" | "STR" | "FLT" | "DBL") {
+        return None;
+    }
+    let (digits, suffix) = tail.split_once('_')?;
+    if !(7..=8).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) {
+        return None;
+    }
+    let address = i64::from_str_radix(digits, 16).ok()?;
+    let (start, end) = *scopes.get(suffix)?;
+    (start..end).contains(&address).then_some(address)
 }
 
 pub(crate) fn automatic_address(name: &str) -> Option<i64> {
@@ -474,6 +494,7 @@ mod tests {
                     (0x1000, ("canonical".into(), 4)),
                     (0x2000, ("global".into(), 0)),
                 ]),
+                scopes: HashMap::from([("raw_slot_03".into(), (0x8012_0000, 0x8013_0000))]),
             },
             image: b"headtailawaytwinrootdata".to_vec(),
             supplement: OnceLock::from(Ok(None)),
@@ -498,6 +519,18 @@ mod tests {
         assert_eq!(unknown.read(0x3001, 3).unwrap(), Some(b"ata".as_slice()));
         assert_eq!(unknown.read(0x3001, 4).unwrap(), None);
         assert_eq!(unknown.read(0x4000, 4).unwrap(), None);
+    }
+
+    #[test]
+    fn resolves_a_segments_own_names_inside_it_only() {
+        let mut project = project();
+        assert_eq!(project.resolve("D_80120010_raw_slot_03"), Some(0x8012_0010));
+        assert_eq!(project.resolve("jtbl_8012FFFC_raw_slot_03"), Some(0x8012_FFFC));
+        for unknown in ["D_80130000_raw_slot_03", "D_80120010_raw_slot_04", "D_80120010_backup", "x_80120010_raw_slot_03", "D_8012001g_raw_slot_03"] {
+            assert_eq!(project.resolve(unknown), None, "{unknown}");
+        }
+        project.layout.names.insert("D_80120010_raw_slot_03".into(), 0x2000);
+        assert_eq!(project.resolve("D_80120010_raw_slot_03"), Some(0x2000));
     }
 
     #[test]

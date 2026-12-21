@@ -53,8 +53,9 @@ Windows.
    Python answers from its cache in 0.1 us; with it 0.4 us. Only immutable answers or lists of them are kept (each caller gets
    its own list), 1,024 per function; `DECOMP_REPAIR_CACHE=0` turns it off. Encoded long texts are kept by value (64).
 7. **Owned modules** (`repairs/owned/`): the few library modules whose objects the app passes around and the ABI can't carry
-   are copied from v0.6.716 with provenance and served by the rust backend: `symbols` (`Symbol`, `SymbolTable`, used
-   in 58 files) so far. Stage B adds the other object helpers listed below, or replaces their uses.
+   are copied from v0.6.716 with provenance and served by both backends: `symbols` (`Symbol`, `SymbolTable`, used
+   in 58 files) so far. It is the app's to change: it resolves names with their overlay segment's suffix, which the
+   library's copy does not. Stage B adds the other object helpers listed below, or replaces their uses.
 8. **The registry** on the rust backend is `repairs/_registry.py`: `decomprepair_registry_json` for the list (rules from
    `DECOMP_REPAIR_RULES` included, the library reads them itself), `Repair.function()` is the shim's `module.variants` when the
    tables know it (so a patch is honoured as before), else a `decomprepair_run_json` caller; `registry.run` asks

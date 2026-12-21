@@ -26,13 +26,12 @@ import types
 from collections import Counter
 from pathlib import Path
 
-from . import _library, _shape, _wire
+from . import OWNED, _library, _shape, _wire
 
 log = logging.getLogger(__name__)
 PACKAGE = __name__.rsplit('.', 1)[0]   # decompnet.repairs
 TABLES = Path(__file__).with_name('tables.json')
 _LOCK = threading.Lock()
-OWNED = frozenset({'symbols'})   # served by the app's own Python copy (owned/): classes and data the ABI can't carry
 STATS = Counter()   # (kind, module.function) -> count: declined, no_twin, unencodable
 _WARNED = set()
 

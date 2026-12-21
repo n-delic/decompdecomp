@@ -373,7 +373,8 @@ class Core(Network):
         # than the cache keeps (MAX_SYMS), in every Autopilot worker, so tables are built all the time.
         rows = self.project_store(project_id).all(
             "SELECT name, address, size, kind FROM symbols WHERE project_id=? ORDER BY address, rowid", project_id)
-        table = SymbolTable([Symbol(r["name"], r["address"], r["size"], r["kind"]) for r in rows])
+        table = SymbolTable([Symbol(r["name"], r["address"], r["size"], r["kind"]) for r in rows],
+                            lambda: _segment_scopes(self, project_id))
         with cache_lock:
             if isinstance(self._syms, OrderedDict):
                 _lru_put(self._syms, project_id, table, MAX_SYMS)
@@ -687,14 +688,33 @@ def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
     return cache[key][1]
 
 
+def _segment_scopes(net, project_id: int) -> dict[str, tuple[int, int]]:
+    """The addresses each of a ROM project's segments holds (SymbolTable.scopes): the recorded segments, and from the
+    split configuration where each one's .bss ends."""
+    proj = net.project_store(project_id).one("SELECT * FROM projects WHERE id=?", project_id)
+    segments = net.cfg(proj).get("segments") or [] if proj is not None else []
+    scopes = {s["name"]: (s["vram"], s["vram"] + s["rom_end"] - s["rom_start"]) for s in segments}
+    if not scopes:
+        return scopes
+    try:
+        return scopes | _split_facts(net, proj)[1]
+    except (OSError, NetworkError):  # the game's files are away: its recorded segments still say most of it
+        return scopes
+
+
 def _load_images(net, proj) -> list[tuple[int, int, int]]:
     """The ROM project's loaded images (split.load_images), from its splat config."""
+    return _split_facts(net, proj)[0]
+
+
+def _split_facts(net, proj) -> tuple[list[tuple[int, int, int]], dict[str, tuple[int, int]]]:
+    """(loaded images, segment scopes) from a ROM project's splat config, read together: parsing one takes seconds."""
     cache = net.__dict__.setdefault("_images", OrderedDict())
     rom_entry = id(net._rom(proj))  # rebuilt with the ROM's segments (a reimport drops both)
     key = proj["root"]  # (a project's folder: every row the reader is given has one)
     if cache.get(key, (None,))[0] != rom_entry:
         import yaml
-        images = []
+        images, scopes = [], {}
         for config in sorted(Path(proj["root"]).glob("*.yaml")):
             try:
                 data = yaml.safe_load(config.read_text(encoding="utf-8"))
@@ -706,11 +726,12 @@ def _load_images(net, proj) -> list[tuple[int, int, int]]:
                 own = (data.get("options") or {}).get("target_path") in (None, net.cfg(proj)["rom"].get("file"))
                 images = split.load_images(data, net._rom(proj)[0] if own else None,
                                            big_endian=bool(net.cfg(proj).get("big_endian", True)))
+                scopes = split.segment_scopes(data)
                 break
         if isinstance(cache, OrderedDict):
-            _lru_put(cache, key, (rom_entry, images), MAX_IMAGES)
+            _lru_put(cache, key, (rom_entry, (images, scopes)), MAX_IMAGES)
         else:
-            cache[key] = (rom_entry, images)
+            cache[key] = (rom_entry, (images, scopes))
     elif isinstance(cache, OrderedDict):
         cache.move_to_end(key)
     return cache[key][1]

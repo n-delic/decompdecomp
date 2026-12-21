@@ -2,7 +2,7 @@
 import re
 
 from ..forks.csource import _blank, find
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 from .addend_repairs import EXPR
 
 
@@ -22,7 +22,7 @@ def variants(source, name, asm):
         m=EXPR.search(line)
         if not high or not m or not m[4]:
             continue
-        base=AUTO_NAME.fullmatch(m[2])
+        base=address_name(m[2])
         if not base or not m[2].startswith('func_'):
             continue
         addend=number(m[4])*(-1 if m[3]=='-' else 1)

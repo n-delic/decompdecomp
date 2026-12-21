@@ -328,6 +328,20 @@ def test_matching_only_entry_links_from_its_record(tmp_path, monkeypatch):
         module.link_entry(fn, obj, {**links, 'own': []})
 
 
+def test_a_name_with_its_overlays_suffix_links_at_its_address(tmp_path, monkeypatch):
+    """`D_80120578_packed_overlay_EE2870` was undefined in the export: only `_code_` and `_program_` suffixes were known."""
+    obj, build, links, expected = _entry_game()
+    module = standalone(tmp_path, monkeypatch, build | {'segments': [{'name': 'packed_overlay_EE2870'}]})
+    assert module.automatic_address('D_80120578_packed_overlay_EE2870') == 0x80120578
+    assert module.automatic_address('func_80120578_code_80120000_1F0') == 0x80120578
+    assert module.automatic_address('D_80120578') == 0x80120578
+    assert module.automatic_address('D_80120578_backup') is None
+    links['calls']['named'] = None  # (the table doesn't know it: the name has to say it)
+    module._NAMES['named'] = None
+    monkeypatch.setattr(module, 'automatic_address', lambda name: 0x80005000 if name == 'named' else None)
+    assert module.link_entry(module.B['functions'][0], obj, links) == expected
+
+
 def test_links_are_recorded_only_when_they_give_the_judged_code(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

@@ -1200,6 +1200,17 @@ def entry_names() -> dict:
     return _NAMES
 
 
+def automatic_address(name: str) -> int | None:
+    """The address an automatic name spells (D_800A1234), also when the name of its segment follows it: overlays share
+    addresses, so splat calls their labels D_80120578_packed_overlay_EE2870. Only the segments' own names are taken
+    off, and those of banks this build leaves out, which are named after their address."""
+    base = re.sub(r'_(?:code|program)_[0-9A-Fa-f]{8}(?:_[0-9A-Fa-f]+)?$', '', name)
+    if base == name and re.match(r"[A-Za-z]+_[0-9A-F]{7,8}_\w", name):
+        base = next((name[:-len(seg["name"]) - 1] for seg in B["segments"] if name.endswith("_" + seg["name"])), name)
+    found = AUTO_NAME.fullmatch(base)
+    return int(found.group(1), 16) if found else None
+
+
 def link_entry(fn, obj: bytes, links: dict) -> bytes:
     """One function's compiled instructions, linked at its address. Names resolve as in the whole link; `links` has
     only what they can't say: where the game keeps the object's own unnamed data, and which routine a compiler's
@@ -1224,10 +1235,11 @@ def link_entry(fn, obj: bytes, links: dict) -> bytes:
             address = placed[own]
         else:
             base = links["calls"].get(symbol.name, entry_names().get(symbol.name))
-            automatic = AUTO_NAME.match(symbol.name)
-            if base is None and not automatic:
+            if base is None:
+                base = automatic_address(symbol.name)
+            if base is None:
                 raise ValueError(f"{symbol.name} has no address")
-            address = (int(automatic.group(1), 16) if base is None else base) + addend
+            address = base + addend
         word, = struct.unpack_from(order, code, at)
         mask, value = {2: (0xFFFFFFFF, address), 4: (0x3FFFFFF, address >> 2), 5: (0xFFFF, (address + 0x8000) >> 16),
                        6: (0xFFFF, address)}[kind]
@@ -1616,10 +1628,11 @@ def linker_script(provides: dict[str, str], placed: list[tuple[int, int, str]], 
                 # A scoped overlay may define an automatic name locally in
                 # one object while another object refers to it. Its suffix
                 # identifies the bank; the first address is still the target.
-                base = re.sub(r'_(?:code|program)_[0-9A-Fa-f]{8}(?:_[0-9A-Fa-f]+)?$', '', name)
-                address = AUTO_NAME.fullmatch(base) or re.fullmatch(r"\.L([0-9A-Fa-f]{8})(?:_[\w]+)?", name)
-                if address:
-                    auto_addresses[name] = int(address.group(1), 16)
+                address = automatic_address(name)
+                if address is None and (label := re.fullmatch(r"\.L([0-9A-Fa-f]{8})(?:_[\w]+)?", name)):
+                    address = int(label.group(1), 16)
+                if address is not None:
+                    auto_addresses[name] = address
     lines += [f'PROVIDE("{name}" = 0x{address:08X});' for name, address in sorted(auto_addresses.items())]
 
     # jump tables in the data point at labels inside functions (.L001006F8), and hand-written assembly branches into
@@ -1832,7 +1845,7 @@ def check_inputs() -> dict:
     """What checking any function needs, read once: the symbols, the verified image and the shared headers."""
     from export_entry import verified_image_reader
 
-    from decompnet.rom.symbols import Symbol, SymbolTable
+    from decompnet.rom.symbols import Symbol, SymbolTable, layout_scopes
 
     found = [Symbol(s, a, 0, "data") for s, a in B["symbols"].items()]
     found += [Symbol(f["name"], f["vram"], 0, "func") for f in B["functions"]]
@@ -1843,7 +1856,7 @@ def check_inputs() -> dict:
         text = path.read_text(errors="replace", encoding="utf-8")
         for m in re.finditer(r"dlabel (\w+)\s*\n\s*/\*\s*(?:[0-9A-F]+\s+)?([0-9A-F]{8})", text):
             found.append(Symbol(m.group(1), int(m.group(2), 16), 0, "data"))
-    table = SymbolTable(found)
+    table = SymbolTable(found, layout_scopes(B["segments"]))
     big = B["big_endian"]
     inputs = {"table": table, "big": big, "configs": {}}
     try:

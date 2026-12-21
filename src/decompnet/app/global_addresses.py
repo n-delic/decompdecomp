@@ -6,7 +6,7 @@ all proposed C still has to pass the ordinary compiler/link judge.
 
 import re
 
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 
 EXPR = re.compile(r'%(hi|lo)\(([A-Za-z_]\w*)(?:([+-])(0x[0-9a-fA-F]+|[0-9]+))?\)')
 MEMORY = {'lb', 'lbu', 'lh', 'lhu', 'lw', 'sb', 'sh', 'sw'}
@@ -19,7 +19,7 @@ def expression(text):
     m = EXPR.search(text)
     if not m:
         return None
-    base = AUTO_NAME.fullmatch(m[2])
+    base = address_name(m[2])
     if not base:
         return None
     offset = int(m[4], 16 if m[4].lower().startswith('0x') else 10) * (-1 if m[3] == '-' else 1) if m[4] else 0
@@ -123,9 +123,10 @@ def alias_variant(source, report):
         return None
     def replace(token):
         name = token.group()
-        m = AUTO_NAME.fullmatch(name)
+        m = address_name(name)
         if m and int(m[1], 16) in addresses:
-            return name.rsplit('_', 1)[0] + '_' + format(addresses[int(m[1], 16)], '08X')
+            # (without the overlay's suffix: the new address may be in another segment, and the plain name always links)
+            return name.split('_', 1)[0] + '_' + format(addresses[int(m[1], 16)], '08X')
         return name
     result = TOKENS.sub(replace, source)
     return result if result != source else None

@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
 from ..network import IN_BUILD, NetworkError
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 from . import polish_checklist
 from .function_names import generated as _generated
 from .function_names import needs_name
@@ -50,7 +50,7 @@ MIN_BYTES = 32  # as twins.ACROSS_MIN_BYTES: tiny functions are identical across
 
 def generated(name: str) -> bool:
     """A name made from an address (func_, D_, jtbl_...), not one someone gave."""
-    return _generated(name) or bool(AUTO_NAME.fullmatch(name))
+    return _generated(name) or bool(address_name(name))
 
 
 # ------------------------------------------------------------------ detection
@@ -458,7 +458,7 @@ class Plan:
                 return f'D_{here:08X}' if offset else name
         if word in self.translate:
             return self.translate[word]
-        m = AUTO_NAME.fullmatch(word)
+        m = address_name(word)
         if not m or self.name_at is None:
             return None
         address = self.addresses.get(int(m.group(1), 16))

@@ -16,7 +16,7 @@ from ..elfobj import FunctionObj
 from ..match_bundle import compiler_identity
 from ..project import compiler_config, compiler_for
 from ..rom import match, split
-from ..rom.symbols import Symbol, SymbolTable
+from ..rom.symbols import Symbol, SymbolTable, layout_scopes
 from . import draft_repairs, frozen_repair_cases, region_repairs, repair_benchmark
 
 
@@ -41,7 +41,7 @@ def evaluator(root, name, header):
     for path in (root/'asm/data').glob('**/*.s'):
         for label in re.finditer(r'dlabel (\w+)\s*\n\s*/\*\s*(?:[0-9A-F]+\s+)?([0-9A-F]{8})',path.read_text()):
             symbols.append(Symbol(label[1],int(label[2],16),0,'data'))
-    table = SymbolTable(symbols)
+    table = SymbolTable(symbols, layout_scopes(manifest.get('segments', [])))
     asm = root/fn['asm']
     target = match.target_from_split(split.parse_function(asm,fn['seg'],manifest['big_endian']),
                                     table.resolve,manifest['big_endian'],manifest.get('gp') or 0)

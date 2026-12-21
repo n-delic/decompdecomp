@@ -250,7 +250,7 @@ def report(project, manifest_path: str, log=print) -> dict:
 
     from ..elfobj import _function_symbols
     from ..rom import export_entry, match, split
-    from ..rom.symbols import Symbol, SymbolTable
+    from ..rom.symbols import Symbol, SymbolTable, layout_scopes
     from .project import ForkError
     from .toolchain_evidence import snapshot as toolchain_snapshot
 
@@ -297,7 +297,7 @@ def report(project, manifest_path: str, log=print) -> dict:
                             + [Symbol(f['name'], f['vram'], 0, 'func') for f in manifest['functions']]
                             + [Symbol(f['symbol'], f['vram'], 0, 'func') for f in manifest['functions'] if f.get('symbol')]
                             + [Symbol(n, a, 0, 'data') for n, a in manifest.get('labels', {}).items()
-                               if n not in manifest['symbols']])
+                               if n not in manifest['symbols']], layout_scopes(manifest.get('segments', [])))
         cfg = project.objdiff_config()
         units = project.units()
         raw_units = cfg.get('units', [])

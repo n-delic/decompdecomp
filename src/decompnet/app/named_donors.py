@@ -13,7 +13,7 @@ from ..forks import csource
 from ..network import NetworkError
 from ..project import compiler_for
 from ..repair_feedback import trial as repair_trial
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 from . import (
     donor_sources,
     draft_repairs,
@@ -35,7 +35,7 @@ MAX_ATTEMPTS=32
 
 
 def meaningful(name):
-    return (re.fullmatch(r'[A-Za-z_]\w*',name) is not None and len(name)>=3 and not AUTO_NAME.match(name)
+    return (re.fullmatch(r'[A-Za-z_]\w*',name) is not None and len(name)>=3 and not address_name(name)
             and not re.match(r'(?:FUN_|sub_|nullsub_|thunk_|loc_)[0-9A-Fa-f]+$',name))
 
 

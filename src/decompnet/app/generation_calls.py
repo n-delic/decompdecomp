@@ -51,7 +51,7 @@ class _RemoteNames:
         found = self.ask('by_name', name)
         if found is None:
             return default
-        from decomprepair.symbols import Symbol
+        from ..rom.symbols import Symbol
         return Symbol(**found)
 
 

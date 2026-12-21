@@ -87,7 +87,8 @@ def run(net,slug,changes,log=print):
     config=extend_config(split_config,list(known.values()))
     log('Staging reviewed original ranges; no live targets have changed.')
     additions=_stage(net,proj,plans,image,config,log)
-    syms=SymbolTable([Symbol(s.name,s.address,s.size,s.kind) for s in net.symbols(proj['id']).by_name.values()])
+    own=net.symbols(proj['id'])
+    syms=SymbolTable([Symbol(s.name,s.address,s.size,s.kind) for s in own.by_name.values()],lambda:own.scopes)
     for name,address in additions.items():
         if name not in syms.by_name:syms.add(Symbol(name,address,0,'unknown'))
     targets=[net._make_target(proj,p['split'],syms) for p in plans]

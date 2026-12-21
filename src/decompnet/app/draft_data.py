@@ -3,6 +3,8 @@ import re
 import struct
 from types import SimpleNamespace
 
+from ..rom.symbols import address_name
+
 MAX_SYMBOLS = 16  # constants and strings; jump tables don't count (below)
 MAX_BYTES = 4096
 MAX_TOTAL = 16384
@@ -61,8 +63,8 @@ def jump_table_extent(name, reader, instruction_addresses, endian, max_cases=MAX
     that is not a case target ends the table, and fewer than two cases is not a table. m2c can't resolve a `jr`
     without it, so a function whose table was missing from the symbols (Penny Racers: 40 of its 50 functions without
     a draft) got no draft at all."""
-    match = re.fullmatch(r'jtbl_([0-9A-Fa-f]{8})', name)
-    if not match:
+    match = address_name(name)  # (an overlay's own: jtbl_801223B0_code_8011A9B0)
+    if not match or not name.startswith('jtbl_'):
         return None
     address = int(match[1], 16)
     cases = 0
@@ -100,7 +102,7 @@ def guarded_table_sizes(asm):
             continue
         if not re.fullmatch(rf"sll \${result}, \${index}, (?:2|0x2)", shift):
             continue
-        table = re.fullmatch(r"lui \$at, %hi\(((?:jtbl_|D_)[0-9A-Fa-f]{8})\)", high)
+        table = re.fullmatch(r"lui \$at, %hi\(((?:jtbl_|D_)[0-9A-Fa-f]{8}(?:_\w+)?)\)", high)
         if not table or not re.fullmatch(rf"addu \$at, \$at, \${result}", add):
             continue
         name = table[1]

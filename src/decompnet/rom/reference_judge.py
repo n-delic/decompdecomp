@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import export_entry, match, split
-from .symbols import Symbol, SymbolTable
+from .symbols import Symbol, SymbolTable, layout_scopes
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ class ReferenceImage:
         symbols += [Symbol(d['name'], d['vram'], d.get('size', 0), 'data') for d in manifest.get('data', [])]
         symbols += [Symbol(n, a, 0, 'data') for n, a in manifest.get('labels', {}).items()
                     if n not in manifest['symbols']]
-        self.table = SymbolTable(symbols)
+        self.table = SymbolTable(symbols, layout_scopes(manifest.get('segments', [])))
 
     def target(self, fn: dict):
         """Resolve one original body and check its image bytes and address."""

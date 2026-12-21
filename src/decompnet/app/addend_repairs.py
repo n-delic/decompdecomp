@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 
 EXPR = re.compile(r'%(hi|lo)\(([A-Za-z_]\w*)(?:([+-])(0x[0-9a-fA-F]+|[0-9]+))?\)')
 
@@ -24,7 +24,7 @@ def variants(source, report):
         high = re.fullmatch(r'lui (\$\w+), .*', wanted)
         if not a or not b or a[1] != 'hi' or b[1] != 'hi' or not high:
             continue
-        base = AUTO_NAME.fullmatch(a[2])
+        base = address_name(a[2])
         low_mark, low_target, low_candidate = rows[i + 1]
         low = re.fullmatch(r'addiu ' + re.escape(high[1]) + ', ' + re.escape(high[1]) + r', (-?0x[0-9a-fA-F]+|-?[0-9]+)', low_target)
         c = EXPR.search(low_candidate)

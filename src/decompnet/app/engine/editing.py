@@ -336,7 +336,7 @@ class EditMixin:
                             for r in rows)]
         try:
             original_syms = self.symbols(proj["id"])
-            syms = SymbolTable(list(original_syms.by_addr.values()))
+            syms = SymbolTable(list(original_syms.by_addr.values()), lambda: original_syms.scopes)
             for sym in original_syms.by_name.values():
                 syms.alias(sym)
             units = split.source_units(config)

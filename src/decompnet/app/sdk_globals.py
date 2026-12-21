@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..network import NetworkError
-from ..rom.symbols import AUTO_NAME
+from ..rom.symbols import address_name
 
 log = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ def apply_project(
         pairs: list[tuple[str, str]] = []
         for addr, entry in sorted(matched.items()):
             cur = by_addr[addr]["name"]
-            if cur == entry.name or not AUTO_NAME.match(cur):
+            if cur == entry.name or not address_name(cur):
                 continue
             if entry.name in taken:
                 continue

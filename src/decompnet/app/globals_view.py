@@ -74,6 +74,7 @@ def _working(net, proj) -> list[list]:
 import re
 
 from ..network import NetworkError
+from ..rom.symbols import address_name
 
 SOURCES = ("agent", "emulator", "user", "match", "sdk")
 # A C type as it would be written in a declaration: qualifiers, a name, pointers, array sizes. No statements, no braces.
@@ -103,7 +104,7 @@ def resolve_global(store, project_id: int, name: str):
     if row is None:
         row = store.one("SELECT name, address, size, kind, preview, c_type, type_source, description, polished "
                         "FROM symbols WHERE project_id=? AND name=? AND kind<>'func'", project_id, name)
-    if row is None and (m := re.fullmatch(r"D_([0-9A-Fa-f]{8})", name)):
+    if row is None and name.startswith("D_") and (m := address_name(name)):
         row = store.one("SELECT name, address, size, kind, preview, c_type, type_source, description, polished "
                         "FROM symbols WHERE project_id=? AND address=? AND kind<>'func' ORDER BY name LIMIT 1",
                         project_id, int(m.group(1), 16))

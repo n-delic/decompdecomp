@@ -6,11 +6,17 @@ def test_app_names_are_the_library_modules():
     """The app keeps its old names for the shared readers; both names must be one module (patches reach both)."""
     from decompnet.arch import mips
     from decompnet.forks import csource
-    from decompnet.rom import symbols
     from decomprepair import csource as c
     from decomprepair import mips as m
-    from decomprepair import symbols as s
-    assert (csource, mips, symbols) == (c, m, s)
+    assert (csource, mips) == (c, m)
+
+
+def test_the_symbol_table_is_the_apps_own_on_every_backend():
+    """The library's copy resolves no name with an overlay segment's suffix; two copies in one process would differ."""
+    from decompnet import repairs
+    from decompnet.repairs.owned import symbols as own
+    from decompnet.rom import symbols
+    assert symbols is own is repairs.symbols
 
 
 def test_moved_mips_readers_keep_their_app_names():

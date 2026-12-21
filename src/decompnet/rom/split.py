@@ -164,6 +164,14 @@ def segments_from_config_data(cfg: dict) -> list[Segment]:
     return out
 
 
+def segment_scopes(cfg: dict) -> dict[str, tuple[int, int]]:
+    """Each code segment's name -> the addresses it holds, from its load address to the end of its .bss: what splat's
+    segment-suffixed names (D_8014D820_code_801445C0) are checked against (SymbolTable.scopes)."""
+    bss = {seg.get("start"): int(seg.get("bss_size") or 0) for seg in cfg.get("segments", []) if isinstance(seg, dict)}
+    return {seg.name: (seg.vram, seg.vram + seg.rom_end - seg.rom_start + bss.get(seg.rom_start, 0))
+            for seg in segments_from_config_data(cfg)}
+
+
 def load_images(cfg: dict, rom: bytes | None = None, *, big_endian: bool = True) -> list[tuple[int, int, int]]:
     """(rom_start, vram, vram_end) of each loaded image a splat config describes: a code segment whose BSS has an
     address loads everything from its start to its BSS at one offset, its data included. The judge reads a

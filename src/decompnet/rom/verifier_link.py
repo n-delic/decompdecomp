@@ -47,6 +47,7 @@ class PackReader:
         segments = [{"exclusive_ram_id": "", **segment} for segment in cfg["segments"]]
         return {"root": str(root), "image": cfg["rom"]["file"], "image_sha1": cfg["rom"].get("sha1"),
                 "segments": segments, "images": images,
+                "scopes": symbols.scopes,
                 "names": {name: symbol.address for name, symbol in symbols.by_name.items()},
                 "addresses": {address: (symbol.name, symbol.size) for address, symbol in symbols.by_addr.items()}}
 
