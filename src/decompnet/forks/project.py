@@ -84,6 +84,24 @@ class Unit:
     auto: bool = False  # split off by dtk because no file covers it (auto_00_80003100_text)
 
 
+def write_whole(path: Path, text: str) -> None:
+    """Write a file whole or not at all, by moving a new one over it: a reader in another thread sees the old text or
+    the new, never half. Windows refuses the move while a reader has the file open, so it's tried again for a moment."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        for wait in (0.01, 0.05, 0.2, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 @functools.lru_cache(maxsize=64)
 def _git_env(root: Path) -> dict | None:
     """Commits need an identity: when git has none set up on this computer, commits are by decompdecomp."""
@@ -372,14 +390,16 @@ class ForkProject:
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
     def update_manifest(self, **keys) -> dict:
-        """Change keys of `.decomp.wtf.json` (a None removes one), keeping the rest; returns the new manifest."""
+        """Change keys of `.decomp.wtf.json` (a None removes one), keeping the rest; returns the new manifest. The file
+        is replaced whole, never rewritten in place: the consoles' steps at the app's start (Console.on_start) change
+        it while requests read it, and a request must never see it empty."""
         manifest = self.manifest or {}
         for k, v in keys.items():
             if v is None:
                 manifest.pop(k, None)
             else:
                 manifest[k] = v
-        (self.root / ".decomp.wtf.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        write_whole(self.root / ".decomp.wtf.json", json.dumps(manifest, indent=2))
         return manifest
 
     @property
