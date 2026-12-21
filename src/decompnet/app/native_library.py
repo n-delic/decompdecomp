@@ -359,18 +359,118 @@ def _prune_build(target: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+KEEP_REFS = 3  # built libraries kept, the newest first
+
+
+def _ref_folders(parent: Path) -> list[Path]:
+    """The folders of the pins built here, the newest first."""
+    try:
+        found = [folder for folder in parent.iterdir() if folder.is_dir() and len(folder.name) == 40]
+        return sorted(found, key=lambda folder: folder.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+
+
 def _prune_refs(cache: Path) -> None:
-    """Forget the library files of earlier pins (90 MB each, one per pin ever built): only this one is used."""
-    for folder in cache.parent.iterdir():
-        if folder.is_dir() and folder != cache and folder.name not in ("source", "target") and len(folder.name) == 40:
-            shutil.rmtree(folder, ignore_errors=True)
+    """Forget the library files of old pins (90 MB each, one per pin ever built), all but the newest few: with only one kept,
+    an app and a checkout on different pins deleted each other's library, and each compiled its own again."""
+    others = [folder for folder in _ref_folders(cache.parent) if folder != cache]
+    for folder in others[KEEP_REFS - 1:]:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
-def _build_repair_library(pin: dict, cache: Path) -> Path | None:
-    """Build the pinned source into `cache` and return the library file, or None (the app then keeps what it has)."""
+# ---- a release that changes only the JSON rules is installed without compiling
+#
+# The library's rules (`rules/*.json`) are compiled into it, and it is one crate, so a release that only added a rule compiled
+# the whole library again on every machine: the opposite of what a rule is for. The library reads its shipped rules from the
+# folder DECOMP_REPAIR_SHIPPED_RULES names when there is one, so each pin's rules are kept as files, and a pin whose Rust is
+# the same as that of a library already built here takes that file.
+
+SHIPPED_RULES = "DECOMP_REPAIR_SHIPPED_RULES"
+CODE_MARK = "code.sha256"    # beside a built library: the fingerprint of the source it was compiled from
+REUSED_MARK = "reused-from"  # beside a library taken from an earlier pin: that pin's ref
+NOT_COMPILED = ("rules", "tests", "docs", "tools", "scripts", ".github")  # folders of the source `cargo build --lib` never reads
+
+
+def _code_fingerprint(source: Path) -> str:
+    """What the library file depends on: every file of the unpacked source (its version already held) that is compiled. The
+    rules count too in a source that can't read them from a folder."""
+    try:
+        reads_folder = SHIPPED_RULES in (source / "src" / "rule_files.rs").read_text(encoding="utf-8")
+    except OSError:
+        reads_folder = False
+    skipped = NOT_COMPILED if reads_folder else NOT_COMPILED[1:]
+    digest = hashlib.sha256()
+    for path in sorted(source.rglob("*")):
+        parts = path.relative_to(source).parts
+        if parts[0] in skipped or not path.is_file() or (len(parts) == 1 and path.suffix == ".md"):
+            continue
+        data = path.read_bytes()
+        digest.update(f"{'/'.join(parts)}\0{len(data)}\0".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def _rules_folder(pin: dict) -> Path:
+    """Where the rules a pin ships are kept: outside the libraries' own folders, whose old ones are deleted while an app that
+    still runs on one goes on reading its rules."""
+    return _repair_library_cache(pin).parent / "rules" / pin["ref"]
+
+
+def _keep_rules(source: Path, pin: dict) -> None:
+    folder = _rules_folder(pin)
+    if folder.is_dir() or not (source / "rules").is_dir():
+        return
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    arriving = folder.with_name(f"{folder.name}.{os.getpid()}.tmp")
+    shutil.rmtree(arriving, ignore_errors=True)
+    shutil.copytree(source / "rules", arriving, ignore=lambda _folder, names: [n for n in names if not n.endswith(".json")])
+    os.replace(arriving, folder)
+
+
+def use_shipped_rules() -> None:
+    """Point the library at the pinned release's rules (DECOMP_REPAIR_SHIPPED_RULES), for this process and those it starts. A
+    folder the user named stays, and a library of the user's own runs on the rules compiled into it."""
+    pin = repair_library_pin()
+    if pin is None:
+        return
+    folder = _rules_folder(pin)
+    given = os.environ.get(SHIPPED_RULES)
+    if given and Path(given).parent != folder.parent:
+        return
+    own_library = os.environ.get("DECOMP_REPAIR_ENGINE_LIB") or os.environ.get("DECOMP_REPAIR_LIB")
+    if folder.is_dir() and not own_library:
+        os.environ[SHIPPED_RULES] = str(folder)
+    elif given:
+        del os.environ[SHIPPED_RULES]
+
+
+def _same_code(cache: Path, code: str) -> Path | None:
+    """A library already built here from the same Rust source, under another pin."""
+    for folder in _ref_folders(cache.parent):
+        try:
+            if (folder / CODE_MARK).read_text(encoding="ascii").strip() == code and (folder / _rust_lib_name()).is_file():
+                return folder
+        except OSError:
+            continue
+    return None
+
+
+def _place(library: Path, cache: Path, code: str) -> Path:
+    """Put a library file into a pin's cache folder whole, with what it was compiled from."""
+    final, arriving = cache / _rust_lib_name(), cache / (_rust_lib_name() + ".new")
+    shutil.copy2(library, arriving)
+    (cache / CODE_MARK).write_text(code + "\n", encoding="ascii")
+    os.replace(arriving, final)
+    return final
+
+
+def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True) -> Path | None:
+    """Make the pinned library in `cache` and return its file, or None (the app then keeps what it has): the library of an
+    earlier pin when the Rust source is the same, otherwise a cargo build, unless `compile_it` is False."""
     import tempfile
-    cargo = shutil.which("cargo")
-    if cargo is None:
+    cargo = shutil.which("cargo") if compile_it else None
+    if cargo is None and not any((folder / CODE_MARK).is_file() for folder in _ref_folders(cache.parent)):
         log.info("no cargo: the repair library's Rust engine stays as the package built it")
         return None
     cache.mkdir(parents=True, exist_ok=True)
@@ -386,11 +486,23 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
         unpacked = _unpack(archive, scratch / "source")
         if unpacked is None:
             return None
+        _hold_version(unpacked)
+        code = _code_fingerprint(unpacked)
+        _keep_rules(unpacked, pin)
+        if (same := _same_code(cache, code)) is not None:
+            final = _place(same / _rust_lib_name(), cache, code)
+            (cache / REUSED_MARK).write_text(same.name + "\n", encoding="ascii")
+            log.info("the repair library %s has the Rust code of %s: nothing to compile", pin["ref"][:12], same.name[:12])
+            _forget_failure(cache.parent)
+            _prune_refs(cache)
+            return final
+        if cargo is None:
+            log.info("the repair library %s is not built on this machine and is not compiled here", pin["ref"][:12])
+            return None
         # The library's own crate is the slow part (about ten minutes). Cargo knows a path crate by its folder, so a source
         # unpacked into a new temporary folder each time was a new crate, compiled from nothing with no incremental state.
         # One fixed source folder plus incremental release builds recompile only what the new pin changed.
         source = _replace_folder(unpacked, cache.parent / "source")
-        _hold_version(source)
         if not (target / STABLE_MARK).is_file():
             # built before the version was held: all of it is per-version state no later build reuses
             shutil.rmtree(target, ignore_errors=True)
@@ -407,9 +519,7 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
             _remember_failure(pin, cache.parent, memory, jobs, done)
             return None
         _forget_failure(cache.parent)
-        final = cache / _rust_lib_name()
-        shutil.copy2(built, cache / (_rust_lib_name() + ".new"))
-        os.replace(cache / (_rust_lib_name() + ".new"), final)
+        final = _place(built, cache, code)
         (target / STABLE_MARK).write_text(STABLE_VERSION + "\n", encoding="ascii")
         _prune_build(target)
         _prune_refs(cache)
@@ -449,12 +559,13 @@ def repair_library_outdated(package: Path | None = None) -> bool:
     return current != pin["ref"] or not (package / "bin" / _rust_lib_name()).is_file()
 
 
-def ensure_repair_library(package: Path | None = None) -> bool:
+def ensure_repair_library(package: Path | None = None, compile_it: bool = True) -> bool:
     """Make the installed `decomprepair` package run its repairs on the pinned pure-Rust library. True when it does, now or already.
 
     Nothing here is needed for correct results: without cargo, a network, or a package that can be written to, the package keeps the
-    engine it has and answers the same. It builds once per pinned ref (the file is kept under the app's data folder) and installs the
-    result atomically, so a running process is never handed half of a file."""
+    engine it has and answers the same. It builds once per pinned Rust source (the file is kept under the app's data folder; a pin that
+    changed only JSON rules reuses it) and installs the result atomically, so a running process is never handed half of a file.
+    `compile_it` False never starts cargo: a matching session takes a library that is already built, or goes without."""
     if (os.environ.get("DECOMP_NATIVE_LIBRARY") == "0" or os.environ.get("DECOMP_RUST_CORE") == "0"
             or os.environ.get("DECOMP_BUILD_RUST") == "0"):
         return False
@@ -474,8 +585,9 @@ def ensure_repair_library(package: Path | None = None) -> bool:
             log.info("not building the Rust repair library %s again: %s last time (see %s)", pin["ref"][:12], reason,
                      _repair_library_cache(pin).parent / REPAIR_LIBRARY_FAILED)
             return False
-        print("    compiling the Rust repair library (once per library update)…", flush=True)
-        library = _build_repair_library(pin, cache)
+        if compile_it:
+            print("    updating the Rust repair library (compiled only when its Rust code changed)…", flush=True)
+        library = _build_repair_library(pin, cache, compile_it)
         if library is None:
             return False
     return _install(library, package, pin["ref"])
@@ -500,6 +612,7 @@ def engine_library(package: Path | None = None) -> Path | None:
     It is the file `ensure_repair_library` built from the pinned source and marked with that ref: a library the package
     shipped, or one built from another ref, has no search engine the gateway can rely on. DECOMP_REPAIR_ENGINE_LIB overrides it
     (a path of the user's own build); an unset or empty value leaves the pin's."""
+    use_shipped_rules()
     given = os.environ.get("DECOMP_REPAIR_ENGINE_LIB")
     if given:
         return Path(given) if Path(given).is_file() else None
@@ -669,6 +782,8 @@ def sync_report() -> list[str]:
     built = build_pinned()
     if cached:
         lines = [f"decomp-repair {label}: using the cached library ({library})"]
+    elif built and (built.parent / REUSED_MARK).is_file():
+        lines = [f"decomp-repair {label}: its Rust code is that of a library already built here; nothing compiled ({built})"]
     elif built:
         lines = [f"decomp-repair {label}: built ({built})"]
     elif reason := failed_before(pin):

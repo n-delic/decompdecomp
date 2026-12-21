@@ -80,3 +80,14 @@ def test_every_brief_asks_for_a_json_rule_before_a_rust_module():
     assert "JSON rules (`rules/<id>.json`)" in words(".claude/skills/match-coordinator/SKILL.md")
     assert "a JSON rule first" in words(".agents/skills/match-coordinator/SKILL.md")
     assert "Write a new repair as a JSON rule first, not a Rust module" in words("AGENTS.md")
+
+
+def test_matchers_compile_nothing_and_builders_have_the_queue():
+    """Matching waited in line for the machine because each matcher also built its repair."""
+    def words(path):
+        return " ".join((ROOT / path).read_text().split()).replace("> ", "")
+
+    skill, coordinator = words(".claude/skills/match-function/SKILL.md"), words(".claude/skills/match-coordinator/SKILL.md")
+    assert "A matching session compiles no Rust" in skill and "repair_queue.py add" in skill and "Building a queued repair" in skill
+    assert "NO REPAIR SLOT YET" in skill and "never `cargo`, `rustc`" in coordinator and "The builder brief" in coordinator
+    assert "repair_queue.py" in words(".agents/skills/match-coordinator/SKILL.md")

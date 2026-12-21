@@ -18,8 +18,10 @@ REF = "a" * 40
 @pytest.fixture
 def pin(tmp_path, monkeypatch):
     monkeypatch.setattr(toolchains, "data_dir", lambda: tmp_path / "data")
-    for name in ("DECOMP_NATIVE_LIBRARY", "DECOMP_RUST_CORE", "DECOMP_BUILD_RUST"):
-        monkeypatch.delenv(name, raising=False)
+    for name in ("DECOMP_NATIVE_LIBRARY", "DECOMP_RUST_CORE", "DECOMP_BUILD_RUST", nl.SHIPPED_RULES, "DECOMP_REPAIR_ENGINE_LIB",
+                 "DECOMP_REPAIR_LIB"):
+        monkeypatch.setenv(name, "")  # recorded, so what the code under test sets is undone
+        monkeypatch.delenv(name)
     value = {"ref": REF, "url": "https://example.invalid/x.tar.gz", "sha256": "0" * 64}
     monkeypatch.setattr(nl, "repair_library_pin", lambda: value)
     return value
@@ -76,7 +78,7 @@ def test_a_new_ref_is_built_and_installed_atomically(pin, package, monkeypatch):
     (package / "bin" / nl._rust_lib_name()).write_bytes(b"old")
     (package / "bin" / nl.REPAIR_LIBRARY_MARK).write_text("b" * 40 + "\n")
 
-    def build(given, cache):
+    def build(given, cache, compile_it):
         cache.mkdir(parents=True)
         library = cache / nl._rust_lib_name()
         library.write_bytes(b"new")
@@ -249,3 +251,99 @@ def test_every_pin_builds_from_one_source_folder_incrementally(tmp_path, monkeyp
     assert target_a == target_b == str(root / "target")
     assert env == {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"}
     assert (root / "source" / "Cargo.toml").is_file()
+
+
+# ---- a release that changes only JSON rules compiles nothing
+
+class Releases:
+    """Pins whose source is made here; `runs` counts the cargo builds."""
+
+    def __init__(self, tmp_path, monkeypatch, package):
+        self.monkeypatch, self.package, self.runs = monkeypatch, package, 0
+        self.source = {"Cargo.toml": b'[package]\nname = "decomprepair-core"\nversion = "1.0.0"\n',
+                       "src/rule_files.rs": f'const E: &str = "{nl.SHIPPED_RULES}";'.encode(), "rules/one.json": b"{}"}
+        self.archive = tmp_path / "release.tar.gz"
+        monkeypatch.setattr(nl, "_fetch", lambda url, sha, target: bool(nl.shutil.copy(self.archive, target)))
+        monkeypatch.setattr(nl.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+        def cargo(command, seconds, **kwargs):
+            self.runs += 1
+            built = nl.Path(command[command.index("--target-dir") + 1]) / "release" / nl._rust_lib_name()
+            built.parent.mkdir(parents=True, exist_ok=True)
+            built.write_bytes(f"build {self.runs}".encode())
+            return nl.subprocess.CompletedProcess(command, 0, "", "")
+
+        monkeypatch.setattr(nl, "_execute", cargo)
+
+    def install(self, letter, **changes):
+        self.source.update({name.replace("__", "/").replace("_json", ".json").replace("_rs", ".rs"): data
+                            for name, data in changes.items()})
+        self.source["Cargo.toml"] = self.source["Cargo.toml"].replace(b"1.0.", b"1.0.1")  # every release moves the version
+        _tarball(self.archive, {f"top/{name}": data for name, data in self.source.items()})
+        pin = {"ref": letter * 40, "url": "https://example.invalid/x.tar.gz", "sha256": "0" * 64}
+        self.monkeypatch.setattr(nl, "repair_library_pin", lambda: pin)
+        return pin
+
+    def installed(self):
+        return (self.package / "bin" / nl._rust_lib_name()).read_bytes(), nl.os.environ.get(nl.SHIPPED_RULES)
+
+
+@pytest.fixture
+def releases(pin, package, tmp_path, monkeypatch):
+    return Releases(tmp_path, monkeypatch, package)
+
+
+def test_a_release_that_changes_only_rules_reuses_the_built_library_and_brings_its_rules(releases, package):
+    releases.install("a")
+    assert nl.ensure_repair_library(package) and nl.engine_library(package) and releases.runs == 1
+    releases.install("b", rules__two_json=b'{"id": "two"}')
+    assert nl.ensure_repair_library(package) and releases.runs == 1  # nothing compiled
+    assert nl.engine_library(package) is not None  # and it counts as the new pin's library
+    library, rules = releases.installed()
+    assert library == b"build 1" and rules.endswith("b" * 40)
+    assert sorted(p.name for p in nl.Path(rules).iterdir()) == ["one.json", "two.json"]
+    releases.install("c", src__lib_rs=b"fn changed() {}")
+    assert nl.ensure_repair_library(package) and releases.runs == 2
+    assert releases.installed()[0] == b"build 2"
+
+
+def test_a_library_that_cannot_read_rules_from_a_folder_is_compiled_for_a_new_rule(releases, package):
+    releases.install("a", src__rule_files_rs=b"include_str!")
+    assert nl.ensure_repair_library(package)
+    releases.install("b", rules__two_json=b"{}")
+    assert nl.ensure_repair_library(package) and releases.runs == 2
+
+
+def test_a_matching_session_takes_a_built_library_and_never_compiles_one(releases, package):
+    releases.install("a")
+    assert not nl.ensure_repair_library(package, compile_it=False) and releases.runs == 0
+    assert nl.ensure_repair_library(package)
+    releases.install("b", rules__two_json=b"{}")
+    assert nl.ensure_repair_library(package, compile_it=False) and releases.runs == 1
+    releases.install("c", src__lib_rs=b"fn changed() {}")
+    assert not nl.ensure_repair_library(package, compile_it=False) and releases.runs == 1
+
+
+def test_two_checkouts_on_different_pins_keep_both_libraries(releases, package):
+    first = releases.install("a")
+    assert nl.ensure_repair_library(package)
+    for n, letter in enumerate("bcd"):
+        releases.install(letter, src__lib_rs=f"// {n}".encode())
+        assert nl.ensure_repair_library(package)
+        nl.os.utime(nl._repair_library_cache(nl.repair_library_pin()), (n + 1, n + 1))
+    kept = {folder.name[0] for folder in nl._ref_folders(nl._repair_library_cache(first).parent)}
+    assert len(kept) == nl.KEEP_REFS and "d" in kept
+
+
+def test_a_rules_folder_or_library_of_the_users_own_is_left_alone(releases, package, monkeypatch, tmp_path):
+    releases.install("a")
+    assert nl.ensure_repair_library(package)
+    nl.use_shipped_rules()
+    assert releases.installed()[1].endswith("a" * 40)
+    monkeypatch.setenv("DECOMP_REPAIR_ENGINE_LIB", str(tmp_path / "mine"))
+    nl.use_shipped_rules()
+    assert nl.SHIPPED_RULES not in nl.os.environ  # the user's library has its own rules compiled in
+    monkeypatch.setenv(nl.SHIPPED_RULES, str(tmp_path / "my-rules"))
+    monkeypatch.delenv("DECOMP_REPAIR_ENGINE_LIB")
+    nl.use_shipped_rules()
+    assert nl.os.environ[nl.SHIPPED_RULES] == str(tmp_path / "my-rules")

@@ -35,8 +35,11 @@ def env(tmp_path):
         DECOMP_REPAIR_REMOTE=str(remote),
         DECOMP_REPAIR_BOOT_EPOCH="1",  # long ago: no claim here predates the boot unless a test says so
         DECOMP_REPAIR_NO_GH="1",
+        DECOMP_REPAIR_WAIT="0",
+        DECOMP_REPAIR_POLL="0.1",
     )
     e.pop("DECOMP_REPAIR_HOLDER_PID", None)
+    e.pop("DECOMP_REPAIR_LIMIT", None)
     e["PATH"] = f"{fake}:{e['PATH']}"
     e["FAKE_BIN"] = str(fake)
     return e
@@ -49,11 +52,55 @@ def run(env, *args, check=True):
     return r
 
 
-def test_live_claims_hold_and_a_full_pool_fails(env):
+def test_live_claims_hold_and_a_full_pool_waits(env):
     run(env, "claim", "feat/a")
     run(env, "claim", "feat/b")
     assert "[stale:" not in run(env, "list").stdout
-    assert run(env, "claim", "feat/c", check=False).returncode == 1
+    full = run(env, "claim", "feat/c", check=False)
+    assert full.returncode == 75 and "NO REPAIR SLOT YET" in full.stderr and not full.stdout
+
+
+def test_repairs_past_the_limit_queue_first_come_first_served(env):
+    """Building is what loads the machine, so it has the limit; a full pool told the next agent to build in a cold
+    worktree, which compiled the library from nothing beside the others."""
+    env["DECOMP_REPAIR_SLOT_MAX"] = "4"
+    assert run(env, "limit").stdout.strip() == "4"
+    assert run(env, "limit", "1").stdout.strip() == "1"
+    assert run(env, "limit", "0", check=False).returncode == 2
+    first = run(env, "claim", "feat/a").stdout.strip()
+    said = run(env, "claim", "feat/b", check=False)
+    assert said.returncode == 75 and "1 of 1 repairs being built (feat/a), 0 ahead of you" in said.stderr
+    assert "1 ahead of you" in run(env, "claim", "feat/c", check=False).stderr
+    listing = run(env, "list").stdout
+    assert "limit: 1 repairs" in listing and "waiting 1: feat/b" in listing and "waiting 2: feat/c" in listing
+
+    run(env, "release", first, "feat/a")
+    assert run(env, "claim", "feat/c", check=False).returncode == 75  # not ahead of the one that came first
+    assert run(env, "claim", "feat/b").stdout.strip() == first
+    assert "feat/b" not in run(env, "list").stdout.split("limit:")[1]
+    run(env, "limit", "2")
+    assert run(env, "claim", "feat/c").stdout.strip().endswith("/2/dr")
+
+
+def test_a_place_nobody_keeps_is_dropped_and_a_waiting_claim_takes_the_slot_when_it_frees(env):
+    env["DECOMP_REPAIR_LIMIT"] = "1"
+    first = run(env, "claim", "feat/a").stdout.strip()
+    run(env, "claim", "feat/gone", check=False)
+    ticket = Path(env["DECOMP_REPAIR_SLOTS"]) / "waiting" / "feat_gone"
+    os.utime(ticket, (1, 1))
+    waiter = subprocess.Popen(["bash", str(SCRIPT), "claim", "feat/b"], env=dict(env, DECOMP_REPAIR_WAIT="60"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert any("waiting for a repair slot" in line for line in waiter.stderr)  # it is in the queue
+    run(env, "release", first, "feat/a")
+    out, _ = waiter.communicate(timeout=60)
+    assert waiter.returncode == 0 and out.strip() == first and not ticket.exists()
+
+
+def test_a_claim_whose_git_step_fails_hands_out_no_slot(env):
+    run(env, "release", run(env, "claim", "feat/a").stdout.strip(), "feat/a")
+    shutil.rmtree(env["DECOMP_REPAIR_REMOTE"])
+    broken = run(env, "claim", "feat/b", check=False)
+    assert broken.returncode not in (0, 75) and not broken.stdout
 
 
 def test_claim_before_the_last_boot_is_stale(env):

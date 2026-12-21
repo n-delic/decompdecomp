@@ -1,9 +1,10 @@
-"""The machine's matcher slots: how many match-function sessions may run at once, whoever started them.
+"""The match-function sessions running on this machine, and a limit on them for a user who wants one.
 
-Each coordinator kept its own pool to its own size, so four coordinators on four games ran seventeen matchers on one
-machine (a load of 85 on 18 cores) while every one of them was within its limit. The limit is the machine's now:
-setup.py takes a slot before it builds a session and a session that would be one too many waits its turn, first come
-first served. `setup.py slots` shows who holds them and who waits; `setup.py slots --limit N` changes the limit.
+There is no limit by default. There was one of four (seventeen matchers had taken an 18-core machine to a load of 85),
+but the load was the repairs the matchers compiled, not the matching: eleven sessions queued behind four that mostly
+waited for rustc. Matchers compile no Rust now, and the builds have a limit and a queue of their own (warm_repair.sh
+claim). `setup.py slots` shows the sessions; `setup.py slots --limit N` sets a limit, and then a session that would be
+one too many waits its turn, first come first served.
 
 A slot is a session folder (/tmp/dd-HOLDER/ with `slot` or `connection.json` in it), so sessions made by older copies
 of the scripts count too and `setup.py stop`, which removes the folder, frees it. A folder nothing has touched for
@@ -16,7 +17,7 @@ import os
 import time
 from pathlib import Path
 
-DEFAULT_LIMIT = 4
+DEFAULT_LIMIT = 0  # none
 IDLE_SECONDS = 3 * 3600  # a session folder untouched this long was abandoned (its agent died without `stop`)
 WAITER_SECONDS = 900  # a place in the queue is kept this long after its last try, so the same command again keeps it
 POLL_SECONDS = 5
@@ -29,7 +30,7 @@ def root():
 
 
 def limit():
-    """How many sessions may run at once: $DD_MATCHER_SLOTS, else the saved limit, else 4. 0 is no limit."""
+    """How many sessions may run at once: $DD_MATCHER_SLOTS, else the saved limit, else none. 0 is no limit."""
     for text in (os.environ.get("DD_MATCHER_SLOTS"), _read(root() / "limit")):
         if text and text.strip().isdigit():
             return int(text)

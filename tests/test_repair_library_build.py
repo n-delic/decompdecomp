@@ -46,12 +46,13 @@ def test_only_each_crates_newest_incremental_state_is_kept(tmp_path):
     assert not old.exists() and new.is_dir() and other.is_dir()
 
 
-def test_earlier_pins_library_files_are_forgotten(tmp_path):
-    current, earlier = tmp_path / ("a" * 40), tmp_path / ("b" * 40)
-    for folder in (current, earlier, tmp_path / "source", tmp_path / "target"):
+def test_old_pins_library_files_are_forgotten_and_the_newest_few_kept(tmp_path):
+    current, *earlier = (tmp_path / (letter * 40) for letter in "abcd")
+    for at, folder in enumerate((current, *earlier, tmp_path / "source", tmp_path / "target", tmp_path / "rules")):
         folder.mkdir()
-    native_library._prune_refs(current)
-    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(["a" * 40, "source", "target"])
+        os.utime(folder, (1000 + at,) * 2)
+    native_library._prune_refs(current)  # the pin in use stays however old it is, with the newest of the others
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(["a" * 40, "c" * 40, "d" * 40, "rules", "source", "target"])
 
 
 def test_a_build_folder_from_before_the_held_version_is_started_again(tmp_path, monkeypatch):
@@ -82,6 +83,6 @@ def test_a_build_folder_from_before_the_held_version_is_started_again(tmp_path, 
     assert (target / native_library.STABLE_MARK).is_file()
     (target / "release" / "incremental" / "decomprepair_core-new").mkdir(parents=True)
     source.mkdir()
-    (source / "Cargo.toml").write_text(MANIFEST)
+    (source / "Cargo.toml").write_text(MANIFEST.replace('once_cell = "1"', ""))  # another source: the same one isn't compiled twice
     native_library._build_repair_library(pin, cache)
     assert seen[1] == ["decomprepair_core-new"]  # a marked folder is kept: that is the point

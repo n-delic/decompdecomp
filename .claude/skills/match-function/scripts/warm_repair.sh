@@ -7,7 +7,12 @@
 # its cache is tied to the worktree's absolute path: a target/ cloned into another folder rebuilt everything. So the
 # worktrees themselves are reused: a pool of slots at fixed paths, each keeping its target/ between sessions.
 #
-#   warm_repair.sh claim BRANCH   take a free slot, put it on a new BRANCH from the latest origin/main, print its path
+#   warm_repair.sh claim BRANCH   take a free slot, put it on a new BRANCH from the latest origin/main, print its path.
+#                                 When as many repairs are being built as the limit allows, wait in the queue, first come
+#                                 first served: after $DECOMP_REPAIR_WAIT seconds (90) it prints NO REPAIR SLOT YET and
+#                                 exits 75; the same command again keeps the place (kept 15 minutes after the last try)
+#   warm_repair.sh limit [N]      how many repairs may be built at once on this machine (default 4), or change it: the
+#                                 user's to decide. Matching sessions are not counted and have no limit (slots.py)
 #   warm_repair.sh release DIR BRANCH   give the slot back (after its PR is merged); refused unless BRANCH holds it
 #   warm_repair.sh git DIR BRANCH ARGS  run `git ARGS` in the slot, refused unless BRANCH still holds it: use it for
 #                                       every commit, reset, checkout and push, so a slot taken over is never touched
@@ -19,7 +24,8 @@
 #   warm_repair.sh abandon DIR          for a person only: free a stale slot that still has work in it, keeping that
 #                                       work (unpushed commits, uncommitted files) on a branch stale/<branch>-<time>
 #
-# Slots live in $DECOMP_REPAIR_SLOTS (default ~/.cache/decomp-repair-slots), at most $DECOMP_REPAIR_SLOT_MAX (8).
+# Slots live in $DECOMP_REPAIR_SLOTS (default ~/.cache/decomp-repair-slots), at most $DECOMP_REPAIR_SLOT_MAX (8) worktrees;
+# $DECOMP_REPAIR_LIMIT, else the number `limit N` saved, else 4 of them may be held at once.
 # A claim counts as abandoned (stale, and `claim` takes the slot over) when any of these holds: it is older than 24
 # hours; it was made before the machine last booted (every agent that held it died with the restart); its branch's PR
 # in $DECOMP_REPAIR_GH_REPO is merged or closed (needs `gh`; skipped silently without it); or the slot's own keeper
@@ -37,6 +43,8 @@ set -euo pipefail
 
 SLOTS="${DECOMP_REPAIR_SLOTS:-$HOME/.cache/decomp-repair-slots}"
 MAX="${DECOMP_REPAIR_SLOT_MAX:-8}"
+NO_SLOT=9  # take_slot found none free
+WAITER_SECONDS=900  # a place in the queue is kept this long after its last try
 REMOTE="${DECOMP_REPAIR_REMOTE:-https://github.com/RetroReversing/decomp-repair.git}"
 GH_REPO="${DECOMP_REPAIR_GH_REPO:-RetroReversing/decomp-repair}"
 
@@ -287,10 +295,73 @@ prune_target() {  # $1: a slot's worktree; drop build caches no current build us
   done
 }
 
+limit() {  # how many repairs may be built at once
+  local saved
+  saved="${DECOMP_REPAIR_LIMIT:-$(cat "$SLOTS/limit" 2>/dev/null || true)}"
+  case "$saved" in ''|*[!0-9]*|0) echo 4 ;; *) echo "$saved" ;; esac
+}
+
+now() { perl -MTime::HiRes=time -e 'printf "%.6f", time' 2>/dev/null || date +%s; }
+
+waiting() {  # "since branch" of everyone in the queue, first come first; a place nobody tried for lately is dropped
+  local ticket
+  for ticket in "$SLOTS"/waiting/*; do
+    [ -f "$ticket" ] || continue
+    if [ -n "$(find "$ticket" -mmin +$(( WAITER_SECONDS / 60 )) 2>/dev/null)" ]; then rm -f "$ticket"; continue; fi
+    cat "$ticket" 2>/dev/null || true
+  done | sort -n
+}
+
+held() {  # the branches whose claim is live: a stale claim builds nothing, whatever work it still holds
+  local claim
+  for claim in "$SLOTS"/[0-9]*/.claim; do
+    [ -d "$claim" ] || continue
+    stale_reason "$claim" >/dev/null || cut -d' ' -f1 "$claim/who" 2>/dev/null || true
+  done
+}
+
 claim() {
-  local branch="${1:?usage: warm_repair.sh claim <branch>}"
+  local branch="${1:?usage: warm_repair.sh claim <branch>}" ticket ahead busy cap deadline said="" code
   setup
-  local n slot reclaim work
+  mkdir -p "$SLOTS/waiting"
+  ticket="$SLOTS/waiting/$(printf %s "$branch" | tr -c 'A-Za-z0-9._-' _)"
+  [ -f "$ticket" ] || echo "$(now) $branch" >"$ticket"
+  deadline=$(( $(date +%s) + ${DECOMP_REPAIR_WAIT:-90} ))
+  while :; do
+    touch "$ticket"
+    # the queue is read before the claims: whoever leaves it in between is then counted twice, never missed
+    ahead="$(waiting | awk -v b="$branch" '$2 == b { exit } { n++ } END { print n + 0 }')"
+    busy="$(held)"
+    cap="$(limit)"
+    if [ $(( $(printf '%s' "$busy" | grep -c . || true) + ahead )) -lt "$cap" ]; then
+      # in a subshell of its own, not as an `if` condition: bash ignores `set -e` inside a condition, and a failed git
+      # step would then hand out a slot that isn't on the branch
+      set +e
+      (set -e; take_slot "$branch")
+      code=$?
+      set -e
+      if [ "$code" != "$NO_SLOT" ]; then
+        rm -f "$ticket"
+        exit "$code"
+      fi
+    fi
+    if [ -z "$said" ]; then
+      echo "waiting for a repair slot: $(printf '%s' "$busy" | grep -c . || true) of $cap repairs being built" \
+        "($(echo $busy)), $ahead ahead of you" >&2
+      said=1
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "NO REPAIR SLOT YET: run the same command again to keep waiting (your place is kept for" \
+        "$(( WAITER_SECONDS / 60 )) minutes). Don't build in a worktree of your own instead: the limit is there to keep" \
+        "the machine usable. warm_repair.sh list shows who builds." >&2
+      exit 75
+    fi
+    sleep "${DECOMP_REPAIR_POLL:-15}"
+  done
+}
+
+take_slot() {  # $1: branch; the first slot nobody holds, or exits with NO_SLOT
+  local branch="$1" n slot reclaim work
   for n in $(seq 1 "$MAX"); do
     slot="$SLOTS/$n"
     mkdir -p "$slot"
@@ -326,8 +397,7 @@ claim() {
     echo "$slot/dr"
     return 0
   done
-  echo "all $MAX slots are held (warm_repair.sh list); wait for one, or use a cold worktree" >&2
-  exit 1
+  exit "$NO_SLOT"
 }
 
 release() {
@@ -377,6 +447,8 @@ list() {
       echo "$slot/dr: free"
     fi
   done
+  echo "limit: $(limit) repairs built at once (warm_repair.sh limit N changes it)"
+  waiting | awk '{ print "waiting " NR ": " $2 }'
 }
 
 tool() {  # the newest built `decomprepair` of any slot that accepts every rule on origin/main; only reads the slots
@@ -404,7 +476,12 @@ case "${1:-}" in
   check) check "${2:-}" "${3:-}" ;;
   git) shift; slot_git "$@" ;;
   list) list ;;
+  limit) case "${2:-}" in
+           '') limit ;;
+           *[!0-9]*|0) echo "limit takes a number of repairs, 1 or more" >&2; exit 2 ;;
+           *) mkdir -p "$SLOTS"; echo "$2" >"$SLOTS/limit"; limit ;;
+         esac ;;
   tool) tool ;;
   abandon) abandon "${2:-}" ;;
-  *) sed -n '2,35p' "$0"; exit 2 ;;
+  *) sed -n '2,42p' "$0"; exit 2 ;;
 esac

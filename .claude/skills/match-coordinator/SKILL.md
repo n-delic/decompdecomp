@@ -15,36 +15,47 @@ around it.
    whether stalled near-matches go to a stronger model (default Opus). Haiku gets
    `match-function/HAIKU.md` as its brief, one function per agent run. Use Opus for
    stuck near-misses and large functions (over 100 instructions), Sonnet for builders and sweeps.
-   Pool sizes that worked: about 4 Opus + 4 Haiku + 2 builders at once. Each agent runs one
+   Each agent runs one
    judge process at a time (parallel grids overloaded it twice), so tell them so.
-   **The limit on matchers is the machine's, not your pool's**: `setup.py` gives a session one of the machine's
-   matcher slots (default 4 at once, whoever started them; four coordinators that each kept "their" four ran seventeen
-   matchers and a load of 85 on 18 cores). Run `python3 .claude/skills/match-function/scripts/setup.py slots` before
-   starting the pool and before every replacement: it lists who holds the slots and who waits. Start only as many
-   agents as there are free slots; with another coordinator at work your pool is smaller than you asked for, so say so
-   to the user instead of queueing agents that only wait. Only the user changes the limit (`setup.py slots --limit N`).
+   **Matchers and builders are separate, because only builders load the machine.** Matchers compile no Rust and run no
+   Deep Permuter, so they have no limit or queue unless the user set one (`python3
+   .claude/skills/match-function/scripts/setup.py slots` lists every session on the machine). Repairs that need Rust go on
+   the machine's repair list (`scripts/repair_queue.py list`), which 1 or 2 builder agents work through; how many are
+   built at once, whoever started them, is `scripts/warm_repair.sh limit` (default 4), and a builder past it queues. Only
+   the user changes either limit. Look at the load (`uptime`) before growing a pool: a judge still takes a core.
 2. Find the running app (AGENTS.md, "Find the running app"). Confirm it runs current main; if not, tell the user
    scores won't agree with the agents' local judge until they restart it and run Check again. Never restart it
    yourself.
-3. Start the pool: one background Agent per slot, each with the brief below.
+3. Start the pool: one background Agent per matcher, each with the brief below, and a builder when the repair list has
+   requests nobody is building ("The builder brief").
 
 ## The matcher brief (keep it short; the skill holds the rules)
 
 > Goal (treat like /goal; do not stop until met): match one open, unmatched function in the decompdecomp project
-> "SLUG" (judged 0 by the running app). Sonnet/Opus matchers: also land each permuter improvement you discover as a
-> merged PR; the goal isn't met until the steps the permuter couldn't find exist in decomp-repair as JSON rules (`rules/<id>.json`),
-> the rule engine widened first when a rule can't yet say the rewrite, a new Rust module only for a real analysis
-> (match-function, step 5; the app needs no wiring; docs alone don't count). A JSON rule is checked with an already built
-> `decomprepair` only: no cargo build, no cargo test, no warm slot; engine changes and modules are compiled and tested. Haiku matchers: report repairs, don't change the repo or
+> "SLUG" (judged 0 by the running app). Matching is light work: run one judge at a time, and never
+> `cargo`, `rustc`, `warm_repair.sh claim`, the Deep Permuter or `scratch_run.py`. Sonnet/Opus matchers: also pass on each permuter
+> improvement you discover; the goal isn't met until every step the permuter couldn't find is either a merged decomp-repair PR
+> of JSON rules (`rules/<id>.json`), checked with an already built `decomprepair` (no cargo build, no cargo test, no warm slot),
+> or, when a rule can't say it as rules are today, a request on the repair list (`scripts/repair_queue.py add`,
+> match-function step 5) that a builder can work from without you. Haiku matchers: report repairs, don't change the repo or
 > open PRs (the repair report goes in `report_repair` and your final report: symptom, C before/after, profile). Read the latest match-function skill WITHOUT touching the primary checkout and follow it exactly:
 > `git -C REPO fetch -q origin && git -C REPO show origin/main:.claude/skills/match-function/SKILL.md`, plus
 > AGENTS.md from origin/main. Claim as the skill says. If the function is enormous, release it and claim another
-> — once; then stick with it. If `setup.py` answers NO MATCHER SLOT YET (exit 75), the machine is full: run the
+> — once; then stick with it. If `setup.py` answers NO MATCHER SLOT YET (exit 75), the user has limited the sessions: run the
 > same command again with the same --holder until it starts, and do no matching work without a session. Keep every file under your own /tmp/dd-<holder>/. Don't tidy a matched source —
 > polishing does that. Leave no background jobs running when done. Never stop with the score above 0 to ask.
 > Commits end with the model's Co-Authored-By line; PR bodies end with the Claude Code line.
-> Report: function, final score as the app records it, any profile change, edit list, all PR links, scaffolding
+> Report: function, final score as the app records it, any profile change, edit list, all PR links and repair requests, scaffolding
 > the match relies on, how the tools worked, and what the permuter still can't do.
+
+## The builder brief
+
+> You build repairs from this machine's repair list for decomp-repair; you don't match functions. Read match-function's
+> SKILL.md and AGENTS.md from origin/main (as above) and follow "Building a queued repair" in step 5. Take a request
+> (`repair_queue.py take <your name>`), build it in step 5's order (an existing rule or family, a JSON rule, a new rule-engine
+> capability plus the rule, a Rust module only for a real analysis), merge its PR, mark it `done`, take the next. Stop when `take` says none waits. When
+> `warm_repair.sh claim` answers NO REPAIR SLOT YET (exit 75), run it again until it gives a slot; never build elsewhere.
+> Report: each request, its PR, the score its child reaches from the request's C, and what you dropped and why.
 
 **Brief Haiku with `.claude/skills/match-function/HAIKU.md`** (read from origin/main), one function per agent run:
 give it the project slug, the primary checkout's path and, if you have one, the function name; start a fresh agent for
@@ -55,13 +66,13 @@ Brief template notes (for a Haiku or any list-based agent):
 - Say who else holds which functions (claims keep agents apart) and give each agent its holder name.
 - Paste the profile findings: which address stretches use which compiler.
 - Only Haiku agents are barred from repo changes and PRs (tell them: "report repairs, don't change the repo"). Sonnet
-  and Opus matchers land the repair PR themselves (tell them so, and to check decomp-repair main first, sync before
-  release, add tests and a learnings file, and to stop at the merged library PR: no waiting for the release and no
+  and Opus matchers land JSON rules themselves (tell them to check decomp-repair main first, sync before
+  merging, and stop at the merged library PR: no waiting for the release and no
   `tools/pin_library.sh`, the user moves the pin later). Don't attribute rules to the
   user that the user did not state (no "as you asked" for a rule you invented); the user's preferences are: merge PRs
   right after creating them, and never restart or update their running app.
 
-- Repo-changing matchers take decomp-repair worktrees from the warm slots (`scripts/warm_repair.sh claim`, match-function
+- Builders take decomp-repair worktrees from the warm slots (`scripts/warm_repair.sh claim`, match-function
   skill): tell them the claim starts its own keeper (never pass a pid, never kill a keeper), a slot with uncommitted
   files or unpushed commits is never taken over (`claim` says `refused slot N` and moves on; only you or the user free
   one with `warm_repair.sh abandon <dir>`, which keeps the work on a `stale/` branch), never `pkill` by pattern
@@ -82,20 +93,20 @@ Verify before you relay anything. A report is not proof.
   reports sometimes overcount, and other interactive sessions (`manual-...`) work the same lists, so many functions
   turn out already matched.
 - `gh pr view N --json state` for every app/library PR it lists: MERGED.
-- A function is not done until its permuter improvement exists as a merged rule (or, with its written reason, a
-  module), for Sonnet/Opus matchers. A PR that adds `src/modules/<name>.rs` without saying which rule capability was
-  considered and why it can't carry the rewrite goes back to its agent. For Haiku
-  matchers collect their repair reports and, after each batch, start a Sonnet builder for every repair no existing
-  family covers (check decomp-repair main's registry first). Matched but no merged repair for a C step (non-Haiku) → send it back (SendMessage) to build the rules from its edit list, prove them
-  from the saved best with prove_chain/fast_judge, never touching the saved match.
+- A function is not done until each repair it taught is a merged JSON rule or a request on the repair list
+  (`repair_queue.py show ID`: does the report have the rows, the edits with scores, the profile, and why a rule can't say
+  it?), for Sonnet/Opus matchers. Matched with neither → send it back (SendMessage) to write them from its edit list,
+  never touching the saved match. For Haiku matchers, put their repair reports on the list yourself, after checking that no
+  existing family covers them.
+- A builder's PR that adds `src/modules/<name>.rs` without saying which rule capability was considered and why it can't
+  carry the rewrite goes back to its agent.
 - Not matched and it stopped: if near 0 and it has worked ≥45 minutes without improving, start a stronger-model
   agent on that function with a brief that includes the full state from the report (remaining rows, edit list,
   ideas tried with scores, scaffolding, compiler findings, the confirmed compiler rules from earlier handovers).
   If it stopped early or far from 0, send it back to keep going. If it drew an enormous function and gave up, start
   a fresh matcher.
-- Then start a replacement so the pool stays full, if `setup.py slots` shows a free slot (the finished agent's
-  `setup.py stop` frees its own; a session listed as `abandoned?` belongs to an agent that died: stop it if it was
-  yours).
+- Then start a replacement so the pool stays full, without waiting for its repair to be built (a session `setup.py slots`
+  lists as `abandoned?` belongs to an agent that died: stop it if it was yours).
 - Agents that keep waking only to say "nothing changed" (a stale find/monitor finishing): stop them with `TaskStop`
   once their work is verified; stale monitor timers keep waking you otherwise.
 - Watch machine load (`uptime`). If agents overlap grids, tell them to run one process at a time.
@@ -125,10 +136,10 @@ any problem it caused. Keep it short; no internal IDs.
 
 ## Turn findings into library rules
 
-After each batch, read the agents' repair reports (Haiku) and "what a permuter would need" lines. For each repair no existing family covers, and each recurring rewrite, start a Sonnet builder
-(its own worktree and PR in decomp-repair; check decomp-repair's main first to avoid duplicates), briefed with
-match-function's step 5 order: extend an existing rule or family, else a JSON rule, else a new rule-engine
-capability plus the rule, and a Rust module only for a real analysis. When several reports need the same missing
+Matchers put repairs that need Rust on the repair list as they find them. After each batch add what is missing: Haiku's
+repair reports, "what a permuter would need" lines, each recurring rewrite. While requests wait, keep one builder (Sonnet;
+two for a long list) working through them: `repair_queue.py list` is every coordinator's list on this machine, so look who
+is building before you start another. When several requests need the same missing
 capability (a guard, a template form), give it to one builder first and the rules to the others after it merges. Built this way in one
 session: `float_argument_prototype`, `induction_reverse_reduction`, `void_returned_local` (extended), `float_literal_global`
 (extended), `merge_disjoint_temporaries`, `small_data_global_local`, `second_field_read`, `callback_pointer_local`,

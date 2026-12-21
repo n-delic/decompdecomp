@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 
 from ..network import NetworkError
-from . import agent_tokens, repair_asm, rules_signature
+from . import agent_tokens, native_library, repair_asm, rules_signature
 
 try:
     from decomprepair import rules
@@ -41,6 +41,7 @@ def folder(home):
 def configure(home):
     """Put `home`'s rules folder first in DECOMP_REPAIR_RULES (it needn't exist yet) and leave the others as they were."""
     global _configured
+    native_library.use_shipped_rules()  # the processes the app starts inherit it, as they do ours
     if rules is None:
         return None
     path = str(folder(home))

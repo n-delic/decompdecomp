@@ -323,13 +323,15 @@ def test_the_venv_is_synced_inside_the_worktree_into_the_private_environment_onl
 
     def fake_run(cmd, **kwargs):
         if cmd[1:3] == ["-I", "-c"]:
-            assert "native.ensure_repair_library(package)" in cmd[3]
+            assert "native.ensure_repair_library(package, compile_it=False)" in cmd[3]
+            assert kwargs["env"].get("DECOMP_BUILD_RUST") != "0"  # that would refuse a library already built too
             calls.append((cmd[:3], kwargs["cwd"], kwargs["env"]["UV_PROJECT_ENVIRONMENT"]))
             return subprocess.CompletedProcess(cmd, 0)
         if cmd[:2] != ["uv", "sync"]:
             return real_run(cmd, **kwargs)  # git and ps run for real
         calls.append((cmd, kwargs["cwd"], kwargs["env"]["UV_PROJECT_ENVIRONMENT"]))
         assert kwargs["env"]["DECOMP_BUILD_GATEWAY"] == "0"  # no cargo build of the gateway per session
+        assert kwargs["env"]["DECOMP_BUILD_RUST"] == "0"  # nor of the repair library: matching starts no rustc
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -1028,8 +1030,7 @@ def slots(world, tmp_path, monkeypatch):
 
 
 def test_the_machine_runs_only_its_limit_of_sessions_and_the_next_one_waits_its_turn(world, slots, capsys):
-    """Four coordinators each kept their own pool of four, so one machine ran seventeen matchers: the limit is the
-    machine's, whoever starts the session."""
+    """A limit the user sets is the machine's, whoever starts the session."""
     setup, app, home, primary = world
     assert setup.main(["slots", "--limit", "1"]) == 0
     assert start(setup, home, primary, "--holder", "first") == 0
@@ -1079,7 +1080,7 @@ def test_a_session_made_by_older_scripts_holds_a_slot_and_an_abandoned_one_does_
 
 
 def test_the_slot_limit_comes_from_the_environment_the_saved_file_or_the_default(slots, monkeypatch):
-    assert slots.limit() == slots.DEFAULT_LIMIT == 4
+    assert slots.limit() == slots.DEFAULT_LIMIT == 0  # matching is light: no limit unless the user sets one
     slots.set_limit(7)
     assert slots.limit() == 7
     monkeypatch.setenv("DD_MATCHER_SLOTS", "0")  # no limit

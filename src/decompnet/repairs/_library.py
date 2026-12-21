@@ -47,6 +47,7 @@ def candidates() -> list[tuple[str, Path]]:
     out.append(('bundled with the app', Path(__file__).resolve().parent.parent / 'bin' / library_name()))
     try:
         from ..app import native_library
+        native_library.use_shipped_rules()  # the pin's rules, when its library was compiled for an earlier one
         pin = native_library.repair_library_pin()
         if pin is not None:
             out.append(('built from the pin', native_library._repair_library_cache(pin) / library_name()))

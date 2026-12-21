@@ -33,9 +33,10 @@ read a function's status.
                                                         claim another function (FUNC, or the nearest/random one, as at
                                                         start) and renew that one from now on; a released function is
                                                         refused; the previous function's start/ files are removed
-    setup.py slots [--limit N]                          the machine's matcher slots (slots.py): who holds them, who
-                                                        waits, and the limit (default 4 sessions at once on this
-                                                        machine, whoever started them; --limit N changes it, 0: none)
+    setup.py slots [--limit N]                          the matching sessions on this machine (slots.py), who
+                                                        waits, and the limit (none unless the user set one with
+                                                        --limit N; 0 removes it). Rust repair builds have their own
+                                                        limit and queue: `warm_repair.sh list`
     setup.py stop HOLDER                                stop the renewal (SIGTERM, then SIGKILL, checked gone), revoke the connection (that frees its
                                                         claim, even with no compile yet), remove /tmp/dd-HOLDER/
                                                         (a refused revoke keeps the folder and exits 1: run it again)
@@ -49,7 +50,7 @@ What it makes in /tmp/dd-HOLDER/:
                        claude mcp add --transport http dd-HOLDER URL --header "Authorization: Bearer $(jq -r .token connection.json)"
     LOST               written by the renewal when the claim is lost (someone else holds the function, or it is matched)
     renew.pid, renew.log   the background process that renews the claim every 5 minutes until the function matches
-A session takes one of the machine's matcher slots (slots.py) before anything is built. With none free it waits its
+When the user has limited the sessions (slots.py), one that would be too many waits its
 turn (--slot-wait SECONDS, default 90), then exits with status 75 and says so: run the same command again, the place
 in the queue is kept for 15 minutes. `stop` frees the slot.
 
@@ -380,12 +381,14 @@ def make_venv(root, log):
     # worktree (minutes of every core each; four sessions starting together took the machine to load 95). A session
     # reaches the app over its HTTP connection and never needs a gateway of its own.
     env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv), DECOMP_BUILD_GATEWAY="0")
+    # Nor does it compile the pinned repair library, in the sync or after it: matching starts no rustc. The library is
+    # taken when this machine has it (tools/pin_library.sh built it before the pin moved, or the app did).
     step = "uv sync"
     with open(log, "w") as out:
         try:
-            subprocess.run(["uv", "sync"], cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=True)
-            # The editable build only caches the Rust library. These session scripts never start the app,
-            # so install its pin into the private package before any script imports decomprepair.
+            subprocess.run(["uv", "sync"], cwd=repo, env=dict(env, DECOMP_BUILD_RUST="0"), stdout=out, stderr=subprocess.STDOUT, check=True)
+            # These session scripts never start the app, so install the built pin into the private package before any
+            # script imports decomprepair.
             step = "installing the pinned Rust repair library"
             subprocess.run(
                 [str(venv / "bin" / "python"), "-I", "-c",
@@ -395,8 +398,8 @@ def make_venv(root, log):
                  "package = native.package_folder()\n"
                  "if package is None or not package.resolve().is_relative_to(Path(sys.prefix).resolve()):\n"
                  "    sys.exit('The decomprepair package is outside the private matching environment.')\n"
-                 "if not native.ensure_repair_library(package):\n"
-                 "    print('Pinned Rust repair library unavailable; using the bundled library.')"],
+                 "if not native.ensure_repair_library(package, compile_it=False):\n"
+                 "    print('The pinned Rust repair library is not built on this machine; using the bundled one.')"],
                 cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=True,
             )
         except (OSError, subprocess.CalledProcessError) as error:

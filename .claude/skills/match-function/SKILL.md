@@ -12,11 +12,15 @@ description: Match one or a batch of open functions by hand against the running 
 - Never touch, restart or update the user's running app or the primary checkout.
 - No Deep Permuter and no `scratch_run.py` (see below).
 - **Haiku: never change the repo and never open a PR.** Write the repair report instead (the symptom, the exact C
-  before/after, the profile, which function it fixed) in `report_repair` and in your final report; a Sonnet builder
-  implements it. **Every other model (Sonnet, Opus, ...): land the repair as a merged PR** (a JSON rule in
-  decomp-repair before any Rust module, or an app change), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow. **Stop at the
+  before/after, the profile, which function it fixed) in `report_repair` and in your final report; a builder
+  implements it. **Every other model (Sonnet, Opus, ...) lands a repair that fits a JSON rule as rules are today** as a
+  merged decomp-repair PR (nothing is compiled for one), and puts every other repair on the repair list
+  (`scripts/repair_queue.py add`), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow. **Stop at the
   merged decomp-repair PR:** don't wait for its release and don't run `tools/pin_library.sh`; the user moves the pin
   later. Name the rule or family that still needs pinning in your report.
+- **A matching session compiles no Rust: no `cargo`, no `rustc`, no `warm_repair.sh claim`.** Matching is light, so any
+  number of sessions may run; building repairs is what loads the machine, so it has its own limit, its own queue and its
+  own agents ("Building a queued repair", step 5). If you were started to build repairs, you are a builder: go there.
 - No `try_compiler` and no compiler ranges. The app's `compiler_experiments` trials plus `suggest` (First moves) are the
   way to change a function's profile. The brief's "Closer attempt under another compiler profile" is where to start
   when it is there; before giving up on C that is closer under another profile (`fast_judge.py` records nothing), run it
@@ -248,8 +252,8 @@ Do not grind these; say so in the note and release.
 In Claude Code, use `/match-function PROJECT [FUNCTION]`. In Codex, use
 `$match-function PROJECT [FUNCTION]`. Both clients load this file and use the same MCP tools.
 For persistent Codex goal tracking, start with `/goal` and include the skill, the project and the
-optional function in the goal. The completion condition is a recorded score of 0 and any permuter
-improvements found during the run merged with their tests.
+optional function in the goal. The completion condition is a recorded score of 0 and every permuter
+improvement found during the run merged as a JSON rule or put on the repair list.
 
 - Keep working toward that condition while there is a useful next step. When an approach stalls,
   read the diff again, check other compiler profiles and nearby matched sources, or test repair
@@ -259,8 +263,8 @@ improvements found during the run merged with their tests.
   can see the loop is alive. Long runs go in the background.
 - **Never start, wait on or reconfigure the Deep Permuter, and never run `scripts/scratch_run.py`.** The user's
   runs use most cores and they check permuter changes themselves. Use the saved results to identify a gap, then
-  call one repair directly and score it with `fast_judge` (step 4). The deliverable is a tested permuter
-  improvement that can reproduce the measured gain.
+  call one repair directly and score it with `fast_judge` (step 4). The deliverable is a JSON rule that
+  reproduces the measured gain, or a request on the repair list that a builder can work from.
 - **Every step must be a faithful program.** Never add stores to wrong addresses or values, dead blocks or phantom
   locals (an unused `long long`) just to improve the score; prefer source a developer could plausibly have written.
   When a match relies on scaffolding anyway (a `+ (t & 3)` zero term), say so in the report and the notes.
@@ -271,13 +275,14 @@ improvements found during the run merged with their tests.
 - Keep a private checkpoint with the latest live verdict, the measured search seeds and their scores, pending
   MCP calls, the next experiment, and open PRs. Resume from it across context changes.
   A plateau calls for a different experiment. Keep the claim while working on the match.
-- Report success after the judge records 0 and (Sonnet, Opus and other non-Haiku models) the tested permuter improvements from step 5 are merged; a Haiku agent reports the repair instead.
+- Report success after the judge records 0 and (Sonnet, Opus and other non-Haiku models) each repair from step 5 is merged as a JSON rule or on the repair list; a Haiku agent reports the repair instead.
 
 The aim is two things, and a run that delivers only the first has not finished:
 
 1. **The function matches** (the app's judge says byte-identical), or you can say precisely what blocks it.
 2. **The app gets better at it.** Every manual step that worked (or that the permuter should have found and
-   didn't) becomes a tested rewrite, search guide or bug fix, so the permuter finds it itself next time.
+   didn't) becomes a JSON rule you merge, or a request on the repair list for a builder, so the permuter finds it
+   itself next time.
 
 ## The order of work: permuter first, then keep hunting until it matches
 
@@ -285,13 +290,13 @@ The permuter improvement comes **before** the match, not after it, so every othe
 
 1. Orient (step 1), name the mismatch, and try a few quick hand ideas (steps 2-4). Do not sink an hour in here.
 2. **As soon as you know what the permuter lacks** (a rewrite it has no form of, a family that never fires on this
-   shape, a cap or budget that cut the search, a bug in a run), land that improvement *first*: test, PR, merge
-   (step 5), a library release when it is a decomp-repair change. This happens even though the function is not
+   shape, a cap or budget that cut the search, a bug in a run), pass that on *first* (step 5): a JSON rule you
+   merge, or a request on the repair list; don't wait for a builder. This happens even though the function is not
    matched yet. A permuter run that failed to reach the near-match is itself the lesson: find out why and fix it.
 3. Then go back to the function and **keep hunting until the judge says 0**: re-read the diff, call the improved
    repair families directly on the new best (never a Deep Permuter job), try the next idea.
-4. Every time a hunt turns up another thing the permuter could do, repeat 2 before continuing 3. Each loop merges a
-   PR, so the permuter improves for everyone as you go.
+4. Every time a hunt turns up another thing the permuter could do, repeat 2 before continuing 3. Each loop adds a
+   rule or a request, so the permuter improves for everyone as you go.
 
 Keep hunting while there is a useful next step (see the completion condition above). "Score unchanged after N ideas" is not a reason to stop or ask. If you have no idea the permuter lacks yet,
 that is step 5's question to answer honestly (what would have found the near-miss's last row?), not a licence to
@@ -306,15 +311,15 @@ Scripts live in `.claude/skills/match-function/scripts/`; read the latest from o
 checkout: `git fetch -q origin && git archive origin/main .claude/skills/match-function/scripts | tar -x -C /tmp/dd-skill`
 (`mkdir -p` it first), then run `python3 /tmp/dd-skill/.claude/skills/match-function/scripts/setup.py SLUG [FUNC]
 --repo <primary checkout>`. It picks a holder, builds `/tmp/dd-<holder>/` with a worktree off origin/main (`repo/`, detached:
-`git switch -c <type>/<name>` there) and a private venv (synced to that worktree's lock file; after you `git pull`/rebase there, run `setup.py sync <holder>`; never `uv sync` the primary checkout; if setup's sync fails it now prints the `uv sync` error (rerun `uv sync` by hand in the session's repo, with the private `UV_PROJECT_ENVIRONMENT`, to see more); the sync sets `DECOMP_BUILD_GATEWAY=0` so no session builds the Rust gateway, so do the same if you sync by hand), creates the project-scoped MCP connection (token in
+`git switch -c <type>/<name>` there) and a private venv (synced to that worktree's lock file; after you `git pull`/rebase there, run `setup.py sync <holder>`; never `uv sync` the primary checkout; if setup's sync fails it now prints the `uv sync` error (rerun `uv sync` by hand in the session's repo, with the private `UV_PROJECT_ENVIRONMENT`, to see more); the sync sets `DECOMP_BUILD_GATEWAY=0` and `DECOMP_BUILD_RUST=0` so no session compiles the Rust gateway or library, so do the same if you sync by hand), creates the project-scoped MCP connection (token in
 `connection.json`, mode 0600, never printed), claims once (when none is given: the nearest open function, lowest saved score first, of at most 800 instructions;
 `--max-size N` changes the cap, 0 for any size; `--random` takes a random one instead) and renews the claim
 every 5 minutes until it matches. It prints the environment; use that worktree's own `scripts/` and venv python from then
 on. In Codex, use `mcp.py` and `setup.py try` with your holder; they already use the session's MCP connection.
-**The machine runs a limited number of sessions at once** (4 unless the user changed it; `setup.py slots` lists them),
-whoever started them: when all are in use, `setup.py` waits 90 seconds, then prints NO MATCHER SLOT YET and exits 75
-having built and claimed nothing. Run the same command again with the same `--holder` (your place in the queue is kept
-for 15 minutes) until it starts; never match without a session, and never change the limit yourself.
+**Matching sessions have no limit unless the user set one** (`setup.py slots` lists the sessions and the limit). With
+one, a session too many waits 90 seconds, then `setup.py` prints NO MATCHER SLOT YET and exits 75 having built and claimed
+nothing: run the same command again with the same `--holder` (your place in the queue is kept for 15 minutes) until it
+starts; never match without a session, and never change the limit yourself.
 If configuring a client directly, read its connection details privately. Finish with `setup.py stop <holder>`: it stops the renewal,
 revokes the connection (that frees the claim even with no compile yet) and removes the whole folder. Release with notes
 through MCP first when you learned something.
@@ -437,8 +442,11 @@ The gateway deduplicates pending calls by connection, tool and arguments.
   game data, identify the app's data home as described in AGENTS.md and read the project files there.
 - Game data (ROMs, extracted code) is read only and never copied into the repo or a PR.
 - Use the scratchpad for experiments, a worktree + branch + PR for repo changes (AGENTS.md workflow).
-- **A decomp-repair change in Rust starts from a warm slot, never a fresh worktree** (a JSON rule compiles nothing and
-  takes no slot: step 5, "Checking a rule"): `dr=$(scripts/warm_repair.sh claim
+- **Builders only: a decomp-repair change in Rust starts from a warm slot, never a fresh worktree** (a JSON rule compiles
+  nothing and takes no slot: step 5, "Checking a rule"). A few repairs are built at once on this machine
+  (`warm_repair.sh limit`, 4 unless the user changed it) and the rest queue: `claim` waits 90 seconds, then prints NO
+  REPAIR SLOT YET and exits 75; run the same command again (the place is kept for 15 minutes) and never build in a
+  worktree of your own instead. `dr=$(scripts/warm_repair.sh claim
   feat/<name>)` gives a worktree on that new branch from the latest origin/main whose release build is already compiled
   (incremental, so a one-module edit rebuilds in seconds of CPU; a fresh worktree compiles the whole library, ~27
   CPU-minutes, and several at once saturate the machine). Edit and build in `$dr`, but run every git command there
@@ -1045,7 +1053,7 @@ priorities and preferences, `-dS -dR` scheduling), and run the recent repair fam
    improvement or exact candidate. Score ties and regressions in the isolated judge to preserve the
    live claim's compile budget.
    If the family misses the shape or routing skips it, prove the missing behavior with a regression
-   and land the fix in step 5. When results plateau, read the diff and choose a new hypothesis.
+   and pass the fix on in step 5. When results plateau, read the diff and choose a new hypothesis.
 
 `prove_chain.py --slug S --function F [SOURCE.c] --families a,b|all` applies the best-scoring child of those families
 (including the diff-gated ones the Deep Permuter calls with the judge's rows) step by step (bounded: one judge, capped steps, and at most 400 judged variants in the whole run, `--max-judged N` to raise it and 0 to remove it; `--children` is only the batch size; a run the cap stopped says how many were left; `--list` shows which families produce children) and prints
@@ -1060,7 +1068,7 @@ Never start or wait on a Deep Permuter run, a sweep, `scripts/scratch_run.py`, o
 even for one function, and leave the running jobs' settings alone. Test a repair by calling it directly and scoring
 its children with `fast_judge`.
 
-## 5. Teach the permuter (do it first, merge it, then continue hunting)
+## 5. Teach the permuter (pass it on first, then continue hunting)
 
 For each manual step that moved the score, answer: **could the permuter have done this?**
 
@@ -1079,7 +1087,16 @@ For each manual step that moved the score, answer: **could the permuter have don
     `@INTEGER@` expanded) with named groups and a `replace` template (`{group}`, `{group:strip}`);
   - `where` guards per site: `group_equals_any`, `group_differs`, `declared_type` (integer), `asm_matches`;
   - `prepend_unless_declared` for a prototype, and `children` (`all`: every site in one child, `each`: one per site).
-  Decide in this order, and say in the PR which one applied:
+  **A matcher does 1 and 2 only when they change nothing but a file of `rules/`.** Everything else (3, 4, an existing
+  Rust module, a fix in the app) goes on the machine's repair list, and you go back to matching:
+  ```bash
+  scripts/repair_queue.py add --project SLUG --function FUNC --title "one line: the shape and what it becomes" \
+      --report REPORT.md --before BEFORE.c --after AFTER.c
+  ```
+  `REPORT.md` is what the builder starts from, so write what you know: the differing rows, each edit with its score
+  alone and together, the compiler profile, the compiler's reason if you found it, the families you checked
+  (`families.py`), and what a JSON rule lacks for it. The list keeps its own copies, so your session may end.
+  Decide in this order, and say in the PR (or the report) which one applied:
   1. **An existing rule or family nearly does it** (`families.py <words>`, `decomprepair rules list`): extend that
      rule's sites or guards. Do not add a second repair for the same shape.
   2. **It fits a rule as rules are today**: write `rules/<id>.json`, and nothing else (the library's build ships every
@@ -1110,7 +1127,8 @@ For each manual step that moved the score, answer: **could the permuter have don
   ```
   Run it on the C before your fix (the child must be the fix, and `fast_judge` must give it the score you got by hand)
   and on C without the shape (no child). Put both in the PR, say that nothing was compiled, and merge: the library's
-  `release` workflow tests every shipped rule before it tags. If `tool` finds no binary recent enough, build it once in
+  `release` workflow tests every shipped rule before it tags. If `tool` finds no binary recent enough, a matcher
+  puts the rule on the repair list with its JSON in the report; a builder builds the binary once in
   a slot (`cargo build --release --bin decomprepair`) and every later rule uses that.
   **An engine change or a module is Rust, so it is compiled and tested**, in a warm slot, one cargo command at a time:
   ```bash
@@ -1134,6 +1152,20 @@ For each manual step that moved the score, answer: **could the permuter have don
   rule)`: it goes to that home's rule folder and is kept only if it makes a child on the function. That is a trial,
   not the deliverable: the rule still lands in decomp-repair's `rules/`, so every install gets it.
 
+### Building a queued repair (builders, not matchers)
+
+A builder is an agent of its own, started by a coordinator or the user, with no matching session. One request at a time:
+
+1. `scripts/repair_queue.py take <your name>` gives the oldest request, or exits 75 when none waits: then stop, don't
+   wait. `list` shows them all; when one missing rule capability would answer several, `take <your name> ID` those too.
+2. Check decomp-repair's main first (`families.py`, `decomprepair rules list`): a family that has it already ends the
+   request (`drop ID --why "..."`).
+3. Build it in the order above. Only a change that touches Rust claims a slot (`warm_repair.sh claim`, which queues). To score
+   a child, open a session that claims nothing (`setup.py SLUG --no-claim`) and use its `fast_judge.py`; a request comes
+   from a function that is usually matched by now, so never submit to the app.
+4. Prove it on the request's `before` C, run the targets the change touches, merge the PR, `warm_repair.sh release`, then
+   `repair_queue.py done ID --pr URL`. If you must stop, `back ID` puts it back.
+
 ### Batch mode (matching N functions per batch, e.g. 10)
 
 When the user asks to match a batch of open functions that survived the Deep Permuter:
@@ -1143,7 +1175,7 @@ When the user asks to match a batch of open functions that survived the Deep Per
 2. **Present the batch + proposed repairs:** Show a concise table of all N verified matches (before -> after
    score and key insight) plus the 3-5 reusable `decomp-repair` repairs they teach (each marked rule, rule plus engine capability, or module with its reason), and wait for user approval
    if requested.
-3. **Land repairs in one PR:** Add all new rules (and any engine capability they need, step 5's order) in a single `decomp-repair` PR and merge it (the whole test suite runs in the library's CI, not in your slot: step 5). Don't wait
+3. **Land repairs in one PR:** Add all new JSON rules in a single `decomp-repair` PR and merge it; a repair that needs Rust goes on the repair list (step 5). Don't wait
    for the release or bump the pin: the user moves the pin later; name the families that need it in your report.
 4. **Batch-submit to the running app:** Start one lightweight holder (`setup.py <slug> <first_func> --no-sync --holder batch-sub`),
    loop `mcp.py <holder> claim_function` + `mcp.py <holder> suggest` (with the exact `compiler`, `flags`, and `source`)
@@ -1247,7 +1279,7 @@ To hand off:
    The note carries the best score, the remaining differing rows, the register pairs and `cause:` lines from
    explain_regs.py, every `--tried` approach with its score (one per approach: all of them, failed ones included),
    your findings and the source's path. `--dry-run` prints it without calling anything; check it reads complete.
-2. Merge any library or app work it produced (step 5), with tests, as on a match.
+2. Merge any JSON rule it produced and put its other repairs on the repair list (step 5), as on a match.
 3. `setup.py stop <holder>`.
 4. Report **"handed off"**, with the clock's line, the best score and the note's summary, so a stronger agent resumes
    from the history.
@@ -1259,8 +1291,7 @@ Confirm these results before reporting success.
 - the app records the function as matched with a best score of 0 (`get_function(section="summary")`), and
   `judge.py diff` re-read shows "matched best 0";
 - the `docs/learnings/` entry is written (step 5; skipped until reminded in one run); and
-- the permuter or app change from step 5 is merged if an improvement was found, the function is
-  confirmed matched in the app after the merge (`get_function(section="summary")`), and your final message gives the before/after
+- each repair from step 5 is merged as a JSON rule or on the repair list (`repair_queue.py list`), and your final message gives the before/after
   evidence. Do not run `scratch_run.py`; the user tests the repair in their app.
 
 A long search with no new idea is not progress, and not a stopping point: when the score stops moving, go back to
@@ -1269,5 +1300,5 @@ step 1 and read the diff again before spending more compiles.
 Release any remaining claim through MCP, then `setup.py stop <holder>` (it removes the worktree, venv and scratch folder
 of the session). Remove any other worktree, clone, scratch folder and private venv you made, and
 never write game-derived source under `~/Documents` (scratch in `/tmp`). Then report the score, what matched the
-function, every PR number, any per-function profile change, any scaffolding the match relies on, and any remaining
+function, every PR number and repair request, any per-function profile change, any scaffolding the match relies on, and any remaining
 permuter gaps.

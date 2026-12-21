@@ -219,7 +219,11 @@ example, `app/guide/repair-rules.md` explains the keys) that the library's regis
 (`app/repair_rules.py`, when a home opens; the Deep Permuter's worker inherits it) and agents write rules there with
 `add_repair_rule`, which saves one only when it makes a child on the function it was written for. A rule that proves itself
 moves into the library by copying its file to `rules/`, and nothing else: no Rust to edit, no cargo build or
-test (the match-function skill, step 5, "Checking a rule"); an engine change or a module is compiled and tested.
+test (the match-function skill, step 5, "Checking a rule"); an engine change or a module is compiled and tested. Nor does
+taking a release that changed only rules compile anything: the app keeps the library it built from the same Rust source and
+reads the release's rules from files (`app/native_library.py`, `use_shipped_rules`). Matching agents compile no Rust; a
+repair that needs it goes on the machine's list (`repair_queue.py`) for a builder, and builds queue under a limit of their
+own (`warm_repair.sh`), so matching needs none.
 
 The asset recognisers are a library of their own too, decompassets, in RetroReversing/decomp-assets (public,
 AGPL-3.0, history kept), pinned by tag the same way: the N64 recognisers (textures, sound banks, models, animation,

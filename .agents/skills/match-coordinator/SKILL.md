@@ -13,6 +13,8 @@ The coordinator dispatches and verifies work. Each matcher follows [match-functi
 1. Resolve the project slug and the running app using AGENTS.md. If the app selection is ambiguous or the app
    is unavailable, resolve that before starting workers. Leave the app and its checkout alone.
 2. Use the requested pool size or start with four workers, limited by available subagent slots and machine load.
+   Matchers compile no Rust: repairs that need it go on the machine's repair list (`scripts/repair_queue.py`), which a
+   separate builder works through under its own limit (`scripts/warm_repair.sh limit`).
    Each worker runs one judge or compile process at a time. Across the pool, allow at most two concurrent
    judge runs, including isolated runs. Have workers request a slot by message before a judge run and
    report when it exits. Grant queued requests as slots free up.
@@ -25,9 +27,9 @@ Tell it to read AGENTS.md and the current match-function skill, work in its own 
 through `setup.py`. If a model override starts a worker without inherited context, include these details and
 the exact skill path in its initial brief. Claims arbitrate selection when no function is assigned.
 
-Each worker should match one function, confirm the app recorded the result, and land any applicable repair
-using match-function's repair workflow (step 5: a JSON rule first, the rule engine widened when a rule can't
-say it, a Rust module only for a real analysis; a JSON rule needs no cargo build, cargo test or warm slot). An explicitly assigned report-only worker instead reports the
+Each worker should match one function, confirm the app recorded the result, and pass on any applicable repair
+as match-function's step 5 says: a JSON rule first, which the worker merges itself (it needs no cargo build, cargo test or
+warm slot), and a request on the repair list for anything that needs Rust or an app change. An explicitly assigned report-only worker instead reports the
 exact source change and evidence for a builder. Ask each worker to return the function, start and final
 scores, decisive edits, compiler profile changes, scaffolding, remaining repair gaps, PR links, and cleanup status.
 
@@ -43,7 +45,8 @@ scores, decisive edits, compiler profile changes, scaffolding, remaining repair 
   apply match-function's clock and handoff rules. Pass along the remaining diff, saved best, tried edits
   and scores, compiler findings, and claim status. Resume with a fresh worker if no stronger model was
   selected. Tell the user if a usage limit stalls the pool.
-- Check decomp-repair's registry before assigning a builder for a report-only worker's missing family.
+- While the repair list has requests nobody is building, run a builder on it (match-function step 5, "Building a queued
+  repair"). Put a report-only worker's missing family on the list after checking decomp-repair's registry.
   Use a separate worktree for each change and follow match-function's rule-first workflow, tests, and release
   and pin process. Consolidate duplicate reports and pass confirmed compiler findings to later workers.
 - When the requested count or time limit is reached, the user stops the session, or eligible work runs out,
