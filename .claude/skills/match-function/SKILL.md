@@ -181,6 +181,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   fences opened in the same edit (each alone worse, together 40 -> 0; decomp-repair `index_step_temp_postinc`,
   docs/learnings/function/sn-text-width-loop-narrow-index-postinc.md).
 - **`p[i]` versus a pointer walk:** try both; loop.c reduces `p[k]` itself, so write the index form first.
+- **GCC 2.7.2, the target copies a counter's register into another saved one between constants hoisted out of the loop
+  (`ori $s2; addu $s3,$s1,$zero; lui $s4`), and the best has `mark = count;` before it:** the copy is a literal (`kind ==
+  1`): loop.c hoists it in place and reload takes the register already holding 1 (90 -> 0; decomp-repair
+  `constant_local_restore`, docs/learnings/finding/copy-of-a-counter-is-a-hoisted-literal.md).
 - **`abs()` and `sqrtf`:** builtins give the target's inline form; a hand-written `if` does not.
 - **A loop bound the target keeps in a register:** put it in a local.
 - **`cvt` after an int in a float loop:** `x = (f32)i; x *= K`.
