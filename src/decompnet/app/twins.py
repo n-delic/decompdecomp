@@ -59,6 +59,7 @@ FORK_PRINTS_TTL = 10 * 60  # a fork's target objects are looked at again after t
 WHOLE_WORD = (0, 4, 0xFFFFFFFF)  # a relocation of a type MASKS_BY_ARCH doesn't know: its whole word is masked
 LABELS_BACK, LABEL_REACH = 64, 0x10000  # rom_renames looks this many labels down, at most this many bytes below
 SQL_CHUNK = 500  # ids per IN (...): under SQLite's limit of variables in one statement
+PRINTS_OF_LIMIT = 256  # functions whose fingerprints are made on their own (Twins.prints_of); more: the whole set
 WHY_CHARS = 300  # how much of a compiler's message a miss keeps
 UNDECLARED_RETRIES = 4  # names a fork twin's file declares later, declared and built again, at most
 _GENERATED = ("__dt__", "__ct__", "__sinit", "__vt__")  # C++ code the compiler writes: nothing to copy
@@ -607,6 +608,36 @@ class Twins:
             while len(self._prints) > MAX_PROJECT_PRINTS:
                 self._prints.popitem(last=False)
         return prints
+
+    def prints_of(self, proj, ids) -> dict[int, Print]:
+        """The fingerprints of a few of a project's functions, the same values `prints` has for them.
+
+        A donor search needs a donor's fingerprints only for the functions it tries: one to fifteen of a ROM game's
+        thousands (150 of 195,000 over the 84 donors of one game's pass). Reading them through `prints` decoded the
+        donor's whole saved set each time, 1.2 MB for the median game and 6 MB for the largest, 331 MB over a home's
+        235 ROM games, in every Autopilot worker. A ROM function's fingerprint depends only on its own bytes,
+        relocations and the symbols they name, so these are made from the functions' rows instead. The whole set is
+        used when it is already in memory, when many functions are asked for, and for an imported project (its
+        fingerprints come from its objects)."""
+        ids = list(dict.fromkeys(ids))
+        pid = proj['id']
+        if self.net.cfg(proj).get("kind") == "fork" or len(ids) > PRINTS_OF_LIMIT:
+            whole = self.prints(proj)
+            return {fid: whole[fid] for fid in ids if fid in whole}
+        store = self.net.project_store(pid)
+        if not getattr(store._local, 'in_tx', False):
+            with self._lock:
+                held = self._prints.get(pid)
+            if held is not None and held[1] == store.read_version('fingerprints', pid):
+                return {fid: held[2][fid] for fid in ids if fid in held[2]}
+        if not ids:
+            return {}
+        cfg = self.net.cfg(proj)
+        label = self.net.symbols(pid).label
+        arch_name, big_endian = proj["arch"] or "mips", bool(cfg.get("big_endian", True))
+        rows = store.all("SELECT id, target, relocs FROM functions WHERE project_id=? AND status!='asm' AND id IN ("
+                         + ",".join("?" for _ in ids) + ")", pid, *ids)
+        return {row["id"]: rom_print(row, arch_name, big_endian, label) for row in rows}
 
     def _rom_prints(self, proj) -> dict[int, Print]:
         from .view_snapshots import persistent
@@ -1361,7 +1392,7 @@ class Twins:
         own = lambda b_id: (self._compiler_key(compiler_for(cfg, destinations[b_id]["vram"], destinations[b_id]))
                             if b_id in destinations else None)
         prefer_own_compilers(sources, {key: wanted[key] for key in shared_keys}, own)
-        source_prints = self.prints(other)
+        source_prints = self.prints_of(other, [a["function_id"] for a in sources])  # not the donor's whole set
         source_symbols = self.net.symbols(other["id"])
         target_symbols = self.net.symbols(proj["id"])
         header = self.net._context(other["id"])["header"]

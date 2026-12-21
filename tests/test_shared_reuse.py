@@ -20,6 +20,8 @@ def setup(pair, monkeypatch, *, donor_fork=False, status='open'):
         db.execute('UPDATE functions SET status=? WHERE id=2', (status,))
     monkeypatch.setattr(pair, 'fork_slug', lambda slug: slug if slug == 'destination' or donor_fork else None)
     monkeypatch.setattr(pair.twins, 'prints', lambda p: {p['id']: Print('same', [], 32)})
+    # (a few functions' fingerprints are asked for with prints_of: the same stub)
+    monkeypatch.setattr(pair.twins, 'prints_of', lambda p, ids: {i: v for i, v in pair.twins.prints(p).items() if i in set(ids)})
     return pair.project_row('destination')
 
 
@@ -184,6 +186,8 @@ def test_sdk_discovery_fetches_only_relevant_fingerprints_and_keeps_policy_and_l
 def test_sdk_discovery_without_eligible_targets_does_not_scan_catalog(pair,monkeypatch):
     proj=setup(pair,monkeypatch)
     monkeypatch.setattr(pair.twins,'prints',lambda p:{p['id']:Print('small',[],4)})
+    # (a few functions' fingerprints are asked for with prints_of: the same stub)
+    monkeypatch.setattr(pair.twins, 'prints_of', lambda p, ids: {i: v for i, v in pair.twins.prints(p).items() if i in set(ids)})
     read=pair.store.all
     def inspect(query,*args):
         assert 'FROM sdk_signatures' not in query

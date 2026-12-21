@@ -196,7 +196,7 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
                 if not donors:
                     continue
                 prints = (twins._fork_prints(other, function_ids=[row['id'] for row in donors], job=job)
-                          if net.fork_slug(other['slug']) else patiently(lambda other=other: twins.prints(other), what='the twin fingerprints'))
+                          if net.fork_slug(other['slug']) else patiently(lambda other=other, donors=donors: twins.prints_of(other, [row['id'] for row in donors]), what='the twin fingerprints'))
                 for selected in donors:
                     if queued_count >= cap or (job and job.stop.is_set()):
                         break
@@ -260,7 +260,7 @@ def run(twins, proj, wanted, mine, job=None, *, projects=None, budget_state=None
             if not donors:
                 continue
             prints = (twins._fork_prints(other,function_ids=[row['id'] for row in donors],job=job)
-                      if net.fork_slug(other['slug']) else patiently(lambda other=other: twins.prints(other), what='the twin fingerprints'))
+                      if net.fork_slug(other['slug']) else patiently(lambda other=other, donors=donors: twins.prints_of(other, [row['id'] for row in donors]), what='the twin fingerprints'))
             for selected in donors:
                 pa = prints.get(selected['id'])
                 if not pa or pa.asm or pa.size < ACROSS_MIN_BYTES:

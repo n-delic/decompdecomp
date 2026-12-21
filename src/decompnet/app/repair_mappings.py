@@ -73,7 +73,7 @@ def recover(twins, proj, fn, source):
             continue
         if [(o,t) for o,t,_ in relocations(a)] != [(o,t) for o,t,_ in relocations(fn)]:
             continue
-        donor_print = twins.prints(other).get(a['id'])
+        donor_print = twins.prints_of(other, [a['id']]).get(a['id'])
         if donor_print is None:
             continue
         names = rom_renames(net.symbols(other['id']), a['matched_source'] or '', donor_print, target_print,

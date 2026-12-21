@@ -230,7 +230,10 @@ def transfer(twins, proj, job, *, snapshot=None, donors=None, refresh=True):
                     continue
             if other['id'] not in donor_cache:
                 donor_cache[other['id']] = (twins._fork_prints(other, matched_only=True, job=job)
-                    if donors is not None and net.cfg(other).get('kind')=='fork' else twins.prints(other))
+                    if donors is not None and net.cfg(other).get('kind')=='fork' else {})
+            if a['id'] not in donor_cache[other['id']] and not (donors is not None and net.cfg(other).get('kind')=='fork'):
+                # This function's fingerprint, not the donor's whole set (Twins.prints_of).
+                donor_cache[other['id']][a['id']] = twins.prints_of(other, [a['id']]).get(a['id'])
             pa = donor_cache[other['id']].get(a['id'])
             pb = mine.get(fid)
             if not pa or not pb or pa.key != pb.key:

@@ -1011,9 +1011,11 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
                 a = {**a, **dict(fresh)}
                 other = others[a['project_id']]
                 if other['id'] not in source_cache:
-                    source_cache[other['id']] = (twins.prints(other), net.symbols(other['id']),
+                    source_cache[other['id']] = ({}, net.symbols(other['id']),  # ({id: fingerprint} as asked for, ..)
                                                   net._context(other['id'])['header'])
                 prints, syms_a, header_a = source_cache[other['id']]
+                if a['id'] not in prints:  # this function's, not the donor's whole set (Twins.prints_of)
+                    prints[a['id']] = twins.prints_of(other, [a['id']]).get(a['id'])
                 pa = prints.get(a['id'])
                 if pa is None:
                     continue

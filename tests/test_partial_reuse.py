@@ -175,6 +175,8 @@ def test_imported_donor_uses_saved_best_not_unverified_current_file(pair, monkey
     monkeypatch.setattr(pair, 'fork_slug', lambda slug: slug if slug == 'source' else None)
     monkeypatch.setattr(pair.forks, 'get', lambda slug: (None, SimpleNamespace(root=tmp_path), {'platform':'n64'}))
     monkeypatch.setattr(pair.twins, 'prints', lambda p: donor_prints if p['id'] == 1 else mine)
+    # (a few functions' fingerprints are asked for with prints_of: the same stub)
+    monkeypatch.setattr(pair.twins, 'prints_of', lambda p, ids: {i: v for i, v in pair.twins.prints(p).items() if i in set(ids)})
     monkeypatch.setattr(pair.twins, '_fork_prints', lambda p,**kwargs: donor_prints)
     calls = []
     monkeypatch.setattr(pair, 'try_quietly', judge(pair, calls, 20))
@@ -192,6 +194,8 @@ def test_manual_partial_budget_can_exceed_the_automatic_trial_cap(pair, monkeypa
                    "SELECT 3,project_id,'new_copy',size,n_insns,target,relocs,unit,vram,'open',100 FROM functions WHERE id=2")
     monkeypatch.setattr(pair.twins, 'prints', lambda proj: {fid: Print('same', [], 32) for fid in
                        ([1] if proj['id'] == 1 else [2, 3])})
+    # (a few functions' fingerprints are asked for with prints_of: the same stub)
+    monkeypatch.setattr(pair.twins, 'prints_of', lambda p, ids: {i: v for i, v in pair.twins.prints(p).items() if i in set(ids)})
     monkeypatch.setattr(partial_reuse, 'MAX_TRIALS', 1)
     calls = []
     monkeypatch.setattr(pair, 'try_quietly', judge(pair, calls, 20))
@@ -243,6 +247,8 @@ def test_rejected_partial_donors_do_not_decode_saved_source(pair, monkeypatch, g
         return {1: Print('different' if gate == 'different' else 'same', [], 8 if gate == 'small' else 32,
                          asm=gate == 'assembly')}
     monkeypatch.setattr(pair.twins, 'prints', prints)
+    # (a few functions' fingerprints are asked for with prints_of: the same stub)
+    monkeypatch.setattr(pair.twins, 'prints_of', lambda p, ids: {i: v for i, v in pair.twins.prints(p).items() if i in set(ids)})
     monkeypatch.setattr(pair, 'try_quietly', lambda *args: pytest.fail('rejected donor compiled'))
     partial_reuse.run(pair.twins, pair.project_row('destination'), {'same': [2]}, {2: Print('same', [], 32)},
                       job, projects=[pair.project_row('source')])
@@ -261,6 +267,8 @@ def test_partial_donor_details_are_fresh_after_fingerprint_selection(pair, monke
             else:db.execute('UPDATE functions SET best_score=200 WHERE id=1')
         return {1: Print('same', [], 32)}
     monkeypatch.setattr(pair.twins, 'prints', prints)
+    # (a few functions' fingerprints are asked for with prints_of: the same stub)
+    monkeypatch.setattr(pair.twins, 'prints_of', lambda p, ids: {i: v for i, v in pair.twins.prints(p).items() if i in set(ids)})
     calls = []
     monkeypatch.setattr(pair, 'try_quietly', judge(pair, calls, 20))
     partial_reuse.run(pair.twins, pair.project_row('destination'), {'same': [2]}, {2: Print('same', [], 32)},
