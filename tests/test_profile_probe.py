@@ -664,6 +664,28 @@ def test_an_ido_function_built_g_gets_real_levels():
     assert ['-O1', '-mips1'] in got and ['-g3', '-O2', '-mips1'] in got and not any('-g' in flags for flags in got)
 
 
+IDO_PROJECT = {'toolchain': 'ido-7.1', 'flags': ['-O2', '-mips2'], 'timeout': 20}
+
+
+def test_a_function_moved_off_ido_is_judged_under_the_projects_g3_too():
+    """A 7-instruction setter kept a GCC profile at 10 while IDO's `-g3`, exact as it stood, was never judged."""
+    got = profile_probe.plan(N64, facts(own=KMC, default=IDO_PROJECT))
+    twins = [p for p in got if p['family'] == 'project_default']
+    assert [(p['toolchain'], p['flags']) for p in twins] == [('ido-7.1', ['-g3', '-O2', '-mips2']),
+                                                             ('ido-7.1', ['-g3', '-O1', '-mips2'])]
+    # an IDO function has them among its own levels, and only an IDO project has any
+    for own, default in ((IDO_PROJECT, IDO_PROJECT), ({'toolchain': 'ido-5.3', 'flags': ['-O1']}, IDO_PROJECT),
+                         (SN, KMC), (KMC, None), (KMC, {'cmd': ['cc']})):
+        assert profile_probe.project_default_twins(own, default) == []
+
+
+def test_only_a_function_moved_off_ido_is_probed_again_for_it(monkeypatch):
+    net = SimpleNamespace(cfg=lambda proj: {'compiler': IDO_PROJECT})
+    monkeypatch.setattr(profile_probe, 'neighbour_lead', lambda *a: ('ido-7.1', ('-O1',)))
+    assert profile_probe.marker_lead(net, PROJ, FN, IDO_PROJECT) == ('ido-7.1', ('-O1',))
+    assert profile_probe.marker_lead(net, PROJ, FN, KMC) == (('ido-7.1', ('-O1',)), 'project -g3')
+
+
 def test_g3_is_no_level_of_another_compiler():
     assert not any('-g3' in flags for flags in opt_levels.variants('gcc-2.7.2-kmc', ['-O2']))
 

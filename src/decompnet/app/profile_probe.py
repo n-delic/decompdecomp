@@ -14,6 +14,8 @@ does it where the permuter and the autopilot already are, with no model:
    neighbours' vote are here, and so is `-fforce-addr` for a target that reads offsets off a held symbol address.
    The -O levels need no evidence (opt_levels.py): every function's own flags at each other
    level of its compiler, on any processor.
+   A function that left an IDO project's compiler is judged under the project's flags with `-g3` too
+   (`project_default_twins`).
 2. judge (`run`): each profile through deep_profiles.probe, the same call the permuter's profile sweep uses, so a result
    is cached durably per (function, saved C, build inputs, profile) and never compiled twice, and an EXACT pair is
    rechecked and applied for that function only through `suggest`, with the project's own rule for automatic compiler
@@ -113,6 +115,7 @@ class Facts:
     asm: str = ''
     source: str = ''
     header: str = ''
+    default: dict | None = None  # the project's own compiler, whatever this function is built with
 
 
 def key(profile) -> tuple:
@@ -274,6 +277,26 @@ def project_common(facts) -> list[dict]:
                   f'{count} functions of this project were built with it') for other, count in used[:COMMON_PROBES]]
 
 
+def project_default_twins(own, default) -> list[list[str]]:
+    """The project's IDO flags with `-g3`, for a function that was moved to another maker's compiler; else [].
+
+    The -O levels are those of the function's own compiler, so once a function had left IDO nothing judged IDO's `-g3`
+    for it. A 7-instruction setter scored 160 at the project's `-O2` and 10 under a GCC, which put its constant in `$v0`
+    where IDO uses `$t6`: the GCC profile was kept, and the saved C was exact as it stood under IDO's `-g3`."""
+    from . import opt_levels
+    if not default or default.get('cmd') or not default.get('toolchain') \
+            or opt_levels.family(default['toolchain']) != 'ido' or opt_levels.family(own['toolchain']) == 'ido':
+        return []
+    flags = key(default)[1]
+    return [v for v in opt_levels.variants(default['toolchain'], flags) if '-g3' in v]
+
+
+def project_default(facts) -> list[dict]:
+    return [probe({'toolchain': facts.default['toolchain'], 'flags': flags}, 'project_default',
+                  "the project's own compiler with -g3: this function was moved to another compiler, whose levels leave it out")
+            for flags in project_default_twins(facts.own, facts.default)]
+
+
 def plan(console, facts) -> list[dict]:
     """The profiles worth one judge compile each, in the order to judge them: [{toolchain, flags, family, why}]. Empty
     when nothing in the target points anywhere. Never the function's own profile, never one that isn't installed."""
@@ -282,7 +305,7 @@ def plan(console, facts) -> list[dict]:
     hints = console.profile_probes(facts)
     # a console's `lead` hint is a tell that settles the compiler's build outright (an `ldc1` and the assembler that
     # writes it): judged before the flag variants of the function's own compiler, which cannot fix a missing build
-    ordered = [*neighbour(facts), *(h for h in hints if h.get('lead')), *mips_gcc(facts), *(h for h in hints if not h.get('lead')),
+    ordered = [*neighbour(facts), *project_default(facts), *(h for h in hints if h.get('lead')), *mips_gcc(facts), *(h for h in hints if not h.get('lead')),
                *project_common(facts)]
     for item in ordered:
         k = key(item)
@@ -391,7 +414,8 @@ def gather(net, proj, fn, source, own=None) -> Facts | None:
     return Facts(own=own, words=words_of(bytes(row.get('target') or b''), big), arch=arch, big_endian=big,
                  rows=profile_detection.saved_rows(net, proj, fn, own) if arch == 'mips' else [],
                  name=row['name'], vram=row['vram'] or 0, sdk=sdk, votes=votes, read=read, common=common, ready=_ready,
-                 asm=row.get('asm') or '', source=source, header=context['header'] if context else '')
+                 asm=row.get('asm') or '', source=source, header=context['header'] if context else '',
+                 default=cfg.get('compiler'))
 
 
 def neighbour_lead(net, proj, fn, own) -> tuple | None:
@@ -414,6 +438,17 @@ def neighbour_lead(net, proj, fn, own) -> tuple | None:
     return None
 
 
+def marker_lead(net, proj, fn, own):
+    """What a pass's marker says besides its inputs: the neighbours' profile, and that the project's `-g3` was planned
+    (project_default_twins). Only functions it applies to are probed again for it, so no new SIGNATURE is needed."""
+    lead = neighbour_lead(net, proj, fn, own)
+    try:
+        twins = project_default_twins(own, net.cfg(proj).get('compiler'))
+    except Exception:  # noqa: BLE001 - it only decides whether to look again
+        twins = []
+    return (lead, 'project -g3') if twins else lead
+
+
 def marker_key(net, fn, source, own, lead=None) -> str:
     from . import agent_tokens
     scope = agent_tokens.target_scope(net, {**dict(fn), 'best_source': source}, '')
@@ -424,7 +459,7 @@ def marker_key(net, fn, source, own, lead=None) -> str:
 def finished(net, proj, fn, source, own) -> dict | None:
     """The record of a complete pass over this saved C and these build inputs, or None."""
     found = net.project_store(proj['id']).one('SELECT feedback FROM reuse_trials WHERE function_id=? AND signature=?',
-                                              fn['id'], marker_key(net, fn, source, own, neighbour_lead(net, proj, fn, own)))
+                                              fn['id'], marker_key(net, fn, source, own, marker_lead(net, proj, fn, own)))
     try:
         return json.loads(found['feedback']) if found else None
     except (TypeError, ValueError):
@@ -823,7 +858,7 @@ def judge_record_arrays(search, agent, proj, fn, text, facts, item, profile) -> 
 def keep(net, proj, fn, source, own, record) -> None:
     with net.project_store(proj['id']).tx() as db:
         db.execute('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)',
-                   (fn['id'], marker_key(net, fn, source, own, neighbour_lead(net, proj, fn, own)), 'probed', 'profile probe', json.dumps(record)))
+                   (fn['id'], marker_key(net, fn, source, own, marker_lead(net, proj, fn, own)), 'probed', 'profile probe', json.dumps(record)))
 
 
 ADOPT_COMPILES = 2  # apply_function_compiler's rejudge of the saved C and the recheck that records it
