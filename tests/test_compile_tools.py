@@ -673,3 +673,18 @@ def test_preview_locks_every_unit_sharing_source(rig, monkeypatch):
     monkeypatch.setattr(rig.engine, '_unit_lock', record)
     with compile_tools._locked(rig.engine, 'test', 'work'):
         assert acquired == ['second', 'unit']
+
+
+def test_a_batch_leaves_a_hold_that_is_long_enough_as_it_is(rig):
+    """A batch wrote its claim's hold again, so one that ran during a Deep permuter search cut the search's longer
+    hold back to the agents' 30 minutes, and the search wrote its own back on its next variant."""
+    far = time.time() + 2 * 3600
+    with rig.net.store.tx() as db:
+        db.execute('INSERT INTO claims VALUES(?,?,?,?)', (1, rig.agent.id, time.time(), far))
+    compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    assert rig.net.store.one('SELECT expires_at FROM claims WHERE function_id=1')['expires_at'] == far
+    with rig.net.store.tx() as db:  # a hold about to run out is made longer, as before
+        db.execute('UPDATE claims SET expires_at=? WHERE function_id=?', (time.time() + 60, 1))
+    compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    held = rig.net.store.one('SELECT expires_at FROM claims WHERE function_id=1')['expires_at']
+    assert held > time.time() + rig.net.claim_ttl - 60
