@@ -957,3 +957,16 @@ def test_a_hand_edited_file_is_not_removed_when_its_function_is_filed(project):
     rows[0]['source_folder']='audio'
     run(project)
     assert 'mine' in (root/'src/game/f.c').read_text()
+
+
+def test_a_slow_git_read_is_said_in_words(tmp_path, monkeypatch):
+    import subprocess
+
+    from decompnet.app import repository_sync
+    from decompnet.network import NetworkError
+
+    def slow(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+    monkeypatch.setattr(repository_sync.subprocess, 'run', slow)
+    with pytest.raises(NetworkError, match='more than 30 seconds'):
+        repository_sync.git(tmp_path, 'status')

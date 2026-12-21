@@ -222,6 +222,7 @@ def test_all_projects_connection_lists_every_project_tool_before_choosing(tmp_pa
     nothing else to call, and it called the HTTP endpoint by hand to reach the rest."""
     from decompnet.app import tools
     net, _ = _game(tmp_path, [('f', 4, 'open')])
-    names = set(tools.any_project_tools(net))
+    # (with its agent, as the server asks: an error report, its policy was looked up in a project with no name)
+    names = set(tools.any_project_tools(net, net.authenticate(net.register_agent('all', 'you'))))
     assert {'claim_function', 'compile_and_diff', 'release_function', 'get_function'} <= names
     assert set(tools.project_tools(net, 'game')) <= names

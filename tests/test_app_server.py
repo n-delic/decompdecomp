@@ -4807,3 +4807,47 @@ def test_repository_status_polls_and_autopilot_start_never_wait_for_a_saved_file
     finally:
         with net.store.tx() as db:
             db.execute("DELETE FROM projects WHERE slug='poll-game'")
+
+
+def test_a_project_list_still_being_prepared_asks_the_page_to_try_again(app, monkeypatch):
+    from decompnet.read_cache import ReadPending
+    client, net, *_ = app
+
+    def busy():
+        raise ReadPending('The project view is still being prepared. Try again shortly.')
+    monkeypatch.setattr(net, 'summary_batch', busy)
+    response = client.get('/api/projects')
+    assert response.status_code == 503 and response.headers['Retry-After'] == '1'
+
+
+def test_an_endpoint_without_an_address_is_refused_with_what_to_fill_in(app):
+    client, *_ = app
+    response = client.post('/api/settings', json={'endpoint': {'base_url': '', 'model': ''}}, headers={'X-Decomp': '1'})
+    assert response.status_code == 400 and 'API address and model' in response.json()['error']
+
+
+def test_a_refused_agent_start_is_no_crash_report(app, monkeypatch):
+    # An error report: "no globals left to polish" was logged as the job's ValueError.
+    from decompnet.app import error_reports
+    client, _, manager = app
+    refusal = 'There are no referenced unpolished globals left to polish in this project.'
+
+    def refuse(*args, **kwargs):
+        raise ValueError(refusal)
+    monkeypatch.setattr(manager, 'start', refuse)
+    reports = []
+    handler = logging.Handler(logging.ERROR)
+    handler.emit = lambda record: reports.append(error_reports.report(record))  # (while the error is handled, as Reporter)
+    logging.getLogger('decompdecomp').addHandler(handler)
+    try:
+        response = client.post('/api/agents/start', json={'kind': 'codex', 'slug': 'example', 'background': True},
+                               headers={'X-Decomp': '1'})
+        for _ in range(500):
+            status = client.get('/api/job', params={'id': response.json()['job']}).json()
+            if status['state'] != 'running':
+                break
+            time.sleep(.01)
+    finally:
+        logging.getLogger('decompdecomp').removeHandler(handler)
+    assert status['state'] == 'error' and refusal in status['error']
+    assert reports == [None]

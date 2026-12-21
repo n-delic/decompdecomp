@@ -254,12 +254,15 @@ class Api(Agent):
                         args = json.loads(c["function"].get("arguments") or "{}")
                     except ValueError:
                         args = {}
+                    if not isinstance(args, dict):
+                        args = {}
                     used_tool = True
                     s.usage["tool_calls"] += 1
                     s.push("tool", f"{name}({args_brief(args)})")
                     if s.record:
                         s.record('tool_request', {'name': name, 'arguments': args, 'call_id': c['id']})
-                    result = tools.call(net, agent, s.slug, name, args)
+                    refusal = check_arguments(schema, name, args)
+                    result = refusal or tools.call(net, agent, s.slug, name, args)
                     if s.record:
                         payload = {'name': name, 'content': result, 'call_id': c['id']}
                         if image_rel := tools.snapshot_transcript_image(net, s.slug, name, result, c['id']):
@@ -480,13 +483,17 @@ def _stream(client, url: str, headers: dict, request: dict, stop) -> httpx.Respo
 
 def _post(client, url: str, headers: dict, request: dict, stop, send=None) -> httpx.Response:
     """Retry a dropped request or gateway error without throwing away this session's conversation."""
+    from ..network import NetworkError  # (here: network imports this package)
     for attempt in range(API_RETRIES + 1):
         last = attempt == API_RETRIES
         try:
             response = send(client, url, headers, request) if send else client.post(url, headers=headers, json=request)
-        except httpx.TransportError:
+        except httpx.TransportError as error:
             if last or stop.is_set():
-                raise
+                # The model's server or the network, not the app (an error report: a read timeout after every retry).
+                raise NetworkError(f"The model's server at {url} did not answer after {attempt + 1} tries "
+                                   f"({type(error).__name__}). Check that it is running and reachable; if it is slow, "
+                                   "choose a smaller model or run fewer helpers on it.") from error
         else:
             if last or stop.is_set() or not (response.status_code == 408 or response.status_code >= 500) or _too_long(response):
                 return response
@@ -571,6 +578,24 @@ def compact_focus(client, base, headers, model, messages, budget, manager, sessi
         session.record('context_compaction', summary[:8000])
     session.push('info', 'Context compressed; continuing the same focused session.')
     return True
+
+
+def check_arguments(schema: list[dict], name: str, args: dict) -> str | None:
+    """Check a call's arguments against the tool's definition, as MCP does for the CLI agents: what to correct, or None.
+    Whole numbers written as text ("0x40") are turned into numbers in `args`.
+
+    Models leave out a required argument or write a number as text: each ended the helper's session with a KeyError or a
+    ValueError from inside the tool (two error reports) instead of telling the model."""
+    rules = next((t["function"].get("parameters") or {} for t in schema if t["function"]["name"] == name), {})
+    if missing := [key for key in rules.get("required", ()) if args.get(key) is None]:
+        return f"error: bad arguments for {name}: missing {', '.join(missing)}"
+    for key, rule in rules.get("properties", {}).items():
+        if rule.get("type") == "integer" and isinstance(args.get(key), str):
+            try:
+                args[key] = int(args[key].strip(), 0)
+            except ValueError:
+                return f"error: bad arguments for {name}: {key} is a whole number, like 64"
+    return None
 
 
 def compact_tool_schema(schema, window, messages):

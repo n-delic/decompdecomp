@@ -170,3 +170,17 @@ def test_an_import_error_keeps_the_code_names_it_failed_on():
     said = error_reports.report(record)["message"]
     assert said == "cannot import name helper from decomprepair.mips_runtime (lib/decomprepair/mips_runtime.py)"
     assert error_reports._said(ImportError("cannot import name 'x' from 'a.b' (/home/someone/x.py)")).endswith("(x.py)")
+
+
+def test_a_closed_terminal_is_not_a_crash_report():
+    import errno
+
+    def logged(code, path):
+        try:
+            exec(compile(f"raise OSError({code}, 'Input/output error')", path, "exec"))
+        except OSError:
+            return error_reports.report(logging.LogRecord("decompdecomp", logging.CRITICAL, "support.py", 1,
+                                                          "uncaught error in thread %s", ("w",), sys.exc_info()))
+    writer = "/v/site-packages/textual/drivers/_writer_thread.py"
+    assert logged(errno.EIO, writer) is None
+    assert logged(errno.EBADF, writer) and logged(errno.EIO, "/v/decompnet/app/x.py")

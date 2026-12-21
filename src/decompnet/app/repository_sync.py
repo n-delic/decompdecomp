@@ -79,7 +79,11 @@ def git(root, *args):
     exe = shutil.which('git')
     if not exe:
         raise NetworkError('Install Git before syncing a repository.')
-    res = subprocess.run([exe, '-C', str(root), *args], capture_output=True, timeout=30)
+    try:
+        res = subprocess.run([exe, '-C', str(root), *args], capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:  # a slow disk or a busy computer: automatic commits try again by themselves
+        raise NetworkError('Git took more than 30 seconds to read this checkout. Try again when the computer is less '
+                           'busy.') from None
     if res.returncode:
         raise NetworkError('Git could not read this checkout: '+res.stderr.decode(errors='replace')[-300:])
     return res.stdout

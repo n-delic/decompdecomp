@@ -259,7 +259,8 @@ def register(app: App) -> None:
                     response = create_agents(data)
                     result = json.loads(response.body)
                     if response.status_code >= 400:
-                        raise ValueError(result.get('error') or 'Agent creation failed.')
+                        # (NetworkError: a refusal that says what to do, not a crash to report, as one was)
+                        raise NetworkError(result.get('error') or 'Agent creation failed.')
                     log(f"Created {len(result['started'])} agents. Watch their cards for preparation, sign-in, limits or available-work status.")
                     return result
                 except Exception:
@@ -634,4 +635,7 @@ def register(app: App) -> None:
                 net.progress.matched_rechecks_paused = settings.data[pause_key]
                 net.permuter.configure(settings.data)
             return JSONResponse(settings.public())
-        return await app.call(save_settings)
+        try:
+            return await app.call(save_settings)
+        except ValueError as e:  # what to correct in the form (an error report: an empty endpoint answered a 500)
+            return fail(e)

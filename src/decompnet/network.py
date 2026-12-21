@@ -1701,7 +1701,9 @@ class Network:
             db.execute("INSERT OR REPLACE INTO agent_selection VALUES(?,?,?)", (project, agent, json.dumps(policy)))
         return policy
 
-    def selection(self, project: str, agent: str) -> dict:
+    def selection(self, project: str | None, agent: str) -> dict:
+        if not project:  # an all-projects connection that hasn't chosen one yet has no project's policy
+            return {}
         row = self.project_store(project).one("SELECT policy FROM agent_selection WHERE project=? AND agent=?", project, agent)
         return json.loads(row["policy"]) if row else {}
 

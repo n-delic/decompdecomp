@@ -2561,3 +2561,31 @@ def test_a_snapshot_reads_the_feed_while_the_helper_adds_to_it():
         stop.set()
         helper.join()
         sys.setswitchinterval(interval)
+
+
+def test_the_api_helper_checks_arguments_as_mcp_does():
+    """Error reports: a release without a function and a length written as text ended the helper's session."""
+    from decompnet.agents.api import api_tool_schemas, check_arguments
+    schema = api_tool_schemas()
+    assert "missing function" in check_arguments(schema, "release_function", {"notes": "stuck"})
+    assert check_arguments(schema, "release_function", {"function": "f0"}) is None
+    args = {"what": "0x80001000", "length": "0x40"}
+    assert check_arguments(schema, "read_data", args) is None and args["length"] == 64
+    assert "length is a whole number" in check_arguments(schema, "read_data", {"what": "x", "length": "all"})
+    assert check_arguments(schema, "no_such_tool", {}) is None  # (tools.call says it is unknown)
+
+
+def test_a_model_server_that_never_answers_is_the_users_to_check(monkeypatch):
+    import httpx
+
+    from decompnet.agents import api
+    from decompnet.network import NetworkError
+    monkeypatch.setattr(api, "API_RETRY_WAIT", 0)
+    tries = []
+
+    def slow(request):
+        tries.append(1)
+        raise httpx.ReadTimeout("The read operation timed out")
+    with httpx.Client(transport=httpx.MockTransport(slow)) as client, pytest.raises(NetworkError, match="did not answer"):
+        api._post(client, "http://mock/v1/chat/completions", {}, {}, threading.Event())
+    assert len(tries) == api.API_RETRIES + 1

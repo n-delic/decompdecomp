@@ -293,7 +293,10 @@ def register(app: App) -> None:
             # (the reader process may answer it for the window with the same function: window_reads.py)
             projects, = await app.imports('decompnet.app.window_reads', ('projects_brief',))
             return JSONResponse(await (app.ui_call or call)(projects,net))
-        projects = await (app.fast_call or app.ui_call or call)(project_list)
+        try:
+            projects = await (app.fast_call or app.ui_call or call)(project_list)
+        except ReadPending as e:  # the first round of a busy home: 503, the page asks again (an error report: a 500)
+            return fail(e)
         if 'since' not in request.query_params:  # (older pages, and every other caller: the plain list)
             return JSONResponse(projects)
         # The sidebar asks every 5 s: with hundreds of projects the list is ~80 KB and its redraw rebuilds every row,

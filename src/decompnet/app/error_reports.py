@@ -102,6 +102,10 @@ def _ending(record: logging.LogRecord, value) -> bool:
     both at every quit; a save that the exit stopped is reported where it fails (progress.flush saves in place)."""
     if isinstance(value, RuntimeError) and str(value) == "cannot schedule new futures after interpreter shutdown":
         return True
+    # The terminal of the text interface was closed under it (a report: EIO in Textual's thread that writes to it).
+    if (getattr(value, "errno", None) == errno.EIO and record.name == "decompdecomp"
+            and any("/textual/drivers/" in frame for frame in _frames(value.__traceback__))):
+        return True
     # Ctrl-C reaches a deep lane's child too, and its parent raises the child's KeyboardInterrupt as a RuntimeError
     # (deep_lanes.LaneFailure keeps the child's type): a report showed it as "Deep search failed".
     seen = set()
