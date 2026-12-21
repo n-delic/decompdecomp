@@ -25,6 +25,7 @@
 - level_overlay_table.py: shared-slot level banks and adjacent helpers verified from loader instructions.
 - scene_directory.py: indexed code, data and BSS banks verified against their resident loader.
 - named_map_overlays.py: named shared-slot banks bounded by resident directory records.
+- overlay_records.py: the game's own table of its overlays (ROM range, load address, ends), believed when calls agree.
 - inferred_overlays.py: overlapping code-bank mappings supported by independently called local entries.
 - reloc_fragments.py: text and linked addresses from consecutive relocation-section fragments.
 - inline_data.py: verified constants and alignment bytes embedded among code.

@@ -7,6 +7,8 @@ from ...arch.mips import JR_RA, is_frame
 
 _MIN_CALLS = 32
 _MAX_PAIRS = 1_000_000
+_MIN_SELF_ENTRIES = 4
+_MIN_SELF_REFERENCES = 5
 
 
 def _unique_closed_mapping(image, lo, hi, targets, scores, mapping, check):
@@ -103,13 +105,122 @@ def _called_mapping(image, lo, hi, vram, callers, taken, check):
     return choices[0] if len(choices) == 1 else None
 
 
-def recover(image, found, taken=(), check=lambda: None, *, changed=()):
-    """Return corrected inferred ranges and the starts needing independent splat scopes."""
+def _code_pointers(words):
+    """RAM addresses the code itself builds with `lui`/`addiu`: callbacks and tables of its own functions among them."""
+    found = set()
+    for i, word in enumerate(words):
+        if word >> 26 != 15:
+            continue
+        reg = (word >> 16) & 31
+        for low in words[i+1:i+9]:
+            op = low >> 26
+            if op == 9 and (low >> 21) & 31 == reg:
+                value = ((word & 0xffff) << 16) + ((low & 0xffff) ^ 0x8000) - 0x8000
+                if 0x80000400 <= value < 0x80800000 and value % 4 == 0:
+                    found.add(value)
+            if (8 <= op <= 15 or 32 <= op <= 38) and (low >> 16) & 31 == reg or op == 0 and (low >> 11) & 31 == reg:
+                break  # the register holds something else from here
+    return found
+
+
+def _self_mapping(image, lo, hi, vram, check):
+    """(the address a bank's own references agree on, how many do), or None: too few, or two answers.
+
+    find_segments gives a bank too small to place by itself the mapping of a bank it calls. That is right for two
+    pieces of one segment, and wrong for an overlay calling another one loaded beside it (a racing game's screens all
+    call its menu code, and two dozen of them took the menu's mapping). Such a bank has few internal calls, far below what
+    `recover` asks for, but it also stores the addresses of its own functions (callbacks). Both land on its function
+    starts at one mapping only, so both count here.
+
+    What keeps chance out: at the right mapping every address that falls inside the bank is one of its functions, not
+    only the few that made the score. Measured on 235 games by cutting 7,691 pieces of 8 to 64 KiB out of banks whose
+    address is known: 4,275 were placed, all but 39 where their bank is, and those 39 were other overlays merged into
+    it (nothing in them supports the bank's own address). A present address with support of its own is kept, and so
+    is one where the evidence is weak or split: a wrong move is worse than none."""
+    from ...arch.mips_code_recovery import called_extent, leaf_extent
+
+    words = struct.unpack_from(f'>{(hi-lo)//4}I', image, lo)
+    entries = {lo + i*4 for i, word in enumerate(words)
+               if is_frame(word) or i >= 2 and words[i-2] == JR_RA and word}
+    calls = {0x80000000 | ((word & 0x03ffffff) << 2) for word in words if word >> 26 == 3}
+    pointers = _code_pointers(words) - calls
+    if len(entries) < _MIN_SELF_ENTRIES or (len(calls)+len(pointers)) * len(entries) > _MAX_PAIRS:
+        return None
+    scores = collections.Counter()
+    for target in calls | pointers:
+        check()
+        scores.update(target-at for at in entries)
+    ranked = scores.most_common(2)
+    if not ranked:
+        return None
+    mapping, score = ranked[0]
+    second = ranked[1][1] if len(ranked) > 1 else 0
+    if (mapping == vram-lo or mapping % 16 or score < _MIN_SELF_REFERENCES or score < 3*second
+            or score < 4*scores[vram-lo] or not 0x80000400 <= lo+mapping < hi+mapping <= 0x80800000):
+        return None
+    called = [target for target in calls if lo <= target-mapping < hi]
+    pointed = [target for target in pointers if lo <= target-mapping < hi]
+    landed = sum(target-mapping in entries for target in called)
+    # Pointers may also name data kept between the functions, so a few may miss.
+    if (not landed or 8*landed < 7*len(called)
+            or 4*sum(target-mapping in entries for target in pointed) < 3*len(pointed)):
+        return None
+    closed = 0
+    for target in called+pointed:
+        at = target-mapping
+        if at in entries and (called_extent(image, at, hi, target, cpu='vr4300')
+                              or leaf_extent(image, at, hi, target, cpu='vr4300')):
+            closed += 1
+    return (lo+mapping, score) if 2*closed >= score else None
+
+
+def _overlapping_scopes(result, changed):
+    """The starts that need independent splat scopes when the banks at `changed` have moved."""
+    # Splat's global range spans all global code. Every inferred segment at or
+    # above the first overlapping bank needs a scope, even when it lies later.
+    scoped = set(changed)
+    if not scoped:
+        return scoped
+    while True:
+        overlap = {lo for lo,hi,vram in result for other,end,base in result
+                   if other in scoped and base < vram+hi-lo and vram < base+end-other}
+        if overlap <= scoped:
+            break
+        scoped |= overlap
+    first = min(vram for lo,_,vram in result if lo in scoped)
+    return {lo for lo,_,vram in result if vram >= first}
+
+
+def _recover_self_mapped(image, result, changed, taken, check):
+    """Move banks to the address their own references agree on, surest first, while splat can still scope them all."""
+    moves = []
+    for index, (lo, hi, vram) in enumerate(result):
+        check()
+        if lo in changed or lo < 0 or hi <= lo or hi > len(image) or (lo | hi) % 4:
+            continue  # (one already corrected from other evidence keeps that answer)
+        found = _self_mapping(image, lo, hi, vram, check)
+        if found and not any(base < found[0]+hi-lo and found[0] < base+end-start for start,end,base in taken):
+            moves.append((-found[1], index, found[0]))
+    possible = safe_scopes(result, _overlapping_scopes(result, changed), taken) is not None
+    for _, index, address in sorted(moves):
+        check()
+        lo, hi, vram = result[index]
+        result[index] = (lo, hi, address)
+        # An import whose scopes splat refuses loses every correction, so one that breaks them is left out.
+        if possible and safe_scopes(result, _overlapping_scopes(result, changed | {lo}), taken) is None:
+            result[index] = (lo, hi, vram)
+        else:
+            changed.add(lo)
+
+
+def recover(image, found, taken=(), check=lambda: None, *, changed=(), fixed=()):
+    """Return corrected inferred ranges and the starts needing independent splat scopes. `fixed`: starts whose address
+    the game's own table gives (overlay_records.py); nothing inferred moves them."""
     result = list(found)
     changed = set(changed)
     for index, (lo, hi, vram) in enumerate(found):
         check()
-        if lo < 0 or hi - lo < 4096 or hi > len(image) or (lo | hi) % 4:
+        if lo in fixed or lo < 0 or hi - lo < 4096 or hi > len(image) or (lo | hi) % 4:
             continue
         if corrected := (_entry_mapping(image, lo, hi, vram, (*taken, *found), taken, check)
                          or _called_mapping(image, lo, hi, vram, (*taken, *found), taken, check)):
@@ -148,19 +259,8 @@ def recover(image, found, taken=(), check=lambda: None, *, changed=()):
             continue
         result[index] = (lo,hi,address)
         changed.add(lo)
-    if not changed:
-        return result, set()
-    # Splat's global range spans all global code. Every inferred segment at or
-    # above the first overlapping bank needs a scope, even when it lies later.
-    scoped = set(changed)
-    while True:
-        overlap = {lo for lo,hi,vram in result for other,end,base in result
-                   if other in scoped and base < vram+hi-lo and vram < base+end-other}
-        if overlap <= scoped:
-            break
-        scoped |= overlap
-    first = min(vram for lo,_,vram in result if lo in scoped)
-    return result, {lo for lo,_,vram in result if vram >= first}
+    _recover_self_mapped(image, result, changed, taken, check)
+    return result, _overlapping_scopes(result, changed)
 
 
 def _runtime_continuation(image,start,end,address,old,previous,verified,ranges):

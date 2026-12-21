@@ -892,3 +892,27 @@ def test_reimport_keeps_only_reproven_join_metadata_for_identical_bytes():
     assert not _retained_join_metadata(fn, old, SimpleNamespace(code=b'other'), previous, {'head'})
 
 
+
+
+def test_a_moved_functions_compiler_follows_it_to_the_corrected_address():
+    """Profiles and ranges are kept by RAM address: a corrected overlay base left them behind, and the saved C was
+    judged with the project's default compiler."""
+    from decompnet.app.engine.importing import _carry_moved_compilers
+    from decompnet.project import compiler_for
+
+    own = {'function': 'own', 'vram': 0x80401000, 'toolchain': 'ido-5.3', 'flags': ['-O1'], 'note': 'kept'}
+    stays = {'function': 'stays', 'vram': 0x80001000, 'toolchain': 'ido-5.3', 'flags': ['-g']}
+    cfg = {'compiler': {'toolchain': 'ido-7.1', 'flags': ['-O2'], 'timeout': 20},
+           'compiler_ranges': [{'start': 0x80401100, 'end': 0x80401200, 'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O3']}],
+           'function_compilers': {f'4:{0x80401000}': own, f'64:{0x80001000}': stays}}
+    old = {'own': (4, 0x80401000), 'ranged': (8, 0x80401100), 'plain': (12, 0x80401300), 'stays': (64, 0x80001000)}
+    new = {'own': 0x80402000, 'ranged': 0x80402100, 'plain': 0x80402300, 'stays': 0x80001000}
+    functions = [SimpleNamespace(name=f'new_{name}', rom=rom, vram=new[name]) for name, (rom, _) in old.items()]
+    rows = {f'new_{name}': {'name': name, 'rom_offset': rom, 'vram': vram} for name, (rom, vram) in old.items()}
+    before = {name: compiler_for(cfg, vram, rows[f'new_{name}']) for name, (_, vram) in old.items()}
+    _carry_moved_compilers(cfg, functions, rows)
+    for name, (rom, _) in old.items():
+        assert compiler_for(cfg, new[name], {'name': name, 'rom_offset': rom, 'vram': new[name]}) == before[name]
+    assert cfg['function_compilers'] == {
+        f'64:{0x80001000}': stays, f'4:{0x80402000}': {**own, 'vram': 0x80402000},
+        f'8:{0x80402100}': {'function': 'ranged', 'vram': 0x80402100, 'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O3']}}

@@ -859,13 +859,26 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     if headers:
         found = [part for part in found if part not in headers]
         log(f'Kept {len(headers)} proven loader pointer headers as raw data.')
+    records, tabled = [], set()
+    if not packed:
+        from . import overlay_records
+
+        # The game's own table outranks every address worked out from the code.
+        records = overlay_records.read(rom, [(s.rom_start, s.rom_end, s.vram) for s in known])
+        placed = {start: vram for start, _, vram in found}
+        found, tabled = overlay_records.rebase(found, records)
+        if tabled:
+            moved = sum(placed.get(start) != vram for start, _, vram in found if start in tabled)
+            log(f"Read the game's own table of {len(records)} overlays: it places {len(tabled)} code ranges, "
+                f"{moved} of them at another address than their code suggested.")
     found = inferred_overlays.extend_adjacent_frame(rom, found)
     found = inferred_overlays.extend_tail_wrapper(rom, found, taken)
     found, banks = inferred_overlays.split_concatenated(rom, found, getattr(log, 'check_cancel', lambda: None),
                                                        taken=taken)
+    found, tabled = overlay_records.rebase(found, records) if records else (found, tabled)
     found, scoped = inferred_overlays.recover(rom, found, taken, getattr(log, 'check_cancel', lambda: None),
                                              changed=runtime | banks | {start for start,_,_ in overlaps}
-                                             | {start for start,_,_ in entries})
+                                             | {start for start,_,_ in entries} | tabled, fixed=tabled)
     # Corrected addresses can expose a called prologue whose frame lies beyond
     # the scanner's original alignment tail.
     from .code_tails import bridge_called_frame, bridge_observed_delay_cut

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ... import consoles, scoring, seeds, toolchains
 from ...network import NetworkError
-from ...project import compiler_for
+from ...project import compiler_for, function_compiler_key
 from ...rom import DisassemblyTimeout, Picked, RomError, split
 from ...rom.symbols import AUTO_NAME, Symbol, SymbolTable
 from .. import recompile_review
@@ -166,6 +166,35 @@ def pair_old_functions(rows, functions) -> dict:
             paired[fn.name] = old
             paired_ids.add(old["id"])
     return paired
+
+
+def _carry_moved_compilers(cfg, functions, old_functions):
+    """Keep the compiler of every function whose bank moved to a corrected RAM address, in `cfg` (the new config,
+    with the old profiles and ranges in it). Both are stored by RAM address: left alone, a moved function's own
+    profile no longer applies, its saved C is judged again with the project's default compiler, and its match reopens."""
+    before = {**cfg, 'function_compilers': dict(cfg.get('function_compilers') or {})}
+    profiles = dict(before['function_compilers'])
+    moved = []
+    for fn in functions:
+        old = old_functions.get(fn.name)
+        if (old is None or fn.rom is None or old['rom_offset'] != fn.rom
+                or old['vram'] is None or old['vram'] == fn.vram):
+            continue
+        used = compiler_for(before, old['vram'], old)
+        own = None
+        for key in (function_compiler_key(old), str(fn.rom)):
+            if profiles.get(key) and profiles[key].get('vram') == old['vram']:
+                own = profiles.pop(key)
+                break
+        moved.append((fn, old, used, own))
+    for fn, old, used, own in moved:
+        now = compiler_for({**cfg, 'function_compilers': profiles}, fn.vram, vars(fn))
+        if own or (now['toolchain'], now.get('flags')) != (used['toolchain'], used.get('flags')):
+            profiles[function_compiler_key({'rom_offset': fn.rom, 'vram': fn.vram})] = {
+                **(own or {}), 'function': old['name'], 'vram': fn.vram,
+                'toolchain': used['toolchain'], 'flags': used.get('flags')}
+    if moved:
+        cfg['function_compilers'] = profiles
 
 
 def _preserve_moved_references(source, moved, symbols, *, current_name=None):
@@ -591,6 +620,7 @@ class ImportMixin:
                                 and (not same_analysis or old['rom_offset'] is None or old['rom_offset'] == fn.rom)):
                             old_functions[fn.name] = old
                             used_ids.add(old['id'])
+                    _carry_moved_compilers(cfg, res.functions, old_functions)
                     paired = {o["id"] for o in old_functions.values()}
                     gone = {r["name"]: r for r in rows if r["id"] not in paired}
                     if same_analysis:
