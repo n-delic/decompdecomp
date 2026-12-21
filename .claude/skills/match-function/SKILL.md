@@ -161,6 +161,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   global alias is a real source difference.
 - **`extern u8 X[]` read as `(*(T *)X)`, or array externs under `-G8`:** match the target's gp-relative or `lui` form by
   the declared type.
+- **GCC, a loop that starts with a `move` of its narrow index, steps the copy and moves it back** (`move $v1,$a2; sll; sra;
+  ...; addiu $v1,$v1,1; move $a2,$v1`) where the best has `t = i + 1; i = t;`: the read was `s[i++]`, with the search's
+  fences opened in the same edit (each alone worse, together 40 -> 0; decomp-repair `index_step_temp_postinc`,
+  docs/learnings/function/sn-text-width-loop-narrow-index-postinc.md).
 - **`p[i]` versus a pointer walk:** try both; loop.c reduces `p[k]` itself, so write the index form first.
 - **`abs()` and `sqrtf`:** builtins give the target's inline form; a hand-written `if` does not.
 - **A loop bound the target keeps in a register:** put it in a local.
