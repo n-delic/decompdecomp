@@ -133,6 +133,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   twice:** the function is `-O2` and the stores are chained, `G2 = G1 = arg0;` (each alone worse; one trial: 90 -> 0;
   decomp-repair `same_value_store_chain`, docs/learnings/function/ido-o2-chained-store-setter.md).
 - **Two calls where the target has one:** one call per branch (cross-jumping merges the tail).
+- **GCC, register rows only: a pointer in `$a0` where the target has `$v1` (`lw $v1; lhu x($v1); lw $a0, y($v1)`), read in
+  the arms of an `if` tree that picks a call's arguments into locals:** the pointer dies in the load that sets the
+  argument local and takes over its `$a0` preference (global.c `expand_preferences`). Write the call in each leaf with the
+  values themselves, no locals (20 -> 0; decomp-repair `leaf_assigned_call_arguments`,
+  docs/learnings/function/sn-menu-loop-call-in-every-leaf.md).
 - **Jump table one entry larger than the cases:** an empty `case`. A switch on a call's result inside a switch: an inner switch.
 - **A few stores or loads in the wrong order:** a store-order grid (`grid.py`). More than 8 statements: a move-one-line hill
   climb, not a full grid.
