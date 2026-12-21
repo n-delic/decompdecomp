@@ -81,11 +81,48 @@ function highlightAsm(text) {
     return `<span class="addr">${esc(addr)}</span>  <span class="op">${esc(m[3].padEnd(8))}</span> ${esc(m[4].trimStart()).replace(/(\.L[0-9A-F]{8})/g, '<span class="lbl">$1</span>')}`;
   }).join("\n");
 }
+/* C colouring for the editor and the read-only source: keywords, numbers, comments, strings and preprocessor lines.
+   Every span closes on its own line (the editor wraps each line separately, js/source-mismatches.js), so a block
+   comment is carried from line to line as state. A `*ptr = 3;` line used to be coloured as a comment, and a comment
+   after code or a number inside a string was not recognised. */
+const C_WORDS = /\b(?:(void|int|char|short|long|float|double|unsigned|signed|struct|union|enum|typedef|static|extern|const|volatile|inline|register|return|if|else|for|while|do|switch|case|default|break|continue|goto|sizeof|s8|u8|s16|u16|s32|u32|s64|u64|f32|f64)|(0x[0-9A-Fa-f]+|\d+))\b/g;
 function highlightC(text) {
-  const kw = /\b(void|int|char|short|long|float|double|unsigned|signed|struct|union|enum|typedef|static|extern|const|volatile|return|if|else|for|while|do|switch|case|default|break|continue|goto|sizeof|s8|u8|s16|u16|s32|u32|s64|u64|f32|f64)\b/g;
-  return esc(text).split("\n").map((line) => {
-    if (/^\s*(\/\*|\*|\/\/)/.test(line)) return `<span class="cm">${line}</span>`;
-    return line.replace(kw, '<span class="kw">$1</span>').replace(/\b(0x[0-9A-Fa-f]+|\d+)\b/g, '<span class="num">$1</span>');
+  const span = (kind, s) => s ? `<span class="${kind}">${esc(s)}</span>` : "";
+  const plain = (s) => {
+    let out = "", last = 0;
+    for (const m of s.matchAll(C_WORDS)) {
+      out += esc(s.slice(last, m.index)) + span(m[1] ? "kw" : "num", m[0]);
+      last = m.index + m[0].length;
+    }
+    return out + esc(s.slice(last));
+  };
+  let inComment = false;
+  return String(text).split("\n").map((line) => {
+    let out = "", i = 0;
+    const directive = !inComment && /^\s*#/.test(line);
+    while (i < line.length) {
+      if (inComment) {
+        const end = line.indexOf("*/", i), stop = end < 0 ? line.length : end + 2;
+        out += span("cm", line.slice(i, stop)); inComment = end < 0; i = stop;
+        continue;
+      }
+      const rest = line.slice(i), m = /\/\*|\/\/|"|'/.exec(rest);
+      const code = m ? rest.slice(0, m.index) : rest;
+      out += directive ? span("pp", code) : plain(code);
+      if (!m) break;
+      i += m.index;
+      if (m[0] === "//") { out += span("cm", line.slice(i)); break; }
+      if (m[0] === "/*") {
+        const end = line.indexOf("*/", i + 2), stop = end < 0 ? line.length : end + 2;
+        out += span("cm", line.slice(i, stop)); inComment = end < 0; i = stop;
+        continue;
+      }
+      let stop = i + 1;  // a string or character literal, to its closing quote or the end of the line
+      while (stop < line.length && line[stop] !== m[0]) stop += line[stop] === "\\" ? 2 : 1;
+      stop = Math.min(stop + 1, line.length);
+      out += span("str", line.slice(i, stop)); i = stop;
+    }
+    return out;
   }).join("\n");
 }
 
@@ -623,17 +660,56 @@ function paintEditor() {
 }
 $("fnEdit").addEventListener("input", () => { S.editDirty = true; paintEditor(); });
 $("fnEdit").addEventListener("scroll", () => { $("fnSrc").scrollTop = $("fnEdit").scrollTop; $("fnSrc").scrollLeft = $("fnEdit").scrollLeft; paintSourceGutter(); });
+/* The editor's keys: Tab indents (every line of a selection that spans lines), Shift+Tab outdents, Enter keeps the
+   line's indentation and adds a level after an opening brace, Ctrl+Enter compiles. Escape first lets Tab leave the
+   editor, so the keyboard is never trapped in it. Returns the edit (replace from..to with text, then select
+   start..end), or null to leave the key to the browser. */
+const EDITOR_INDENT = "    ";
+function editorKey(value, start, end, key, shift) {
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  const insert = (text) => ({ from: start, to: end, text, start: start + text.length, end: start + text.length });
+  if (key === "Enter") {
+    const before = value.slice(lineStart, start);
+    return insert("\n" + /^[ \t]*/.exec(before)[0] + (/\{\s*$/.test(before) ? EDITOR_INDENT : ""));
+  }
+  if (key !== "Tab") return null;
+  if (!shift && !value.slice(start, end).includes("\n")) return insert(EDITOR_INDENT);
+  // Whole lines: a selection that ends at the start of a line does not include that line.
+  const last = end > start && value[end - 1] === "\n" ? end - 1 : end;
+  const lineEnd = value.indexOf("\n", last) < 0 ? value.length : value.indexOf("\n", last);
+  let first = 0, total = 0;
+  const lines = value.slice(lineStart, lineEnd).split("\n").map((line, index) => {
+    const removed = shift ? /^(?: {1,4}|\t)?/.exec(line)[0].length : 0;
+    const delta = shift ? -removed : (line ? EDITOR_INDENT.length : 0);
+    if (index === 0) first = delta;
+    total += delta;
+    return shift ? line.slice(removed) : (line ? EDITOR_INDENT + line : line);
+  });
+  if (!total) return { from: start, to: start, text: "", start, end };
+  return { from: lineStart, to: lineEnd, text: lines.join("\n"),
+           start: Math.max(lineStart, start + first), end: Math.max(lineStart, end + total) };
+}
+let editorTabLeaves = false;
+$("fnEdit").addEventListener("blur", () => { editorTabLeaves = false; });
 $("fnEdit").addEventListener("keydown", (e) => {
   const ta = e.target;
-  if (e.key === "Tab" && !e.shiftKey) {
-    e.preventDefault();
-    const { selectionStart: a, selectionEnd: b } = ta;
-    ta.setRangeText("    ", a, b, "end");
-    S.editDirty = true; paintEditor();
-  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-    e.preventDefault();
-    tryIt();
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); tryIt(); return; }
+  if (e.key === "Escape") { editorTabLeaves = true; return; }
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || (e.key === "Tab" && editorTabLeaves)) return;
+  const edit = editorKey(ta.value, ta.selectionStart, ta.selectionEnd, e.key, e.shiftKey);
+  if (e.key !== "Tab") editorTabLeaves = false;
+  if (!edit) return;
+  e.preventDefault();
+  if (edit.from !== edit.to || edit.text) {
+    const top = ta.scrollTop;
+    ta.setSelectionRange(edit.from, edit.to);
+    // insertText keeps the browser's undo history; setRangeText would drop it.
+    const typed = edit.text ? document.execCommand("insertText", false, edit.text) : document.execCommand("delete");
+    if (!typed) ta.setRangeText(edit.text, edit.from, edit.to, "end");
+    if (e.key === "Tab") ta.scrollTop = top;
   }
+  ta.setSelectionRange(edit.start, edit.end);
+  S.editDirty = true; paintEditor();
 });
 $("tryBtn").onclick = () => tryIt();
 
@@ -670,6 +746,8 @@ async function finishFunctionAttempt(r, slug, name, active, msg, job, submittedS
       msg.textContent = r.score == null ? "It didn't compile:" : (r.text.split("\n")[0] || `score ${r.score}`);
       if (r.score == null) msg.textContent += "\n" + r.text.split("\n").slice(1, 12).join("\n");
     }
+    // What the compiler refused is marked on its lines, for the source that was compiled (js/source-mismatches.js).
+    if (submittedSource !== null) setEditorCompileErrors(r.matched || r.score != null ? null : { source: submittedSource, text: r.text });
     if (submittedSource !== null && $("fnEdit").value === submittedSource) S.editDirty = false;
     S.which = "latest";  // #254: show what was just compiled (refreshFn marks the switch's button)
     S.diffKey = null;
