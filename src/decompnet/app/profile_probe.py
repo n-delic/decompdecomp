@@ -20,7 +20,8 @@ does it where the permuter and the autopilot already are, with no model:
    changes (a project that doesn't apply them leaves the exact pair on the project page). The machine draft, when it is
    not the saved C, is judged under each profile too: under another profile it is often the closer text. Floating-point,
    small-data and scheduling variants apply like any other profile here: the permuter's sweep leaves them to review, but
-   they are what this step is for, and only an exact, rechecked pair is ever applied.
+   they are what this step is for, and only an exact, rechecked pair is ever applied. So is the saved C with its
+   fences opened and its scaffolding stripped (`plain_form`), under the profiles of another compiler.
 3. say (`diagnose`): the best profile that was not exact is a note on the function ("-mfp32: 20 against 380") for the
    agent that picks it up next. It changes nothing: never a compiler range, never a non-exact profile.
 4. search (`closer_level`, profile_climb.explore_level): when a level is clearly closer, the Deep Permuter repairs the C
@@ -29,7 +30,8 @@ does it where the permuter and the autopilot already are, with no model:
    under -O1 hid a draft at 250 under -O1 that three repairs made exact.
 
 Cost, once per function, saved C and build inputs, for a GCC function at -O2 (-O0, -O1, -O3, -Os): up to 4 compiles
-for the saved C, 4 for the draft and 1 for the draft under its own settings. A verdict the sweep or an earlier pass
+for the saved C, 4 for the draft and 1 for the draft under its own settings; a saved C with scaffolding adds one per
+profile of another compiler. A verdict the sweep or an earlier pass
 kept is not compiled again. The search under a closer level comes out of the pass's own allowance (at most a quarter of
 what is left, profile_climb).
 
@@ -85,7 +87,8 @@ RESERVE = 3  # compiles left in a search's allowance before one more profile: it
 # v12: a closer neighbours' profile that was not adopted (no automatic compiler changes, or the function was held) is
 # searched under too (neighbour_lead_unadopted)
 # v13: a KMC function whose target copies registers with daddu is probed under gcc-2.8.1-pm (profile_probes.py)
-SIGNATURE = 'profile-probe-v13:'
+# v14: the saved C's plain form is judged under other compilers' profiles too (plain_form)
+SIGNATURE = 'profile-probe-v14:'
 FP_FLAGS = ('-mfp32', '-mfp64')
 # libultra's own names: osXxx, __osXxx, __rmon*, __sc*, the routines whose compiler was the library's, not the game's
 LIBRARY_NAME = re.compile(r'^_{0,2}(?:os[A-Z]|rmon|sc[A-Z])')
@@ -559,6 +562,21 @@ def complete_draft_externs(net, proj, fn, draft: str, header: str) -> str:
     return draft[:insert_at] + block + draft[insert_at:]
 
 
+def plain_form(source, name, header) -> str | None:
+    """The saved C with its one-shot fences opened and its scaffolding stripped, or None when it has none.
+
+    A search keeps a `do { } while (0)` because it hides a difference between two builds of a compiler, and under the
+    right build the same fence is the difference. An N64 function scored 30 under SN GCC 2.7.2's 0004 build with one
+    fence around a pointer store; the project's other build (0006) was probed and scored 30 too, so nothing followed.
+    Without the fence it is 120 under 0004 and exact under 0006: neither step alone looked closer."""
+    try:
+        from decomprepair import scaffold_strip
+        plain = scaffold_strip.plain(source, name, header)
+    except Exception:  # noqa: BLE001 - one more text to judge: without it the pass goes on as before
+        return None
+    return plain if plain and plain.strip() != source.strip() else None
+
+
 def _kept_profile_attempt(net, proj, fn) -> dict | None:
     try:
         from . import profile_attempts
@@ -624,6 +642,9 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
     if draft and draft.strip() == source.strip():
         draft = None
     kept_attempt = _kept_profile_attempt(net, proj, fn)
+    plain = plain_form(source, fn['name'], facts.header)
+    if plain and draft and plain.strip() == draft.strip():
+        plain = None
     previous, search.phase = search.phase, 'profile probes'
     search.log(f'Profile probe: {len(planned)} per-function profile(s): '
                + '; '.join(f"{p['toolchain']} {' '.join(p['flags'])} ({p['family']})" for p in planned) + '.')
@@ -635,7 +656,8 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
         wanted = []
         for item in planned:
             profile = {'toolchain': item['toolchain'], 'flags': item['flags']}
-            for text in (source, draft, kept_attempt['source'] if kept_attempt and key(kept_attempt) == key(item) else None):
+            for text in (source, plain if item['toolchain'] != facts.own['toolchain'] else None, draft,
+                         kept_attempt['source'] if kept_attempt and key(kept_attempt) == key(item) else None):
                 if text:
                     wanted.append((profile, ido_compat.adapted(profile['toolchain'], text)))
         native_profile_judge.prefetch(net, fn, wanted)
@@ -650,6 +672,14 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
                 matched = True
                 return True
             scores.append({**item, 'score': score})
+            if plain and item['toolchain'] != facts.own['toolchain'] and search.limit - search.tested >= RESERVE:
+                search.check()
+                stripped = deep_profiles.probe(search, agent, proj, fn, plain, profile, scored=True, review_variants=False)
+                if stripped == 0:
+                    matched = True
+                    return True
+                if stripped is not None:
+                    scores.append({**item, 'score': stripped, 'source': plain, 'plain': True})
             if (kept_attempt and key(kept_attempt) == key(item)
                     and kept_attempt.get('source', '').strip() not in {source.strip(), (draft or '').strip()}
                     and search.limit - search.tested >= RESERVE):
@@ -869,7 +899,7 @@ def diagnose(search, agent, proj, fn, source, own, scores, complete, *, lead=(),
     record = {'own_score': fn['best_score'], 'draft_own_score': draft_own, 'probes': stored_probes, 'complete': complete,
               'lead': bool(lead), 'searched': False,
               'best': best and {**{k: best[k] for k in ('toolchain', 'flags', 'family', 'score')},
-                                **({'draft': True} if best.get('draft') else {})}}
+                                **{k: True for k in ('draft', 'plain') if best.get(k)}}}
     if complete and not any(s['score'] == 0 for s in scores):
         adopted = adopt_neighbours(search, agent, proj, fn, scores)
         if adopted:
@@ -886,10 +916,11 @@ def diagnose(search, agent, proj, fn, source, own, scores, complete, *, lead=(),
         if best is None or draft_own is None:
             return record
     settings = f"{best['toolchain']} {' '.join(best['flags'])}"
-    which = 'the machine draft (get_function section=draft)' if best.get('draft') else 'this saved C'
+    which = 'the machine draft (get_function section=draft)' if best.get('draft') else \
+        'this saved C with its do-while fences opened and its scaffolding stripped' if best.get('plain') else 'this saved C'
     against = (f"{draft_own} under its own settings (the saved C: {fn['best_score']})"
                if best.get('draft') and draft_own is not None and best['score'] > fn['best_score'] * NOTE_AT else
-               f"{'the saved C scores ' if best.get('draft') else ''}{fn['best_score']} under its own settings")
+               f"{'the saved C scores ' if best.get('draft') or best.get('plain') else ''}{fn['best_score']} under its own settings")
     line = (f"Profile probe: {which} scores {best['score']} under {settings} ({best['why']}), "
             f"{against}; not exact. Nothing was changed.")
     search.log(f"{fn['name']}: {line}")

@@ -508,6 +508,51 @@ def test_a_draft_that_is_the_saved_c_is_not_judged_twice(monkeypatch):
     assert [n for n, _ in seen] == ['-a', '-b']
 
 
+FENCED = 'int g;\nvoid f(int a) {\n    do { g = a; } while (0);\n}\n'
+
+
+def judged_texts(monkeypatch, score):
+    """Judge by (text has a fence, compiler), and record what was judged."""
+    from decompnet.app import deep_profiles
+    seen = []
+
+    def probe(search_, agent, proj, fn, source, profile, **kw):
+        search_.tested += 1
+        seen.append(('while (0)' in source, profile['toolchain']))
+        return score[seen[-1]]
+    monkeypatch.setattr(deep_profiles, 'probe', probe)
+    return seen
+
+
+def test_a_fence_the_other_build_does_not_need_is_opened_before_that_build_is_judged(monkeypatch):
+    # an N64 function: 30 with its fence under both 2.7.2 builds, 120 without it under its own, exact under the other
+    search, _ = arrange(monkeypatch, {}, plan=[{'toolchain': 'other', 'flags': ['-a'], 'family': 'project', 'why': 'w'}])
+    seen = judged_texts(monkeypatch, {(True, 'other'): 30, (False, 'other'): 0})
+    assert profile_probe.run(search, None, PROJ, {**FN, 'best_score': 30}, FENCED) is True
+    assert seen == [(True, 'other'), (False, 'other')] and not search.notes
+
+
+def test_the_plain_form_is_not_judged_under_the_functions_own_compiler_or_without_scaffolding(monkeypatch):
+    plan = [{'toolchain': 'o', 'flags': ['-a'], 'family': 'fp', 'why': 'w'},
+            {'toolchain': 'other', 'flags': ['-a'], 'family': 'project', 'why': 'w'}]
+    search, _ = arrange(monkeypatch, {}, plan=plan)
+    scores = {(True, 'o'): 380, (True, 'other'): 380, (False, 'other'): 40}
+    seen = judged_texts(monkeypatch, scores)
+    from decompnet.app import profile_climb
+    leads = []
+    monkeypatch.setattr(profile_climb, 'explore_level', lambda s, a, p, f, found: leads.extend(found))
+    assert not profile_probe.run(search, None, PROJ, FN, FENCED)
+    assert seen == [(True, 'o'), (True, 'other'), (False, 'other')]
+    assert [(score, 'while (0)' in text) for _, text, score in leads] == [(40, False)]  # the search starts from it
+    assert 'fences opened' in search.notes[0][0] and 'saved C scores 380' in search.notes[0][0]
+    record = json.loads(search.stored[-1][4])
+    assert record['best']['plain'] is True and all('source' not in p for p in record['probes'])
+    del seen[:]
+    scores[False, 'o'] = 380
+    assert not profile_probe.run(search, None, PROJ, FN, FENCED.replace('do { g = a; } while (0);', 'g = a;'))
+    assert seen == [(False, 'o'), (False, 'other')]
+
+
 def test_the_profiles_most_of_the_project_was_proven_under_are_planned_last():
     o1 = ('gcc-2.7.2-kmc', ('-G0', '-mips3', '-O1'))
     rare = ('gcc-2.7.2-kmc', ('-G0', '-mips2', '-O2'))
