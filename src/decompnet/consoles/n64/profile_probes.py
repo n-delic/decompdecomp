@@ -140,6 +140,13 @@ def untrapped(facts) -> list[dict]:
         return []
     why = 'its target divides with no divide-by-zero check (`break 7`), which asn64 adds unless the driver writes it bare'
     out = [{'toolchain': own, 'flags': [*flags, NO_DIVIDE_CHECKS], 'family': 'no_divide_checks', 'lead': True, 'why': why}]
+    if own in SN_272:
+        # The other SN 2.7.2 builds with the same flags, the newest first: one SN 2.7.2 game's bare-dividing sprite
+        # drawer was saved under 0004 and exact only under 0006 with the option, and the builds' neighbour and project
+        # probes never carry it, so without this no plan reaches that pair.
+        out += [{'toolchain': other, 'flags': [*flags, NO_DIVIDE_CHECKS], 'family': 'no_divide_checks_sn272', 'lead': True,
+                 'why': why + ', and another SN GCC 2.7.2 build may be the one it was built with'}
+                for other in reversed(SN_272) if other != own]
     code = b''.join(w.to_bytes(4, 'big' if facts.big_endian else 'little') for w in facts.words)
     if any(f in fp_fingerprints.FP_FLAGS for f in flags) and fp_fingerprints.why(flags, code, facts.rows, facts.big_endian):
         out.append({'toolchain': own, 'flags': [*fp_fingerprints.flipped(flags), NO_DIVIDE_CHECKS],

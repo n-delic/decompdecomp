@@ -1310,6 +1310,19 @@ def test_an_sn_function_dividing_bare_leads_with_the_drivers_option():
         assert all('-mno-check-zero-division' not in p['flags'] for p in plan), own
 
 
+def test_an_sn272_function_dividing_bare_also_tries_the_other_272_builds_with_the_option():
+    # a sprite drawer saved under 0004 was exact only under 0006 with -mno-check-zero-division
+    words = [DIV_A0_A1, MFLO_V0, JR, NOP]
+    own = {'toolchain': 'sn-n64-272-0004', 'flags': ['-G0', '-mips3', '-O2', '-mgas', '-meb', '-mhard-float']}
+    plan = profile_probe.plan(N64, facts(own=own, words=words))
+    flags = ' '.join(own['flags']) + ' -mno-check-zero-division'
+    assert keys(plan)[:3] == [('sn-n64-272-0004', flags, 'no_divide_checks'),
+                              ('sn-n64-272-0006', flags, 'no_divide_checks_sn272'),
+                              ('sn-n64-272-0001', flags, 'no_divide_checks_sn272')]
+    # an SN 2.8.1 function gets no 2.7.2 builds from this rule
+    assert all(p['family'] != 'no_divide_checks_sn272' for p in profile_probe.plan(N64, facts(words=words)))
+
+
 def test_a_closer_project_profile_is_searched_under_like_a_level(monkeypatch):
     # an IDO 7.1 game with 90 functions proven under 5.3: the saved C scores 5 there against 215 under its own settings,
     # which was only noted; the climb now repairs it under 5.3
