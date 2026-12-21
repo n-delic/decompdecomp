@@ -204,6 +204,8 @@ try {
 ## 9. Tests
 
 - Every behaviour change has a test in `tests/`.
+- To check a change, run `uv run python tools/affected_tests.py --run`: the tests that name what the diff changes,
+  ranked and capped (AGENTS.md, "Commands"). CI runs the whole suite.
 - A test that needs a compiler, a tool or a real game skips when it's missing, and says what it needs:
   `pytest.mark.skipif(toolchains.installed("gcc-2.7.2-kmc") is None, reason="needs gcc-2.7.2-kmc")`. CI runs without
   any of them: the suite must pass there with those tests skipped.

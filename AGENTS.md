@@ -62,10 +62,18 @@ you to work on that checkout. A request to implement, test or merge a change doe
 ```bash
 uv sync
 uv run decomp                 # the development copy of the app, in its own window; projects in ~/Decomp-RetroReversing-dev
-uv run pytest -q              # the test suite; many tests skip when a compiler or tool isn't installed
+uv run python tools/affected_tests.py --run   # the tests your change affects (without --run: list them)
 uv run pytest tests/test_forks.py -q   # one file
+uv run pytest -q              # the whole suite (about 14,000 tests): CI's job, not a way to check a change
 uv run ruff check src tests projects   # the linter (CI runs it and the tests)
 ```
+
+Check a change with `tools/affected_tests.py`, not by running the suite or every test file that mentions a module's
+name. It reads the diff against `origin/main`, picks the test functions that name what changed (or name a caller of
+it), ranks them and stops at about 90 s of test time (`--budget`, `--limit`). It reads names, it does not measure
+coverage: add a test file you know covers the change, and if it finds nothing or a run would be long, say in the
+pull request what was not run. A failure it picks up in code you didn't touch: check it against `main` before blaming
+your change.
 
 Test runs use at most 6 workers at low priority (`nice` 10), so several sessions' runs give way to the user's app
 (tests/conftest.py). On an idle computer, `uv run pytest -n 12 ...` asks for more workers and `DECOMP_TEST_NICE=0`
