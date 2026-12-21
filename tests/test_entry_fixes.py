@@ -450,3 +450,20 @@ def test_a_shift_into_zero_before_an_aligned_empty_function_is_cut_off():
 def test_a_shift_into_zero_before_a_prologue_is_cut_off():
     f = ef.decide(game([0x00050000]))['f']
     assert (f.kind, f.at, f.confidence) == ('trim_start', 0x80001014, 'auto')
+
+
+def test_data_pointers_before_a_frameless_leaf_are_hard_evidence():
+    """Words like 0x800AFFB0 read as `lb $t2, -0x50($zero)`: an absolute address no game maps, so a table of RAM pointers
+    left in the text, not code. A leaf with no caller and no frame takes only hard evidence, so this trims it."""
+    leaf = [0x90A30000, 0x90AB0001, JR_RA, 0x006B1021]  # lbu $v1,0($a1); lbu $t3,1($a1); jr $ra; addu $v0,$v1,$t3
+    pointers = [0x800AFFB0, 0x800AFF90, 0x800AFF70]
+    f = ef.decide(game(pointers, after=leaf))['f']
+    assert (f.kind, f.at, f.confidence) == ('trim_start', 0x80001010 + 12, 'auto')
+    assert any('absolute address 0xffffffb0' in line for line in f.evidence)
+
+
+def test_a_load_that_is_not_off_zero_or_not_negative_is_still_only_soft():
+    leaf = [0x90A30000, 0x90AB0001, JR_RA, 0x006B1021]
+    assert not ef.decide(game([lw(T3, A0, 0x10)], after=leaf))               # an argument's field
+    assert not ef.decide(game([lw(T3, 0, 0x10)], after=leaf))                # a positive absolute address (low memory)
+    assert not ef.decide(game([lui(T3, 0xA430), lw(V0, T3, 0x10)], after=leaf))   # a device register, built with lui

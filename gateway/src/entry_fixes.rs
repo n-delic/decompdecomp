@@ -599,6 +599,19 @@ fn contradiction(words: &[u32], base: u32, stop: usize, frame_after: bool) -> Op
                 true
             );
         }
+        if (0x20..=0x2E).contains(&(word >> 26)) && base_reg == 0 && word & 0x8000 != 0 {
+            // A load or store off $zero with a negative offset is the absolute address 0xFFFF8000..0xFFFFFFFF: mapped
+            // kernel space no game uses (a device register is 0xA4../0xBF.. built with lui), so the word is a data pointer.
+            yield_why!(
+                format!(
+                    "`{}` reads or writes the absolute address {:#010x}, which no game maps ({:#010x} is a data pointer, not an instruction)",
+                    ins.opcode_name,
+                    0xFFFF0000u32 | (word & 0xFFFF),
+                    word
+                ),
+                true
+            );
+        }
         if let Some(step) = sp_step(word) {
             if step > 0 && !framed {
                 yield_why!(format!("gives back a {:#x} frame that was never taken", step), true);
@@ -1805,6 +1818,42 @@ mod tests {
         assert_eq!(fix.kind, "trim_start");
         assert_eq!(fix.at, 0x8000000C);
         assert_eq!(fix.confidence, "auto");
+    }
+
+    #[test]
+    fn test_data_pointers_before_a_frameless_leaf_are_hard_evidence() {
+        // Words like 0x800AFFB0 are `lb $t2, -0x50($zero)`: an absolute address no game maps, so a table of RAM
+        // pointers, never code. A leaf nothing calls takes only hard evidence (entry_fixes.py, the same test).
+        let leaf = [0x90A30000, 0x90AB0001, JR_RA, 0x006B1021];
+        let mut words = vec![0x800AFFB0, 0x800AFF90, 0x800AFF70];
+        words.extend_from_slice(&leaf);
+        let entry = |name: &str, vram: u32, words: &[u32]| EntryInput {
+            name: name.to_string(),
+            vram,
+            code_hex: words_to_hex(words, true),
+            relocs: vec![],
+            status: "open".to_string(),
+        };
+        let input = |words: &[u32]| DecideInput {
+            entries: vec![
+                entry("prev", 0x80001000, &[0x24020001, 0x24020001, JR_RA, 0]),
+                entry("f", 0x80001010, words),
+                entry("caller", 0x80002000, &[JR_RA, 0, 0, 0]),
+            ],
+            big_endian: true,
+            rom_path: None,
+            image_hex: None,
+            segments: vec![],
+            reviewed: vec![],
+            stored_addrs: None,
+        };
+        let fix = decide(input(&words)).unwrap();
+        let fix = fix.get("f").expect("expected trim_start fix");
+        assert_eq!((fix.kind.as_str(), fix.at, fix.confidence.as_str()), ("trim_start", 0x8000101C, "auto"));
+        // a field of an argument, off $a0, is no pointer
+        let mut other = vec![0x8C8B0010];
+        other.extend_from_slice(&leaf);
+        assert!(decide(input(&other)).unwrap().get("f").is_none());
     }
 
     #[test]

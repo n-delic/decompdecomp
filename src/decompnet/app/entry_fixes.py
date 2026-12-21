@@ -224,6 +224,12 @@ def _reasons(words, base, stop, frame_after):
         if name in ('break', 'syscall') or _try(ins.isTrap):
             yield Why(f'`{name}` traps; a function never begins with one (the previous one\'s divide check left it)')
         step = _sp_step(word)
+        if 0x20 <= word >> 26 <= 0x2E and base_reg == 0 and word & 0x8000:
+            # a load or store off $zero with a negative offset is the absolute address 0xFFFF8000..0xFFFFFFFF: mapped kernel
+            # space no game uses (a device register is 0xA4../0xBF.. and is built with lui), so these words are a data
+            # pointer (0x800AFFB0 reads as `lb $t2, -0x50($zero)`), never code. Not the PS1's cache control (0xFFFE0130).
+            yield Why(f'`{name}` reads or writes the absolute address {0xFFFF0000 | word & 0xFFFF:#010x}, which no game '
+                      f'maps ({word:#010x} is a data pointer, not an instruction)')
         if step is not None and step > 0 and not framed:
             yield Why(f'gives back a {step:#x} frame that was never taken')
         if step is not None and step < 0 and framed:
