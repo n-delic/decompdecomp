@@ -768,6 +768,66 @@ keep = { "usr/bin/msys-2.0.dll" = "msys-2.0.dll" }
 mkdir = ["tmp", "var/tmp"]
 platforms = ["windows-x86_64"]
 
+["ido-7.1-listing"]
+name = "IDO 7.1 allocation listing"
+kind = "tool"
+platform = "N64"
+arch = "mips"
+license = "proprietary"
+source = "RetroReversing/ido-static-recomp v1.2-rr.2 (decompals' v1.2 with ecvt implemented and current build fixes; SGI IRIX Development Option, recompiled); MSYS2 msys2-runtime 3.6.12 for the Windows build (GPL-3.0-or-later with the Cygwin linking exception)"
+description = "IDO 7.1 built so its optimizer can print its register-allocation priorities: compiler_passes shows agents uopt's own table for their C. Compiles to the same code as IDO 7.1. Proprietary: install only if you accept the licensing risk."
+# Never a compiler a project picks: app/ido_stages.py runs its cc beside ido-7.1 with -Wo,-zdbug:5/6 and shows the
+# table only when it compiled to the same code (decompals' builds abort there: their libc shim's ecvt asserted).
+[["ido-7.1-listing".parts]]
+url = "https://github.com/RetroReversing/ido-static-recomp/releases/download/v1.2-rr.2/ido-7.1-recomp-linux.tar.gz"
+sha256 = "d0c74235311d0af61139aae78aaaba8929b4079643ab1d46422f99dc7a2bc500"
+platforms = ["linux-x86_64"]
+[["ido-7.1-listing".parts]]
+url = "https://github.com/RetroReversing/ido-static-recomp/releases/download/v1.2-rr.2/ido-7.1-recomp-macos.tar.gz"
+sha256 = "d3508f6fc006d122e42968103a6e74cd7caea0ab22aa3bfdcd57d83dc0d56a50"
+platforms = ["macos-x86_64", "macos-arm64"]
+[["ido-7.1-listing".parts]]
+url = "https://github.com/RetroReversing/ido-static-recomp/releases/download/v1.2-rr.2/ido-7.1-recomp-windows.tar.gz"
+sha256 = "ceda383c1d340c99df29a01f702b16fe95425195050b3ea9c908a68b4816f74b"
+platforms = ["windows-x86_64"]
+[["ido-7.1-listing".parts]]
+# the MSYS2 runtime beside cc.exe, as ido-7.1 has it (#130)
+url = "https://repo.msys2.org/msys/x86_64/msys2-runtime-3.6.12-1-x86_64.pkg.tar.zst"
+sha256 = "c0dbaa624e29be6d08cf5c65609dca6c749431109e4572bf446a3ca9b4c4fd7c"
+keep = { "usr/bin/msys-2.0.dll" = "msys-2.0.dll" }
+mkdir = ["tmp", "var/tmp"]
+platforms = ["windows-x86_64"]
+
+["ido-5.3-listing"]
+name = "IDO 5.3 allocation listing"
+kind = "tool"
+platform = "N64"
+arch = "mips"
+license = "proprietary"
+source = "RetroReversing/ido-static-recomp v1.2-rr.2 (decompals' v1.2 with ecvt implemented and current build fixes; SGI IRIX Development Option, recompiled); MSYS2 msys2-runtime 3.6.12 for the Windows build (GPL-3.0-or-later with the Cygwin linking exception)"
+description = "IDO 5.3 built so its optimizer can print its register-allocation priorities: compiler_passes shows agents uopt's own table for their C. Compiles to the same code as IDO 5.3. Proprietary: install only if you accept the licensing risk."
+# Never a compiler a project picks: app/ido_stages.py runs its cc beside ido-5.3 with -Wo,-zdbug:5/6 and shows the
+# table only when it compiled to the same code (decompals' builds abort there: their libc shim's ecvt asserted).
+[["ido-5.3-listing".parts]]
+url = "https://github.com/RetroReversing/ido-static-recomp/releases/download/v1.2-rr.2/ido-5.3-recomp-linux.tar.gz"
+sha256 = "65de92cb20b684e6dbf3092e0757ecfc72f2ea12a00c4979c895944a5fe06ef2"
+platforms = ["linux-x86_64"]
+[["ido-5.3-listing".parts]]
+url = "https://github.com/RetroReversing/ido-static-recomp/releases/download/v1.2-rr.2/ido-5.3-recomp-macos.tar.gz"
+sha256 = "42cd479810e450a6f99740f10427aab4c2d6a55c920583f4188a8703306105e6"
+platforms = ["macos-x86_64", "macos-arm64"]
+[["ido-5.3-listing".parts]]
+url = "https://github.com/RetroReversing/ido-static-recomp/releases/download/v1.2-rr.2/ido-5.3-recomp-windows.tar.gz"
+sha256 = "f942a9aa63c04bfab39d938b498e09579a19fea8bf2950f4df4bd9ea82593da5"
+platforms = ["windows-x86_64"]
+[["ido-5.3-listing".parts]]
+# the MSYS2 runtime beside cc.exe, as ido-5.3 has it (#130)
+url = "https://repo.msys2.org/msys/x86_64/msys2-runtime-3.6.12-1-x86_64.pkg.tar.zst"
+sha256 = "c0dbaa624e29be6d08cf5c65609dca6c749431109e4572bf446a3ca9b4c4fd7c"
+keep = { "usr/bin/msys-2.0.dll" = "msys-2.0.dll" }
+mkdir = ["tmp", "var/tmp"]
+platforms = ["windows-x86_64"]
+
 [m2c]
 name = "m2c decompiler"
 kind = "tool"

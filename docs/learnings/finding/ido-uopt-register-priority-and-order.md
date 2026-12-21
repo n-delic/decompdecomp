@@ -61,8 +61,9 @@ How to use it on a register-only near-match:
 
 Failed experiments that would otherwise be repeated:
 
-- The installed ido-static-recomp uopt aborts on `-zdbug:5`/`-zdbug:6` (`wrapper_ecvt` asserts); the listing
-  needs the shim fixed. `cc -Wg,...` is not ugen's pass letter: use `-Wc,-l,FILE` to keep ugen's assembly (IDO 5.3
+- decompals' ido-static-recomp uopt aborts on `-zdbug:5`/`-zdbug:6` (`wrapper_ecvt` asserts). The
+  RetroReversing/ido-static-recomp v1.2-rr builds (the "IDO allocation listing" tools) implement it, and
+  `compiler_passes` prints the table from them. `cc -Wg,...` is not ugen's pass letter: use `-Wc,-l,FILE` to keep ugen's assembly (IDO 5.3
   keeps none with `-keep`).
 
 What is controlled evidence and what is one function:

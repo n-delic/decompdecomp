@@ -1,0 +1,235 @@
+ * *    0.259 SECONDS IN LOCAL OPTIMIZATION OF f
+EQ_INEQ at BB:           2
+   flow graph for f:
+           0           0
+suc::::           1          12
+           1          12
+pre::::           2           0
+pre::::           0           0
+suc::::           2           0
+           2           0
+pre::::           1          12
+suc::::           3           0
+suc::::           1          12
+           3           0
+pre::::           2           0
+suc::::           4          11
+           4          11
+pre::::           3           0
+suc::::           5           0
+           5           0
+pre::::           4          11
+ * *    0. 88 SECONDS IN Patchvectors OF f
+ * *    0. 62 SECONDS IN COPY PROPAGATION OF f
+ * *    0.  3 SECONDS IN REMOVAL OF REDUNDANT STORES OF f
+ index      bit kind    op      l      r  
+{1008|0}      0 isvar   M    3    -4vreg
+"""           1
+{ 477|0}      2 isvar   P    3     0vreg
+"""           3
+{ 583|0}      4 isop    umpy{ 477|0} {   3|0}
+{1455|0}      5 isop    ustr{1008|0} { 583|0}
+{ 944|0}      6 isvar   M    3    -8vreg
+"""           7
+{ 541|0}      8 isvar   P    3     4vreg
+"""           9
+{ 753|0}     10 isop    uadd{ 541|0} {   7|0}
+{1076|0}     11 isop    ustr{ 944|0} { 753|0}
+{ 880|0}     12 isvar   M    3   -12vreg
+"""          13
+{ 166|0}     14 isop    ustr{ 880|0} {   0|0}
+{ 816|0}     15 isvar   M    3   -16vreg
+"""          16
+{1485|0}     17 isvar   R    0     2vreg
+"""          18
+{1170|0}     19 isop    ustr{ 816|0} {1485|0}
+{1218|0}     20 isop    uadd{ 944|0} {1485|0}
+{1567|0}     21 isop    ustr{ 944|0} {1218|0}
+{ 825|0}     22 isop    uadd{ 880|0} {   1|0}
+{ 570|0}     23 isop    ustr{ 880|0} { 825|0}
+{ 378|0}     24 isop    ules{ 880|0} {  10|0}
+{ 225|0}     25 isop    ucg1{ 880|0} 
+{1265|0}     26 isop    uadd{1485|0} {1008|0}
+{1595|0}     27 isop    uadd{1265|0} { 944|0}
+{1565|0}     28 isop    ustr{1485|0} {1595|0}
+{ 119|0}     29 isop    uneq{ 880|0} {  10|0}
+{ 877|0}     30 isop    uadd{1485|0} { 583|0}
+{1053|0}     31 isop    uadd{ 877|0} { 944|0}
+{ 914|0}     32 isop    ustr{1485|0} {1053|0}
+ * *    0. 75 SECONDS IN CODE MOTION OF f
+ * *    0. 16 SECONDS IN INDUCTION VARIABLE ELIM. OF f
+ * *    0.104 SECONDS IN reg alloc preparation of f
+ * *    0. 28 SECONDS IN global coloring of f
+>>>active<<<{477|0}           2          -1
+adjsave, hasstore:-5.00000000e-01  true
+forbidden: [  3  4 14 15 16]
+:::interfere with:::    6    8   12   33
+- live bb -   1  0  0  0
+firstisstr deadout needreglod needregsave  false false  true  true
+- live bb -   0  0  0  3
+firstisstr deadout needreglod needregsave   true false false  true
+>>>active<<<{477|0}          35          -1
+adjsave, hasstore:-4.50000000e+00 false
+forbidden: [  1  3 14 15 16]
+:::interfere with:::   33   12    6    4
+- live bb -   2  0  0  0
+firstisstr deadout needreglod needregsave  false false  true false
+- live bb -   4  1  0  0
+firstisstr deadout needreglod needregsave  false  true false false
+- live bb (default) (  1) [   3]
+>>>active<<<{583|0}           4          14
+adjsave, hasstore: 1.50000000e+00  true
+forbidden: [  1 15]
+:::interfere with:::   34    6   35
+- live bb -   4  1  1  3
+firstisstr deadout needreglod needregsave   true false false false
+- live bb -   5  1  0  0
+firstisstr deadout needreglod needregsave  false  true false false
+>>>active<<<{944|0}           6          15
+adjsave, hasstore: 1.06666670e+01  true
+forbidden: [  1  3  4 14]
+:::interfere with:::   35   34   33   12    8    4    2
+- live bb -   0  0  1  0
+firstisstr deadout needreglod needregsave   true false false false
+- live bb -   1  1  0  3
+firstisstr deadout needreglod needregsave  false false false false
+- live bb -   2  1  1  0
+firstisstr deadout needreglod needregsave  false false false false
+- live bb -   5  1  0  0
+firstisstr deadout needreglod needregsave  false  true false false
+- live bb (default) (  1) [   3..   4]
+>>>active<<<{541|0}           8           4
+adjsave, hasstore: 1.00000000e+00  true
+forbidden: [  3 14 15]
+:::interfere with:::   12    6    2
+- live bb -   0  1  0  4
+firstisstr deadout needreglod needregsave   true  true false false
+>>>active<<<{880|0}          12          14
+adjsave, hasstore: 1.55000000e+01  true
+forbidden: [  1  3  4]
+:::interfere with:::   35   33    8    6    2
+- live bb -   0  0  1  0
+firstisstr deadout needreglod needregsave   true false false false
+- live bb -   2  2  1  0
+firstisstr deadout needreglod needregsave  false false false false
+- live bb (default) (  1) [   1]
+>>>active<<<{1485|0}          17           0
+adjsave, hasstore: 0.00000000e+00 false
+forbidden: []
+:::interfere with:::
+- live bb -   2  1  0  0
+firstisstr deadout needreglod needregsave  false false false false
+- live bb -   5  1  1  0
+firstisstr deadout needreglod needregsave  false false false false
+>>>active<<<{10|0}          33          16
+const------>
+          10
+adjsave, hasstore: 5.00000000e+00 false
+forbidden: [  1  3 14 15]
+:::interfere with:::   35   12    6    2
+- live bb -   1  0  0  0
+firstisstr deadout needreglod needregsave  false false  true false
+- live bb -   2  1  0  0
+firstisstr deadout needreglod needregsave  false false false false
+>>>active<<<{3|0}          34          -1
+const------>
+           3
+adjsave, hasstore: 0.00000000e+00 false
+forbidden: [  3]
+:::interfere with:::    6    4    2
+- live bb -   4  1  0  0
+firstisstr deadout needreglod needregsave  false  true  true false
+% % % node   0 loopdepth            1notloopfirstbb
+     4    14    15
+{541|0}{880|0}{944|0}
+regsused[1]: [  3  4 14 15]
+regsused[2]: []
+appear " " (  2) [   6,   8,  12]
+locdef " " (  2) [   6,  12]
+loclive " " (  2) [   8]
+active " " (  2) [   2,   6,   8,  12]
+liveout " " (  2) [   2,   6,  12,  17,  33..  34]
+indiracc " " (  2) []
+ppin " " (  2) []
+% % % node   1 loopdepth            2loopfirstbb
+    14    15    16
+{880|0}{944|0}{10|0}
+regsused[1]: [  3 14 15 16]
+regsused[2]: []
+appear " " (  2) [   6]
+locdef " " (  2) []
+loclive " " (  2) [   6]
+active " " (  2) [   2,   6,  12,  33]
+liveout " " (  2) [   2,   6,  12,  17,  33..  34]
+indiracc " " (  2) []
+ppin " " (  2) [  17]
+% % % node   2 loopdepth            2notloopfirstbb
+    14    15    16
+{880|0}{944|0}{10|0}
+regsused[1]: [  1 14 15 16]
+regsused[2]: []
+appear " " (  2) [   6,  12,  17,  33]
+locdef " " (  2) [   6,  12]
+loclive " " (  2) [   6,  12,  17,  33]
+active " " (  2) [   2,   6,  12,  17,  33]
+liveout " " (  2) [   2,   6,  12,  17,  33..  34]
+indiracc " " (  2) []
+ppin " " (  2) [   6,  10]
+% % % node   3 loopdepth            1notloopfirstbb
+    15
+{944|0}
+regsused[1]: [ 15]
+regsused[2]: []
+appear " " (  2) []
+locdef " " (  2) []
+loclive " " (  2) []
+active " " (  2) [   2,   6]
+liveout " " (  2) [   2,   6,  17,  34]
+indiracc " " (  2) []
+ppin " " (  2) [  10,  25,  29]
+% % % node   4 loopdepth            1notloopfirstbb
+    14    15
+{583|0}{944|0}
+regsused[1]: [  3 14 15]
+regsused[2]: []
+appear " " (  2) [   2,   4,  34]
+locdef " " (  2) [   4]
+loclive " " (  2) [   2,  34]
+active " " (  2) [   2,   4,   6,  34]
+liveout " " (  2) [   4,   6,  17]
+indiracc " " (  2) []
+ppin " " (  2) [  17]
+% % % node   5 loopdepth            1notloopfirstbb
+    14    15
+{583|0}{944|0}
+regsused[1]: [  1 14 15]
+regsused[2]: []
+appear " " (  2) [   4,   6,  17]
+locdef " " (  2) [  17]
+loclive " " (  2) [   4,   6,  17]
+active " " (  2) [   4,   6,  17]
+liveout " " (  2) [  17]
+indiracc " " (  2) []
+ppin " " (  2) [   2,   4,  10,  25,  29]
+ * *    0.109 SECONDS IN REEMISSION OF f
+ * *    1.183 SECONDS IN WHOLE UCODE TO UCODE OPTIMIZATION
+numlcse=           0 numlrdstr=           0
+numgcopy=           0 numrdstr=           2
+numgcse=           0 numinsert=           0
+numtstrep=           0 numsrinc=           0
+total numexpr=           0 numstr=           0
+totvarref=           0 totvarrref=           0
+totvarsav=           0 totvarrsav=           0
+totexpref=           0 totexprref=           0
+totexpsav=           0 totexprsav=           0
+           0 rlods           0 rstrs
+numcalls=           2 contiglr=           0
+aliasedlr=           0 aliasedlu=           0
+numlr=           7 finalnumlr=           8
+numlu=          22 numsplitlu=           2
+numoc=           0 allococ           0
+numcoloredlr=           0 numcantcoloredlr=           0
+num0occurlr=           0 aliasedoc=           0
+numsparselr=           0 numnotwellformedlr=           0
+numcalloverheadlr=           0
+Average data flow iterations: 2.36363626e+00 out of          11 flow analysis

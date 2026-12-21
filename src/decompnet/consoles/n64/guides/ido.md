@@ -27,6 +27,9 @@ profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/fi
    the highest priority goes first: (loads + stores, x10 per loop level) / blocks the value lives in.
    One more use inside a loop moves a value ahead; a shorter live range helps; a value with too few
    uses for its reloads stays in memory.
+   With the "IDO allocation listing" tool installed, `compiler_passes` prints uopt's own table for
+   your C: each value's priority and register in the order it coloured them. Compare it with the
+   target's registers to see which value has to move up or down.
 4. **A plateau:** compare frame/spill and call/branch structure, retaining a small useful alternative
    alongside the lowest-score candidate. Check current-input failed history before repeating work.
 5. **Preserve layout:** retain the original line layout; test formatting separately under the

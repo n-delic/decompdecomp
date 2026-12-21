@@ -1119,7 +1119,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Permuter on near misses | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | ✓ shared, not run on a game | ✓ | ✓ |
 | Deep permuter in the cloud (`offload_worker.py`, docs/PERMUTER_OFFLOAD.md: a share of the queue on rented CPU, judged again here) | ✓ ROM pack, unchecked on a real host | ✓ ROM pack, unchecked | ✓ ROM pack, unchecked | ✓ ROM pack, unchecked | — packs are ROM-only | ✓ ROM pack, unchecked | ✓ ROM pack, unchecked | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only |
 | Experimental CPU constant ranking in Deep Permuter | ✓ MIPS pairs | ✓ MIPS pairs | ✓ MIPS pairs | — | — | ✓ MIPS pairs | — | — | — | — | — | — | ✓ with MIPS target bytes |
-| Agents read compiler passes and allocation priorities (`compiler_passes`) | ✓ GCC; IDO (static recompilation): ugen's assembly before as1 (ucode —: binary, no reader) | — GCC unchecked | — GCC unchecked | — | — | — GCC unchecked | — | — Metrowerks prints none | — MSVC prints none | — | — | — | — own build |
+| Agents read compiler passes and allocation priorities (`compiler_passes`) | ✓ GCC; IDO (static recompilation): ugen's assembly before as1, and uopt's allocation table with the IDO allocation listing tool (ucode —: binary, no reader) | — GCC unchecked | — GCC unchecked | — | — | — GCC unchecked | — | — Metrowerks prints none | — MSVC prints none | — | — | — | — own build |
 | Agents read a pass function from the compiler's installed source (`compiler_source`) | ✓ GCC, checked on KMC 2.7.2 (IDO —: no source) | ✓ GCC with a pinned source, unchecked | ✓ GCC with a pinned source, unchecked | — unchecked | — unchecked | ✓ GCC with a pinned source, unchecked | — unchecked | — Metrowerks has no source | — MSVC has no source | — MSVC has no source | — MSVC has no source | — Metrowerks has no source | ✓ GCC with a pinned source, unchecked |
 | Agents grid statement orders, edit combinations and marked grids up to 2000 with the exact judge (`score_permutations`) | ✓ ROM | ✓ ROM | ✓ ROM | — | — | ✓ ROM | — | — judge worker is ROM-only | — judge worker is ROM-only | — | — | — judge worker is ROM-only | — judge worker is ROM-only |
 | Agents run a bounded greedy chain of repair families (`prove_chain`) | ✓ ROM | ✓ ROM | ✓ ROM | — | — | ✓ ROM | — | — judge worker is ROM-only | — judge worker is ROM-only | — | — | — judge worker is ROM-only | — judge worker is ROM-only |
@@ -2696,14 +2696,12 @@ reuse the saved map. See [ROM Explorer](docs/ROM_EXPLORER.md) for support and li
   copy, notable instructions) come from `Arch.learning_tags`, which only MIPS has (`arch/mips_learning_tags.py`);
   PowerPC, x86 and ARM functions are matched by their compiler, their last diff and the rarest instructions entries
   name. Few entries cover those compilers yet; give each processor a reader as its entries grow.
-- **IDO's allocation table and ucode stages.** `compiler_passes` shows IDO's ugen assembly (`app/ido_stages.py`)
-  and how uopt allocates (docs/learnings/finding/ido-uopt-register-priority-and-order.md), but not each value's
-  priority for the agent's own C. uopt prints it (`-zdbug:5`: every live range's `adjsave`; `-zdbug:6`: the order
-  and register each got), but ido-static-recomp's libc shim asserts in `ecvt`, so the pinned builds abort on it; a
-  build with `ecvt` implemented wrote byte-identical ucode and the full listing. Fixing it upstream (or pinning such a
-  build) would give IDO the allocation table GCC's `compiler_passes` has. The ucode itself (`.B` before uopt, `.O`
-  after) is binary, with nothing here to read it; the IRIX-emulated IDO builds (`consoles/n64/irix.py`) keep no
-  stage files at all yet.
+- **IDO's ucode stages.** `compiler_passes` shows IDO's ugen assembly and, with the "IDO 7.1/5.3 allocation listing"
+  tools (RetroReversing/ido-static-recomp, which implements the `ecvt` decompals' builds assert in), uopt's own
+  allocation table (`app/ido_allocation.py`). Still missing: the ucode itself (`.B` before uopt, `.O` after) is
+  binary, with nothing here to read it; values are named from the C by cfe's frame layout, which stops at a
+  declaration whose size it can't tell (a struct by value, an unknown typedef); the IRIX-emulated IDO builds
+  (`consoles/n64/irix.py`) keep no stage files and have no listing build.
 - **Near-match tools in project mode and on other GCC consoles.** `compiler_passes` runs only where the app's own
   compiler adapter compiles a native GCC driver (checked on N64 KMC GCC); PS1/PS2/PSP GCC builds need a run each, and
   project-mode units compile through their own build. `score_permutations` needs a standalone objdiff judge worker
