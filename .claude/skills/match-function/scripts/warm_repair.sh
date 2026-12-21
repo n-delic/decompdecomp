@@ -51,6 +51,13 @@ setup() {
   # therefore goes through rustc-wrapper.sh (written below), which waits for one of $DECOMP_REPAIR_RUSTC_MAX tokens
   # shared by all slots (default: a sixth of the cores, at least 2) and runs rustc at `nice` $DECOMP_REPAIR_NICE
   # (default 15), so the app and its judge come first. A build that waits for a token simply takes longer.
+  #
+  # The wrapper also names each crate's incremental cache after the crate alone. rustc names that cache after cargo's
+  # `-C metadata`, a hash that includes the package's version, and every release bumps the version (five releases in
+  # nine hours): each slot claimed after a release compiled the library and its tests from nothing again, three
+  # slots at once on 7 cores and 20 GB. With a fixed `metadata` per crate (and one for its `--test` build) the cache
+  # outlives the bump, and rustc recompiles what changed. This is safe only because the library has no dependencies:
+  # two versions of one crate in a build would need different metadata.
   local cores jobs rustcs wrapper
   cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)"
   jobs="${DECOMP_REPAIR_BUILD_JOBS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}"
@@ -72,6 +79,20 @@ write_wrapper() {  # $1: path, $2: default token count, $3: default niceness; th
 # The cap is soft: a token whose holder died is taken back, and two waiters may both reclaim one.
 case " \$* " in *" --crate-name "*) ;; *) exec "\$@" ;; esac   # version and target probes
 case " \$* " in *" --crate-name ___ "*) exec "\$@" ;; esac
+name="" kind=lib prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "--crate-name" ]; then name="\$a"; fi
+  if [ "\$a" = "--test" ]; then kind=test; fi
+  prev="\$a"
+done
+args=()
+for a in "\$@"; do   # cargo's version-dependent hash out, the crate's own name in: the incremental cache keeps its folder
+  case "\$a" in
+    metadata=*) a="metadata=slot-\$name-\$kind" ;;
+    -Cmetadata=*) a="-Cmetadata=slot-\$name-\$kind" ;;
+  esac
+  args+=("\$a")
+done
 max="\${DECOMP_REPAIR_RUSTC_MAX:-$2}"
 dir="$SLOTS/.cargo/rustc-tokens"
 mkdir -p "\$dir"
@@ -89,7 +110,7 @@ while [ -z "\$got" ]; do
   done
   [ -n "\$got" ] || sleep 1
 done
-nice -n "\${DECOMP_REPAIR_NICE:-$3}" "\$@" <&0 &
+nice -n "\${DECOMP_REPAIR_NICE:-$3}" "\${args[@]}" <&0 &
 child=\$!
 trap 'kill "\$child" 2>/dev/null' TERM INT HUP
 status=0
@@ -208,17 +229,28 @@ prune_target() {  # $1: a slot's worktree; drop build caches no current build us
   # rustc names each incremental cache folder after a hash of the build's settings (toolchain, flags, features, the
   # crate's own manifest) and cargo does the same for build-script output, so every such change starts a new folder
   # and nothing removes the old ones: one slot reached 137 GB in a week (54 copies of decomprepair_core's 2.2 GB
-  # cache), all slots 1.2 TB. Keep the newest incremental folder per crate and the newest few build-script folders;
-  # the next build recompiles at most what an edit touched, as before.
-  local t="$1/target" d
+  # cache), all slots 1.2 TB. Keep the two newest incremental folders per crate name: the library and its `--test`
+  # build are both `decomprepair_core-*`, and keeping one deleted the other's 2 GB cache at every claim, so each
+  # session compiled the library or its tests from nothing. Of cargo's own output keep the newest folder per unit.
+  local t="$1/target" d f k
   [ -d "$t" ] || return 0
   for d in "$t"/*/incremental; do
     [ -d "$d" ] || continue
-    ls -t "$d" | awk '{ c = $0; sub(/-[^-]*$/, "", c); if (seen[c]++) print }' | while read -r f; do rm -rf "${d:?}/$f"; done
+    ls -t "$d" | awk '{ c = $0; sub(/-[^-]*$/, "", c); if (seen[c]++ >= 2) print }' | while read -r f; do rm -rf "${d:?}/$f"; done
   done
   for d in "$t"/*/build/*; do
     [ -d "$d" ] || continue
-    ls -t "$d" | tail -n +5 | while read -r f; do rm -rf "${d:?}/$f"; done
+    if ls -d "$d"/*/fingerprint >/dev/null 2>&1; then
+      # cargo 1.9x and later: build/<package>/<hash>/ holds one unit each (the library, a binary, a test, the build
+      # script), named by its fingerprint file. Keeping "the newest four" here deleted the library and the binaries
+      # whenever four tests were newer; a unit's older hashes (other versions and flags) are what piles up.
+      ls -t "$d" | while read -r f; do
+        k="$(ls "$d/$f/fingerprint" 2>/dev/null | grep '\.json$' | head -1 || true)"
+        [ -z "$k" ] || echo "$k $f"
+      done | awk 'seen[$1]++ { print $2 }' | while read -r f; do rm -rf "${d:?}/$f"; done
+    else  # older cargo: build/<package>-<hash>/ is a build script's output
+      ls -t "$d" | tail -n +5 | while read -r f; do rm -rf "${d:?}/$f"; done
+    fi
   done
 }
 

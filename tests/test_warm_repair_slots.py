@@ -246,3 +246,59 @@ def test_slot_builds_go_through_a_shared_capped_niced_rustc_wrapper(env, tmp_pat
     e["DECOMP_REPAIR_RUSTC_MAX"] = "1"
     probe = subprocess.run([str(wrapper), "echo", "-vV"], env=e, capture_output=True, text=True, timeout=5)
     assert probe.stdout.strip() == "-vV"
+
+
+def test_wrapper_keeps_one_incremental_cache_per_crate_across_versions(env, tmp_path):
+    """Every release bumps the library's version, cargo's `-C metadata` hash follows it, and rustc names the
+    incremental cache after that hash: slots claimed after a release compiled the library from nothing. The wrapper
+    passes a name that depends on the crate (and whether it is its test build) only."""
+    run(env, "claim", "feat/a")
+    wrapper = Path(env["DECOMP_REPAIR_SLOTS"]) / ".cargo" / "rustc-wrapper.sh"
+    fake = tmp_path / "fake-rustc"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n')
+    fake.chmod(0o755)
+
+    def metadata(*args):
+        out = subprocess.run([str(wrapper), str(fake), *args], env=env, capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0, out.stderr
+        lines = out.stdout.split("\n")
+        assert "--emit=dep-info,metadata,link" in lines and "a b.rs" in lines  # other arguments untouched
+        return [line for line in lines if "metadata=" in line and not line.startswith("--emit")]
+
+    common = ("--crate-name", "decomprepair_core", "--emit=dep-info,metadata,link", "a b.rs", "-C")
+    one = metadata(*common, "metadata=093afd23740802f9", "-C", "extra-filename=-99eb7fdfd773228b")
+    other = metadata(*common, "metadata=5c1b2d3e4f5a6b7c")
+    assert one == other == ["metadata=slot-decomprepair_core-lib"]
+    assert metadata(*common, "metadata=1", "--test") == ["metadata=slot-decomprepair_core-test"]
+    assert metadata("--crate-name", "search", "--emit=dep-info,metadata,link", "a b.rs", "-Cmetadata=2") == [
+        "-Cmetadata=slot-search-lib"]
+
+
+def test_prune_keeps_the_library_and_its_test_cache_and_one_folder_per_unit(env):
+    """`claim` prunes its slot. Keeping one incremental folder per crate name deleted the library's cache or its
+    test build's (both `decomprepair_core-*`) at every claim, and "the newest four" of cargo's unit folders deleted
+    the library itself whenever four tests were newer."""
+    dr = Path(run(env, "claim", "feat/a").stdout.strip())
+    inc = dr / "target/release/incremental"
+    units = dr / "target/release/build/decomprepair-core"
+    now = time.time()
+
+    def make(path, age):
+        path.mkdir(parents=True)
+        os.utime(path, (now - age, now - age))
+
+    for name, age in (("decomprepair_core-lib", 10), ("decomprepair_core-test", 20), ("decomprepair_core-old", 30),
+                      ("search-new", 10), ("search-old", 30)):
+        make(inc / name, age)
+    for name, unit, age in (("t1", "test-integration-test-a", 1), ("t2", "test-integration-test-b", 2),
+                            ("t3", "test-integration-test-c", 3), ("t4", "test-integration-test-d", 4),
+                            ("lib", "lib-decomprepair_core", 50), ("libold", "lib-decomprepair_core", 60),
+                            ("bin", "bin-decomprepair", 70)):
+        make(units / name / "fingerprint", age)
+        (units / name / "fingerprint" / f"{unit}.json").write_text("{}")
+        os.utime(units / name, (now - age, now - age))
+    run(env, "release", str(dr), "feat/a")
+    assert Path(run(env, "claim", "feat/b").stdout.strip()) == dr
+    assert sorted(p.name for p in inc.iterdir()) == ["decomprepair_core-lib", "decomprepair_core-test", "search-new",
+                                                     "search-old"]
+    assert sorted(p.name for p in units.iterdir()) == ["bin", "lib", "t1", "t2", "t3", "t4"]
