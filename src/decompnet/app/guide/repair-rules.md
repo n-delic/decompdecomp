@@ -4,7 +4,7 @@ When you fix a near-match by rewriting one C shape into another, and the same sh
 save the rewrite as a rule with `add_repair_rule(function, rule)`. The draft pass, the beam and the Deep Permuter then
 try it on every function of the game, and it is judged like any other repair: a rule only proposes C, the judge decides.
 
-A rule is a JSON object. This is the library's own `abs_idiom` rule, two sites and all (a hand-written absolute value becomes `abs()`):
+A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites and all (a hand-written absolute value becomes `abs()`):
 
 ```json
 {
@@ -67,6 +67,39 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, two sites a
         }
       ],
       "replace": "{lead}{var} = abs({var});"
+    },
+    {
+      "match": "^(?P<lead>[ \\t]*)(?P<var>@IDENT@)\\s*=\\s*(?P<expr>[^;{}]+?)\\s*;[ \\t]*\\n[ \\t]*if\\s*\\(\\s*0\\s*>\\s*(?P<test>[^;{}]+?)\\s*\\)\\s*\\{\\s*(?P=var)\\s*=\\s*-\\s*(?P=var)\\s*;\\s*\\}(?!\\s*else\\b)",
+      "where": [
+        {
+          "group_equals_any": {
+            "group": "test",
+            "of": [
+              "var",
+              "expr"
+            ]
+          }
+        },
+        {
+          "declared_type": {
+            "group": "var",
+            "kind": "integer"
+          }
+        }
+      ],
+      "replace": "{lead}{var} = abs({expr:strip});"
+    },
+    {
+      "match": "^(?P<lead>[ \\t]*)if\\s*\\(\\s*0\\s*>\\s*(?P<var>@IDENT@)\\s*\\)\\s*\\{\\s*(?P=var)\\s*=\\s*-\\s*(?P=var)\\s*;\\s*\\}(?!\\s*else\\b)",
+      "where": [
+        {
+          "declared_type": {
+            "group": "var",
+            "kind": "integer"
+          }
+        }
+      ],
+      "replace": "{lead}{var} = abs({var});"
     }
   ],
   "prepend_unless_declared": {
@@ -90,7 +123,12 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, two sites a
 - `sites`: `match` is a Python regular expression (multi-line) run on the function body with comments and strings
   blanked; `@IDENT@` is a C identifier, `@INTEGER@` an integer type. Each `{group}` in `replace` is that group's text
   (`{group:strip}` without surrounding blanks). A later site never takes text an earlier site took. `where` guards:
-  `group_equals_any` and `declared_type` (the named group is declared an integer in the function).
+  `group_equals_any`, `declared_type` (the named group is declared an integer in the function) and `asm_matches`.
+- `{"asm_matches": "..."}` takes a site only when the target's assembly agrees with it: a multi-line regular expression
+  on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
+  the text the site captured. `"^addiu (?P<r>\\$\\w+), \\$\\w+, %lo\\({sym}\\)\\naddiu \\$\\w+, (?P=r), {k}$"` asks for
+  the captured symbol's address with the captured constant added separately. (Library releases before this guard refuse
+  a rule that has it.)
 - `children.all` is one child with every site rewritten; `children.each` adds one child per site.
 - Escape every backslash in the JSON string (`\\s`, `\\t`, `\\(`). A pattern that repeats a repeated group, like `(a+)+`,
   is refused, and so is one over 2,000 characters.
