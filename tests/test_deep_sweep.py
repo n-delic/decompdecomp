@@ -894,6 +894,52 @@ def test_a_function_whose_recovery_found_no_c_waits_instead_of_being_recovered_e
     assert pauses == [first, first, first, first + 1, first + 1]
 
 
+@pytest.mark.parametrize('claimed_during_recovery', [False, True])
+def test_a_claimed_function_is_recovered_once_its_claim_ends(sweep, monkeypatch, claimed_during_recovery):
+    """Recovery leaves a claimed function to its owner. The pass took that for "no C found" and, as a claim's end
+    changes no inputs, never asked again."""
+    import time
+
+    obj, net, calls, _ = sweep
+    fid = net._function('f1', 'game')['id']
+
+    def claim():
+        with net.store.tx() as db:
+            db.execute('INSERT INTO claims(function_id,agent_id,expires_at) VALUES(?,?,?)', (fid, 1, time.time() + 600))
+
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name='f1'")
+    if not claimed_during_recovery:
+        claim()
+    log, recovered, pauses = Log(), [], []
+
+    def prepare(net, proj, fn, log, **_):
+        recovered.append(fn['name'])
+        if claimed_during_recovery and len(recovered) == 1:
+            claim()
+        if net.store.one('SELECT 1 FROM claims WHERE function_id=?', fid):
+            return fn
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET best_source='int f1(void) {return 3;}',best_score=40 WHERE id=?", (fid,))
+        return net.store.one('SELECT * FROM functions WHERE id=?', fid)
+
+    def pause(seconds):
+        pauses.append(len(recovered))
+        if len(pauses) == 3:
+            with net.store.tx() as db:
+                db.execute('DELETE FROM claims')
+        log.cancelled = len(pauses) == 10  # (a pass that never asks again ends here, instead of hanging the test)
+
+    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', prepare)
+    monkeypatch.setattr(deep_sweep, 'POLL_SECONDS', 1)
+    monkeypatch.setattr(deep_sweep, 'time', SimpleNamespace(time=time.time, sleep=pause))
+    obj.run('game', 1, 10, log)
+    assert sorted(calls) == ['f0', 'f1']
+    before = int(claimed_during_recovery)
+    assert pauses == [before] * 3  # (not asked while claimed)
+    assert len(recovered) == before + 1
+
+
 def test_loop_flag_validation(sweep):
     obj, *_ = sweep
     with pytest.raises(NetworkError, match='true or false'):

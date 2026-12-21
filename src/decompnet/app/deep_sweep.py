@@ -910,7 +910,10 @@ class Sweeps:
                         failed.set()
                         raise
 
-                def recover(fid, blocked, pid=proj['id'], search=search, failed=failed, inputs=scan_inputs):
+                def claimed(fid, store=store):
+                    return store.one('SELECT 1 FROM claims WHERE function_id=? AND expires_at>?', fid, time.time())
+
+                def recover(fid, blocked, pid=proj['id'], search=search, failed=failed, inputs=scan_inputs, claimed=claimed):
                     if failed.is_set():
                         return
                     try:
@@ -921,6 +924,7 @@ class Sweeps:
                             fn = store.one('SELECT * FROM functions WHERE id=? AND project_id=?', fid, pid)
                             if not current or not fn:
                                 return
+                            held = claimed(fid)
                             fn = deep_source_recovery.prepare(self.net, current, fn, log)
                         if fn['status'] == 'matched':
                             with lock:
@@ -929,6 +933,8 @@ class Sweeps:
                         if fn['status'] != 'open' or fn['gone_mark'] is not None:
                             return
                         if not fn['best_source'] or fn['best_score'] is None:
+                            if held or claimed(fid):
+                                return  # (recovery left it to the claim's owner, it didn't look for C: again once the claim ends)
                             with lock:
                                 no_c[fid] = inputs  # (waits for saved C until the inputs change, not sent back each scan)
                             return
@@ -965,8 +971,11 @@ class Sweeps:
                             if fn['status'] != 'open' or dict(fn).get('gone_mark') is not None:
                                 continue
                             if not fn['best_source'] or fn['best_score'] is None:
-                                if slug in self.net.links or no_c.get(fid) == scan_inputs:
-                                    waiting += 1  # (only a room's host recovers its C; a lane found none for these inputs)
+                                if (slug in self.net.links or no_c.get(fid) == scan_inputs
+                                        or (fn['claim_expires'] or 0) > time.time()):
+                                    # Only a room's host recovers its C; a lane found none for these inputs; or an agent
+                                    # holds it, and claims end without changing the inputs, so each scan looks again.
+                                    waiting += 1
                                     continue
                                 # Recovering scored C takes seconds a function (machine drafts, compiles): done here, one
                                 # at a time, it starved a 42-lane pass that kept 1-2 lanes busy. A lane recovers it and
