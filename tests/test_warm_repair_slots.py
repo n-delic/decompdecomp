@@ -325,8 +325,32 @@ def test_the_wrapper_refuses_a_test_run_that_names_no_target(env, tmp_path):
         refused = cargo_run(*whole)
         assert refused.returncode == 1 and "compiled" not in refused.stdout, whole
         assert "the whole test suite is not run in a slot" in refused.stderr
-        assert "--test registry_rules" in refused.stderr and "the release run after the merge" in refused.stderr
+        assert "a JSON rule needs no cargo at all" in refused.stderr and "--test rule_files" in refused.stderr and "the release run after the merge" in refused.stderr
     for named in (["test", "--release", "--test", "registry_rules"], ["test", "--release", "--lib", "--", "abs_idiom"],
                   ["test", "--release", "--test=golden"], ["build", "--release"], ["run", "--release", "--bin", "x"]):
         assert cargo_run(*named).stdout.strip() == "compiled", named
     assert cargo_run("test", "--release", DECOMP_REPAIR_FULL_TESTS="1").stdout.strip() == "compiled"  # a person's way through
+
+
+def test_tool_prints_the_newest_built_binary_that_knows_every_rule_on_main(env):
+    """The newest builds of several slots refused a rule that main already had: it used a guard added after them."""
+    remote = Path(env["DECOMP_REPAIR_REMOTE"])
+    (remote / "rules").mkdir()
+    (remote / "rules" / "one.json").write_text('{"guard": "new"}')
+    subprocess.run([*GIT, "-C", str(remote), "add", "."], check=True)
+    subprocess.run([*GIT, "-C", str(remote), "commit", "-qm", "a rule"], check=True)
+
+    def build(slot, answer, age):
+        path = Path(slot) / "target" / "release" / "decomprepair"
+        path.parent.mkdir(parents=True)
+        path.write_text(f'#!/bin/sh\n[ "$1 $2" = "rules check" ] && grep -q new "$3" && exit {answer}\nexit 3\n')
+        path.chmod(0o755)
+        os.utime(path, (time.time() - age,) * 2)
+        return path
+
+    a, b = (run(env, "claim", f"feat/{x}").stdout.strip() for x in "ab")
+    assert run(env, "tool", check=False).returncode == 1
+    knows = build(a, 0, 100)
+    build(b, 1, 0)  # newer, but it refuses the rule
+    assert run(env, "tool").stdout.strip() == str(knows)
+    assert "feat/a" in run(env, "list").stdout and "feat/b" in run(env, "list").stdout  # it takes no slot

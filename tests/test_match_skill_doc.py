@@ -75,6 +75,8 @@ def test_every_brief_asks_for_a_json_rule_before_a_rust_module():
         return " ".join((ROOT / path).read_text().split())
 
     assert "A new repair is a JSON rule, not a new Rust module" in words(".claude/skills/match-function/SKILL.md")
+    assert "Checking a rule: no cargo build, no cargo test, no warm slot" in words(".claude/skills/match-function/SKILL.md")
+    assert "no cargo build, no cargo test, no warm slot" in words(".claude/skills/match-coordinator/SKILL.md").replace("> ", "")
     assert "JSON rules (`rules/<id>.json`)" in words(".claude/skills/match-coordinator/SKILL.md")
     assert "a JSON rule first" in words(".agents/skills/match-coordinator/SKILL.md")
     assert "Write a new repair as a JSON rule first, not a Rust module" in words("AGENTS.md")

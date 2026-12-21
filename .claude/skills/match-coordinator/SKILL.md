@@ -34,7 +34,8 @@ around it.
 > "SLUG" (judged 0 by the running app). Sonnet/Opus matchers: also land each permuter improvement you discover as a
 > merged PR; the goal isn't met until the steps the permuter couldn't find exist in decomp-repair as JSON rules (`rules/<id>.json`),
 > the rule engine widened first when a rule can't yet say the rewrite, a new Rust module only for a real analysis
-> (match-function, step 5; the app needs no wiring; docs alone don't count). Haiku matchers: report repairs, don't change the repo or
+> (match-function, step 5; the app needs no wiring; docs alone don't count). A JSON rule is checked with an already built
+> `decomprepair` only: no cargo build, no cargo test, no warm slot; engine changes and modules are compiled and tested. Haiku matchers: report repairs, don't change the repo or
 > open PRs (the repair report goes in `report_repair` and your final report: symptom, C before/after, profile). Read the latest match-function skill WITHOUT touching the primary checkout and follow it exactly:
 > `git -C REPO fetch -q origin && git -C REPO show origin/main:.claude/skills/match-function/SKILL.md`, plus
 > AGENTS.md from origin/main. Claim as the skill says. If the function is enormous, release it and claim another
@@ -65,7 +66,7 @@ Brief template notes (for a Haiku or any list-based agent):
   files or unpushed commits is never taken over (`claim` says `refused slot N` and moves on; only you or the user free
   one with `warm_repair.sh abandon <dir>`, which keeps the work on a `stale/` branch), never `pkill` by pattern
   (`pkill -f "sleep 86400"` killed other agents' holders), and never `git add -A` in a slot. In a slot they run only
-  the test targets their change touches (`cargo test --release --test registry_rules`, `--lib -- <module>`); the whole
+  the test targets their change touches (`cargo test --release --test rule_files`, `--lib -- <module>`; none for a JSON rule, which takes no slot either); the whole
   suite is refused there and runs in the library's CI (the PR's `check` when that workflow is on, the `release` run after every merge).
 
 Wording traps that cost runs: asking for "a family that declares `REPAIR`" tells an agent to write a Rust module, so

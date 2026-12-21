@@ -428,7 +428,8 @@ The gateway deduplicates pending calls by connection, tool and arguments.
   game data, identify the app's data home as described in AGENTS.md and read the project files there.
 - Game data (ROMs, extracted code) is read only and never copied into the repo or a PR.
 - Use the scratchpad for experiments, a worktree + branch + PR for repo changes (AGENTS.md workflow).
-- **A decomp-repair change starts from a warm slot, never a fresh worktree:** `dr=$(scripts/warm_repair.sh claim
+- **A decomp-repair change in Rust starts from a warm slot, never a fresh worktree** (a JSON rule compiles nothing and
+  takes no slot: step 5, "Checking a rule"): `dr=$(scripts/warm_repair.sh claim
   feat/<name>)` gives a worktree on that new branch from the latest origin/main whose release build is already compiled
   (incremental, so a one-module edit rebuilds in seconds of CPU; a fresh worktree compiles the whole library, ~27
   CPU-minutes, and several at once saturate the machine). Edit and build in `$dr`, but run every git command there
@@ -1055,7 +1056,8 @@ its children with `fast_judge`.
 For each manual step that moved the score, answer: **could the permuter have done this?**
 
 - Yes, but it didn't: find out why (cap, ordering, budget, a rewrite that never applies to this shape) and fix it.
-- No: write the rewrite or the search guide, as a **JSON rule first** (below), with a test that fails without it.
+- No: write the rewrite or the search guide, as a **JSON rule first** (below); anything in Rust or Python has a test that
+  fails without it.
   Prove it by running it on the function you just matched: starting from the state *before* your fix, it must reach
   the fix.
 - **A new repair is a JSON rule, not a new Rust module.** The library had over 3,000 `src/modules/*.rs` files and
@@ -1071,9 +1073,9 @@ For each manual step that moved the score, answer: **could the permuter have don
   Decide in this order, and say in the PR which one applied:
   1. **An existing rule or family nearly does it** (`families.py <words>`, `decomprepair rules list`): extend that
      rule's sites or guards. Do not add a second repair for the same shape.
-  2. **It fits a rule as rules are today**: write `rules/<id>.json` and add its line to `BUNDLED` in
-     `src/rule_files.rs` (the shipped rules are compiled into the library by name). Offer steps that only pay off together as one
-     combined child (several sites, `children.all`).
+  2. **It fits a rule as rules are today**: write `rules/<id>.json`, and nothing else (the library's build ships every
+     file of `rules/`). Offer steps that only pay off together as one combined child (several sites, `children.all`).
+     **Compile nothing and run no cargo test for it**: that is what rules are for. "Checking a rule", below, is all.
   3. **It does not fit, because rules lack something** (a guard that reads a declaration's type other than integer,
      a count of uses, a check on the header or the flags, a site that reads the nearest enclosing block, a template
      that renames a fresh local): **add that one capability to the rule engine**, in `src/modules/rules.rs` and
@@ -1090,12 +1092,19 @@ For each manual step that moved the score, answer: **could the permuter have don
      reason, and "it needs the judge's diff rows" is. A module is then one file, `src/modules/<family>.rs`
      (`REPAIR_META`, `variants`, `dispatch`, a `#[cfg(test)]` test; never a `.py` twin, never the generated table
      by hand).
-  Verify in your decomp-repair clone, one cargo command at a time (a release build takes minutes; a rule alone
-  needs no rebuild to try, only to ship):
+  **Checking a rule: no cargo build, no cargo test, no warm slot.** Use a `decomprepair` that is already built, in any
+  light clone of decomp-repair (`git clone --depth 1`) for the branch and the PR:
   ```bash
-  decomprepair rules check rules/<id>.json                      # (target/release/decomprepair) its problems, or ok
-  DECOMP_REPAIR_RULES=<folder holding your rule> decomprepair run rule:<id> FILE.c --function F   # its children
-  cargo test --release --test registry_rules   # a rule: its case in tests/registry_rules.rs
+  tool=$(scripts/warm_repair.sh tool)                 # a built binary that knows every rule on origin/main
+  "$tool" rules check rules/<id>.json                 # its problems, or ok
+  DECOMP_REPAIR_RULES=rules "$tool" run rule:<id> FILE.c --function F   # its children, from the C before your fix
+  ```
+  Run it on the C before your fix (the child must be the fix, and `fast_judge` must give it the score you got by hand)
+  and on C without the shape (no child). Put both in the PR, say that nothing was compiled, and merge: the library's
+  `release` workflow tests every shipped rule before it tags. If `tool` finds no binary recent enough, build it once in
+  a slot (`cargo build --release --bin decomprepair`) and every later rule uses that.
+  **An engine change or a module is Rust, so it is compiled and tested**, in a warm slot, one cargo command at a time:
+  ```bash
   cargo test --release --test rule_files       # a change to the rule engine
   cargo test --release --lib -- <module>       # a module: its own unit tests
   cargo test --release --test golden           # only when you changed an answer the recorded corpus holds
@@ -1106,8 +1115,7 @@ For each manual step that moved the score, answer: **could the permuter have don
   The library's CI runs the whole suite: the PR's `check` when that workflow is enabled (then `gh pr checks --watch`
   and merge only once it passes; "no checks reported" means it is off, so merge), and always the `release` workflow
   after the merge, which tests everything before it tags. A release run that fails on your merge is yours to fix.
-  A shipped rule gets a case in `tests/registry_rules.rs` (it is listed, it proposes the child on small made-up C,
-  its gate shuts it) or `tests/rule_files.rs`. A rule is registered as `rule:<id>` and its families are ordinary
+  A rule is registered as `rule:<id>` and its families are ordinary
   families: `prove_chain.py --families <family>` and `decomprepair propose ... --only <family>` run it like a
   module's. A change that alters an answer the golden corpus records is deliberate: regenerate those lines as
   `tests/golden/README.md` says. The app discovers shipped rules and `REPAIR_META` modules alike through the

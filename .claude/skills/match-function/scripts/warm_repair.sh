@@ -14,6 +14,8 @@
 #   warm_repair.sh check DIR BRANCH     succeed only while BRANCH holds the slot
 #   warm_repair.sh prune                drop old build caches in every free or stale slot (`claim` prunes its own slot)
 #   warm_repair.sh list                 show the slots and who holds them
+#   warm_repair.sh tool                 print the path of an already built `decomprepair` that knows every rule on origin/main:
+#                                       a JSON rule is checked and tried with it, so writing one compiles nothing and takes no slot
 #   warm_repair.sh abandon DIR          for a person only: free a stale slot that still has work in it, keeping that
 #                                       work (unpushed commits, uncommitted files) on a branch stale/<branch>-<time>
 #
@@ -98,7 +100,7 @@ if [ -z "\${DECOMP_REPAIR_FULL_TESTS:-}" ]; then
           echo "warm_repair: the whole test suite is not run in a slot. It compiles the library's unit tests and every" >&2
           echo "integration test at release level (minutes of every core; seven such runs at once held the machine at" >&2
           echo "a load of 85), and the library's CI runs it on your pull request. Run what your change touches:" >&2
-          echo "  cargo test --release --test registry_rules    a rule (tests/registry_rules.rs)" >&2
+          echo "  a JSON rule needs no cargo at all: check it with the binary 'warm_repair.sh tool' prints" >&2
           echo "  cargo test --release --test rule_files        the rule engine (tests/rule_files.rs)" >&2
           echo "  cargo test --release --lib -- <module>        a module's own unit tests" >&2
           echo "  cargo test --release --test golden            an answer the recorded corpus holds" >&2
@@ -374,6 +376,22 @@ list() {
   done
 }
 
+tool() {  # the newest built `decomprepair` of any slot that accepts every rule on origin/main; only reads the slots
+  local rules bin
+  [ -d "$SLOTS/repo.git" ] || { echo "no slots yet: nothing is built here" >&2; exit 1; }
+  git -C "$SLOTS/repo.git" fetch -q origin || true
+  rules="$(mktemp -d)"
+  trap "rm -rf '$rules'" EXIT  # expanded now: the variable is gone when the script exits
+  git -C "$SLOTS/repo.git" archive origin/main rules | tar -x -C "$rules"
+  while IFS= read -r bin; do
+    # an older build refuses a rule that uses a guard added since, and would refuse the caller's too
+    if [ -x "$bin" ] && "$bin" rules check "$rules"/rules/*.json >/dev/null 2>&1; then echo "$bin"; return; fi
+  done < <(ls -t "$SLOTS"/[0-9]*/dr/target/release/decomprepair 2>/dev/null)
+  echo "no built decomprepair here knows every rule on origin/main. Build one once, in a slot:" \
+    "cargo build --release --bin decomprepair" >&2
+  exit 1
+}
+
 case "${1:-}" in
   claim) claim "${2:-}" ;;
   prune) for n in $(seq 1 "$MAX"); do  # free slots only: a held slot may be building
@@ -383,6 +401,7 @@ case "${1:-}" in
   check) check "${2:-}" "${3:-}" ;;
   git) shift; slot_git "$@" ;;
   list) list ;;
+  tool) tool ;;
   abandon) abandon "${2:-}" ;;
-  *) sed -n '2,33p' "$0"; exit 2 ;;
+  *) sed -n '2,35p' "$0"; exit 2 ;;
 esac

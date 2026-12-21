@@ -27,7 +27,7 @@ the exact skill path in its initial brief. Claims arbitrate selection when no fu
 
 Each worker should match one function, confirm the app recorded the result, and land any applicable repair
 using match-function's repair workflow (step 5: a JSON rule first, the rule engine widened when a rule can't
-say it, a Rust module only for a real analysis). An explicitly assigned report-only worker instead reports the
+say it, a Rust module only for a real analysis; a JSON rule needs no cargo build, cargo test or warm slot). An explicitly assigned report-only worker instead reports the
 exact source change and evidence for a builder. Ask each worker to return the function, start and final
 scores, decisive edits, compiler profile changes, scaffolding, remaining repair gaps, PR links, and cleanup status.
 
