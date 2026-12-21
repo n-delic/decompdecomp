@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
 const steering = require('./gui_scripts.js').family('steering');
 const elements = new Map();
-const element = () => ({value:'', hidden:false, textContent:'', innerHTML:'', disabled:false});
+const element = () => ({value:'', hidden:false, textContent:'', innerHTML:'', disabled:false,
+  append(...nodes) { this.textContent += nodes.map(node => typeof node === 'string' ? node : node.textContent).join(''); }});
 const body = {querySelector(selector) { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); }};
 const calls = [];
 let html = '';
@@ -20,6 +21,8 @@ const ctx = {
     ? {total:2, passed:1, failed:1, failures:[{function:'f1'}]} : {changed:[{function:'f0'}], unchanged:1, skipped:0},
 };
 vm.createContext(ctx);
+// the move's verdict counts what stayed behind with the cleanup's own helper
+vm.runInContext(steering.slice(steering.indexOf('function cleanupSkippedButton'), steering.indexOf('\n}\n', steering.indexOf('function cleanupSkippedButton')) + 3), ctx);
 vm.runInContext(steering.slice(steering.indexOf('async function compareProfileWithAnother'), steering.indexOf('async function testProfileAsDefault')), ctx);
 (async () => {
   await ctx.compareProfileWithAnother({dataset:{profileCompare:'0'}});
@@ -34,7 +37,7 @@ vm.runInContext(steering.slice(steering.indexOf('async function compareProfileWi
   assert.equal(get('[data-compare-failures]').innerHTML, 'f1');
   await get('[data-compare-move]').onclick();
   assert.equal(calls[1].action, 'move');
-  assert.match(get('[data-compare-verdict]').textContent, /^1 moved/);
+  assert.equal(get('[data-compare-verdict]').textContent, '1 moved · 1 kept their settings · 0 functions could not move.');
   get('[data-compare-target]').value = '';
   await get('[data-compare-start]').onclick();
   assert.equal(calls[2].target, null);

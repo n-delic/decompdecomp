@@ -8,6 +8,9 @@ nodes.fnPolishWhich.querySelectorAll=()=>buttons;
 let editor,toast,mapping;
 const S={claims:[],ov:{kind:'rom'},polishWhich:'polished',editDirty:false};
 const ctx=vm.createContext({S,$:id=>nodes[id],setEditor:text=>editor=text,toast:text=>toast=text,setEditorSourceMapping:value=>mapping=value});
+// the badge's wording for an open function comes from base.js
+const base=fs.readFileSync(path.join(root,'src/decompnet/app/static/js/base.js'),'utf8');
+vm.runInContext(base.slice(base.indexOf('const plural ='),base.indexOf('\n',base.indexOf('const noBest ='))),ctx);
 vm.runInContext(source.slice(source.indexOf('function fnBadge('),source.indexOf('function showFnTab(')),ctx);
 const detail={name:'f',status:'matched',polished:true,source:'/* readable */ int f(int value) { return value; }',unpolished_source:'int f(int x) { return x; }',source_kind:'matched'};
 S.fnDetail=detail;ctx.fnBadge(detail);ctx.renderFunctionSource(detail);

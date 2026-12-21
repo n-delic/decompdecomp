@@ -580,7 +580,8 @@ class Knowledge:
         words = set(re.findall(r'[A-Za-z_]\w*', text))
         if not words:return []
         return [r['name'] for r in self._store(proj['id']).all(
-            'SELECT name FROM functions WHERE project_id=? AND name IN (SELECT value FROM json_each(?))',
+            # (in name order: without it the order was the query plan's, which changed with SQLite's choice of index)
+            'SELECT name FROM functions WHERE project_id=? AND name IN (SELECT value FROM json_each(?)) ORDER BY name',
             proj['id'],json.dumps(sorted(words)))]
 
     def for_function(self, fn):

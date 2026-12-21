@@ -1,7 +1,8 @@
 """The map's colours, read from the window's own stylesheets (static/tokens.css, static/app.css) the first time the
 map is drawn in each theme, so a change to the window's colours reaches the TUI with nothing to copy by hand. The
 window lets the browser turn each CSS colour into RGB (static/js/map.js, cssColor); here it's done for the few forms
-the map's colours use: a var(), an oklch(), and a color-mix(in oklch, ...) of two of them.
+the map's colours use: a var(), an oklch() (its numbers may be variables), black or white, and a color-mix(in oklch, ...) or color-mix(in oklab, ...)
+of two of them.
 """
 
 from __future__ import annotations
@@ -53,14 +54,24 @@ def _oklch(value: str, names: dict[str, str], depth: int = 0) -> tuple[float, fl
         raise ValueError("the stylesheet's variables refer to each other in a loop")
     if (m := re.fullmatch(r"var\((--[\w-]+)\)", value)):
         return _oklch(names[m[1]], names, depth + 1)
+    if value.startswith("oklch(") and "var(" in value:  # a shared hue: oklch(0.2 0.014 var(--neutral-h))
+        return _oklch(re.sub(r"var\((--[\w-]+)\)", lambda v: names[v[1]].strip(), value), names, depth + 1)
     if (m := re.fullmatch(r"oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+([\d.]+)\s*\)", value)):
         lightness = float(m[1].rstrip("%")) / (100 if m[1].endswith("%") else 1)
         return lightness, float(m[2]), float(m[3])
-    if (m := re.fullmatch(r"color-mix\(\s*in oklch\s*,\s*(.+?)\s+([\d.]+)%\s*,\s*(.+?)\s*\)", value)):
-        a, b, share = _oklch(m[1], names, depth + 1), _oklch(m[3], names, depth + 1), float(m[2]) / 100
+    if value in ("black", "white"):
+        return float(value == "white"), 0.0, 0.0
+    if (m := re.fullmatch(r"color-mix\(\s*in (oklch|oklab)\s*,\s*(.+?)\s+([\d.]+)%\s*,\s*(.+?)\s*\)", value)):
+        a, b, share = _oklch(m[2], names, depth + 1), _oklch(m[4], names, depth + 1), float(m[3]) / 100
+        lightness = a[0] * share + b[0] * (1 - share)
+        if m[1] == "oklab":
+            # The window's colours moved to oklab mixes (#5723) and the map fell back to the eight basic colours:
+            # mixed on OKLab's two colour axes, so a grey pulls the other colour towards grey without turning its hue.
+            axes = [(c[1] * math.cos(math.radians(c[2])), c[1] * math.sin(math.radians(c[2]))) for c in (a, b)]
+            x, y = (axes[0][i] * share + axes[1][i] * (1 - share) for i in (0, 1))
+            return lightness, math.hypot(x, y), math.degrees(math.atan2(y, x)) % 360
         turn = (b[2] - a[2] + 180) % 360 - 180  # hues the shorter way round, as CSS does
-        return (a[0] * share + b[0] * (1 - share), a[1] * share + b[1] * (1 - share),
-                (b[2] - turn * share) % 360)
+        return lightness, a[1] * share + b[1] * (1 - share), (b[2] - turn * share) % 360
     raise ValueError(f"a colour the TUI can't read: {value}")
 
 

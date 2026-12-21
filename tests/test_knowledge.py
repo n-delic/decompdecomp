@@ -269,8 +269,7 @@ def test_function_mentions_only_fetch_token_matches_in_owning_project(net,monkey
         db.executemany('INSERT INTO functions(project_id,name) VALUES(?,?)',
                        [(proj['id'],f'noise_{i}') for i in range(300)]+[(proj['id'],'zeta'),(proj['id'],'alpha'),(other['id'],'other_only')])
     store=net.knowledge._store(proj['id']);original=store.all
-    expected=[r['name'] for r in original('SELECT name FROM functions WHERE project_id=?',proj['id'])
-              if r['name'] in {'alpha','zeta','other_only'}]
+    expected=['alpha','zeta']  # this project's own, in name order whatever index SQLite reads them through
     fetched=[]
     def read(sql,*args):
         rows=original(sql,*args)

@@ -16,7 +16,7 @@ const start=source.indexOf('function renderSessions(');
 vm.runInContext(source.slice(start,source.indexOf('\n}\n',start)+3),env);
 const sessions=[{id:'a',label:'A',agent:'a',state:'stopped',kind_name:'x'},{id:'b',label:'B',agent:'b',state:'stopped',task:'readable',kind_name:'x'}];
 env.renderSessions(sessions,false);
-assert(html.includes('data-group-toggle="Decompiling"')&&html.includes('data-group-toggle="Polishing"'));
+assert(html.includes('data-group-toggle="Decompiling"')&&html.includes('data-group-toggle="Polishing functions"'));
 assert(html.includes('title="a"')&&html.includes('title="b"'));
 assert(html.includes('aria-expanded="true"'));
 // Playthrough helpers have their own group too.

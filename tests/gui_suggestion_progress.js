@@ -10,7 +10,8 @@ const ctx={S:{slug:'game'},$:id=>handlers[id]||(handlers[id]={}),
  renderStats(){calls.push(['render']);},renderProjectSettings(){},toast(){},showJobError(el,text){calls.push(['error',text]);},esc:String};
 vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf('$("suggestList").onclick'),source.indexOf('// a disc\'s title')),ctx);
-const event={target:{closest:selector=>selector.includes('data-bapply')?null:button}};
+// the click is on one suggestion's Apply: not the proposals link, a boundary cut or the whole list's buttons
+const event={target:{closest:selector=>/data-(open-proposals|bapply|dismiss-all|apply-all)/.test(selector)?null:button}};
 (async()=>{
  await handlers.compilerWaiting.onclick(event);
  assert.deepEqual(calls.slice(0,3).map(c=>c[0]),['dialog','start','api']);

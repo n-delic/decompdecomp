@@ -8,7 +8,9 @@ const pending=[];
 const ctx={$,S:{slug:'first',gen:1,st:{}},esc:String,bytes:String,encodeURIComponent,
  projectCompilerFacts:()=>[],refreshReimport(){},renderScope(){},loadDataRegions(){},loadBlockerReviews(){},loadCodeAudit(){},renderDeepSweep(){},refreshCompilerComparison(){},fillCompilers(){},renderCompilerWaiting(){},loadCompilerAnswer(){},
  api(url){return new Promise((resolve,reject)=>pending.push({url,resolve,reject}));}};
-vm.createContext(ctx);vm.runInContext(sdk+'\n'+facts,ctx);
+// which failures are worth another try is base.js's to say
+const base=fs.readFileSync('src/decompnet/app/static/js/base.js','utf8'),poll=base.indexOf('function transientPoll');
+vm.createContext(ctx);vm.runInContext(base.slice(poll,base.indexOf('\n}\n',poll)+3)+'\nconst SDK_SELECTION_RETRIES=0;\n'+sdk+'\n'+facts,ctx);
 const overview=(title,folder)=>({title,folder,platform_name:'Platform',rom:{game_code:title},functions:10,compiler:{name:'Compiler',flags:[]},compilers:[]});
 (async()=>{
  ctx.S.ov=overview('First','/first');const first=ctx.renderProjectSettings();
@@ -20,7 +22,9 @@ const overview=(title,folder)=>({title,folder,platform_name:'Platform',rom:{game
  assert.match($('projFacts').innerHTML,/Second/);assert.match($('sdkChoices').innerHTML,/new/);assert.doesNotMatch($('sdkChoices').innerHTML,/old/);
  ctx.S.slug='third';ctx.S.gen++;ctx.S.ov=overview('Third','/third');const third=ctx.renderProjectSettings();
  assert.match($('projFacts').innerHTML,/Third/);
- pending[2].reject(new Error('SDK unavailable'));await assert.rejects(third,/SDK unavailable/);
+ // a refusal is the panel's to show: thrown, it ended renderProjectSettings and the rest of Settings with it
+ pending[2].reject(new Error('SDK unavailable'));await third;
+ assert.equal($('sdkDetected').textContent,"Could not read this game's libraries: SDK unavailable");
  assert.match($('projFacts').innerHTML,/Third/);
 
 ctx.renderProjectFacts({...overview('ROM', '/rom'), bytes:200,rom:{size:1000,byte_order:'z64'}});

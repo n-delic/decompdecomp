@@ -15,6 +15,9 @@ const context={Date,setInterval:()=>1,clearInterval:()=>{},S:{editDirty:false,st
   api:async(url,options)=>{requests.push({url,options});return url.endsWith('/start')?{job:'create'}:{};},
   followJob:async(id,log,update)=>{update(['Reserving focused worker']);assert(parts['[data-focus-status]'].textContent.includes('Reserving focused worker'));return {started:['worker-1']};}};
 vm.createContext(context);
+// the model field is filled by the launcher's own helper (agents.js)
+const agentsSource=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/agents.js'),'utf8'),fill=agentsSource.indexOf('async function fillAgentModelList');
+vm.runInContext(agentsSource.slice(fill,agentsSource.indexOf('\n}\n',fill)+3),context);
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/focused-agents.js'),'utf8'),context);
 (async()=>{
   context.openFocusedAgent('project','function_name');

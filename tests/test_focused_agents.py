@@ -257,7 +257,9 @@ def test_focused_app_assignment_is_in_startup_and_stale_lease_tools_are_rejected
     names = tools.project_tools(net, 'game', agent)
     schema = {tool['function']['name'] for tool in api_tool_schemas(names=names)}
     assert tool_policy.connection_required(net, agent) <= schema
-    assert _hidden(net, {str(agent.id): 'game'}) == {str(agent.id): ['claim_function']}
+    # the gateway answers the releases itself now (#7177): it leaves all three to the app for a focused helper
+    assert {key: set(names) for key, names in _hidden(net, {str(agent.id): 'game'}).items()} == {
+        str(agent.id): {'claim_function', 'release_function', 'release_and_continue'}}
     for name in ('claim_function', 'release_function', 'release_and_continue'):
         assert name not in schema
         response = tools.call(net, agent, 'game', name, {'function': 'f0', 'notes': 'give up'})

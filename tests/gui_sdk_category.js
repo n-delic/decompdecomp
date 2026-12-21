@@ -15,6 +15,6 @@ assert.deepEqual(c.cellColor(sdk),['sdk',1]);
 assert.deepEqual(c.cellColor(asm),['red',0.45]);assert.deepEqual(c.cellColor(agents),['red',1]);
 assert(c.STATE_RANK.sdk>c.STATE_RANK.matched && c.STATE_RANK.sdk<c.STATE_RANK.asm);
 const css=fs.readFileSync(path.join(root,'../app.css'),'utf8');
-assert(/--sdk: color-mix\(in oklch, var\(--color-status-success-fill\) \d+%, black\)/.test(css));
+assert(/--sdk: color-mix\(in okl(?:ch|ab), var\(--color-status-success-fill\) \d+%, black\)/.test(css));
 assert(/\.sw\.sdk \{ background: var\(--sdk\); \}/.test(css) && /\.s-sdk \{ background: var\(--sdk\); \}/.test(css));
 assert(fs.readFileSync(path.join(root,'../index.html'),'utf8').includes('<i class="sw sdk"></i>SDK'));

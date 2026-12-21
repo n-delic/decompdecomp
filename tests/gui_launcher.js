@@ -317,7 +317,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   ctx.S.st.account_usage = [{ kind: "claude", account_id: "a1", name: "Personal", tokens: 100, usd: 0.25, sessions: 2 },
     { kind: "claude", account_id: "old", name: "Previous", tokens: 200, usd: 0.5, sessions: 1 }];
   const pages = fs.readFileSync(path.join(__dirname, "..", "src", "decompnet", "app", "static", "js", "pages.js"), "utf8");
-  vm.runInContext(pages.slice(pages.indexOf("function accountUsageText(row)"), pages.lastIndexOf('$("agRefresh").onclick')), ctx);
+  vm.runInContext(pages.slice(pages.indexOf("function accountUsageText(row)"), pages.indexOf("/* ------------------------------------------------------------------ compilers & tools page")), ctx);
   ctx.renderAgentAccounts("claude");
   requireOk(accountBox.html.includes("100 tokens") && accountBox.html.includes("Default sign-in"),
     "account list must show named accounts and the existing default login");

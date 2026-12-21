@@ -77,7 +77,7 @@ def test_missed_function_job_is_scoped_and_coalesces_duplicate_starts(app, monke
     tiny_game(net, 'missed-other')
     entered, release = threading.Event(), threading.Event()
 
-    def search(slug, log):
+    def search(slug, log, accept_called=False):
         entered.set()
         assert release.wait(5)
         return {'added': [], 'message': 'No functions were added.'}
@@ -101,7 +101,7 @@ def test_missed_function_job_can_be_stopped(app, monkeypatch):
     tiny_game(net, 'missed-stop')
     entered = threading.Event()
 
-    def search(slug, log):
+    def search(slug, log, accept_called=False):
         entered.set()
         while True:
             log.check_cancel()
@@ -2179,7 +2179,10 @@ def test_deep_sweep_routes_validate_start_stop_and_status(app, monkeypatch):
     response = client.post('/api/permuter/pass', json={'slug':'example','minutes':7,'max_variants':99,'repeat':True}, headers={'X-Decomp':'1'})
     assert response.json()['job'] == 'sweep' and calls == [('example',7,99,True,0,1,True,1,False,0,False,'smart')]  # (loops unless told otherwise)
     client.post('/api/permuter/pass', json={'slug':'example','threads':2,'threads_per_function':4,'rank_candidates':True}, headers={'X-Decomp':'1'})
-    assert calls[-1] == ('example',5,750,False,2,1,True,4,False,0,True,'smart')  # (750 candidates a function unless told otherwise)
+    # every repair is tried by default (#5347), which has no time or candidate limit unless one is given
+    assert calls[-1] == ('example',None,None,False,2,1,True,4,False,0,True,'smart')
+    client.post('/api/permuter/pass', json={'slug':'example','threads':2,'threads_per_function':4,'rank_candidates':True,'all_repairs':False}, headers={'X-Decomp':'1'})
+    assert calls[-1] == ('example',5,750,False,2,1,True,4,False,0,True,'smart')  # (a bounded pass: 5 minutes and 750 candidates a function)
     assert not client.post('/api/permuter/pass', json={'slug':'example','action':'stop'}, headers={'X-Decomp':'1'}).json()['enabled']
     assert client.post('/api/permuter/pass', json={'slug':'example','repeat':'yes'}, headers={'X-Decomp':'1'}).status_code == 400
     assert client.post('/api/permuter/pass', json={'slug':'example','action':'unknown'}, headers={'X-Decomp':'1'}).status_code == 400

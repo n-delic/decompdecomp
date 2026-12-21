@@ -861,6 +861,12 @@ def test_the_map_colours_come_from_the_windows_stylesheets(monkeypatch):
     to the basic ones), each different, and a change to the window's colours needs no change here."""
     assert colors._hex(colors._oklch("oklch(0.58 0.15 150)", {})) == "#1b9247"  # the conversion, on a fixed colour
     assert colors._hex(colors._oklch("color-mix(in oklch, oklch(0.58 0.15 150) 100%, oklch(0.5 0 0))", {})) == "#1b9247"
+    # the window's mixes are in oklab now: lightness and both colour axes are mixed, so a grey keeps the hue
+    assert colors._hex(colors._oklch("color-mix(in oklab, oklch(0.58 0.15 150) 100%, oklch(0.5 0 0))", {})) == "#1b9247"
+    mixed = colors._oklch("color-mix(in oklab, oklch(0.6 0.2 150) 50%, oklch(0.4 0 0))", {})
+    assert [round(part, 6) for part in mixed] == [0.5, 0.1, 150]
+    assert colors._oklch("color-mix(in oklab, oklch(0.6 0.2 150) 50%, black)", {})[0] == pytest.approx(0.3)
+    assert colors._oklch("oklch(0.2 0.014 var(--hue))", {"--hue": " 265"}) == (0.2, 0.014, 265)  # a shared hue
     assert colors._over("#ff0000", "#000000", 0.5) == "#800000"
     for dark in (False, True):
         palette, names = colors.window_palette(dark), colors.variables(dark)
