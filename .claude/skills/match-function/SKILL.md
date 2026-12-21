@@ -127,6 +127,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   (`predecessor_context`). The Deep Permuter's `predecessor_units` lane
   offers it; frame homes from m2c's `spXX` names with pads for the holes are decomp-repair `ido_sp_frame_gaps` (8888 -> 0,
   docs/learnings/function/ido-fault-thread-frame-pads-and-predecessor-context.md).
+- **IDO `-O1`, only stack rows left and the target's frame larger:** the hole is unused locals: a pad between two `spXX` homes, or
+  above the first one up to the frame's top (`s32 pad[10]; s16 sp1E;`), with the draft's never-read scalars dropped (16 -> 0
+  twice, 27 -> 0; decomp-repair `ido_sp_frame_gaps`, docs/learnings/function/ido-frame-top-gap-and-unread-scalars.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
