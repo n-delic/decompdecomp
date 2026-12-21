@@ -75,6 +75,18 @@ def test_the_plan_is_bounded():
     assert len(profile_drafts.plan('mips', KMC, many, b'')) == profile_drafts.MAX_USED
 
 
+def test_the_comparisons_lead_is_judged_first_though_the_most_used_leave_it_out():
+    rare = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O1']}
+    many = used(*(({'toolchain': 'ido-7.1', 'flags': [f'-O{n}']}, 100 - n) for n in range(6)))
+    lead = {'profile': rare, 'before': 55.0, 'best': 81.5, 'gain': 26.5}
+    plan = profile_drafts.plan('mips', KMC, many, b'', lead=lead)
+    assert keys(plan)[0] == ('gcc-2.7.2-kmc', '-G0 -mips3 -O1') and len(plan) == profile_drafts.MAX_USED + 1
+    assert plan[0]['why'] == 'the compiler comparison scored its C 81.5% under it, 55.0% under its own settings'
+    # (one the plan has anyway is not judged twice, and the function's own profile never)
+    assert len(profile_drafts.plan('mips', KMC, many, b'', lead={**lead, 'profile': many[0]})) == profile_drafts.MAX_USED
+    assert profile_drafts.plan('mips', KMC, [], b'', lead={**lead, 'profile': KMC}) == []
+
+
 def test_a_toolchain_that_is_not_installed_is_not_used(monkeypatch):
     net = SimpleNamespace(compiler_profile_usage=lambda proj: [{**SN, 'functions': 5, 'matched': 3},
                                                               {**KMC, 'functions': 9, 'matched': 0}])

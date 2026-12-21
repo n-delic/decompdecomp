@@ -19,6 +19,9 @@ What runs, for each open function, smallest first:
   is a few functions of a large project, so counting the whole project never reaches its profile); and for a MIPS GCC function whose
   target's float registers point to the other register file (fp_fingerprints.why), the other `-mfp` flag of its own
   profile and of each of those;
+- the profile the compiler comparison scored the function's C best under, when that C was far from matching and
+  gained ten points there (comparison_leads.py), judged before the used ones whether or not it is among them; the
+  functions that have one are looked at before the rest, the largest gain first;
 - first, an attempt kept as exact under another profile (profile_attempts.py: try_compiler, search_flags and
   compiler_experiments keep one without applying it), with its own C under its own profile;
 - each pair through deep_profiles.probe, the call the profile probe and the Deep Permuter's sweep use: a verdict is
@@ -53,6 +56,7 @@ import json
 import logging
 
 from . import (
+    comparison_leads,
     deep_permuter,
     deep_profiles,
     fp_fingerprints,
@@ -122,11 +126,12 @@ def _fp_variant(arch, profile, code, big_endian) -> list[str] | None:
     return fp_fingerprints.flipped(flags) if fp_fingerprints.why(flags, code, (), big_endian) else None
 
 
-def plan(arch, own, used, code, big_endian=True, near=(), level=None) -> list[dict]:
+def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None) -> list[dict]:
     """The profiles to judge one function's texts under, in order: the used ones (at most MAX_USED), those of its
     matched neighbours (`near`) not among them, then the other float-register file of its own profile and of each of
     those. Never its own profile, never one twice. `level` (neighbour_levels.finding) goes first: the function's own
-    flags at the level most of its nearest matched neighbours share."""
+    flags at the level most of its nearest matched neighbours share. `lead` (comparison_leads.lead) comes next,
+    whether or not it is among the most used: the profile the compiler comparison scored the function's C best under."""
     seen, out = {key(own)}, []
 
     def add(profile, why):
@@ -135,6 +140,9 @@ def plan(arch, own, used, code, big_endian=True, near=(), level=None) -> list[di
             out.append({"toolchain": profile["toolchain"], "flags": list(profile["flags"]), "why": why})
     if level is not None:
         add(level["profile"], f"{level['count']} of its {level['of']} nearest matched neighbours use {level['level']}")
+    if lead is not None and _ready(lead["profile"]["toolchain"]):
+        add(lead["profile"], f"the compiler comparison scored its C {lead['best']:.1f}% under it, {lead['before']:.1f}% "
+                             "under its own settings")
     chosen = used[:MAX_USED]
     for profile in chosen:
         add(profile, f"{profile['matched']} matched functions of this project use it")
@@ -249,7 +257,7 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     # closer attempt and then nothing more, however many automatic attempts it had at the project's level.)
     probe_level = found or (None if neighbour_levels.near(fn) else neighbour_levels.finding(net, proj, cfg, fn, own))
     profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used),
-                    probe_level)
+                    probe_level, comparison_leads.lead(net, proj, fn, own))
     exact = exact_kept(net, fn, own)
     if exact is not None:  # (judged first, and its profile is part of the marker: a new exact attempt means a new pass)
         profiles = [{"toolchain": exact["toolchain"], "flags": list(exact["flags"]),
@@ -361,12 +369,18 @@ def look(net, proj) -> tuple:
 
 
 def open_functions(net, proj) -> list[int]:
-    """The open functions a pass looks at, smallest first; those under a boundary review are left alone."""
+    """The open functions a pass looks at: those the compiler comparison has a lead for first, the largest gain first
+    (comparison_leads.py: two functions at a time, smallest first, reached a handful of a game's 2,000 while hundreds
+    had a profile ten points better waiting), then the rest smallest first; those under a boundary review are left
+    alone."""
     from .boundary_repairs import blocked
     held = blocked(net, proj)
     rows = net.project_store(proj["id"]).all("SELECT id FROM functions WHERE project_id=? AND status='open' "
                                              "ORDER BY n_insns, vram", proj["id"])
-    return [r["id"] for r in rows if r["id"] not in held]
+    todo = [r["id"] for r in rows if r["id"] not in held]
+    gains = comparison_leads.gains(net, proj)
+    led = sorted((f for f in todo if f in gains), key=lambda f: -gains[f])  # (stable: equal gains stay smallest first)
+    return led + [f for f in todo if f not in gains]
 
 
 def active(net, slug) -> bool:
