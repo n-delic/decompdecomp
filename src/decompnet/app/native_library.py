@@ -93,7 +93,7 @@ def _execute(command: list[str], seconds: float, jobs: int = 1, env: dict | None
     if sys.platform == "win32":
         priority = {"creationflags": NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
     elif shutil.which("nice"):
-        command = ["nice", "-n", "10", *command]
+        command = ["nice", "-n", "20", *command]
     try:
         return subprocess.run(limits.capped(command, memory), capture_output=True, text=True, timeout=seconds,
                               env=dict(os.environ, DECOMPREPAIR_NATIVE_JOBS=str(jobs), **(env or {})), **priority)

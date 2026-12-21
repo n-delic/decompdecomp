@@ -51,8 +51,8 @@ setup() {
   # That cap is per cargo command, so it did not hold across slots: three agents' `cargo test --release` at once ran
   # six rustc processes on ~10 of 18 cores and ~35 GB of memory, and the load reached 60. Every compile in a slot
   # therefore goes through rustc-wrapper.sh (written below), which waits for one of $DECOMP_REPAIR_RUSTC_MAX tokens
-  # shared by all slots (default: a sixth of the cores, at least 2) and runs rustc at `nice` $DECOMP_REPAIR_NICE
-  # (default 15), so the app and its judge come first. A build that waits for a token simply takes longer.
+  # shared by all slots (default: 2) and runs rustc at `nice` $DECOMP_REPAIR_NICE
+  # (default 20), so the app and its judge come first. A build that waits for a token simply takes longer.
   #
   # Capping how fast a build runs did not cap how much is built: `cargo test --release` with no target compiles the
   # library's unit tests (35 MB of source at release level) and all fifteen integration tests, and seven agents ran
@@ -70,9 +70,9 @@ setup() {
   local cores jobs rustcs wrapper
   cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)"
   jobs="${DECOMP_REPAIR_BUILD_JOBS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}"
-  rustcs="${DECOMP_REPAIR_RUSTC_MAX:-$(( cores / 6 > 2 ? cores / 6 : 2 ))}"
+  rustcs="${DECOMP_REPAIR_RUSTC_MAX:-2}"
   wrapper="$SLOTS/.cargo/rustc-wrapper.sh"
-  write_wrapper "$wrapper" "$rustcs" "${DECOMP_REPAIR_NICE:-15}"
+  write_wrapper "$wrapper" "$rustcs" "${DECOMP_REPAIR_NICE:-20}"
   printf '[build]\njobs = %s\nrustc-wrapper = "%s"\n\n[profile.release]\nincremental = true\n' "$jobs" "$wrapper" \
     >"$SLOTS/.cargo/config.toml"
   [ -d "$SLOTS/repo.git" ] || git clone -q --bare "$REMOTE" "$SLOTS/repo.git"
