@@ -837,9 +837,9 @@ def test_functions_without_scored_c_recover_in_parallel_lanes(sweep, monkeypatch
 
     obj, net, _, _ = sweep
     with net.store.tx() as db:
-        db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name IN ('f1','f2')")
-    together = Barrier(2, timeout=3)
-    entered = []
+        db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE status='open'")
+    together = Barrier(2, timeout=30)
+    entered, searched = [], []
 
     def prepare(net, proj, fn, log, **_):
         entered.append(fn['name'])
@@ -847,12 +847,51 @@ def test_functions_without_scored_c_recover_in_parallel_lanes(sweep, monkeypatch
             together.wait()  # (only returns when both recoveries run at the same time)
         except BrokenBarrierError:
             entered.append('serial')
-        return fn
+        # A recovery that finds no C leaves the pass waiting for some (the next test), so this one finds it.
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET best_source='int f(void) {return 3;}',best_score=40 WHERE id=?", (fn['id'],))
+        return net.store.one('SELECT * FROM functions WHERE id=?', fn['id'])
+
+    def search(net, slug, name, *args, **kwargs):
+        searched.append(name)
+        return {'tested': 0, 'matched': False, 'best_score': 40}
 
     monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', prepare)
-    monkeypatch.setattr(deep_permuter, 'run', lambda *a, **k: {'tested': 0, 'matched': False, 'best_score': 50})
+    monkeypatch.setattr(deep_permuter, 'run', search)
     obj.run('game', 1, 10, Log(), threads=2)
-    assert sorted(entered) == ['f1', 'f2']
+    assert sorted(entered) == ['f0', 'f1']
+    assert sorted(searched) == ['f0', 'f1']
+
+
+def test_a_function_whose_recovery_found_no_c_waits_instead_of_being_recovered_every_scan(sweep, monkeypatch):
+    """The pass stays open for C that arrives later, but asks for a recovery again only once the inputs changed."""
+    import time
+
+    obj, net, calls, _ = sweep
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name='f1'")
+    log, recovered, pauses = Log(), [], []
+
+    def prepare(net, proj, fn, log, **_):
+        recovered.append(fn['name'])
+        return fn
+
+    def pause(seconds):
+        pauses.append(len(recovered))
+        if len(pauses) == 3:
+            with net.store.tx() as db:  # (someone saved C that has no score yet: the inputs changed)
+                db.execute("UPDATE functions SET best_source='int f1(void) {return 3;}' WHERE name='f1'")
+        log.cancelled = len(pauses) == 5
+
+    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', prepare)
+    monkeypatch.setattr(deep_sweep, 'POLL_SECONDS', 1)
+    monkeypatch.setattr(deep_sweep, 'time', SimpleNamespace(time=time.time, sleep=pause))
+    with pytest.raises(RuntimeError, match='cancelled'):
+        obj.run('game', 1, 10, log)
+    assert calls == ['f0']
+    # The search of f0 may change the inputs under the first recovery; from the first pause on, only a change asks again.
+    first = pauses[0]
+    assert pauses == [first, first, first, first + 1, first + 1]
 
 
 def test_loop_flag_validation(sweep):
