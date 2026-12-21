@@ -37,6 +37,9 @@ saved C with scaffolding adds one per profile of another compiler. A verdict the
 kept is not compiled again. The search under a closer level comes out of the pass's own allowance (at most a quarter of
 what is left, profile_climb).
 
+A static helper of a library SGI built at -O3 is judged in one unit with its callers first (library_units.py): no profile
+of the function alone reaches it.
+
 A pass's record also names the profile its matched neighbours had settled on (`neighbour_lead`), so a function probed
 before its neighbours matched is probed again, once, when they all turn out to share a profile it lacks.
 
@@ -652,7 +655,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
     -O level. True when one was exact (applied, or the exact pair is waiting on the project page: the search says
     which). Compiles count against the search's own allowance and stop with its Stop."""
     from .. import consoles
-    from . import deep_profiles, project_activity
+    from . import deep_profiles, library_units, project_activity
     from .function_names import canonical_source
     net = search.net
     if not (supported(net, proj) and source and fn['status'] == 'open' and project_activity.active(net, proj['slug'])):
@@ -660,8 +663,16 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
     console = consoles.of(net.cfg(proj))
     try:
         facts = gather(net, proj, fn, source)
-        if facts is None:
-            return False
+    except Exception:  # noqa: BLE001 - a planning fault must never stand between a function and its search
+        import logging
+        logging.getLogger('decompdecomp').exception('profile probe planning failed for %s', fn['name'])
+        return False
+    if facts is None:
+        return False
+    # (before the finished mark: a unit's verdicts are cached on their own, and nearly every function has none)
+    if library_units.run(search, agent, proj, fn, source, facts.header, facts.own):
+        return True
+    try:
         before = finished(net, proj, fn, source, facts.own)
         if before is not None and not (climb and before.get('lead') and not before.get('searched')):
             return False

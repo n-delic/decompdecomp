@@ -42,6 +42,10 @@ Actionable takeaway:
 
 When a small leaf function next to SDK-detected `libultra` functions (especially `src/audio/seq.c` or other `-O3`-built SDK objects) matches every instruction except reusing `$t6/$t7` where standalone IDO `-O2`/`-O3` uses `$t0/$t1`, check whether it is a `static` SDK helper compiled in a full `-O3` translation unit rather than grinding standalone C spellings.
 
+It can be matched, not only recognised: put the helper, `static`, in one source with every library function that calls it,
+at `-O3` (`function/ido-static-varlen-reader-unit-with-its-callers.md`). The profile probe does this by itself when the
+callers are matched or their library file is known (`app/library_units.py`).
+
 What is controlled evidence and what is one function:
 
 Controlled: compiling `ultralib-source/src/audio/seq.c` with `ido-5.3`/`ido-7.1` at `-O2` vs `-O3`, and comparing against standalone `readVarLen` at `-O2` and `-O3` on both compilers. One function: `readVarLen` from `libultra 2.0I` `src/audio/seq.c`.

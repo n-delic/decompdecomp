@@ -1,0 +1,197 @@
+"""A library's static helper judged in one unit with its callers at IDO's -O3 (app/library_units.py). Homemade C."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from decompnet.app import call_evidence, deep_profiles, library_units, profile_probe
+
+FILE = '''typedef struct { unsigned char *at; int ticks; } Reader;
+static int number(Reader *r);
+static unsigned char byte(Reader *r);
+extern int G;
+int first(Reader *r) {
+    int n = number(r); /* byte(r) */
+    r->ticks += n;
+    return byte(r) + n;
+}
+int second(Reader *r) {
+    return number(r) + 1;
+}
+int unrelated(Reader *r) {
+    return byte(r) + byte(r);
+}
+static unsigned char byte(Reader *r) { return *r->at++; }
+static int number(Reader *r) {
+    int c = *r->at++;
+    int v = c;
+    if (c & 0x80) {
+        v &= 0x7f;
+        do {
+            c = *r->at++;
+            v = (v << 7) + (c & 0x7f);
+        } while (c & 0x80);
+    }
+    return v;
+}
+'''
+FN = {'id': 1, 'name': 'func_80001000', 'vram': 0x80001000, 'n_insns': 19, 'status': 'open', 'best_score': 15, 'unit': 'u'}
+PROJ = {'id': 1, 'slug': 'p', 'root': '/nowhere', 'arch': 'mips'}
+OWN = {'toolchain': 'ido-7.1', 'flags': ['-g3', '-O2', '-mips2', '-G', '0', '-woff', '649']}
+
+
+def caller(name, status='asm', source=None, path='src/audio/reader.c', build='2.0I/libultra'):
+    port = {'ultralib': path, 'build': build} if path else None
+    return {'name': name, 'status': status, 'matched_source': source,
+            'meta': json.dumps({'verified_assembly': {'port_source': port} if port else {}})}
+
+
+@pytest.fixture
+def library(monkeypatch):
+    monkeypatch.setattr(library_units, '_preprocessed', lambda folder, path, build: FILE)
+    monkeypatch.setattr(library_units, '_ready', lambda toolchain: True)
+
+    def callers(*rows, total=None):
+        monkeypatch.setattr(call_evidence, '_caller_rows', lambda net, proj, fn: (list(rows), total or len(rows)))
+    return callers
+
+
+def test_the_helper_is_the_static_function_every_caller_shares():
+    assert library_units.shared_helpers(FILE, {'first', 'second'}) == ['number']  # (byte: only first calls it)
+    assert library_units.shared_helpers(FILE, {'second'}) == []                   # (one call would be inlined)
+    assert library_units.shared_helpers(FILE, {'first', 'missing'}) == []
+
+
+def test_the_librarys_own_file_is_the_evidence_with_the_projects_name_on_the_helper(library):
+    library(caller('first'), caller('second'))
+    text, = library_units.evidence(None, PROJ, FN)
+    assert 'static int func_80001000(Reader *r) {' in text and 'func_80001000(r) + 1' in text
+    assert 'number' not in text and 'unrelated' not in text
+
+
+@pytest.mark.parametrize('rows,total', [
+    ([caller('first'), caller('second', path=None)], None),                    # nothing says what its C is
+    ([caller('first'), caller('second', path='src/audio/other.c')], None),     # two files are two units
+    ([caller('first'), caller('second', build='2.0L/libultra')], None),
+    ([caller('first'), caller('second')], 3),                                  # a caller the project has no row for
+    ([caller(n) for n in 'abcd'], None),                                       # more than the judge accepts
+    ([], None),
+])
+def test_without_every_callers_c_there_is_no_unit(library, rows, total):
+    library(*rows, total=total)
+    assert library_units.evidence(None, PROJ, FN) == []
+
+
+def test_matched_callers_give_their_own_c(library):
+    library(caller('a', 'matched', 'int a(int x) { return func_80001000(x); }', path=None),
+            caller('b', 'matched', 'int b(int x) { return func_80001000(x); }', path=None))
+    text, = library_units.evidence(None, PROJ, FN)
+    assert 'int a(' in text and 'int b(' in text
+
+
+def test_the_profiles_are_ido_at_o3(monkeypatch):
+    monkeypatch.setattr(library_units, '_ready', lambda toolchain: True)
+    assert library_units.profiles(OWN) == [
+        {'toolchain': tid, 'flags': ['-O3', '-mips2', '-G', '0', '-woff', '649']} for tid in ('ido-7.1', 'ido-5.3')]
+    # a GCC game links the library SGI built
+    gcc = library_units.profiles({'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2', '-mips3']})
+    assert [p['toolchain'] for p in gcc] == ['ido-5.3', 'ido-7.1'] and '-mips3' not in gcc[0]['flags']
+    monkeypatch.setattr(library_units, '_ready', lambda toolchain: False)
+    assert library_units.profiles(OWN) == []
+
+
+class Search:
+    def __init__(self, limit=20):
+        self.net, self.limit, self.tested, self.lines = None, limit, 0, []
+
+    def log(self, line):
+        self.lines.append(line)
+
+    def check(self):
+        pass
+
+
+def test_only_a_unit_whose_every_body_is_exact_is_handed_over(monkeypatch):
+    """The entry is exact under both compilers, a caller under one: a pair the judge refuses ends the whole pass."""
+    tried, applied = [], []
+    pairs = [('unit a', {'toolchain': 'ido-7.1', 'flags': ['-O3']}), ('unit a', {'toolchain': 'ido-5.3', 'flags': ['-O3']}),
+             ('unit b', {'toolchain': 'ido-5.3', 'flags': ['-O3']})]
+    monkeypatch.setattr(library_units, 'trials', lambda *a: pairs)
+
+    def accepted(net, proj, fn, unit, profile, header):
+        tried.append((unit, profile['toolchain']))
+        return profile['toolchain'] == 'ido-5.3'
+    monkeypatch.setattr(library_units, 'accepted', accepted)
+
+    def probe(search, agent, proj, fn, source, profile, **kwargs):
+        applied.append((source, profile['toolchain'], kwargs['review_variants']))
+        return 0
+    monkeypatch.setattr(deep_profiles, 'probe', probe)
+    assert library_units.run(Search(), None, PROJ, FN, 'C', '', OWN) is True
+    assert tried == [('unit a', 'ido-7.1'), ('unit a', 'ido-5.3')]
+    assert applied == [('unit a', 'ido-5.3', False)]
+    tried.clear()
+    assert library_units.run(Search(limit=2), None, PROJ, FN, 'C', '', OWN) is False and not tried
+
+
+def test_a_fault_in_the_evidence_never_stops_the_search_but_a_stop_does(monkeypatch):
+    def broken(*a):
+        raise KeyError('meta')
+    monkeypatch.setattr(library_units, 'trials', broken)
+    assert library_units.run(Search(), None, PROJ, FN, 'C', '', OWN) is False
+
+    class Stopped(Exception):
+        pass
+    search = Search()
+
+    def stop():
+        raise Stopped
+    search.check = stop
+    monkeypatch.setattr(library_units, 'trials', lambda *a: [('u', {'toolchain': 'ido-5.3', 'flags': []})])
+    with pytest.raises(Stopped):
+        library_units.run(search, None, PROJ, FN, 'C', '', OWN)
+
+
+def test_the_probe_judges_the_units_before_its_finished_mark(monkeypatch):
+    from decompnet import consoles
+    from decompnet.app import project_activity
+    monkeypatch.setattr(profile_probe, 'supported', lambda net, proj: True)
+    monkeypatch.setattr(project_activity, 'active', lambda net, slug: True)
+    monkeypatch.setattr(consoles, 'of', lambda cfg: None)
+    monkeypatch.setattr(profile_probe, 'gather', lambda *a: profile_probe.Facts(own=OWN, header='H'))
+    monkeypatch.setattr(profile_probe, 'finished', lambda *a: pytest.fail('the finished mark was read first'))
+    given = []
+    monkeypatch.setattr(library_units, 'run', lambda *a: given.append(a[4:]) or True)
+    search = SimpleNamespace(net=SimpleNamespace(cfg=lambda proj: {}))
+    assert profile_probe.run(search, None, PROJ, FN, 'C') is True
+    assert given == [('C', 'H', OWN)]
+
+
+def test_an_installed_library_without_the_repair_is_asked_nothing(monkeypatch):
+    monkeypatch.setattr(library_units, 'available', lambda: False)
+    monkeypatch.setattr(library_units, 'evidence', lambda *a: pytest.fail('no repair would read it'))
+    assert library_units.trials(None, PROJ, FN, 'C', '', OWN) == []
+
+
+@pytest.mark.parametrize('toolchain', ['ido-5.3', 'ido-7.1'])
+def test_the_unit_takes_its_registers_from_the_callers_at_o3(tmp_path, toolchain):
+    """The compiler behaviour itself: the helper alone goes on to $t0/$t1 in its loop, in the unit it starts over at $t6."""
+    if not library_units._ready(toolchain):
+        pytest.skip(f'{toolchain} is not installed')
+    if not library_units.available():
+        pytest.skip('the installed decomprepair has no static_helper_caller_unit')
+    from decompnet import compiler, scoring
+    from decompnet.elfobj import extract_function
+    from decompnet.project import compiler_config
+    from decomprepair import registry
+    helper = FILE[FILE.index('static int number(Reader *r) {'):].replace('static ', '').replace('number', FN['name'])
+    alone = FILE[:FILE.index('static int number(Reader *r);')] + helper
+    text = library_units.only(FILE, {'first', 'second'}).replace('number', FN['name'])
+    unit = registry.run(library_units.MODULE, source=alone, name=FN['name'], header='', callees=text)[0][1]
+    listings = []
+    for source in (alone, unit):
+        profile = {'toolchain': toolchain, 'flags': ['-O3', *library_units.DEFAULT_FLAGS]}
+        result = compiler.compile_source(compiler_config(tmp_path, {'compiler': profile}), '', source)
+        assert result.ok, result.log
+        listings.append(scoring.asm_text(extract_function(result.obj, FN['name'])))
+    assert '$t0' in listings[0] and '$t0' not in listings[1]

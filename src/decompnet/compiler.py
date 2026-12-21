@@ -893,8 +893,9 @@ def preprocess_candidate(cfg: CompilerConfig, context_header: str, source: str) 
         return {'text': text, 'cc1': cc1, 'log': log[-2000:]}
 
 
-def preprocess_donor_unit(cfg: CompilerConfig, source: str) -> str | None:
-    """Resolve the donor's conditional C before applying the normal source guards."""
+def preprocess_donor_unit(cfg: CompilerConfig, source: str, *, include: tuple[str, ...] = ()) -> str | None:
+    """Resolve the donor's conditional C before applying the normal source guards. `include`: the header folders of a
+    library the user installed (a pinned toolchain pack, never submitted text), whose file may then include them."""
     if '-c' not in cfg.cmd or len(source.encode()) > MAX_DONOR_UNIT_BYTES:
         return None
     # Check the directives after the compiler's continuations and comment removal.
@@ -902,11 +903,14 @@ def preprocess_donor_unit(cfg: CompilerConfig, source: str) -> str | None:
     directives = re.sub(r'\\\r?\n', '', directives)
     directives = _COMMENTS_AND_STRINGS.sub(
         lambda match: ' ' + '\n' * match[0].count('\n') if match[0].startswith('/') else match[0], directives)
-    if re.search(r'(?im)^[ \t]*#[ \t]*(include(?:_next)?|import|embed|pragma)\b', directives):
+    if not include and re.search(r'(?im)^[ \t]*#[ \t]*(include(?:_next)?|import|embed|pragma)\b', directives):
         return None
     with _workspace('decompnet-donor-') as tmp:
         work = Path(tmp)
         (work / 'include').mkdir()
+        for folder in include:
+            shutil.copytree(folder, work / 'include', dirs_exist_ok=True)
+        headers = [str(path.relative_to(work)) for path in sorted((work / 'include').rglob('*')) if path.is_file()]
         # Classic preprocessors can parse apostrophes in C++-style comments as
         # unterminated character constants even when the compile accepts those comments.
         # Keep strings and physical line numbers, including continued comment lines.
@@ -922,7 +926,7 @@ def preprocess_donor_unit(cfg: CompilerConfig, source: str) -> str | None:
         try:
             with _slot():
                 result = _exec(cfg, work, argv, cfg.timeout, **(
-                    {'inputs':[filename], 'outputs':['unit.i'], 'stage':root}
+                    {'inputs':[filename, *headers], 'outputs':['unit.i'], 'stage':root}
                     if _sandbox_mode(cfg) in ('wsl', 'linux-vm') else {}))
         except subprocess.TimeoutExpired:
             return None
