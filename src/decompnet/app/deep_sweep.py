@@ -19,6 +19,10 @@ from .deep_activity import Activity
 from .purpose_work import Executor
 
 POLL_SECONDS = 15
+# A recovery an error cut short is tried again after a minute, then two, four...: it can cost a lane many compiles, so
+# an error that stays isn't met at every scan.
+RECOVERY_RETRY_SECONDS = 60
+RECOVERY_RETRY_MOST = 15 * 60
 QUEUE_CACHE_SECONDS = 10
 REWRITE_CACHE_SECONDS = 30  # the per-family rewrite totals (tens of thousands of rows in a long pass)
 REWRITE_ROWS_SENT = 2000  # how many of each the status carries; ?full=1 sends them all, for the CSV export
@@ -780,6 +784,7 @@ class Sweeps:
         inflight = set()
         retry_pending = False
         no_c = {}  # function id -> the inputs version under which a lane found no scored C for it
+        retry_at = {}  # function id -> (when to recover it again, the delay that was), after an error cut it short
 
         def collect(timeout):
             nonlocal retry_pending
@@ -925,7 +930,8 @@ class Sweeps:
                             if not current or not fn:
                                 return
                             held = claimed(fid)
-                            fn = deep_source_recovery.prepare(self.net, current, fn, log)
+                            errors = []
+                            fn = deep_source_recovery.prepare(self.net, current, fn, log, deferred=errors.append)
                         if fn['status'] == 'matched':
                             with lock:
                                 stats['matched'] += 1
@@ -936,6 +942,12 @@ class Sweeps:
                             if held or claimed(fid):
                                 return  # (recovery left it to the claim's owner, it didn't look for C: again once the claim ends)
                             with lock:
+                                if errors:
+                                    delay = min(retry_at[fid][1] * 2 if fid in retry_at else RECOVERY_RETRY_SECONDS,
+                                                RECOVERY_RETRY_MOST)
+                                    retry_at[fid] = monotonic() + delay, delay
+                                else:
+                                    retry_at.pop(fid, None)
                                 no_c[fid] = inputs  # (waits for saved C until the inputs change, not sent back each scan)
                             return
                     except BaseException:
@@ -971,10 +983,12 @@ class Sweeps:
                             if fn['status'] != 'open' or dict(fn).get('gone_mark') is not None:
                                 continue
                             if not fn['best_source'] or fn['best_score'] is None:
-                                if (slug in self.net.links or no_c.get(fid) == scan_inputs
+                                if (slug in self.net.links
+                                        or (no_c.get(fid) == scan_inputs and (fid not in retry_at or monotonic() < retry_at[fid][0]))
                                         or (fn['claim_expires'] or 0) > time.time()):
-                                    # Only a room's host recovers its C; a lane found none for these inputs; or an agent
-                                    # holds it, and claims end without changing the inputs, so each scan looks again.
+                                    # Only a room's host recovers its C; a lane found none for these inputs (or met
+                                    # an error, and its retry isn't due); or an agent holds it, and claims end without
+                                    # changing the inputs, so each scan looks again.
                                     waiting += 1
                                     continue
                                 # Recovering scored C takes seconds a function (machine drafts, compiles): done here, one

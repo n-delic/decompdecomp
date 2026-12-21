@@ -110,8 +110,10 @@ def _diagnostic(output):
                 lines[-1][:300] if lines else 'No compiler diagnostic was returned.')
 
 
-def prepare(net, proj, fn, log):
-    """Return the current function row. A failed receipt is valid only for the same inputs and leads."""
+def prepare(net, proj, fn, log, deferred=None):
+    """Return the current function row. A failed receipt is valid only for the same inputs and leads.
+
+    `deferred(error)` is called when an error cut the recovery short: that says nothing about the function's C."""
     slug, pid, fid = proj['slug'], proj['id'], fn['id']
     if slug in net.links:
         return fn  # Only a room host owns the authoritative source and judge.
@@ -195,6 +197,8 @@ def prepare(net, proj, fn, log):
                         reason = f"Machine draft {failure['phase']}: {_diagnostic(failure['reason'])}"
     except (ForkError, NetworkError, OSError) as error:
         log(f"{fn['name']}: C recovery deferred. {error}")
+        if deferred is not None:
+            deferred(error)
         return store.one('SELECT * FROM functions WHERE id=?', fid) or fn
 
     log.check_cancel()

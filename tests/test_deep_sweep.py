@@ -940,6 +940,41 @@ def test_a_claimed_function_is_recovered_once_its_claim_ends(sweep, monkeypatch,
     assert len(recovered) == before + 1
 
 
+def test_a_recovery_an_error_cut_short_is_tried_again_later_and_later(sweep, monkeypatch):
+    """The pass took an error (a busy build, a full disk) for "no C found" and never asked again on a quiet project."""
+    import time
+
+    obj, net, calls, _ = sweep
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name='f1'")
+    now, asked = [1000.0], []
+
+    def draft(agent, proj, fid, *, retry_draft):
+        asked.append(now[0])
+        if len(asked) <= 3:
+            raise NetworkError('The build is busy.')
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET best_source='int f1(void) {return 3;}',best_score=40 WHERE id=?", (fid,))
+        return 'far'
+
+    log = Log()
+
+    def pause(seconds):
+        now[0] += 15
+        log.cancelled = now[0] > 3000  # (a pass that never asks again ends here, instead of hanging the test)
+
+    monkeypatch.setattr(net, 'can_draft', lambda proj: True)
+    monkeypatch.setattr(net, '_autopilot_one', draft)
+    monkeypatch.setattr(deep_sweep, 'POLL_SECONDS', 1)
+    monkeypatch.setattr(deep_sweep, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(deep_sweep, 'time', SimpleNamespace(time=time.time, sleep=pause, monotonic=time.monotonic))
+    obj.run('game', 1, 10, log)
+    assert sorted(calls) == ['f0', 'f1']
+    # The search of f0 may change the inputs once, which asks again at once; the delays only grow from there.
+    waits = [b - a for a, b in zip(asked, asked[1:], strict=False) if b != a]
+    assert waits in ([60, 120, 240], [120, 240])
+
+
 def test_loop_flag_validation(sweep):
     obj, *_ = sweep
     with pytest.raises(NetworkError, match='true or false'):
