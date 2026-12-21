@@ -198,12 +198,15 @@ in `pyproject.toml` and `uv lock` here. A repair that needs the network or a pro
 (`mips_stack`, `mips_regions`, `mips_runtime`, the CP0/FPU leaves `mips_count` etc., since 0.2.0) are names for the
 library's modules (`tests/test_decomprepair.py`); `seeds.intrinsic_leaf` decides which compilers get the leaves. The ~130 tests here that exercise its families with the app's compilers stay here.
 
-A repair that only finds one C shape and writes another can be a rule instead of a module: a JSON file (the
-library's `rules.py` and `rules/abs_idiom.json`, `app/guide/repair-rules.md` for agents) that `registry.declared()` lists
-beside the modules, so every lane runs it. The app points `DECOMP_REPAIR_RULES` at `<home>/.decomp/repair-rules`
+Write a new repair as a JSON rule first, not a Rust module: extend a rule or family that nearly does it, else write
+`rules/<id>.json`, else add the one capability rules lack to the rule engine (`src/modules/rules.rs`,
+`src/rule_files.rs`) and write the rule with it. A new module is only for a real analysis (walking blocks or scopes,
+liveness, computing what to write from the target's code), and its PR says which rule capability was considered and why
+it can't carry the rewrite (the match-function skill, step 5). A rule is one file (`rules/abs_idiom.json` is the
+example, `app/guide/repair-rules.md` explains the keys) that the library's registry lists beside the modules, so every lane runs it. The app points `DECOMP_REPAIR_RULES` at `<home>/.decomp/repair-rules`
 (`app/repair_rules.py`, when a home opens; the Deep Permuter's worker inherits it) and agents write rules there with
 `add_repair_rule`, which saves one only when it makes a child on the function it was written for. A rule that proves itself
-moves into the library by copying its file to `rules/`; one that needs to walk blocks or track scopes is a module.
+moves into the library by copying its file to `rules/` and adding it to `BUNDLED` in `src/rule_files.rs`.
 
 The asset recognisers are a library of their own too, decompassets, in RetroReversing/decomp-assets (public,
 AGPL-3.0, history kept), pinned by tag the same way: the N64 recognisers (textures, sound banks, models, animation,
@@ -226,7 +229,7 @@ Since 0.3.0 the permuter's rewrites are there: `permuter.py`, `app/permuter_loca
 the library's `permuter_gen.py` by path, its helpers beside it. Don't add code to those alias files: change the
 library. The worker's restart check (`permuter_worker.WATCHED`) and `claim_stalls._repair_rules` read a name from
 the library when it lives there, so a moved module needs no new entry.
-A new repair module needs no app wiring: it declares `REPAIR` at its end (families, variants, needs, order, lanes;
+A new rule needs no app wiring, and neither does a module (for what a rule can't say, above): it declares `REPAIR` at its end (families, variants, needs, order, lanes;
 `decomprepair/registry.py`) and `app/library_registry.py` runs it in the draft pass, the beam and the Deep Permuter's local lane and adds
 its families to `AGENT_FAMILIES`; the library's tests fail for a module with `variants` and no `REPAIR`. The modules from before the
 registry (listed in the library's `tests/registry_legacy.txt`) keep their calls in `draft_repairs` and `deep_permuter`.

@@ -67,3 +67,14 @@ def test_the_skill_documents_the_mcp_caller_and_the_session_environment():
     text = (SKILL / "SKILL.md").read_text()
     assert "mcp.py <holder> --list" in text and "do not write your own mcp caller" in " ".join(text.lower().split())
     assert "setup.py env <holder>" in text and (SKILL / "scripts" / "mcp.py").exists()
+
+
+def test_every_brief_asks_for_a_json_rule_before_a_rust_module():
+    """AGENTS.md and the library's own still described a repair as a module after the match skill had put rules first."""
+    def words(path):
+        return " ".join((ROOT / path).read_text().split())
+
+    assert "A new repair is a JSON rule, not a new Rust module" in words(".claude/skills/match-function/SKILL.md")
+    assert "JSON rules (`rules/<id>.json`)" in words(".claude/skills/match-coordinator/SKILL.md")
+    assert "a JSON rule first" in words(".agents/skills/match-coordinator/SKILL.md")
+    assert "Write a new repair as a JSON rule first, not a Rust module" in words("AGENTS.md")

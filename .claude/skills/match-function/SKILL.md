@@ -13,10 +13,10 @@ description: Match one or a batch of open functions by hand against the running 
 - No Deep Permuter and no `scratch_run.py` (see below).
 - **Haiku: never change the repo and never open a PR.** Write the repair report instead (the symptom, the exact C
   before/after, the profile, which function it fixed) in `report_repair` and in your final report; a Sonnet builder
-  implements it. **Every other model (Sonnet, Opus, ...): land the repair as a merged PR** (a decomp-repair family or
-  an app change), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow. **Stop at the
+  implements it. **Every other model (Sonnet, Opus, ...): land the repair as a merged PR** (a JSON rule in
+  decomp-repair before any Rust module, or an app change), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow. **Stop at the
   merged decomp-repair PR:** don't wait for its release and don't run `tools/pin_library.sh`; the user moves the pin
-  later. Name the family that still needs pinning in your report.
+  later. Name the rule or family that still needs pinning in your report.
 - No `try_compiler` and no compiler ranges. The app's `compiler_experiments` trials plus `suggest` (First moves) are the
   way to change a function's profile. The brief's "Closer attempt under another compiler profile" is where to start
   when it is there; before giving up on C that is closer under another profile (`fast_judge.py` records nothing), run it
@@ -943,7 +943,7 @@ says the fix and the library families it names; try those families with `prove_c
 - **Edits that are each worse alone: `prove_chain.py ... --combine 8`.** A stalled step then ranks the non-improving
   children by differing rows, merges pairs and triples of different families (decomprepair `compose`), and judges the
   children of the best three (`--lookahead`). It only combines what the library offers: when it finds nothing, check
-  whether each half of your combination is a child at all (`--list`); a missing half is a family to write, not a
+  whether each half of your combination is a child at all (`--list`); a missing half is a repair to write (a JSON rule first, step 5), not a
   search to widen (docs/learnings/experiment/combined-step-compose-lookahead.md).
   With `--combine` it also demotes children that leave one more value to global.c than their parent (a block-local
   value given a second death: the dead-end shape of the retired `volatile_rmw_counter_share`); `--no-dead-end` skips
@@ -1004,8 +1004,8 @@ orders for the same source. Act on the cause it names (a call argument, a copy, 
    Linux `~/.local/share/decompnet/toolchains`) is the only copy: read it there, read-only. Never install a scratch copy;
    if a source you need is missing, say so in your report instead. Don't search the whole filesystem for
    `sched.c`/`loop.c`/`cse.c`.
-3. **Turn the finding into a rewrite.** The pass's rule is the permuter's guide: a family in decomp-repair that
-   produces the source shape the rule needs (step 5). Record the rule, not only the spelling, in
+3. **Turn the finding into a rewrite.** The pass's rule is the permuter's guide: a repair in decomp-repair (a JSON rule
+   before a Rust module) that produces the source shape the rule needs (step 5). Record the rule, not only the spelling, in
    a `docs/learnings/` finding ("jump.c inverts `if (x) goto A; goto B;` unless an insn sits between them" is
    reusable; "this function needed `goto`" is not).
 

@@ -68,7 +68,8 @@ Brief template notes (for a Haiku or any list-based agent):
   the test targets their change touches (`cargo test --release --test registry_rules`, `--lib -- <module>`); the whole
   suite is refused there and runs in the library's CI, so they merge the library PR only once its `check` passes.
 
-Wording traps that cost runs: "claim exactly once" made agents refuse to release enormous functions — say "release
+Wording traps that cost runs: asking for "a family that declares `REPAIR`" tells an agent to write a Rust module, so
+copy the brief's rule-first sentence as it is, also when you shorten the brief; "claim exactly once" made agents refuse to release enormous functions — say "release
 and re-claim once"; telling agents to tidy before the final try wasted time — polishing does that.
 
 ## When an agent reports
@@ -84,7 +85,7 @@ Verify before you relay anything. A report is not proof.
   module), for Sonnet/Opus matchers. A PR that adds `src/modules/<name>.rs` without saying which rule capability was
   considered and why it can't carry the rewrite goes back to its agent. For Haiku
   matchers collect their repair reports and, after each batch, start a Sonnet builder for every repair no existing
-  family covers (check decomp-repair main's registry first). Matched but no declared family (non-Haiku) → send it back (SendMessage) to build the rules from its edit list, prove them
+  family covers (check decomp-repair main's registry first). Matched but no merged repair for a C step (non-Haiku) → send it back (SendMessage) to build the rules from its edit list, prove them
   from the saved best with prove_chain/fast_judge, never touching the saved match.
 - Not matched and it stopped: if near 0 and it has worked ≥45 minutes without improving, start a stronger-model
   agent on that function with a brief that includes the full state from the report (remaining rows, edit list,
@@ -112,7 +113,7 @@ any problem it caused. Keep it short; no internal IDs.
   checkout (merge origin/main, keep both sides' intent, check library pins contain each other's modules, grep for
   conflict markers, run the related tests). If the owning agent already pushed, discard yours.
 - Watch for patterns across reports — repeated tool friction, the same missing rewrite, the same wrong turn — and
-  turn each into a fix: a skill rule, a script, a library family, or an app change, through its own agent and PR.
+  turn each into a fix: a skill rule, a script, a library repair (a JSON rule first), or an app change, through its own agent and PR.
   Recurring examples that paid off: per-agent folders and claim renewal (setup.py), fast_judge --diff, passes.py,
   prove_chain.py, families.py, a release workflow instead of agents tagging, per-entry learnings files, the shared
   compiler-source folder.
