@@ -302,3 +302,31 @@ def test_prune_keeps_the_library_and_its_test_cache_and_one_folder_per_unit(env)
     assert sorted(p.name for p in inc.iterdir()) == ["decomprepair_core-lib", "decomprepair_core-test", "search-new",
                                                      "search-old"]
     assert sorted(p.name for p in units.iterdir()) == ["bin", "lib", "t1", "t2", "t3", "t4"]
+
+
+def test_the_wrapper_refuses_a_test_run_that_names_no_target(env, tmp_path):
+    """`cargo test --release` builds the library's unit tests and every integration test at release level. Seven
+    agents ran it at once (one for 35 minutes, the load at 85 on 18 cores): a slot builds only the targets a command
+    names, and the library's CI runs the whole suite."""
+    run(env, "claim", "feat/a")
+    wrapper = Path(env["DECOMP_REPAIR_SLOTS"]) / ".cargo" / "rustc-wrapper.sh"
+    fake = tmp_path / "fake-rustc"
+    fake.write_text("#!/bin/sh\necho compiled\n")
+    fake.chmod(0o755)
+    cargo = tmp_path / "cargo"  # stands in for cargo: the wrapper reads its parent's command line
+    cargo.write_text(f'#!/bin/sh\n"{wrapper}" "{fake}" --crate-name decomprepair_core --test\nstatus=$?\nexit $status\n')
+    cargo.chmod(0o755)
+
+    def cargo_run(*args, **extra):
+        return subprocess.run([str(cargo), *args], env=dict(env, **extra), capture_output=True, text=True, timeout=30)
+
+    for whole in (["test", "--release"], ["test", "--release", "--offline", "some_name"], ["t", "--release"],
+                  ["test", "--release", "--", "--test-threads", "2"], ["test", "--release", "--tests"]):
+        refused = cargo_run(*whole)
+        assert refused.returncode == 1 and "compiled" not in refused.stdout, whole
+        assert "the whole test suite is not run in a slot" in refused.stderr
+        assert "--test registry_rules" in refused.stderr and "gh pr checks --watch" in refused.stderr
+    for named in (["test", "--release", "--test", "registry_rules"], ["test", "--release", "--lib", "--", "abs_idiom"],
+                  ["test", "--release", "--test=golden"], ["build", "--release"], ["run", "--release", "--bin", "x"]):
+        assert cargo_run(*named).stdout.strip() == "compiled", named
+    assert cargo_run("test", "--release", DECOMP_REPAIR_FULL_TESTS="1").stdout.strip() == "compiled"  # a person's way through

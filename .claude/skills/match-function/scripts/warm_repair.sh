@@ -52,6 +52,13 @@ setup() {
   # shared by all slots (default: a sixth of the cores, at least 2) and runs rustc at `nice` $DECOMP_REPAIR_NICE
   # (default 15), so the app and its judge come first. A build that waits for a token simply takes longer.
   #
+  # Capping how fast a build runs did not cap how much is built: `cargo test --release` with no target compiles the
+  # library's unit tests (35 MB of source at release level) and all fifteen integration tests, and seven agents ran
+  # it at once, one for 35 minutes, with the load at 85 on 18 cores. The wrapper therefore refuses a compile whose
+  # cargo command is `cargo test` with no target (`--lib`, `--test NAME`, `--bin`, `--doc`, `--example`) and says
+  # which targets to run instead; the library's CI runs the whole suite on every pull request. A person who needs it
+  # all in a slot sets DECOMP_REPAIR_FULL_TESTS=1. A command it cannot read (no `ps`) is let through.
+  #
   # The wrapper also names each crate's incremental cache after the crate alone. rustc names that cache after cargo's
   # `-C metadata`, a hash that includes the package's version, and every release bumps the version (five releases in
   # nine hours): each slot claimed after a release compiled the library and its tests from nothing again, three
@@ -79,6 +86,27 @@ write_wrapper() {  # $1: path, $2: default token count, $3: default niceness; th
 # The cap is soft: a token whose holder died is taken back, and two waiters may both reclaim one.
 case " \$* " in *" --crate-name "*) ;; *) exec "\$@" ;; esac   # version and target probes
 case " \$* " in *" --crate-name ___ "*) exec "\$@" ;; esac
+# The whole test suite is not built in a slot (see warm_repair.sh, setup): only the targets the command names.
+if [ -z "\${DECOMP_REPAIR_FULL_TESTS:-}" ]; then
+  cargo_line="\$(ps -o command= -p "\$PPID" 2>/dev/null || true)"
+  cargo_line=" \${cargo_line%% -- *} "   # what follows `--` goes to the test binary, not to cargo
+  case "\$cargo_line" in
+    *" test "*|*" t "*)
+      case "\$cargo_line" in
+        *" --lib "*|*" --test "*|*" --test="*|*" --bin "*|*" --bin="*|*" --doc "*|*" --example "*|*" --example="*) ;;
+        *)
+          echo "warm_repair: the whole test suite is not run in a slot. It compiles the library's unit tests and every" >&2
+          echo "integration test at release level (minutes of every core; seven such runs at once held the machine at" >&2
+          echo "a load of 85), and the library's CI runs it on your pull request. Run what your change touches:" >&2
+          echo "  cargo test --release --test registry_rules    a rule (tests/registry_rules.rs)" >&2
+          echo "  cargo test --release --test rule_files        the rule engine (tests/rule_files.rs)" >&2
+          echo "  cargo test --release --lib -- <module>        a module's own unit tests" >&2
+          echo "  cargo test --release --test golden            an answer the recorded corpus holds" >&2
+          echo "Then open the pull request and merge it once its check passes (gh pr checks --watch)." >&2
+          exit 1 ;;
+      esac ;;
+  esac
+fi
 name="" kind=lib prev=""
 for a in "\$@"; do
   if [ "\$prev" = "--crate-name" ]; then name="\$a"; fi
