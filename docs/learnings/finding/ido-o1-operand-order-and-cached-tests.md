@@ -11,7 +11,7 @@ date: 2026-12-21
 Ten functions of a multi-overlay N64 racing game, the sweep's best 1951 to 3956 (85 to 120 instructions), all at
 `-g3 -O1 -mips1` with the standard flags; ido-5.3 was exact wherever 7.1 was (and in three where 7.1 was not).
 Seven are byte-identical in fast_judge; four of them are recorded as matched, three wait for the overlay-data fix
-(`/tmp/dd-mr-shared/waiting-for-reimport/`), one stalled at 235.
+(data after an overlay's code that the import names after other overlays), one stalled at 235.
 
 ## Source changes and measured results (fast_judge, ido-5.3 unless said)
 
