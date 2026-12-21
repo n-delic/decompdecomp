@@ -1193,6 +1193,9 @@ class Progress:
         self.unwatchable: dict[str, Path] = {}  # slug -> a folder no watch could be opened for (not tried again)
         self.stamps: dict[str, tuple] = {}  # slug -> the cheap directory/manifest stat a non-forced check compares
         self.published: dict[str, set[str]] = {}  # slug -> the files a sync just wrote or removed
+        # slug -> (the full signature it was made against, what a judge reads of the folder right after this app's own
+        # publish): the narrow check's acknowledgement for the time before the sync that wrote it finishes
+        self.judge_acks: dict[str, tuple] = {}
         self.baselines: OrderedDict[int, _Baseline | None] = OrderedDict()
         self.states: dict[int, _State | None] = {}
         self.sync_changes: dict[str, int] = {}  # kept for restore, which drops every in-memory trace of a project
@@ -1416,6 +1419,7 @@ class Progress:
     def _keep_signature(self, slug: str, signature: tuple) -> None:
         with self.lock:
             self.signatures[slug] = signature
+            self.judge_acks.pop(slug, None)  # (the full acknowledgement covers what it vouched for)
             self.signatures.move_to_end(slug)
             while len(self.signatures) > MAX_SIGNATURES:
                 self.signatures.popitem(last=False)
@@ -1671,7 +1675,7 @@ class Progress:
             self.baselines.pop(project_id, None)
             self.states.pop(project_id, None)
             for cache in (self.disk, self.projected, self.checked, self.results, self.revisions,
-                          self.signatures, self.stamps, self.published, self.sync_changes, self.errors, self._tolerated_logged, self.blocked,
+                          self.signatures, self.stamps, self.published, self.judge_acks, self.sync_changes, self.errors, self._tolerated_logged, self.blocked,
                           self.failed, self.case_checked, self.refusals, self.signature_marks, self.unwatchable):
                 cache.pop(slug, None)
             if (watch := self.watches.pop(slug, None)) is not None:
@@ -1977,7 +1981,11 @@ class Progress:
                     if len(shapes) >= 32:
                         shapes.clear()
                     shapes[slug] = kept
-                inputs = bool(kept[2]) and self._judge_signature(folder) == kept[2]
+                current = self._judge_signature(folder) if kept[2] else None
+                ack = self.judge_acks.get(slug)
+                # (or what this app's own publish left, vouched for as it was written: _acknowledge_judge_inputs)
+                inputs = bool(kept[2]) and (current == kept[2] or (
+                    ack is not None and ack[0] is cached and current == ack[1]))
                 own = inputs and (not function or self._candidate_files_unchanged(folder, function, kept[1]))
                 why = ("the manifest or headers changed" if not inputs else "" if own
                        else "the function's saved files changed")
@@ -2923,9 +2931,59 @@ class Progress:
         if saves.MANIFEST in changes:
             saves._remember_revision(net, slug, json.loads(changes[saves.MANIFEST]))
         self.published[slug] = set(changes) | set(removed)
+        self._acknowledge_judge_inputs(slug, folder, {**changes, **removed})
         self._remember_changes(pid, {**changes, **removed}, files[saves.MANIFEST], config_key,
                                dirty.token, dirty_tokens)
         return bool(changes or removed)
+
+    @classmethod
+    def _judge_items(cls, signature: tuple) -> tuple:
+        """The items of a full signature that a judge reads (_judge_signature's, in its order)."""
+        wanted = {*saves.TOP_FILES, *cls.JUDGE_FOLDERS}
+        return tuple(item for item in signature if item[0] in wanted or item[0].split('/', 1)[0] in cls.JUDGE_FOLDERS)
+
+    def _acknowledge_judge_inputs(self, slug: str, folder: Path, written: dict[str, str | None]) -> None:
+        """Vouch, at once, for the manifest and headers this app's own publish just wrote.
+
+        The full signature is acknowledged only at the end of the sync, after the database records the publish and
+        every saved file is read again: seconds to minutes on a busy machine. Until then the judge's narrow check saw
+        a manifest unlike the acknowledged one and took the full check behind the project lock this very sync holds,
+        which every compile of the project then waited for. A match saved with a compiler profile for one function
+        always lands there, because a changed compiler setting is published at once (a plain match waits for the next
+        batch, Progress.deferring). Here the files a judge reads are read back: the ones written must hold exactly
+        the bytes written, and every other one must still be what the last full check saw, else nothing is
+        vouched for and the full check stays the answer."""
+        cached = self.signatures.get(slug)
+        if cached is None:
+            return
+        try:
+            known = {item[0]: item for item in self._judge_items(cached)}
+            before = self._judge_signature(folder)
+            if not before or not known:
+                return
+            # (a joined manifest's side files are written with it)
+            touched = set(written) | (set(saves.SIDE_FILES.values()) if saves.MANIFEST in written else set())
+            # (a folder's own time moves when a file in it is added or removed)
+            touched |= {folder_name for folder_name in self.JUDGE_FOLDERS
+                        if any(name.startswith(folder_name + "/") for name in written)}
+            names = {item[0] for item in before}
+            if any(name not in names and name not in touched for name in known):
+                return
+            if any(item[0] not in touched and known.get(item[0]) != item for item in before):
+                return
+            for name, text in written.items():
+                if name not in saves.TOP_FILES and not name.startswith(tuple(f"{d}/" for d in self.JUDGE_FOLDERS)):
+                    continue
+                if text is None:
+                    if os.path.lexists(folder / name):
+                        return
+                elif saves.read_saved(folder, name) != text:
+                    return
+            if self._judge_signature(folder) != before:
+                return
+        except (OSError, UnicodeError, NetworkError):
+            return
+        self.judge_acks[slug] = (cached, before)
 
     def _refused(self, slug: str, folder: Path, names, disk: dict[str, str], token, config_key) -> bool:
         """A write found the folder not as this sync read it, and rolled back. Return False (the next sync reads the

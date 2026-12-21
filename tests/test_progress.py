@@ -4641,3 +4641,57 @@ def test_the_pause_also_holds_a_full_recheck_of_unchanged_saved_functions(projec
         net.progress.sync("game", force=True)
     assert ("f", "good local\n") in judged
     assert not net.progress._pending_match_checks(net.store, pid)
+
+
+def test_a_match_saved_with_a_function_only_profile_doesnt_send_other_compiles_to_the_full_check(project, monkeypatch):
+    """A match saved with a compiler profile for one function is published at once (a compiler setting isn't
+    deferred like a plain match). From the write until the end of that sync the manifest differed from the
+    acknowledged one, so each compile of the project took the full check, queued behind the project lock the
+    publishing sync held (minutes, in a busy app). What this app wrote is vouched for as it is written."""
+    from decompnet.app import source_preparation as prep
+    net, folder, _ = project
+    worker = net.progress
+    agent, _ = net.local_agent("autopilot")
+    net._update_cfg("game", lambda cfg: cfg.update(compiler={"toolchain": "ido-5.3", "flags": ["-O2"]}))
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(){x}',best_score=10 WHERE name='f'")
+    worker.sync("game", force=True)
+    fn = net._function("f", "game")
+    with net.store.tx() as db:
+        db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], agent.id, 0, 9e12))
+    expected = prep.inputs(net, net.project_row("game"), fn)
+    full, seen = [], []
+    real_sync, real_remember = worker.sync, worker._remember_changes
+    monkeypatch.setattr(worker, "sync", lambda slug, **kw: (full.append(1) if kw.get("force") else None) or real_sync(slug, **kw))
+
+    def remember(*args, **kw):
+        # (the publish has written the manifest; the sync hasn't acknowledged it yet: another helper's compile now)
+        assert "function_compilers" in (folder / saves.MANIFEST).read_text()
+        full.clear()
+        seen.append(worker.check_for_judging("game", function="g"))
+        seen.append(list(full))
+        return real_remember(*args, **kw)
+    monkeypatch.setattr(worker, "_remember_changes", remember)
+    with worker.judging("game"):
+        net._record(fn, agent, 0, "int f(){}", 0, matched=True,
+                    effective_settings={"compiler": {"toolchain": "ido-5.3", "flags": ["-O3"]}},
+                    prepared_header="int x;", prepared_inputs=expected,
+                    prepared_compiler={"toolchain": "ido-5.3", "flags": ["-O3"]})
+    assert seen and seen[0] is False and seen[1] == [], worker.judge_checks
+
+
+def test_an_edit_made_meanwhile_is_not_vouched_for_with_the_publish(project):
+    """The vouching covers the files this app wrote, and only while the others are what the last full check saw."""
+    net, folder, _ = project
+    worker = net.progress
+    text = saves.read_saved(folder, saves.MANIFEST)
+    worker._acknowledge_judge_inputs("game", folder, {saves.MANIFEST: text})
+    assert worker.judge_acks.get("game")  # (the manifest as it stands is what was written)
+    worker.judge_acks.clear()
+    worker._acknowledge_judge_inputs("game", folder, {saves.MANIFEST: text + " "})  # (not what the file holds)
+    assert not worker.judge_acks
+    (folder / "include").mkdir(exist_ok=True)
+    (folder / "include" / "other.h").write_text("int y;\n")  # (an edit nobody here wrote)
+    worker._acknowledge_judge_inputs("game", folder, {saves.MANIFEST: text})
+    assert not worker.judge_acks
+
