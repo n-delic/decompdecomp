@@ -86,3 +86,14 @@ and masked-value reuse. The first integrated run used nine compiles including ba
 resetting the checkpoint with the learned recipe and cleared miss cache used five. Both took
 about eight seconds on this host. This is a retrospective regression control, not additional
 game progress, a fresh-game benchmark, or evidence of measured agent-token savings.
+
+## Family outcomes for the repair library
+
+`python tools/repair_family_outcomes.py --home <data home> --output families.json` writes what each repair family
+earned on that home's measured trials (`repair_policy`): attempted, improved, matched and failed compiles, per
+processor and mismatch kind, with combinations (`a+b`) kept apart, and a verdict (`matched`, `improved`, `sparse`
+under 32 trials, `never_improved`). `--tsv`, `--verdict never_improved` and `--min-attempted N` narrow it. It names no
+game, function or compiler setup, and reads the database with `?mode=ro`. Use it in decomp-repair to choose families
+to merge or retire; a family the library has and the report lacks was never tried on that home. The counts are one
+home's games: `never_improved` is a reason to look at a family, and a family whose every trial failed to compile is
+likely writing C its compilers refuse.
