@@ -452,6 +452,58 @@ def validated_tail_tables(cfg: dict, rom: bytes, *, big_endian: bool = True, occ
     return sorted(out)
 
 
+def bank_tables(cfg: dict, rom: bytes, *, big_endian: bool = True, occupied=()) -> list[tuple[int, int, int, int, int]]:
+    """(code_rom_start, code_rom_end, rom_start, vram, vram_end) of the jump tables a RAM-slot bank keeps in raw bytes
+    that don't directly follow it, for that bank's own code only.
+
+    `slot_data` maps the raw bytes right after a bank. The import can cut one overlay into several segments, with
+    other code or raw bytes between them, and the overlay's .rodata is then after the last one: an N64 racing game's
+    overlay has its tables 0x20D84 bytes past the end of the segment whose switches read them, so an exact switch
+    there judged 1 forever ("the ROM has no bytes at D_801950C8"). Which segments were loaded together isn't known,
+    so nothing but the tables is mapped: each is read by a bounds-checked dispatch of the bank, lies at the bank's own
+    ROM-to-RAM offset in a `bin` segment with no address, and every one of its entries is an instruction of the bank.
+    Another bank may hold the same addresses, as in `slot_data`; memory that is always loaded (`occupied`, and code
+    with no slot) may not."""
+    from ..arch.mips_indirect import jump_table
+
+    raw = [s for s in cfg.get("segments", []) if isinstance(s, (dict, list))]
+
+    def start_of(seg):
+        return seg[0] if isinstance(seg, list) and seg else seg.get("start") if isinstance(seg, dict) else None
+
+    banks, bins, taken = [], [], list(occupied)
+    for i, seg in enumerate(raw):
+        start = start_of(seg)
+        end = next((at for s in raw[i + 1:] if (at := start_of(s)) is not None), None)
+        if not (isinstance(seg, dict) and isinstance(start, int) and isinstance(end, int) and start < end <= len(rom)):
+            continue
+        vram = seg.get("vram")
+        if seg.get("type") == "bin" and vram is None:
+            bins.append((start, end))
+        elif isinstance(vram, int):
+            if seg.get("type") == "code" and seg.get("exclusive_ram_id"):
+                banks.append((start, end, vram - start))
+            else:
+                taken.append((vram, vram + end - start))
+    order = "big" if big_endian else "little"
+    out = set()
+    for start, end, delta in banks:
+        def read(address, size, delta=delta):
+            offset = address - delta
+            return rom[offset:offset + size] if any(lo <= offset and offset + size <= hi for lo, hi in bins) else None
+
+        for address, branch in _indexed_table_sites(rom, start, end, big_endian):
+            if read(address, 4) is None:
+                continue
+            witness = jump_table(rom, start, end, start + delta, branch, order, reader=read)
+            if not witness or witness["state"] != "validated" or witness["table_address"] != address:
+                continue
+            limit = address + 4 * witness["entry_count"]
+            if not any(lo < limit and address < hi for lo, hi in taken):
+                out.add((start, end, address - delta, address, limit))
+    return sorted(out)
+
+
 KSEG0 = 0x80000000
 
 

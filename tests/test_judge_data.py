@@ -354,3 +354,60 @@ def test_tail_table_recovery_rejects_unmapped_destinations_truncation_and_ambigu
     assert split.validated_tail_tables(cfg, rom, occupied=[(0x80200148, 0x80200149)]) == []
     cfg["segments"].insert(0, {"name": "other", "type": "code", "start": 0x800, "vram": 0x80200148})
     assert split.validated_tail_tables(cfg, rom) == []
+
+
+def _split_overlay_switch():
+    """A bank whose switch table lies past other code: bank, another module's code, raw bytes with the table."""
+    rom, _, cases = _bounded_tail_switch()
+    return rom, {"segments": [
+        {"name": "bank", "type": "code", "start": 0x1000, "vram": 0x80200000, "exclusive_ram_id": "a"},
+        {"name": "other", "type": "code", "start": 0x1100, "vram": 0x80400000},
+        {"type": "bin", "start": 0x1120},
+        {"name": "rival", "type": "code", "start": 0x1200, "vram": 0x80200100, "exclusive_ram_id": "b"},
+        {"type": "bin", "start": 0x1300}, [len(rom)],
+    ]}, cases
+
+
+def test_the_judge_reads_a_banks_switch_table_past_the_code_after_the_bank(tmp_path):
+    """An N64 racing game's overlay was imported as several segments, its .rodata after the last one, and a rival
+    bank covers those addresses: every exact switch in the first segment judged 1 ("the ROM has no bytes")."""
+    from types import SimpleNamespace
+
+    from decompnet.rom.verifier_link import PackReader
+
+    rom, cfg, cases = _split_overlay_switch()
+    table = 0x80200140
+    assert split.slot_data(cfg, rom) == [] and split.load_images(cfg, rom) == []
+    assert split.bank_tables(cfg, rom) == [(0x1000, 0x1100, 0x1140, table, table + 12)]
+
+    (tmp_path / "rom.z64").write_bytes(rom)
+    (tmp_path / "game.yaml").write_text(yaml.safe_dump(cfg))
+    segs = [vars(s) for s in split.segments_from_config_data(cfg)]
+    engine = _Engine({"segments": segs, "rom": {"file": "rom.z64", "sha1": "unused"}})
+    _Engine._roms = {}
+    proj = {"id": 1, "root": str(tmp_path)}
+    read = RomNetwork.reader(engine, proj, {"rom_offset": 0x1000})
+    assert read(table, 12) == cases
+    # the rival bank's functions still read their own bytes there, not this bank's table
+    assert RomNetwork.reader(engine, proj, {"rom_offset": 0x1200})(table, 12) == bytes(rom[0x1240:0x124C])
+    inputs = PackReader(engine, proj, {"rom_offset": 0x1000}).inputs(SimpleNamespace(by_name={}, by_addr={}))
+    assert inputs["slot_images"] == [(0x1140, table, table + 12)]
+
+
+def test_a_banks_table_is_mapped_only_when_every_entry_proves_it():
+    rom, cfg, _ = _split_overlay_switch()
+    rom[0x1148:0x114C] = (0x80200180).to_bytes(4, "big")  # an entry outside the bank
+    assert split.bank_tables(cfg, rom) == []
+
+    rom, cfg, _ = _split_overlay_switch()
+    assert split.bank_tables(cfg, rom, occupied=[(0x80200148, 0x80200149)]) == []  # always-loaded memory
+    cfg["segments"][1]["vram"] = 0x80200140  # code with no slot at the table's addresses
+    assert split.bank_tables(cfg, rom) == []
+
+    rom, cfg, _ = _split_overlay_switch()
+    cfg["segments"][2] = {"name": "code", "type": "code", "start": 0x1120, "vram": 0x80500000}  # not raw bytes
+    assert split.bank_tables(cfg, rom) == []
+
+    rom, cfg, _ = _split_overlay_switch()
+    del cfg["segments"][0]["exclusive_ram_id"]
+    assert split.bank_tables(cfg, rom) == []

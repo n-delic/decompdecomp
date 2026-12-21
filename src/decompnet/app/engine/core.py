@@ -673,6 +673,9 @@ def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
                     occupied = [(vram, end) for _, vram, end in _load_images(net, proj)]
                     occupied.extend((vram, end) for _, _, _, vram, end in banks)
                     banks.extend(split.validated_tail_tables(data, rom, big_endian=big_endian, occupied=occupied))
+                    # (a bank's tables past other segments: only always-loaded memory rules them out)
+                    banks.extend(split.bank_tables(data, rom, big_endian=big_endian, occupied=[
+                        (vram, end) for _, vram, end in _load_images(net, proj)]))
                 break
         if isinstance(cache, OrderedDict):
             _lru_put(cache, key, (rom_entry, banks), MAX_IMAGES)
