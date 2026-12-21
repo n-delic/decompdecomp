@@ -121,3 +121,27 @@ def test_the_functions_own_compiler_keeps_the_order(monkeypatch):
     profile = {'toolchain': 'sn', 'flags': ['-O1']}
     _, _, search, _ = fenced_search(monkeypatch, children, {'a = b; c = d;': 435}, own='sn', profile=profile)
     assert search.judged[1][1] == f'{FENCED} /* 0 */'
+
+
+def test_the_draft_is_repaired_under_the_profile_the_code_points_to(monkeypatch):
+    """From the saved C the climb under the right build stalled at 320; the m2c draft, 1490 there, is two repairs from exact."""
+    _, probed = setup(monkeypatch, {'D': [('narrow_widening', 'D1')], 'D1': [('named_sum_difference', 'D2')]})
+    monkeypatch.setattr('decompnet.app.function_names.canonical_source', lambda fn, source: source)
+    search = Search({'A': 320, 'D': 1490, 'D1': 775, 'D2': 0})
+    fn = dict(FN, seed='D')
+    assert profile_climb.climb_from_draft(search, None, PROJ, fn, FLIPPED_OTHER, 'A', lambda: None) is True
+    assert probed == [('D2', FLIPPED_OTHER)]
+
+
+def test_the_draft_is_left_alone_under_the_functions_own_profile_or_without_one(monkeypatch):
+    setup(monkeypatch, {})
+    monkeypatch.setattr('decompnet.app.function_names.canonical_source', lambda fn, source: source)
+    search = Search({'D': 10})
+    own = {'toolchain': 'sn', 'flags': ['-G0', '-O2', '-mfp64']}
+    assert profile_climb.climb_from_draft(search, None, PROJ, dict(FN, seed='D'), own, 'A', lambda: None) is False
+    assert profile_climb.climb_from_draft(search, None, PROJ, dict(FN, seed=None), OTHER, 'A', lambda: None) is False
+    assert profile_climb.climb_from_draft(search, None, PROJ, dict(FN, seed='A'), OTHER, 'A', lambda: None) is False
+    assert search.judged == []
+
+
+FLIPPED_OTHER = {'toolchain': 'other', 'flags': ['-O2']}

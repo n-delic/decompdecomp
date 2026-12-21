@@ -159,3 +159,30 @@ def test_no_widened_trial_when_the_diff_is_not_address_split(monkeypatch):
     search, judged, suggested, proj, fn = _sweep(net, 'D_800B9ECC[2]')
     assert not SWEEP(search, AGENT, proj, fn, fn['best_source'])
     assert not any('[2]' in source or '[3]' in source for _, source in judged) and not suggested
+
+
+# A clamp to zero: a sign mask (KMC GCC, SN 2.7.2 builds 0001 and 0004) or a branch over a move (builds 0006 and 281)
+def _clamp_words(mask):
+    nor, sra, and_ = 0x00001027 | 2 << 21 | 3 << 11, 0x00031FC3 | 0, 0
+    nor = 0 << 26 | 0 << 21 | 2 << 16 | 3 << 11 | 0x27   # nor $v1,$zero,$v0
+    sra = 3 << 16 | 3 << 11 | 31 << 6 | 3                 # sra $v1,$v1,31
+    and_ = 2 << 21 | 3 << 16 | 2 << 11 | 0x24             # and $v0,$v0,$v1
+    bgez = 1 << 26 | 3 << 21 | 1 << 16 | 2                # bgez $v1,+2
+    move = 0 << 26 | 0 << 21 | 0 << 16 | 3 << 11 | 0x21   # move $v1,$zero
+    return [nor, sra, and_] if mask else [bgez, 0, move]
+
+
+def test_a_clamp_to_zero_reads_as_a_mask_or_a_branch_and_the_mask_weighs_double():
+    from decompnet.app import compiler_fingerprints as cf
+    assert cf.gcc_signals(_clamp_words(True))[cf.ZERO_CLAMP] is True
+    assert cf.gcc_signals(_clamp_words(False))[cf.ZERO_CLAMP] is False
+    assert cf.ZERO_CLAMP not in cf.gcc_signals([0x03E00008, 0])
+    assert cf.ZERO_CLAMP not in cf.gcc_signals(_clamp_words(True) + _clamp_words(False))   # both ways: neither
+    mask, branch = {cf.ZERO_CLAMP: True}, {cf.ZERO_CLAMP: False}
+    assert cf.agreement(mask, branch) == -2 and cf.agreement(mask, mask) == 2
+    assert cf.agreement(branch, branch) == 1 and cf.agreement(branch, mask) == -1
+
+
+def test_the_clamp_probe_is_read_from_its_own_function():
+    from decompnet.app import compiler_fingerprints as cf
+    assert cf.SIGNAL_PROBES['s_clamp'] == cf.ZERO_CLAMP and 's_clamp(' in cf.PROBE

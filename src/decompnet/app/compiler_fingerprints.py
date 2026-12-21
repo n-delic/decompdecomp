@@ -28,6 +28,12 @@ habits are read from the target, each also read from what every installed profil
     compiler's: GCC writes `lbu $a1,table($v0)` and the assembler picks the temporary. SN64 2.7.2's assembler always
     takes `$at`, KMC's and GNU as take the destination. A display-list builder of 411 instructions, written from its
     target as plain C, was 15 off under KMC GCC 2.7.2 for that one temporary alone and exact under SN64 2.7.2 (0001).
+  - a clamp to zero (`if (v < 0) v = 0`) as a mask without a branch (`nor rA,$zero,rX; sra rA,rA,31; and rY,rX,rA`:
+    KMC GCC 2.7.2, SN 2.7.2 builds 0001 and 0004) or as a branch on the sign over a lone `move rX,$zero` (builds 0006
+    and 281). The mask is strong evidence, the branch weaker: those builds also keep a branch when jump.c cannot make the
+    mask (a longer arm, a label with other uses), so `WEIGHTS` counts it once where the mask counts twice, and it ranks
+    profiles, never excludes one. A function whose exact C scored 0 under 0006 and 1000 under 0004 had been searched
+    under 0004 for 45 attempts.
   Each is read from a probe function of its own, so the habits above keep the probes they always had.
 
 A habit the target doesn't show (no call, no division) counts neither way. Ranking only orders the profiles the
@@ -65,10 +71,16 @@ void s_zero(int a) { k(a, 0, 0, 0); }
 float s_literal(float x) { return x * 1.5f + 0.25f; }
 extern unsigned char q_bytes[]; extern int q_words[];
 int s_index(int i, int j) { return q_bytes[i] + q_words[j]; }
+extern int q_clamp;
+int s_clamp(int a, int b) { int v = a - b; if (v < 0) { v = 0; } q_clamp = v; return a - v; }
 """
+ZERO_CLAMP = 'zero clamp as a mask'
 # the probe function each of the GCC- and assembler-telling habits is read from (the other habits never read these)
 SIGNAL_PROBES = {'s_global': 'address register kept for the load', 's_zero': 'zero copied between registers',
-                 's_literal': 'float literals loaded from memory', 's_index': 'indexed loads through $at'}
+                 's_literal': 'float literals loaded from memory', 's_index': 'indexed loads through $at',
+                 's_clamp': ZERO_CLAMP}
+
+WEIGHTS = {(ZERO_CLAMP, False): 1, (ZERO_CLAMP, True): 2}   # (habit, value in the target) -> its weight; others count 1
 
 _seen: dict[tuple[str, tuple[str, ...], bool], dict | None] = {}
 _lock = threading.Lock()
@@ -225,6 +237,23 @@ def gcc_signals(words: list[int]) -> dict:
         out['indexed loads through $at'] = True
     elif through_dest and not through_at:
         out['indexed loads through $at'] = False
+    # a clamp to zero: the sign mask, or a sign branch over a move of that register to zero
+    mask = branch = 0
+    for k, w in enumerate(words):
+        op, rs, rt, rd, fn = w >> 26, (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31, w & 63
+        if op == 0 and fn == 0x27 and (rs == 0) != (rt == 0) and rd:   # nor rA,$zero,rX
+            x = rs or rt
+            nxt = words[k + 1:k + 3]
+            if any(v >> 26 == 0 and v & 63 == 3 and (v >> 6) & 31 == 31 and (v >> 16) & 31 == rd and (v >> 11) & 31 == rd
+                   for v in nxt) and any(v >> 26 == 0 and v & 63 == 0x24 and {(v >> 21) & 31, (v >> 16) & 31} == {x, rd}
+                                         for v in words[k + 2:k + 4]):
+                mask += 1
+        if op == 1 and rt in (0, 1, 2, 3) and rs and any(_zeroes(v) == rs for v in words[k + 1:k + 4]):
+            branch += 1
+    if mask and not branch:
+        out[ZERO_CLAMP] = True
+    elif branch and not mask:
+        out[ZERO_CLAMP] = False
     return out
 
 
@@ -362,7 +391,7 @@ def agreement(target: dict, profile: dict | None) -> int:
     """+1 for each habit the target and the profile share, -1 for each they disagree on; others count nothing."""
     if not profile:
         return 0
-    return sum((1 if profile[h] == v else -1) for h, v in target.items() if h in profile)
+    return sum((1 if profile[h] == v else -1) * WEIGHTS.get((h, v), 1) for h, v in target.items() if h in profile)
 
 
 def candidates(net, proj, cfg: dict, fn, own: dict) -> list[dict]:

@@ -505,6 +505,41 @@ def climb(search, agent, proj, fn, source, profile, score, seed=0, *, require_cl
     return best
 
 
+def climb_from_draft(search, agent, proj, fn, profile, current, check) -> bool:
+    """The m2c draft, repaired under `profile` by the best-child chain, when `profile` is another compiler's than the
+    function's own. True when it was exact (handed to deep_profiles.probe).
+
+    The saved C is tuned to the function's own compiler, and the profile the code's habits point to can score it far
+    worse than the draft: one function was 320 under the right build from its saved C (another program, no repair made
+    it exact) and 1490 from its draft, which two library repairs (narrow_widening, named_sum_difference) made exact. The
+    first-improvement climb never reached it; the chain always starts from the draft here. A best the first climb kept for
+    the profile stays when it is closer."""
+    from ..project import compiler_for
+    seed = fn['seed'] if 'seed' in fn.keys() else None
+    if not seed or search.tested >= search.limit:
+        return False
+    try:
+        from .function_names import canonical_source
+        own = compiler_for(search.net.cfg(proj), fn['vram'], fn)
+        draft = canonical_source(fn, seed)
+    except Exception:  # noqa: BLE001 - one more lead: without the project's records there is none
+        return False
+    flags = lambda f: tuple(f.split() if isinstance(f, str) else f)  # noqa: E731
+    if not draft or draft == current or (own['toolchain'] == profile['toolchain'] and flags(own['flags']) == flags(profile['flags'])):
+        return False
+    check()
+    score = _judge(search, proj, fn, profile, draft)
+    if score is None:
+        return False
+    key = profile['toolchain'] + ' ' + ' '.join(profile['flags'])
+    kept = search.profile_bests.get(key)
+    search.log(f'Its machine draft under {key}: score {score}; repairing it there.')
+    result = climb(search, agent, proj, fn, draft, profile, score, seed=1, check=check, chain=True)
+    if kept is not None and kept[0] <= search.profile_bests.get(key, (result,))[0]:
+        search.profile_bests[key] = kept
+    return result == 0
+
+
 class _ProfileTimeElapsed(Exception):
     """The alternate-profile window ended while time remains for the main search."""
 
@@ -598,6 +633,8 @@ def explore(search, agent, proj, fn, baseline, clean_profile=None):
             else:
                 check()
             if climb(search, agent, proj, fn, source, *found, require_clean=bool(clean_profile), check=check) == 0:
+                return True
+            if not clean_profile and climb_from_draft(search, agent, proj, fn, found[0], source, check):
                 return True
         if not clean_profile:
             return explore_usual(search, agent, proj, fn, source, baseline, check=check)
