@@ -427,9 +427,10 @@ def repair_chain(search, agent, proj, fn, source, score, profile, budget, check,
     return final, best if best is not None else score, spent[0]
 
 
-def climb(search, agent, proj, fn, source, profile, score, seed=0, *, require_clean=False, check=None):
+def climb(search, agent, proj, fn, source, profile, score, seed=0, *, require_clean=False, check=None, chain=False):
     """Greedy search under `profile` from `source` (scoring `score` there). 0 when an exact pair was found and handed
-    to deep_profiles.probe; else the best score reached under the profile (its C kept in search.profile_bests)."""
+    to deep_profiles.probe; else the best score reached under the profile (its C kept in search.profile_bests).
+    `chain`: a best-child repair chain first, as a flipped floating-point profile or another -O level always gets."""
     from decomprepair.permuter import mutate
 
     from . import deep_profiles, repair_asm
@@ -449,7 +450,7 @@ def climb(search, agent, proj, fn, source, profile, score, seed=0, *, require_cl
     seen = {hashlib.sha256(source.encode()).hexdigest()}
     best_source, best = source, score
     spent = 0
-    if fp_variant(search, proj, fn, profile) or level_variant(search, proj, fn, profile):
+    if chain or fp_variant(search, proj, fn, profile) or level_variant(search, proj, fn, profile):
         # (the flipped floating-point profile, or another -O level: the source may need a repair under it too: a
         # best-child chain first)
         best_source, best, spent = repair_chain(search, agent, proj, fn, source, score, profile,
@@ -510,7 +511,8 @@ class _ProfileTimeElapsed(Exception):
 
 def explore_level(search, agent, proj, fn, leads) -> bool:
     """Repair under the -O level the profile probe found clearly closer: `leads` is [(profile, C, its score there)],
-    one level, closest text first. Within the same share of the pass's time as `explore`; True when one was exact."""
+    one level, closest text first. Within the same share of the pass's time as `explore`; True when one was exact.
+    The profile may be another compiler's (profile_probe.CLIMB_FAMILIES), which gets the repair chain as a level does."""
     now = time.monotonic()
     deadline = now + max(0, search.deadline - now) / CLIMB_SHARE
 
@@ -522,7 +524,7 @@ def explore_level(search, agent, proj, fn, leads) -> bool:
     try:
         for profile, source, score in leads:
             check()
-            if climb(search, agent, proj, fn, source, profile, score, check=check) == 0:
+            if climb(search, agent, proj, fn, source, profile, score, check=check, chain=True) == 0:
                 return True
     except _ProfileTimeElapsed:
         search.log('Optimisation level time share reached; continuing with the current settings.')

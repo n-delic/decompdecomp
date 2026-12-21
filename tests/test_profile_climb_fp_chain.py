@@ -132,6 +132,19 @@ def test_another_optimisation_level_gets_the_chain_too(monkeypatch):
     assert probed == [('C', level)] and any('local_weight_ladder' in line for line in search.logs)
 
 
+def test_a_closer_profile_of_another_compiler_gets_the_chain_from_the_probe(monkeypatch):
+    # five functions moved to a GCC were one to three repairs from exact under their project's IDO -g3
+    other = {'toolchain': 'ido', 'flags': ['-g3', '-O1', '-mips1']}
+    given, probed = setup(monkeypatch, {'A': [('reload_temp_inline', 'B')], 'B': [('spill_declaration_order', 'C')]}, options={})
+    chained, chain = [], profile_climb.repair_chain
+    monkeypatch.setattr(profile_climb, 'repair_chain', lambda *a, **k: chained.append(a[6]) or chain(*a, **k))
+    search = Search({'A': 398, 'B': 145, 'C': 0})
+    search.deadline = time.monotonic() + 600
+    assert not profile_climb.level_variant(search, PROJ, FN, other)
+    assert profile_climb.explore_level(search, None, PROJ, FN, [(other, 'A', 398)]) is True
+    assert chained == [other] and probed == [('C', other)]
+
+
 def test_the_families_are_given_the_local_lanes_context(monkeypatch):
     from decompnet.app import draft_repairs, float_literal_words, switch_tables
     monkeypatch.setattr(float_literal_words, 'read', lambda net, proj, fn: {'D_1': 7})

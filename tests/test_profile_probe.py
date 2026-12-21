@@ -1342,6 +1342,18 @@ def test_a_closer_profile_of_an_unsearched_family_is_only_noted():
     assert profile_probe.climb_keys(planned, []) == {profile_probe.key(planned[1])}
 
 
+def test_a_function_moved_to_a_gcc_is_searched_under_its_projects_g3():
+    # a 10-instruction getter of an IDO game kept a GCC profile at 415; its draft was 110 under the project's -g3 -O1 and
+    # exact one repair later, but that profile was only noted
+    ido = {'toolchain': 'ido-7.1', 'flags': ['-O2', '-mips1']}
+    planned = profile_probe.project_default(facts(own=KMC, default=ido))
+    o1 = next(p for p in planned if '-g3' in p['flags'] and '-O1' in p['flags'])
+    keys = profile_probe.climb_keys(planned, [])
+    assert profile_probe.key(o1) in keys
+    lead = profile_probe.closer_level([{**o1, 'score': 110, 'draft': True}], keys, 415, 900)
+    assert [(e['score'], e['toolchain'], '-g3' in e['flags']) for e in lead] == [(110, 'ido-7.1', True)]
+
+
 DADDU_S1_A0 = 0x0080882D  # daddu $s1, $a0, $zero: `move` as GCC 2.8.1's GNU as writes it
 ADDU_S1_A0 = 0x00808821  # addu $s1, $a0, $zero: as KMC GCC 2.7.2's GNU as 2.6 writes it under -mgp32
 DADDU_V0_A0_A1 = 0x0085102D  # daddu $v0, $a0, $a1: a real 64-bit add, no move

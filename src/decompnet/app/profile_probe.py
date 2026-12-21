@@ -98,7 +98,8 @@ RESERVE = 3  # compiles left in a search's allowance before one more profile: it
 # v15: a KMC function that releases its frame before `jr ra; nop` is probed under SN 2.7.2's builds (profile_probes.py)
 # v16: IDO's -g3 is judged like a level (opt_levels.py), and an IDO function built -g gets its -O levels without the -g
 # v17: a library function of an IDO game is probed under libultra's own flags (profile_probes.py)
-SIGNATURE = 'profile-probe-v17:'
+# v18: a function moved to a GCC is searched under its IDO project's -g3 when that is clearly closer (climb_keys)
+SIGNATURE = 'profile-probe-v18:'
 FP_FLAGS = ('-mfp32', '-mfp64')
 # libultra's own names: osXxx, __osXxx, __rmon*, __sc*, the routines whose compiler was the library's, not the game's
 LIBRARY_NAME = re.compile(r'^_{0,2}(?:os[A-Z]|rmon|sc[A-Z])')
@@ -379,13 +380,18 @@ def with_levels(planned, levels) -> list[dict]:
     return out
 
 
-CLIMB_FAMILIES = ('project',)  # (a closer neighbours profile is adopted outright: adopt_neighbours)
+# (a closer neighbours profile is adopted outright: adopt_neighbours)
+CLIMB_FAMILIES = ('project', 'project_default')
 
 
 def climb_keys(planned, levels) -> set:
     """The profiles a clearly closer score is searched under: every -O level, and the project's most used profiles. An IDO game whose default is 7.1 had 90 functions proven under 5.3, and over twenty open near-misses
     scored 2-10 under 5.3 against 30-215 under their own settings; the probe only noted them, since a profile other
-    than a level was never searched, and the C that is exact under 5.3 is spelled differently from the 7.1 best."""
+    than a level was never searched, and the C that is exact under 5.3 is spelled differently from the 7.1 best.
+
+    So are the project's own IDO flags with `-g3`, for a function that was moved to a GCC (project_default): five of one
+    game's were 415 to 995 under the GCC, their machine drafts 110 to 607 under IDO's `-g3 -O1` and exact one to three
+    repairs later. The probe judged the drafts there and only noted them."""
     return {key(item) for item in levels} | {key(item) for item in planned if item.get('family') in CLIMB_FAMILIES}
 
 
