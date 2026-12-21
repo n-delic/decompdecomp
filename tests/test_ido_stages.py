@@ -59,13 +59,16 @@ def test_only_the_recompiled_ido_is_read(monkeypatch):
     assert not ido_stages.supported('gcc-2.7.2-kmc') and not ido_stages.supported('')
 
 
-@pytest.mark.skipif(not toolchains.installed('ido-7.1'), reason='IDO 7.1 is not installed')
-def test_a_real_ido_compile_keeps_its_ugen_stage_and_leaves_the_code_alone(tmp_path):
-    profile = {'toolchain': 'ido-7.1', 'flags': ['-O2', '-mips2', '-G', '0', '-non_shared']}
+@pytest.mark.parametrize('compiler', ['ido-7.1', 'ido-5.3'])
+def test_a_real_ido_compile_keeps_its_ugen_stage_and_leaves_the_code_alone(tmp_path, compiler):
+    # IDO 5.3's -keep keeps no ugen assembly: the listing flag gets it from both
+    if not toolchains.installed(compiler):
+        pytest.skip(f'{compiler} is not installed')
+    profile = {'toolchain': compiler, 'flags': ['-O2', '-mips2', '-G', '0', '-non_shared']}
     source = 'int f(int *a, int n) {\n    int i, s = 0;\n    for (i = 0; i < n; i++)\n        s += a[i] * g;\n    return s;\n}'
     result = ido_stages.diagnose(profile, 'extern int g;\n', source, 'f', root=tmp_path, keep_files=True)
     assert not result.get('skipped'), result
-    assert result['output_unchanged']  # on a case-insensitive disk too, where as1's func.o lands in uopt's func.O
+    assert result['output_unchanged']  # and in the tests' deep temp folder, where ugen's listing needs a short TMPDIR
     stage = result['stages']['ugen']['excerpt']
     assert ' g' in stage and 'mul' in stage  # ugen's macros, before as1 expands them
     assert any(line.lstrip().startswith('L4') for line in stage.split('\n'))  # the loop body's own C line
@@ -87,3 +90,27 @@ def test_compiler_passes_routes_an_ido_function_to_its_stages(monkeypatch):
                         {'toolchain': 'ido-7.1', 'output_unchanged': True, 'stages': {'ugen': {'excerpt': '  L1  jr $31'}}})
     out = compiler_passes.report(Net(), {'id': 1, 'root': '.'}, {'name': 'f', 'unit': 'u', 'vram': 0}, 'int f;')
     assert seen == {'name': 'f'} and 'jr $31' in out and 'ugen' in out
+
+
+LEAF = """void f(int *p, int n) {
+    int i, s, t;
+    FIRST
+    for (i = 0; i < n; i++) { s += p[i]; t ^= p[i]; }
+    p[0] = s; p[1] = t;
+}"""
+
+
+@pytest.mark.parametrize('compiler', ['ido-7.1', 'ido-5.3'])
+def test_a_leaf_colours_values_in_the_order_they_are_first_assigned(tmp_path, compiler):
+    """The rule RULES states (docs/learnings/finding/ido-uopt-register-priority-and-order.md): swapping two first
+    assignments, and nothing else, swaps the two values' registers."""
+    if not toolchains.installed(compiler):
+        pytest.skip(f'{compiler} is not installed')
+    profile = {'toolchain': compiler, 'flags': ['-O2', '-mips2', '-G', '0', '-non_shared']}
+    seen = []
+    for first in ('s = 0; t = 1;', 't = 1; s = 0;'):
+        result = ido_stages.diagnose(profile, '', LEAF.replace('FIRST', first), 'f', root=tmp_path)
+        stage = result['stages']['ugen']['excerpt']
+        seen.append(('$2, $0' in stage, '$3, 1' in stage, '$2, 1' in stage, '$3, $0' in stage))
+    assert seen == [(True, True, False, False), (False, False, True, True)]
+    assert 'first appear' in ido_stages.RULES

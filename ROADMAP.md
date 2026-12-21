@@ -2696,11 +2696,14 @@ reuse the saved map. See [ROM Explorer](docs/ROM_EXPLORER.md) for support and li
   copy, notable instructions) come from `Arch.learning_tags`, which only MIPS has (`arch/mips_learning_tags.py`);
   PowerPC, x86 and ARM functions are matched by their compiler, their last diff and the rarest instructions entries
   name. Few entries cover those compilers yet; give each processor a reader as its entries grow.
-- **IDO's ucode stages.** `compiler_passes` shows IDO's ugen assembly (`app/ido_stages.py`), which says whether
-  a near-miss row was decided before as1 or by its scheduler, but not which of cfe and uopt decided a register:
-  `cc -keep` also leaves the ucode before uopt (`.B`) and after it (`.O`), binary, with nothing here to read them. A
-  ucode reader (the opcode table and operand layout) would let agents diff the two around uopt's allocation; the
-  IRIX-emulated IDO builds (`consoles/n64/irix.py`) keep no stage files at all yet.
+- **IDO's allocation table and ucode stages.** `compiler_passes` shows IDO's ugen assembly (`app/ido_stages.py`)
+  and how uopt allocates (docs/learnings/finding/ido-uopt-register-priority-and-order.md), but not each value's
+  priority for the agent's own C. uopt prints it (`-zdbug:5`: every live range's `adjsave`; `-zdbug:6`: the order
+  and register each got), but ido-static-recomp's libc shim asserts in `ecvt`, so the pinned builds abort on it; a
+  build with `ecvt` implemented wrote byte-identical ucode and the full listing. Fixing it upstream (or pinning such a
+  build) would give IDO the allocation table GCC's `compiler_passes` has. The ucode itself (`.B` before uopt, `.O`
+  after) is binary, with nothing here to read it; the IRIX-emulated IDO builds (`consoles/n64/irix.py`) keep no
+  stage files at all yet.
 - **Near-match tools in project mode and on other GCC consoles.** `compiler_passes` runs only where the app's own
   compiler adapter compiles a native GCC driver (checked on N64 KMC GCC); PS1/PS2/PSP GCC builds need a run each, and
   project-mode units compile through their own build. `score_permutations` needs a standalone objdiff judge worker

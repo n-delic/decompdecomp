@@ -2,17 +2,18 @@
 
 GCC near-matches have pass dumps (compiler_diagnostics); IDO has none, and its near-misses were worked blind. IDO is
 a pipeline of programs: cfe (C to ucode), uopt (the ucode optimizer, which allocates registers), ugen (ucode to
-assembly) and as1 (the assembler, which expands macros, schedules and fills delay slots). `cc -keep` leaves each
-stage's file in the compile's folder, and ugen's is readable assembly: the registers uopt and ugen chose, in the order
-ugen wrote them, with the C line of each. A register that already differs from the target there was chosen by
+assembly) and as1 (the assembler, which expands macros, schedules and fills delay slots). `-Wc,-l,func.s` asks ugen
+for a listing of what it wrote: readable assembly with the registers uopt and ugen chose, in the order ugen wrote
+them, with the C line of each. (`-keep` writes it too on IDO 7.1 but not on 5.3, and on a case-insensitive disk as1's
+func.o lands in uopt's func.O; the listing flag does neither.) A register that already differs from the target there was chosen by
 uopt/ugen (the variables and expressions decide it); a row that only differs in order after as1 was decided by as1's
-scheduler (statement order and dependencies decide it). The ucode files (.B before uopt, .O after) are binary and
+scheduler (statement order and dependencies decide it). How uopt picks the order and the registers:
+docs/learnings/finding/ido-uopt-register-priority-and-order.md, and RULES below. The ucode stages are binary and
 nothing here reads them yet (ROADMAP.md).
 
 Only the statically recompiled IDO (ido-static-recomp's `cc`) runs here: the IRIX-emulated builds go through their
-own driver (consoles/n64/irix.py), which keeps no stage files. On a case-insensitive disk as1's func.o lands in uopt's
-func.O, so the judge's object is still the compiler's final one; `output_unchanged` checks it against a normal
-compile all the same."""
+own driver (consoles/n64/irix.py), which keeps no stage files. `output_unchanged` checks the listing left the
+function's code alone."""
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +27,18 @@ from ..project import compiler_config
 from .compiler_diagnostics import allocated_output
 
 STAGES = ('ugen',)
+LISTING = ('-Wc,-l,func.s',)
+  # ugen's own listing (cc's pass letter for ugen is c), on IDO 5.3 and 7.1 alike
+# How uopt allocates (docs/learnings/finding/ido-uopt-register-priority-and-order.md, from a decompilation of its
+# allocator, checked with its own debug listing): what an agent needs to move a register.
+RULES = ('How uopt allocates (values live across blocks; ugen gives in-block temporaries $t6-$t9): it tries '
+         '$v0 $v1 $a0-$a3 $t0-$t5, then $s0-$s7, and gives each value its cheapest register, the first on a tie '
+         '(a value live across a call costs a move in a caller-saved one, so it takes the lowest unused $s; an '
+         'argument prefers the register it arrives in). In a leaf function values are coloured in the order they '
+         'first appear in the C (first assignment or use; not declaration order), so swapping two first '
+         'assignments swaps their registers. In a non-leaf function the highest priority goes first: '
+         '(loads + stores, each x10 per loop level) / blocks it lives in; one more use inside a loop overtakes, '
+         'a shorter range helps, and priority <= 0 stays in memory.')
 EXCERPT_CHARS = 12000  # of one function's ugen assembly an agent is shown
 STAGE_BYTES = 4 * 1024 * 1024  # of func.s read at all
 # Directives that say nothing about which instructions ugen chose or their order.
@@ -33,6 +46,15 @@ _QUIET = re.compile(r'\s*\.(option|set|frame|mask|fmask|livereg|cpload|cprestore
                     r'rdata|sdata|globl|extern|lcomm|comm|ent|end|aent|file|loc|bgnb|endb|vreg|type|size)\b')
 _LOC = re.compile(r'\s*\.loc\s+(\d+)\s+(\d+)')
 _FILE = re.compile(r'\s*\.file\s+(\d+)\s+"([^"]*)"')
+
+
+def _short_tmp():
+    """The listing compile's TMPDIR as `.tmp`, relative: the same private folder (the compile runs in its own
+    folder, compiler._private_tmp), by a short name. With a listing, ugen reads the symbol table it keeps in TMPDIR
+    through a fixed-size path: past about 116 characters (a data home under /var/folders, as the tests' is) it says
+    "Cannot read symbol table file", on 5.3 and 7.1 alike; normal compiles don't read it. Windows runs IDO's MSYS
+    build, with no /usr/bin/env to set it, so the folder stays as the app names it there."""
+    return ['/usr/bin/env', 'TMPDIR=.tmp', 'TMP=.tmp', 'TEMP=.tmp'] if Path('/usr/bin/env').is_file() else []
 
 
 def supported(tid):
@@ -70,8 +92,8 @@ def function_assembly(text, name):
 
 
 def diagnose(profile, header, source, name, *, root='.', excerpt_chars=EXCERPT_CHARS, keep_files=False):
-    """The candidate compiled twice, normally and with `-keep`, under the function's own IDO profile: the ugen stage
-    of `name`, and whether -keep left the function's code alone. Nothing is recorded or judged. Returns a dict with
+    """The candidate compiled twice, normally and with ugen's listing, under the function's own IDO profile: the ugen stage
+    of `name`, and whether the listing left the function's code alone. Nothing is recorded or judged. Returns a dict with
     'skipped' (a sentence) when it can't."""
     tid = profile.get('toolchain', '')
     if 'cmd' in profile or not supported(tid):
@@ -90,9 +112,9 @@ def diagnose(profile, header, source, name, *, root='.', excerpt_chars=EXCERPT_C
             captured['ugen'] = path.read_bytes()[:STAGE_BYTES].decode(errors='replace').replace('\r\n', '\n')
 
     with capture_artifacts(collect):
-        kept = compile_source(replace(cfg, cmd=[*cfg.cmd, '-keep']), header, source)
+        kept = compile_source(replace(cfg, cmd=[*_short_tmp(), *cfg.cmd, *LISTING]), header, source)
     if not kept.ok:
-        return {'skipped': 'This IDO build did not accept -keep.', 'error': kept.log[:500]}
+        return {'skipped': 'This IDO build did not accept a ugen listing.', 'error': kept.log[:500]}
     try:
         before, after = extract_function(baseline.obj, name), extract_function(kept.obj, name)
         equal = bool(before and after and before.fingerprint() == after.fingerprint()
@@ -103,7 +125,7 @@ def diagnose(profile, header, source, name, *, root='.', excerpt_chars=EXCERPT_C
     if text is None:
         return {'skipped': f'ugen wrote no assembly for {name}.', 'output_unchanged': equal}
     stage = {'bytes': len(text), 'excerpt': text[:excerpt_chars], 'excerpt_cut': len(text) > excerpt_chars}
-    return {'toolchain': tid, 'original_flags': profile.get('flags', []), 'diagnostic_flags': ['-keep'],
+    return {'toolchain': tid, 'original_flags': profile.get('flags', []), 'diagnostic_flags': list(LISTING),
             'output_unchanged': equal, 'stages': {'ugen': stage},
             **({'files': {'s': captured['ugen']}} if keep_files and captured.get('ugen') else {})}
 
@@ -111,9 +133,9 @@ def diagnose(profile, header, source, name, *, root='.', excerpt_chars=EXCERPT_C
 def render(result, revision):
     """The tool's text: the ugen stage and how to read it against the diff."""
     out = [f"IDO stages for revision {revision} ({result.get('toolchain')}, flags "
-           f"{' '.join(result.get('original_flags') or [])} -keep; diagnostic only, nothing recorded)."]
+           f"{' '.join(result.get('original_flags') or [])} {' '.join(LISTING)}; diagnostic only, nothing recorded)."]
     if not result.get('output_unchanged'):
-        out.append('Warning: -keep changed the generated code; read the stage as a lead only.')
+        out.append('Warning: the listing changed the generated code; read the stage as a lead only.')
     stage = (result.get('stages') or {}).get('ugen') or {}
     out += ['',
             "## ugen: the assembly IDO's code generator wrote, before as1 (registers final, order not yet scheduled)",
@@ -124,5 +146,5 @@ def render(result, revision):
             "lui/ori), fills delay slots and may drop a move, so this has fewer rows than the object. Lxx is the line "
             "of your C each instruction came from.",
             f"({stage.get('bytes', 0)} bytes{', excerpt cut' if stage.get('excerpt_cut') else ''})",
-            (stage.get('excerpt') or '').rstrip()]
-    return '\n'.join(out) + '\n\nIDO has no public source; its stage files are the evidence.'
+            (stage.get('excerpt') or '').rstrip(), '', RULES]
+    return '\n'.join(out)

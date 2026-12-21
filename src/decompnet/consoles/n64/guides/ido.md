@@ -19,6 +19,14 @@ profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/fi
    with its C line: a register already wrong there was chosen by uopt/ugen (variables, types,
    expressions); an instruction right there but elsewhere in the object was moved by as1's scheduler
    (statement order, dependencies).
+   How uopt picks (`search_learnings("uopt register priority")` has the evidence): values that live
+   across blocks get `$v0 $v1 $a0-$a3 $t0-$t5`, or the lowest unused `$s` when live across a call,
+   each the cheapest free one, the first on a tie; in-block temporaries are ugen's `$t6-$t9`. In a
+   **leaf** function values are coloured in the order the C first assigns or uses them (not the
+   declaration order): swap two first assignments to swap their registers. In a **non-leaf** function
+   the highest priority goes first: (loads + stores, x10 per loop level) / blocks the value lives in.
+   One more use inside a loop moves a value ahead; a shorter live range helps; a value with too few
+   uses for its reloads stays in memory.
 4. **A plateau:** compare frame/spill and call/branch structure, retaining a small useful alternative
    alongside the lowest-score candidate. Check current-input failed history before repeating work.
 5. **Preserve layout:** retain the original line layout; test formatting separately under the
