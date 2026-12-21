@@ -1475,7 +1475,7 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
     if _layout_matches_db(net, pid, layout):
         log("the saved layout already matches this project")
     else:
-        _join_saved_layout(net, proj, layout, log)
+        _join_saved_layout(net, proj, layout, log, saved_at=manifest.get('saved_at'))
         net.apply_remote_layout(slug, layout, symbols)
     # Saved data names are compiler/linker inputs too. Room layout mirroring only
     # renames functions; without these globals, valid saved C links at wrong addresses.
@@ -1979,13 +1979,29 @@ def _restore_set_aside(store, project_id: int, items: list[dict]) -> None:
                            [(json.dumps(meta), identity) for identity, meta in pending.items()])
 
 
-def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
+def _decided_after(row, saved_at) -> bool:
+    """Whether a function's meta records a boundary decision newer than a manifest saved at `saved_at`."""
+    try:
+        decision = json.loads(row["meta"] or "{}").get("boundary_decision")
+    except ValueError:
+        return False
+    if not isinstance(decision, dict):
+        return False
+    return saved_at is None or float(decision.get("time") or 0) > float(saved_at)
+
+
+def _join_saved_layout(net, proj, layout: list[dict], report=None, saved_at=None) -> None:
     """Switching git branches can undo a split. Join its stored assembly before applying the new splits, keeping the
     tails' attempts on the joined function: they are work agents did, not something a layout change may delete.
 
     A join is planned for the layout entry's own function (same name and address, and only pieces in its own source
     unit), so two overlays that share an address are never joined. Every plan is checked before the first write; a gap
-    or a matched function among the pieces refuses the whole layout instead of deleting work."""
+    or a matched function among the pieces refuses the whole layout instead of deleting work.
+
+    A boundary decision (trim_start, a cut, padding: `boundary_decision` in meta) made after the manifest was saved
+    wins over its layout: the extent is kept as the database has it and the next save publishes it. Without that, a
+    sync of a folder saved before a trim joined the pieces again, deleted the new function and left its body in no
+    function. `saved_at` None (an unknown age) counts the decision as newer."""
     store = net.project_store(proj['id'])
     report = report or (lambda line: None)
     pid = proj["id"]
@@ -2006,6 +2022,9 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         if len(rows) < 2 or rows[0]["id"] != head["id"]:
             continue
         tails = rows[1:]
+        if any(_decided_after(row, saved_at) for row in rows):
+            report(f"kept {head['name']} as it is: a boundary decision made after this save cut it")
+            continue
         if any(tail["status"] == "matched" or tail["matched_source"] for tail in tails):
             raise NetworkError(
                 f"The saved layout would join a function that already matches at 0x{start:08X}. "
@@ -2027,10 +2046,13 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         return
     with store.tx() as db:
         for head, tails, joined, target in plans:
-            db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+? "
-                       "WHERE id=?",
+            meta = json.loads(head["meta"] or "{}")
+            for key in ("gone", "boundary_classification"):   # the joined body is code, not the padding the head was
+                meta.pop(key, None)
+            db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+?,"
+                       "meta=?,gone_mark=NULL WHERE id=?",
                        (joined.size, console.function_insns(joined), target.code, json.dumps(target.to_json()),
-                        console.function_asm(joined), sum(tail["attempts"] or 0 for tail in tails), head["id"]))
+                        console.function_asm(joined), sum(tail["attempts"] or 0 for tail in tails), json.dumps(meta), head["id"]))
             moved = 0
             for tail in tails:
                 moved += db.execute("UPDATE attempts SET function_id=? WHERE function_id=?",

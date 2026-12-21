@@ -1362,6 +1362,41 @@ def test_joining_a_saved_layout_keeps_the_tails_attempts_and_says_what_joined(pr
     assert any("joined g into f" in line and "1 attempt(s)" in line for line in report)
 
 
+def _two_pieces(net, decided_at=None):
+    with net.store.tx() as db:
+        for name, address in (("f", 4096), ("g", 4100)):
+            function = split.RomFunction(name, address, address - 4096, "", [
+                split.AsmLine(address - 4096, address, 0x24020001, "addiu", "$v0, $zero, 1")], Path("unused.s"))
+            db.execute("UPDATE functions SET asm=? WHERE name=?", (net._asm_source(function), name))
+        if decided_at is not None:
+            meta = json.dumps({"boundary_decision": {"action": "trim_start", "time": decided_at},
+                               "gone": True, "boundary_classification": "padding"})
+            db.execute("UPDATE functions SET meta=?,gone_mark=1 WHERE name='f'", (meta,))
+
+
+def test_a_boundary_decision_made_after_the_save_is_not_joined_back(project):
+    """A sync of a folder saved before a trim joined the pieces again and deleted the new function, leaving the body in
+    no function."""
+    net, _, _ = project
+    _two_pieces(net, decided_at=2000.0)
+    report = []
+    saves._join_saved_layout(net, net._project("game"), [{"name": "f", "vram": 4096, "size": 8}], report.append,
+                             saved_at=1000.0)
+    assert net.store.one("SELECT 1 FROM functions WHERE name='g'")
+    assert net.store.one("SELECT size FROM functions WHERE name='f'")["size"] == 4
+    assert any("boundary decision" in line for line in report)
+
+
+def test_a_join_of_an_older_decision_leaves_no_padding_mark_on_the_head(project):
+    net, _, _ = project
+    _two_pieces(net, decided_at=500.0)
+    saves._join_saved_layout(net, net._project("game"), [{"name": "f", "vram": 4096, "size": 8}], saved_at=1000.0)
+    head = net.store.one("SELECT size,meta,gone_mark FROM functions WHERE name='f'")
+    assert head["size"] == 8 and head["gone_mark"] is None
+    assert "gone" not in json.loads(head["meta"] or "{}")
+    assert not net.store.one("SELECT 1 FROM functions WHERE name='g'")
+
+
 def test_a_saved_layout_that_still_lists_a_joined_tail_keeps_the_join(project):
     """A save that kept the piece a join took in (it starts inside the joined function and ends where it ends) used
     to split the function again at that piece, leaving its first instruction as a function of its own."""
