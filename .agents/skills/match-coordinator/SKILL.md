@@ -26,7 +26,8 @@ through `setup.py`. If a model override starts a worker without inherited contex
 the exact skill path in its initial brief. Claims arbitrate selection when no function is assigned.
 
 Each worker should match one function, confirm the app recorded the result, and land any applicable repair
-using match-function's Rust-only repair workflow. An explicitly assigned report-only worker instead reports the
+using match-function's repair workflow (step 5: a JSON rule first, the rule engine widened when a rule can't
+say it, a Rust module only for a real analysis). An explicitly assigned report-only worker instead reports the
 exact source change and evidence for a builder. Ask each worker to return the function, start and final
 scores, decisive edits, compiler profile changes, scaffolding, remaining repair gaps, PR links, and cleanup status.
 
@@ -43,7 +44,7 @@ scores, decisive edits, compiler profile changes, scaffolding, remaining repair 
   and scores, compiler findings, and claim status. Resume with a fresh worker if no stronger model was
   selected. Tell the user if a usage limit stalls the pool.
 - Check decomp-repair's registry before assigning a builder for a report-only worker's missing family.
-  Use a separate worktree for each change and follow match-function's Rust-only workflow, tests, and release
+  Use a separate worktree for each change and follow match-function's rule-first workflow, tests, and release
   and pin process. Consolidate duplicate reports and pass confirmed compiler findings to later workers.
 - When the requested count or time limit is reached, the user stops the session, or eligible work runs out,
   have workers release remaining claims and run their own `setup.py stop`. Verify cleanup before closing

@@ -1,6 +1,6 @@
 ---
 name: match-function
-description: Match one or a batch of open functions by hand against the running decompdecomp app, then turn what the manual work taught into Rust-only decomp-repair families (no Python twins) or app improvements so the next such functions are matched automatically. Use for "get func_X in PROJECT to match", a stuck near-match, "match a function in PROJECT", or "match the next N functions" (claims open functions nobody else holds, lowest saved score, at most 800 instructions).
+description: Match one or a batch of open functions by hand against the running decompdecomp app, then turn what the manual work taught into decomp-repair repairs (a JSON rule when the rewrite fits one; otherwise Rust that widens what rules can say) or app improvements so the next such functions are matched automatically. Use for "get func_X in PROJECT to match", a stuck near-match, "match a function in PROJECT", or "match the next N functions" (claims open functions nobody else holds, lowest saved score, at most 800 instructions).
 ---
 
 # Match a function by hand, then teach the permuter
@@ -1041,23 +1041,58 @@ its children with `fast_judge`.
 For each manual step that moved the score, answer: **could the permuter have done this?**
 
 - Yes, but it didn't: find out why (cap, ordering, budget, a rewrite that never applies to this shape) and fix it.
-- No: write the rewrite or the search guide. Smallest useful form: a function in decomp-repair that takes source
-  and returns variants, with a test that fails without it (see an existing `src/modules/*.rs` for the shape). Prove it by
-  running it on the function you just matched: starting from the state *before* your fix, it must reach the fix.
-- **Every new `decomp-repair` family is Rust-only (no `.py` twin).** The library is a pure Rust crate (std only, no
-  Python). Add one file, `src/modules/<family>.rs`, exporting `pub const REPAIR_META: RustRepairMeta`,
-  `pub fn variants(...)` and `pub fn dispatch(...)`, with a `#[cfg(test)]` unit test; the build script derives the
-  module table from the files, so there is nothing to register by hand (never edit the generated table). Verify in
-  your decomp-repair clone, one cargo command at a time (a release build takes minutes):
+- No: write the rewrite or the search guide, as a **JSON rule first** (below), with a test that fails without it.
+  Prove it by running it on the function you just matched: starting from the state *before* your fix, it must reach
+  the fix.
+- **A new repair is a JSON rule, not a new Rust module.** The library had over 3,000 `src/modules/*.rs` files and
+  three rules: each module is compiled, released and pinned, and most are one C shape rewritten as another, which is
+  exactly what a rule says. A rule is one file, `rules/<id>.json` in decomp-repair (schema 1: `rules/abs_idiom.json`
+  is the worked example, `src/rule_files.rs` and `src/modules/rules.rs` are the schema and engine, and
+  `src/decompnet/app/guide/repair-rules.md` here explains each key). What a rule has today:
+  - `gate.asm_has`: instructions the target's assembly must contain;
+  - up to 8 `sites`, each a multi-line regex on the function body (comments and strings blanked, `@IDENT@` and
+    `@INTEGER@` expanded) with named groups and a `replace` template (`{group}`, `{group:strip}`);
+  - `where` guards per site: `group_equals_any`, `declared_type` (integer);
+  - `prepend_unless_declared` for a prototype, and `children` (`all`: every site in one child, `each`: one per site).
+  Decide in this order, and say in the PR which one applied:
+  1. **An existing rule or family nearly does it** (`families.py <words>`, `decomprepair rules list`): extend that
+     rule's sites or guards. Do not add a second repair for the same shape.
+  2. **It fits a rule as rules are today**: write `rules/<id>.json` and add its line to `BUNDLED` in
+     `src/rule_files.rs` (the shipped rules are compiled into the library by name). Offer steps that only pay off together as one
+     combined child (several sites, `children.all`).
+  3. **It does not fit, because rules lack something** (a guard that reads a declaration's type other than integer,
+     a count of uses, a check on the header or the flags, a site that reads the nearest enclosing block, a template
+     that renames a fresh local): **add that one capability to the rule engine**, in `src/modules/rules.rs` and
+     `src/rule_files.rs`, then write your repair as a rule that uses it. Name the capability for what it checks or
+     writes, not for your function, so the next repair reuses it; build it on the shared parse (`src/index.rs`,
+     `csource::find`, `integer_repair_support::view`) rather than a new scan. Keep it additive: schema 1 rules must
+     load unchanged, and an unknown key or guard must still be refused with a sentence. Give the engine change its
+     own unit tests (the guard accepts, refuses, and its validation sentence), document the key in
+     `rules/abs_idiom.json`'s neighbours' style and in `app/guide/repair-rules.md` here, and raise the limits
+     (`MAX_SITES`, `MAX_WHERE`) only with a reason.
+  4. **Only when the rewrite is a real analysis** (walking blocks or scopes across the whole function, liveness,
+     reading the target's code to compute what to write) is a new module right. Before writing one, write down in
+     the PR which rule capability you considered and why it cannot carry this; "a regex would be long" is not a
+     reason, and "it needs the judge's diff rows" is. A module is then one file, `src/modules/<family>.rs`
+     (`REPAIR_META`, `variants`, `dispatch`, a `#[cfg(test)]` test; never a `.py` twin, never the generated table
+     by hand).
+  Verify in your decomp-repair clone, one cargo command at a time (a release build takes minutes; a rule alone
+  needs no rebuild to try, only to ship):
   ```bash
-  cargo test --release        # unit tests, tests/registry.rs (REPAIR_META is well formed), the golden corpus replay
-  decomprepair run <family> FILE.c --function F     # (target/release/decomprepair) the children it proposes
+  decomprepair rules check rules/<id>.json                      # (target/release/decomprepair) its problems, or ok
+  DECOMP_REPAIR_RULES=<folder holding your rule> decomprepair run rule:<id> FILE.c --function F   # its children
+  cargo test --release        # unit tests, tests/rule_files.rs, tests/registry_rules.rs, the golden corpus replay
   ```
-  `decomprepair propose FILE.c --function F --only <family>` runs the same module through the registry. A change that
-  alters an answer the golden corpus records is deliberate: regenerate those lines as `tests/golden/README.md` says.
-  The app discovers every `REPAIR_META` declaration automatically through the library's registry and
-  `app/library_registry.py` (draft repair path, Deep Permuter beam, local lane, and agent family list), so **there is
-  no app wiring to write**. Offer steps that only pay off together as one combined child.
+  A shipped rule gets a case in `tests/registry_rules.rs` (it is listed, it proposes the child on small made-up C,
+  its gate shuts it) or `tests/rule_files.rs`. A rule is registered as `rule:<id>` and its families are ordinary
+  families: `prove_chain.py --families <family>` and `decomprepair propose ... --only <family>` run it like a
+  module's. A change that alters an answer the golden corpus records is deliberate: regenerate those lines as
+  `tests/golden/README.md` says. The app discovers shipped rules and `REPAIR_META` modules alike through the
+  library's registry and `app/library_registry.py` (draft pass, Deep Permuter beam, local lane, agent family list),
+  so **there is no app wiring to write**.
+  To try a rule in the running app before the library ships it, save it with the MCP tool `add_repair_rule(function,
+  rule)`: it goes to that home's rule folder and is kept only if it makes a child on the function. That is a trial,
+  not the deliverable: the rule still lands in decomp-repair's `rules/`, so every install gets it.
 
 ### Batch mode (matching N functions per batch, e.g. 10)
 
@@ -1065,10 +1100,10 @@ When the user asks to match a batch of open functions that survived the Deep Per
 1. **Select & verify locally first:** Query open functions from the project DB strictly with `?mode=ro` (lowest saved
    score first, skipping jump tables if the local linker stubs ROM reads). Compile and link each candidate locally
    (`compile_source` + `link` with the exact compiler/flags) until all N functions verify `exact == True` (`score == 0`).
-2. **Present the batch + proposed Rust-only families:** Show a concise table of all N verified matches (before -> after
-   score and key insight) plus the 3-5 reusable Rust-only `decomp-repair` families they teach, and wait for user approval
+2. **Present the batch + proposed repairs:** Show a concise table of all N verified matches (before -> after
+   score and key insight) plus the 3-5 reusable `decomp-repair` repairs they teach (each marked rule, rule plus engine capability, or module with its reason), and wait for user approval
    if requested.
-3. **Land repairs in one PR:** Add all new Rust-only families in a single `decomp-repair` PR and merge it. Don't wait
+3. **Land repairs in one PR:** Add all new rules (and any engine capability they need, step 5's order) in a single `decomp-repair` PR and merge it. Don't wait
    for the release or bump the pin: the user moves the pin later; name the families that need it in your report.
 4. **Batch-submit to the running app:** Start one lightweight holder (`setup.py <slug> <first_func> --no-sync --holder batch-sub`),
    loop `mcp.py <holder> claim_function` + `mcp.py <holder> suggest` (with the exact `compiler`, `flags`, and `source`)
@@ -1087,7 +1122,7 @@ When the user asks to match a batch of open functions that survived the Deep Per
   with no version bump and no tag; its release workflow tags the merge. **Then you are done with it: don't wait for the
   release and don't run `tools/pin_library.sh`** (release runs cancel each other when several agents merge, and agents
   sat idle waiting); the user moves the pin later, so name the family that still needs pinning in your report. Once
-  the pin is on origin/main the app runs the module by itself
+  the pin is on origin/main the app runs the rule or module by itself
   (`git fetch -q origin && git show origin/main:pyproject.toml | grep decomprepair`). Run the module in the app's own
   paths from your worktree after `setup.py sync`. While CI runs, keep the next independent local experiment ready
   without changing a worktree used by an active judge. A run's "No module named decomprepair.<x>" means the pinned
