@@ -62,6 +62,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **The draft has an extra or missing call argument.** Drop arguments the target never sets up. Add one the callee's
   matched C reads: a register still holding a value at the call is an argument; a float in an integer register is a
   missing argument; a `bnel` where you wrote `bnez` hints an argument already in `$a0`. (`signatures.py`.)
+- **A discarded call statement (`f(x);`) just before a call whose arguments are calls, one call too many:** it was one
+  of those arguments; the target's `jal` order and the saved registers the results wait in give the order. Write it in
+  place of the guessed argument (`h(a, f(x), f(x), s, g())`, 250 -> 0, IDO -O1; decomp-repair
+  `discarded_call_argument_fold`, docs/learnings/function/ido-o1-discarded-call-is-a-logging-argument.md).
 - **A `void` function whose target ends `move $v0,reg`** returns the object: give it the return type.
 - **An unfilled delay slot before the epilogue means `$v0` is live:** declare `s32` and return nothing.
 - **IDO `-O1`, every instruction right but the frame larger than the target's:** each declared local takes a frame home
