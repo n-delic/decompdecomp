@@ -61,6 +61,9 @@ setup() {
   # which targets to run instead; the library's CI runs the whole suite (a pull request's `check` when enabled, `release` after a merge). A person who needs it
   # all in a slot sets DECOMP_REPAIR_FULL_TESTS=1. A command it cannot read (no `ps`) is let through.
   #
+  # DECOMP_REPAIR_LOOSE_RULES makes a slot's library read its rules/ when it runs, so adding or editing a rule compiles
+  # nothing. Only slots set it: a library that is installed or moved must carry its rules.
+  #
   # The wrapper also names each crate's incremental cache after the crate alone. rustc names that cache after cargo's
   # `-C metadata`, a hash that includes the package's version, and every release bumps the version (five releases in
   # nine hours): each slot claimed after a release compiled the library and its tests from nothing again, three
@@ -73,7 +76,7 @@ setup() {
   rustcs="${DECOMP_REPAIR_RUSTC_MAX:-2}"
   wrapper="$SLOTS/.cargo/rustc-wrapper.sh"
   write_wrapper "$wrapper" "$rustcs" "${DECOMP_REPAIR_NICE:-20}"
-  printf '[build]\njobs = %s\nrustc-wrapper = "%s"\n\n[profile.release]\nincremental = true\n' "$jobs" "$wrapper" \
+  printf '[build]\njobs = %s\nrustc-wrapper = "%s"\n\n[profile.release]\nincremental = true\n\n[env]\nDECOMP_REPAIR_LOOSE_RULES = "1"\n' "$jobs" "$wrapper" \
     >"$SLOTS/.cargo/config.toml"
   [ -d "$SLOTS/repo.git" ] || git clone -q --bare "$REMOTE" "$SLOTS/repo.git"
   git -C "$SLOTS/repo.git" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
@@ -91,7 +94,7 @@ case " \$* " in *" --crate-name ___ "*) exec "\$@" ;; esac
 # The whole test suite is not built in a slot (see warm_repair.sh, setup): only the targets the command names.
 if [ -z "\${DECOMP_REPAIR_FULL_TESTS:-}" ]; then
   cargo_line="\$(ps -o command= -p "\$PPID" 2>/dev/null || true)"
-  cargo_line=" \${cargo_line%% -- *} "   # what follows `--` goes to the test binary, not to cargo
+  cargo_line=" \${cargo_line%% -- *} "   # what follows \`--\` goes to the test binary, not to cargo
   case "\$cargo_line" in
     *" test "*|*" t "*)
       case "\$cargo_line" in

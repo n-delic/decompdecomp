@@ -227,6 +227,7 @@ def test_slot_builds_go_through_a_shared_capped_niced_rustc_wrapper(env, tmp_pat
     cargo = Path(env["DECOMP_REPAIR_SLOTS"]) / ".cargo"
     wrapper = cargo / "rustc-wrapper.sh"
     assert f'rustc-wrapper = "{wrapper}"' in (cargo / "config.toml").read_text()
+    assert '[env]\nDECOMP_REPAIR_LOOSE_RULES = "1"\n' in (cargo / "config.toml").read_text()
     assert "${DECOMP_REPAIR_RUSTC_MAX:-2}" in wrapper.read_text()
     assert "${DECOMP_REPAIR_NICE:-20}" in wrapper.read_text()
     log = tmp_path / "log"
