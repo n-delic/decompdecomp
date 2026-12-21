@@ -133,9 +133,22 @@ def test_only_installed_toolchains_are_planned():
     assert {p['toolchain'] for p in plan} == {'sn-n64-272-0004'}
 
 
-def test_272_builds_are_for_an_sn_2_8_1_function_only():
+@pytest.mark.parametrize('extra', [[], ['-g']])
+def test_a_kmc_function_that_releases_its_frame_before_a_nop_slot_leads_with_sn_2_7_2(extra):
+    # KMC GCC 2.7.2 at -O2 puts the release in the slot; `-g` only imitates the empty one
+    flags = '-G0 -mips3 -mgp32 -mfp32 -O2'
+    own = {'toolchain': 'gcc-2.7.2-kmc', 'flags': [*flags.split(), *extra]}
+    plan = profile_probe.plan(N64, facts(own=own, words=[0x8FBF0014, ADDIU_SP, JR, NOP]))
+    assert keys(plan) == [(t, flags, 'sn272') for t in ('sn-n64-272-0006', 'sn-n64-272-0004', 'sn-n64-272-0001')]
+    assert all(p['lead'] for p in plan)
+
+
+def test_a_kmc_epilogue_that_says_nothing_has_no_sn_2_7_2_probe():
     own = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2']}
-    assert profile_probe.plan(N64, facts(own=own, words=[0x8FBF0014, ADDIU_SP, JR, NOP])) == []
+    assert profile_probe.plan(N64, facts(own=own, words=[0x8FBF0014, JR, ADDIU_SP])) == []  # KMC's own epilogue
+    assert profile_probe.plan(N64, facts(own=own, words=[1, 2, 0x24020001, JR, NOP])) == []  # KMC leaves this one too
+    unfilled = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O0']}  # no level fills it
+    assert profile_probe.plan(N64, facts(own=unfilled, words=[0x8FBF0014, ADDIU_SP, JR, NOP])) == []
 
 
 def test_library_code_points_to_kmc_with_its_own_flags():

@@ -16,6 +16,10 @@ game needed a profile of its own, and each had a tell in the target:
   2.7.2: its GNU as 2.6 writes addu under `-mgp32`, gcc-2.8.1-pm's assembler writes daddu, so `gcc-2.8.1-pm` with the
   function's own flags (two KMC games had 9,047 such open functions and no match among them; 585 of one game's 2,615
   open functions were exact that way with their saved C);
+- an epilogue `addiu $sp, $sp, N; jr $ra; nop` on a function whose own pack is KMC GCC 2.7.2 at -O2 (or -O2 -g, which
+  only imitates it by leaving the slot empty): KMC fills the slot, SN 2.7.2 does not, so its builds, 0006 first, with
+  the function's own flags less `-g` (one KMC-default game: 41 saved sources exact under 0006 unchanged, after 323
+  functions had been matched under KMC `-g`; that leaves the register saves' order to a one-shot fence);
 - library code (libultra's `osXxx`, rmon and scheduler blocks): KMC GCC 2.7.2 with `-G0 -mips3 -O2 -mgp32 -mfp32`,
   the SDK's own compiler (46 of 49 library functions of that game matched with it);
 - a division with no `break 7` check after it, on a function whose own pack is an original SN one: its own compiler and
@@ -71,6 +75,12 @@ def probes(facts) -> list[dict]:
         out.append({'toolchain': PM_281, 'flags': list(facts.own.get('flags') or ()), 'family': 'gcc281_assembler',
                     'lead': True, 'why': 'its target copies registers with `daddu rd, rs, $zero`, which KMC GCC 2.7.2\'s '
                                          'assembler never writes (it writes addu) and gcc-2.8.1-pm\'s does'})
+    flags = list(facts.own.get('flags') or ())
+    if own == KMC and '-O2' in flags and rules.frame_release_before_nop(facts.words):
+        for toolchain in reversed(SN_272):
+            out.append({'toolchain': toolchain, 'flags': [f for f in flags if f != '-g'], 'family': 'sn272', 'lead': True,
+                        'why': 'it releases its frame before `jr ra; nop`, a slot KMC GCC 2.7.2 fills and SN GCC 2.7.2 '
+                               'leaves empty'})
     if own == SN_281 and rules.ends_jr_ra_nop(facts.words):
         order = list(SN_272)
         for toolchain in order:

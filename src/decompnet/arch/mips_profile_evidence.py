@@ -86,6 +86,14 @@ def ends_jr_ra_nop(words) -> bool:
     return before != NOP and not transfer
 
 
+def frame_release_before_nop(words) -> bool:
+    """The code ends `addiu $sp, $sp, N; jr $ra; nop`: the frame is released and the return's slot left empty, though
+    nothing stopped the release from going there. KMC GCC 2.7.2 at -O2 puts it in the slot: of 89,638 functions matched
+    with it in N64 games, 554 end this way."""
+    return len(words) >= 4 and list(words[-2:]) == [JR_RA, NOP] and words[-3] >> 16 == 0x27BD \
+        and 0 < words[-3] & 0xFFFF < 0x8000
+
+
 def keeps_frame_pointer(words) -> bool:
     """The prologue copies `$sp` into `$fp`: GCC's unoptimised (`-O0`) code does it in every function, optimised code
     omits the frame pointer unless it needs one (`alloca`)."""
