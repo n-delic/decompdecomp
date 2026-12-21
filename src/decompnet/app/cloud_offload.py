@@ -194,6 +194,8 @@ def resume(net, jobs, log=None) -> list[str]:
     started = []
     for slug, plan in runs(net).items():
         if plan.get("until") and plan["until"] <= time.time():
+            from . import cloud_setup
+            cloud_setup.finish(net, slug)  # nothing goes on with it, so its spot VM would stay on and bill
             _update_run(net, slug, lambda runs_, slug=slug: runs_.pop(slug, None))
             continue
         if log:

@@ -16,6 +16,17 @@ ACCESS=$(curl -sf -H "Metadata-Flavor: Google" \
   | sed -E 's/.*"access_token" *: *"([^"]+)".*/\1/')
 echo "$ACCESS" | docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}"
 for attempt in 1 2 3; do docker pull "$IMAGE" && break; sleep 10; done
+# A worker whose Python is stuck can't notice that itself (its own idle and hung-search checks stop too, and one such VM
+# stayed on for 14 hours), so this looks from outside at the file its watchdog touches every 10 seconds. Once that is 15
+# minutes old, the thread stacks go to the log and the worker is killed; the machine then powers off below. (Not a
+# health request: each request counts as work and would keep an idle worker on. An older image has no such file.)
+(
+  while sleep 60; do
+    if [ -n "$(docker exec offload find /tmp/offload-heartbeat -mmin +15 2>/dev/null)" ]; then
+      docker kill -s USR1 offload; sleep 10; docker kill offload; break
+    fi
+  done
+) &
 # The worker exits after IDLE minutes with nothing to do; it only listens on this machine, reached by an SSH tunnel.
 # Its scratch folders are in memory: on the boot disk the compiles' small files kept the cores waiting a third of the
 # time and idle half of it (a run measured 14% busy). They hold a few hundred MB; the machine has 32 GB.

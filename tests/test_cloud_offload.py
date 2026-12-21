@@ -430,7 +430,7 @@ def test_worker_notices_its_caller_leaving():
     ours.close()
 
 
-def test_worker_stops_when_idle_and_not_while_searching():
+def test_worker_stops_when_idle_and_not_while_searching(tmp_path):
     """A spot VM powers off once the worker exits, so it must exit after a run ends and never during a search."""
     import threading
 
@@ -446,8 +446,10 @@ def test_worker_stops_when_idle_and_not_while_searching():
     class Server:
         def shutdown(self):
             stopped.set()
-    stop_when_idle(Server(), idle, 1, every=0.01)
+    beat = tmp_path / "heartbeat"
+    stop_when_idle(Server(), idle, 1, every=0.01, heartbeat=beat)
     assert stopped.is_set()
+    assert beat.exists()  # what the VM's start script watches, for a worker too stuck to run this
 
 
 def test_a_worker_with_a_search_stuck_past_its_time_exits_so_its_vm_powers_off():
@@ -536,7 +538,7 @@ def test_a_run_a_restart_cut_short_goes_on_without_resending_what_it_searched(tm
     assert "game" not in cloud_offload.runs(net)  # finished: forgotten
 
 
-def test_resume_starts_each_recorded_run_and_drops_expired_ones(tmp_path):
+def test_resume_starts_each_recorded_run_and_drops_expired_ones(tmp_path, monkeypatch):
     net = _scored(tmp_path, "http://127.0.0.1:1")
     cloud_offload._update_run(net, "game", lambda r: r.update(
         game={"percent": 100, "minutes": 5, "variants": 30, "until": time.time() + 600},
@@ -548,7 +550,11 @@ def test_resume_starts_each_recorded_run_and_drops_expired_ones(tmp_path):
             started.append(kw["project"])
             return "j1"
 
+    from decompnet.app import cloud_setup
+    deleted = []
+    monkeypatch.setattr(cloud_setup, "finish", lambda net, slug: deleted.append(slug))
     assert cloud_offload.resume(net, Jobs()) == ["j1"] and started == ["game"]
+    assert deleted == ["old"]  # its spot VM has no run left to end it
     assert set(cloud_offload.runs(net)) == {"game"}
 
 

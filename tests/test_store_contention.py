@@ -384,3 +384,41 @@ def test_a_second_burst_of_readers_reuses_the_connections_the_first_one_kept(tmp
     finally:
         store.close_readers()
         store.conn.close()
+
+
+@pytest.mark.parametrize('attribute', ['total_changes', 'in_transaction'])
+def test_connection_state_is_read_inside_the_call_lock(tmp_path, attribute):
+    """SQLite 3.55 takes the connection's mutex for these while Python holds the GIL: read outside call_lock during
+    another thread's SQL function they froze the whole process (a cloud worker, for 14 hours)."""
+    store = Store(tmp_path/'app.db')
+    read = threading.Event()
+    reader = threading.Thread(target=lambda: (getattr(store.conn, attribute), read.set()), daemon=True)
+    with store.conn.call_lock:
+        reader.start()
+        assert not read.wait(.2)
+    assert read.wait(5)
+    reader.join(5)
+    store.conn.close()
+
+
+@pytest.mark.parametrize('attribute', ['total_changes', 'in_transaction'])
+def test_reading_connection_state_during_a_sql_function_does_not_deadlock(attribute):
+    """The freeze itself, in a process of its own: a deadlock holds the GIL, so no in-process timeout could end it."""
+    import subprocess
+    import sys
+    script = '''
+import sys, threading, time, zlib
+from decompnet.payload_storage import Connection
+c = Connection(":memory:", check_same_thread=False)
+c.create_function("payload_pack", 1, lambda t: zlib.compress(t.encode() * 50))
+c.execute("create table t(b)")
+end = time.time() + 1.5
+def write():
+    while time.time() < end:
+        c.execute("insert into t with recursive n(v) as (select 1 union all select v+1 from n where v<200) "
+                  "select length(payload_pack('abc'||v)) from n")
+t = threading.Thread(target=write); t.start()
+while time.time() < end: getattr(c, sys.argv[1])
+t.join()
+'''
+    subprocess.run([sys.executable, '-c', script, attribute], check=True, timeout=60)

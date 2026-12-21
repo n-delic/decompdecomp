@@ -262,9 +262,17 @@ class Idle:
             return 0.0 if self.searches else time.monotonic() - self.last
 
 
-def stop_when_idle(server, idle: Idle, minutes: float, every: float = 10.0, exit=os._exit) -> None:
+HEARTBEAT = Path("/tmp/offload-heartbeat")  # the spot VM's start script reads its age from outside this process
+
+
+def stop_when_idle(server, idle: Idle, minutes: float, every: float = 10.0, exit=os._exit, heartbeat: Path | None = None) -> None:
     while True:
         time.sleep(every)
+        if heartbeat is not None:
+            try:
+                heartbeat.touch()
+            except OSError:
+                pass  # (a full scratch folder must not end the watchdog)
         if idle.hung():
             # Its threads never return, so a clean shutdown would wait on them forever: leave now, and the start
             # script powers the machine off.
@@ -424,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     server = ThreadingHTTPServer((args.host, args.port), handler(worker, idle))
     log.info("decompdecomp offload worker on port %d", args.port)
     if args.idle_minutes > 0:
-        threading.Thread(target=stop_when_idle, args=(server, idle, args.idle_minutes), daemon=True).start()
+        threading.Thread(target=stop_when_idle, args=(server, idle, args.idle_minutes),
+                         kwargs={"heartbeat": HEARTBEAT}, daemon=True).start()
     server.serve_forever()
     server.server_close()
     return 0

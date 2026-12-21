@@ -289,6 +289,20 @@ class Connection(sqlite3.Connection):
     __enter__ = serialized(sqlite3.Connection.__enter__)
     __exit__ = serialized(sqlite3.Connection.__exit__)
 
+    # Reading these two waits for the connection's mutex as well since SQLite 3.55, with the GIL held: a cloud worker
+    # froze whole (its watchdog thread too) when one search read total_changes while another's INSERT was in
+    # payload_pack. Only the lock, not `serialized`: that forgets the failed statement's cause, which code reading
+    # in_transaction to roll back still needs.
+    @property
+    def total_changes(self):
+        with self.call_lock:
+            return super().total_changes
+
+    @property
+    def in_transaction(self):
+        with self.call_lock:
+            return super().in_transaction
+
     detail_tables=frozenset()
     _absent_views=(None,frozenset())
     stable_ids=False
