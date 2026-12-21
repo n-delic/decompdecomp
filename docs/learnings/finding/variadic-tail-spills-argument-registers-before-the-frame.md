@@ -18,7 +18,8 @@ The source change, and the measured result before and after (scores, the judge u
   argument registers to `sp+0..0xC` before the frame, and nothing else writes them there.
 - `void f(s32 arg0, s32 arg1, ...)`: 100, `$a0` is not stored. With SN 2.8.1 the spill run starts at the register of
   the LAST NAMED parameter (hypothesis: va_start starts there), so spills from `$a0` mean one named parameter and
-  from `$a1` two. (GCC 2.7.2 KMC stores only the unnamed registers, so there `$a1` can mean one named parameter.)
+  from `$a1` two. (SN 2.7.2 and KMC
+  GCC 2.7.2 start there too: docs/learnings/function/sn272-empty-variadic-stub.md.)
 The library family `variadic_home_spill` (decomp-repair) rewrites the definition's parameter list (and an earlier
 prototype) from that evidence: 110 -> 0 from the saved best.
 
