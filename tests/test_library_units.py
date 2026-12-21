@@ -170,6 +170,7 @@ def test_the_probe_judges_the_units_before_its_finished_mark(monkeypatch):
 def test_an_installed_library_without_the_repair_is_asked_nothing(monkeypatch):
     monkeypatch.setattr(library_units, 'available', lambda: False)
     monkeypatch.setattr(library_units, 'evidence', lambda *a: pytest.fail('no repair would read it'))
+    monkeypatch.setattr(library_units, 'neighbour_trials', lambda *a: [])
     assert library_units.trials(None, PROJ, FN, 'C', '', OWN) == []
 
 
@@ -248,3 +249,63 @@ def test_the_other_static_helpers_take_the_names_the_game_calls_them_by(monkeypa
     named = library_units.named_unit(net, {'id': 1, 'root': '/x'}, fn, unit, {}, '')
     assert named == ('static int func_8000001C(void){return 1;} static int func_80000010(void){return func_8000001C();} '
                      'int caller(void){return func_80000010();}')
+
+
+def test_a_files_level_is_told_by_its_folder():
+    assert library_units.file_level('src/io/pimgr.c') == ('-O1', '-mips2')
+    assert library_units.file_level('src/os/seteventmesg.c') == ('-O1', '-mips2')
+    assert library_units.file_level('src/gu/mtxcatf.c') == ('-O2', '-mips2')
+    assert library_units.file_level('src/audio/seq.c') == ('-O3', '-mips2')
+    assert library_units.file_level('src/libc/ldiv.c') == ('-O3', '-mips2')
+    assert library_units.file_level('src/io/motor.c') == ('-O2', '-mips1')
+
+
+def _row(vram, ultralib=None, build='2.0I/libgultra_rom'):
+    port = {'ultralib': ultralib, 'build': build} if ultralib else None
+    return {'vram': vram, 'meta': json.dumps({'verified_assembly': {'port_source': port} if port else {}})}
+
+
+def test_the_nearest_detected_neighbours_name_the_files_an_open_function_may_belong_to():
+    rows = [_row(0x80001100, 'src/io/a.c'), _row(0x80000F00), _row(0x80001040, 'src/io/b.c'), _row(0x80001080, 'src/io/a.c'),
+            _row(0x80000800, 'src/os/c.c')]
+    asked = []
+    store = SimpleNamespace(all=lambda sql, *args: asked.append(args) or rows)
+    net = SimpleNamespace(project_store=lambda pid: store)
+    got = library_units.neighbour_files(net, PROJ, {**FN, 'vram': 0x80001000, 'id': 7})
+    assert got == [('src/io/b.c', '2.0I/libgultra_rom'), ('src/io/a.c', '2.0I/libgultra_rom')]   # (nearest first, capped, one each)
+    assert asked[0][1:3] == (0x80001000 - library_units.NEIGHBOUR_REACH, 0x80001000 + library_units.NEIGHBOUR_REACH)
+
+
+def test_without_callers_each_same_sized_function_of_the_neighbours_file_is_a_unit(monkeypatch):
+    from decompnet import compiler, project
+    from decompnet.app import predecessor_context
+    text = 'int g;\nint alpha(int x) { return x; }\nstatic int beta(int x) { return x + g; }\nint gamma(int x) { return x - 1; }\n'
+    monkeypatch.setattr(library_units, '_preprocessed', lambda folder, path, build: text)
+    monkeypatch.setattr(library_units, '_ready', lambda toolchain: toolchain == 'ido-5.3')
+    monkeypatch.setattr(library_units, 'neighbour_files', lambda net, proj, fn: [('src/gu/x.c', '2.0I/libgultra_rom')])
+    monkeypatch.setattr(project, 'compiler_config', lambda root, cfg: cfg)
+    seen = []
+    monkeypatch.setattr(compiler, 'compile_source', lambda cfg, header, source: seen.append(cfg) or SimpleNamespace(ok=True, obj=b'o'))
+    monkeypatch.setattr(predecessor_context, 'entries',
+                        lambda obj: {'alpha': (1, 0, 8), 'beta': (1, 8, 16), 'gamma': (1, 24, 16), 'other': (1, 40, 16)})
+    fn = {**FN, 'n_insns': 4}   # 16 bytes: beta and gamma
+    units = library_units.neighbour_trials(None, PROJ, fn, '')
+    profile = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips2', *library_units.LIBRARY_FLAGS]}
+    assert seen[0]['compiler']['flags'][:2] == ['-O2', '-mips2']
+    assert all(p == profile for _, p in units)
+    bodies = [u for u, _ in units]
+    assert any('static int func_80001000(int x) { return x + g; }' in u for u in bodies)   # the static one as it is
+    assert any('int func_80001000(int x) { return x - 1; }' in u and 'static int func_80001000' not in u for u in bodies)
+    assert any('static int func_80001000(int x) { return x - 1; }' in u for u in bodies)  # an exported one as a static
+    assert all('alpha' not in u.replace('int alpha(int x);', '') or 'alpha(int x);' in u for u in bodies)
+
+
+def test_the_unit_takes_its_data_names_from_the_pairs_the_game_reads_in_the_same_place(monkeypatch):
+    from decompnet import elfobj
+    names = {0x80010000: ('D_80010000', 0), 0x80020004: ('gHandle', 4)}
+    net = SimpleNamespace(_rom_target=lambda row: SimpleNamespace(relocs=[(0, 5, 0x80010000), (4, 6, 0x80010000), (8, 6, 0x80020004)]),
+                          symbols=lambda pid: SimpleNamespace(name_at=lambda address: names.get(address, ('?', 9))))
+    body = SimpleNamespace(relocs=[elfobj.Reloc(0, 5, '__osPiDevMgr', 0), elfobj.Reloc(4, 6, '__osPiDevMgr', 0),
+                                   elfobj.Reloc(8, 6, '.bss', 4), elfobj.Reloc(12, 6, 'unseen', 0)])
+    monkeypatch.setattr(elfobj, 'extract_function', lambda obj, name: body)
+    assert library_units._data_names(net, {'id': 1}, {}, b'o', 'f', {}) == {'__osPiDevMgr': 'D_80010000'}

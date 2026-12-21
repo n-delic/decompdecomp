@@ -13,6 +13,11 @@ collects that C (`evidence`), decomprepair's `static_helper_caller_unit` writes 
 it (`profiles`: IDO at -O3, the function's own IDO first). ultralib's text is read where the user installed it; a unit
 that matches is saved as that function's C in the user's own project, like any other.
 
+An open library function with no detected or matched caller to build a unit around (every neighbour is detected, the
+function itself is not) is tried the same way from the files of its nearest detected neighbours (`neighbour_trials`): the
+linker keeps a file's functions together. Each function of such a file that compiles to its size, under the file's own
+level (`file_level`), is judged as the open function; `named_unit` names the globals by the same pairing as the calls.
+
 The library's file calls the helper by its own name, which the project doesn't know (`func_80001000`). Every static
 function the callers share is tried under the project's name; the judge says which one it is, usually the only one.
 """
@@ -188,22 +193,107 @@ def profiles(own) -> list[dict]:
 
 
 def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:
-    """[(unit, profile)] to judge for an open function, [] for nearly all of them (most have no such callers)."""
+    """[(unit, profile)] to judge for an open function, [] for nearly all of them (most have no such callers). With no
+    detected or matched caller to build a unit around, the library's own file of the nearest detected neighbours is
+    tried instead (`neighbour_trials`)."""
     from decomprepair import registry
-    if 'arch' not in proj.keys() or proj['arch'] != 'mips' or (fn['n_insns'] or 0) > MAX_INSNS or not available():
+    if 'arch' not in proj.keys() or proj['arch'] != 'mips' or (fn['n_insns'] or 0) > MAX_INSNS:
         return []
     under = profiles(own)
     if not under:
         return []
     units = []
-    for text in evidence(net, proj, fn):
-        for _, unit in registry.run(MODULE, source=source, name=fn['name'], header=header, callees=text):
-            if unit not in units:
-                units.append(unit)
-    return [(unit, profile) for profile in under for unit in units]
+    if available():
+        for text in evidence(net, proj, fn):
+            for _, unit in registry.run(MODULE, source=source, name=fn['name'], header=header, callees=text):
+                if unit not in units:
+                    units.append(unit)
+    if units:
+        return [(unit, profile) for profile in under for unit in units]
+    return neighbour_trials(net, proj, fn, header)
+
+
+MAX_FILES = 2           # the files of the nearest detected neighbours tried for one function
+NEIGHBOUR_REACH = 0x4000  # bytes either side of the function: the linker keeps a file's functions together
+LIBRARY_FLAGS = ('-G', '0', '-non_shared', '-Xcpluscomm', '-Wab,-r4300_mul', '-woff', '649,838,712')
+
+
+def file_level(relative) -> tuple[str, str]:
+    """(-O level, -mips level) SGI built a libultra file with, told by its folder: io/ and os/ at -O1, gu/ at -O2, audio/
+    and libc/ at -O3, and the motor driver at -O2 with -mips1 (measured on 43 functions of one game, each exact)."""
+    path = str(relative).replace('\\', '/')
+    if path.endswith('io/motor.c'):
+        return '-O2', '-mips1'
+    folder = path.split('/')[-2] if '/' in path else ''
+    return {'audio': '-O3', 'libc': '-O3', 'gu': '-O2'}.get(folder, '-O1'), '-mips2'
+
+
+def neighbour_files(net, proj, fn) -> list[tuple[str, str]]:
+    """[(ultralib file, build)] of the detected library functions nearest `fn` in the address space, the nearest first:
+    the files an open function between them can belong to."""
+    store = net.project_store(proj['id'])
+    vram = fn['vram']
+    rows = store.all('SELECT vram, meta FROM functions WHERE project_id=? AND vram BETWEEN ? AND ? AND id<>?',
+                     proj['id'], vram - NEIGHBOUR_REACH, vram + NEIGHBOUR_REACH, fn['id'])
+    found = []
+    for row in sorted(rows, key=lambda r: abs(r['vram'] - vram)):
+        port = (json.loads(row['meta'] or '{}').get('verified_assembly') or {}).get('port_source') or {}
+        pair = (port.get('ultralib'), port.get('build'))
+        if None not in pair and pair not in found:
+            found.append(pair)
+    return found[:MAX_FILES]
+
+
+def _entry_names(obj, text, size) -> list[str]:
+    """The functions of the compiled file with the open function's size, that the file's text defines."""
+    from ..port.csource import items
+    from . import predecessor_context
+    defined = {name for _, name, _ in items(text) if name}
+    return [name for name, (_, _, length) in predecessor_context.entries(obj).items() if length == size and name in defined]
+
+
+def _static_entry(text, name) -> str:
+    from ..port.csource import items
+    return ''.join(_static(chunk) if found == name and not static else chunk for chunk, found, static in items(text))
+
+
+def neighbour_trials(net, proj, fn, header) -> list[tuple[str, dict]]:
+    """[(unit, profile)]: each function of the library file of a detected neighbour that compiles to the open function's
+    size, under that file's own level, as the open function itself (the file's other exported functions dropped, its
+    statics kept), exported or static. The judge says which one it is. Only the library's own build of the file can be
+    exact: the older-release edits of a function are the permuter's and repairs' work from the exact body."""
+    from .. import compiler
+    from ..project import compiler_config
+    from ..toolchains import ToolchainError
+    from .function_names import rename_identifiers
+    size = (fn['n_insns'] or 0) * 4
+    out = []
+    for path, build in neighbour_files(net, proj, fn):
+        text = _preprocessed(str(proj['root']), path, build)
+        if not text:
+            continue
+        level, mips = file_level(path)
+        for toolchain in ('ido-5.3', 'ido-7.1'):
+            if not _ready(toolchain):
+                continue
+            profile = {'toolchain': toolchain, 'flags': [level, mips, *LIBRARY_FLAGS]}
+            try:
+                result = compiler.compile_source(compiler_config(Path(proj['root']), {'compiler': {**profile, 'timeout': 20}}),
+                                                 header, text)
+                names = _entry_names(result.obj, text, size) if result.ok else []
+            except (ToolchainError, OSError):
+                continue
+            for name in names:
+                for variant in only_variants(text, {name}):
+                    for unit in (variant, _static_entry(variant, name)):
+                        unit = rename_identifiers(unit, {name: fn['name']})
+                        if (unit, profile) not in out:
+                            out.append((unit, profile))
+    return out
 
 
 R_MIPS_26 = 4
+R_MIPS_HI16, R_MIPS_LO16 = 5, 6
 
 
 def _jal_targets(net, row, obj, found, name):
@@ -228,6 +318,30 @@ def _jal_targets(net, row, obj, found, name):
         word = int.from_bytes(target[at:at + 4], 'big' if body.big_endian else 'little')
         pairs.append((symbol, ((row['vram'] + at) & 0xF0000000) | (word & 0x3FFFFFF) << 2))
     return pairs
+
+
+def _data_names(net, proj, row, obj, name, names) -> dict[str, str]:
+    """{the library's data name: the project's name} for each global the unit's body `name` reads or writes through a
+    `%hi/%lo` pair that the game's own copy (`row`) reads at the same place, at the symbol's own address. A global
+    the file defines with an initialiser stays a definition under the project's name; one reached through its section
+    (a file-local `static`) has no name to take, and is left."""
+    from ..elfobj import extract_function
+    body = extract_function(obj, name)
+    target = getattr(net._rom_target(row), 'relocs', None) or []
+    if body is None or not target:
+        return {}
+    at = {(offset, kind): address for offset, kind, address in target}
+    found = {}
+    for reloc in body.relocs:
+        if reloc.type not in (R_MIPS_HI16, R_MIPS_LO16) or reloc.symbol.startswith('.') or reloc.symbol in names:
+            continue
+        address = at.get((reloc.offset, reloc.type))
+        if address is None:
+            continue
+        symbol, offset = net.symbols(proj['id']).name_at(address - reloc.addend)
+        if offset == 0 and found.setdefault(reloc.symbol, symbol) != symbol:
+            return {}   # one name for two addresses: not this body
+    return found
 
 
 def named_unit(net, proj, fn, unit, profile, header) -> str:
@@ -265,6 +379,12 @@ def named_unit(net, proj, fn, unit, profile, header) -> str:
             renames[symbol] = callee['name']
             rows[symbol] = callee   # followed under the unit's own name; the unit is renamed once, at the end
             queue.append(symbol)
+    for name, row in rows.items():
+        try:
+            renames.update({k: v for k, v in _data_names(net, proj, row, result.obj, name, found).items()
+                            if k not in renames})
+        except (OSError, KeyError, ValueError):
+            continue
     return rename_identifiers(unit, renames) if renames else unit
 
 
