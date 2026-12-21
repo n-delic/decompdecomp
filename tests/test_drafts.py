@@ -448,3 +448,32 @@ def test_branch_targets_without_label_lines_get_them_on_their_instructions():
     if seeds.available():
         drafted = seeds.run_m2c(asm, "func_80169878", "mips-ido-c", strict=True)
         assert drafted and seeds.OUTSIDE_BRANCH_NOTE not in drafted and "255.0f" in drafted and "else" in drafted
+
+
+def test_unlabelled_targets_inside_a_float_to_unsigned_fence_are_placed_first():
+    # IDO's float-to-unsigned fence branches to labels inside it; with no label lines (the same import) the fence
+    # is rewritten as a cast without its address comments, so a branch to its first line had no instruction to be
+    # placed on and was drafted as a return: the labels are placed before the fence is read.
+    body = [
+        ("beqz", "$a0, .L80001008_seg"), ("nop", ""),
+        ("cfc1", "$t8, $31"), ("addiu", "$t9, $zero, 0x1"), ("ctc1", "$t9, $31"), ("nop", ""),
+        ("cvt.w.s", "$f6, $f12"), ("cfc1", "$t9, $31"), ("nop", ""), ("andi", "$at, $t9, 0x4"),
+        ("andi", "$t9, $t9, 0x78"), ("beqz", "$t9, .L80001068_seg"), ("lui", "$at, (0x4F000000 >> 16)"),
+        ("mtc1", "$at, $f6"), ("addiu", "$t9, $zero, 0x1"), ("sub.s", "$f6, $f12, $f6"), ("ctc1", "$t9, $31"),
+        ("nop", ""), ("cvt.w.s", "$f6, $f6"), ("cfc1", "$t9, $31"), ("nop", ""), ("andi", "$at, $t9, 0x4"),
+        ("andi", "$t9, $t9, 0x78"), ("bnez", "$t9, .L80001060_seg"), ("nop", ""), ("mfc1", "$t9, $f6"),
+        ("lui", "$at, (0x80000000 >> 16)"), ("b", ".L80001078_seg"), ("or", "$t9, $t9, $at"),
+        ("b", ".L80001078_seg"), ("addiu", "$t9, $zero, -0x1"), ("mfc1", "$t9, $f6"), ("nop", ""),
+        ("bltz", "$t9, .L80001060_seg"), ("nop", ""), ("ctc1", "$t8, $31"), ("or", "$v0, $t9, $zero"),
+        ("jr", "$ra"), ("nop", ""),
+    ]
+    asm = "glabel func_80001000\n" + "".join(
+        f"/* {i * 4:X} {0x80001000 + i * 4:08X} 00000000 */  {op:<10} {args}\n" for i, (op, args) in enumerate(body)
+    ) + "endlabel func_80001000\n"
+    placed = seeds.place_unlabelled_targets(asm)
+    assert ".L80001008_seg:\n" in placed and ".L80001068_seg:\n" in placed and ".L80001060_seg:\n" in placed and ".L80001078_seg:\n" in placed
+    assert "trunc.w.s" in seeds.float_unsigned_conversions(placed)
+    assert ".L80001008_seg:" not in seeds.place_unlabelled_targets(seeds.float_unsigned_conversions(asm))
+    if seeds.available():
+        drafted = seeds.run_m2c(asm, "func_80001000", "mips-ido-c", strict=True)
+        assert drafted and seeds.OUTSIDE_BRANCH_NOTE not in drafted

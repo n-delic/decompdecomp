@@ -1072,7 +1072,7 @@ def run_m2c(asm_text: str, name: str, target: str, context_header: str = "", dat
     m2c refuses a label that a branch-likely handling puts on a delay slot ("refers to a delay slot: add a nop").
     A `nop` before that label is what it asks for and changes nothing the draft shows, so it is added and m2c runs
     again (a function can have several such labels)."""
-    asm_text = place_unlabelled_targets(float_unsigned_conversions(asm_text))
+    asm_text = float_unsigned_conversions(place_unlabelled_targets(asm_text))
     if (cut := cut_outside_branches(asm_text)) != asm_text:
         drafted = run_m2c(cut, name, target, context_header, data_asm, timeout, valid, strict, options)
         note = OUTSIDE_BRANCH_NOTE if ".Loutside_branch" in cut else ""
