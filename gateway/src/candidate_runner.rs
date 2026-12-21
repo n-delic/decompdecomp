@@ -120,6 +120,8 @@ async fn run_one_job(job: JobSpec) -> JobResult {
         cmd.stdin(Stdio::null());
     }
     cmd.kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0); // as compiler_group::own_group: a timeout stops what the job started too
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -162,6 +164,9 @@ async fn run_one_job(job: JobSpec) -> JobResult {
                 return error_result(job.id, started, format!("wait failed: {err}"));
             }
             Err(_) => {
+                if let Some(pid) = child.id() {
+                    crate::compiler_group::stop_group(pid);
+                }
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 (None, true)

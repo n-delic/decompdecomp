@@ -888,6 +888,7 @@ fn prepare_direct_prelude(plan: &Plan, deadline: Instant, stopped: &AtomicBool) 
     let (program, rest) = cpp_argv.split_first()?;
     let mut child = Command::new(program);
     crate::compiler_tmp::private_tmp(&mut child, &probe_dir);
+    crate::compiler_group::own_group(&mut child);
     let mut child = child
         .args(rest)
         .current_dir(&probe_dir)
@@ -914,6 +915,7 @@ fn prepare_direct_prelude(plan: &Plan, deadline: Instant, stopped: &AtomicBool) 
     let (dm_prog, dm_rest) = dm_argv.split_first()?;
     let mut dm_child = Command::new(dm_prog);
     crate::compiler_tmp::private_tmp(&mut dm_child, &probe_dir);
+    crate::compiler_group::own_group(&mut dm_child);
     let mut dm_child = dm_child
         .args(dm_rest)
         .current_dir(&probe_dir)
@@ -1066,8 +1068,7 @@ fn wait_child(child: &mut std::process::Child, deadline: Instant, stopped: &Atom
     loop {
         let now = Instant::now();
         if now >= deadline || stopped.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::compiler_group::stop(child);
             return Ok(None);
         }
         let slice = (deadline - now).min(Duration::from_millis(50));
@@ -1108,8 +1109,7 @@ fn wait_child_poll(child: &mut std::process::Child, deadline: Instant, stopped: 
             Err(error) => return Err(format!("waiting for the compiler failed: {error}")),
         }
         if Instant::now() >= deadline || stopped.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::compiler_group::stop(child);
             return Ok(None);
         }
         std::thread::sleep(Duration::from_micros(poll_us));
@@ -1175,6 +1175,7 @@ fn run_single_step(
     };
     let mut child = Command::new(program);
     crate::compiler_tmp::private_tmp(&mut child, cwd);
+    crate::compiler_group::own_group(&mut child);
     let mut child = child
         .args(rest)
         .current_dir(cwd)
@@ -1235,6 +1236,7 @@ fn run_piped_cc1_as(
     };
     let mut cc1_child = Command::new(cc1_prog);
     crate::compiler_tmp::private_tmp(&mut cc1_child, cwd);
+    crate::compiler_group::own_group(&mut cc1_child);
     let mut cc1_child = cc1_child
         .args(cc1_rest)
         .current_dir(cwd)
@@ -1246,6 +1248,7 @@ fn run_piped_cc1_as(
     let cc1_stdout = cc1_child.stdout.take().ok_or("cc1 stdout pipe missing")?;
     let mut as_command = Command::new(as_prog);
     crate::compiler_tmp::private_tmp(&mut as_command, cwd);
+    crate::compiler_group::own_group(&mut as_command);
     let mut as_child = match as_command
         .args(as_rest)
         .current_dir(cwd)
@@ -1256,14 +1259,12 @@ fn run_piped_cc1_as(
     {
         Ok(child) => child,
         Err(error) => {
-            let _ = cc1_child.kill();
-            let _ = cc1_child.wait();
+            crate::compiler_group::stop(&mut cc1_child);
             return Err(format!("cannot start the compiler {as_prog}: {error}"));
         }
     };
     let Some(cc1_status) = wait_child(&mut cc1_child, deadline, stopped)? else {
-        let _ = as_child.kill();
-        let _ = as_child.wait();
+        crate::compiler_group::stop(&mut as_child);
         why_failed(
             job,
             &format!(
@@ -3895,6 +3896,29 @@ mod tests {
         assert!(text_cpp.starts_with("DRIVER:") && text_cpp.ends_with("func.cpp"), "got {text_cpp}");
         assert!(!job.join("func.cpp").exists(), "func.cpp should be cleaned up after C++ retry");
 
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_compile_stops_the_passes_its_driver_started() {
+        // IDO's `cc` runs `uopt` as a process of its own. Stopping only `cc` at the deadline left `uopt` running for hours.
+        let stage = scratch("timeout-tree");
+        let note = stage.join("pass.pid");
+        let script = format!("sleep 600 & echo $! > \"{}\"; wait", note.display());
+        let mut p = plan(&stage, &["/bin/sh", "-c", &script, "{src}", "{obj}"]);
+        p.timeout = Duration::from_millis(1500);
+        let linker: Linker = Box::new(|_: &[u8]| Err("never linked".into()));
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new(p, linker, recorder, Some(10_000));
+        let _ = shared.native_only("int a(void) { return 1; }");
+        let pass = std::fs::read_to_string(&note).expect("the driver started its pass").trim().to_string();
+        let alive = || Command::new("kill").args(["-0", &pass]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive() {
+            assert!(Instant::now() < deadline, "the pass outlived the compile's deadline");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = std::fs::remove_dir_all(&stage);
     }
 

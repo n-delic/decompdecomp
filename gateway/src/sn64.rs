@@ -513,6 +513,7 @@ fn run_step(argv: &[OsString], timeout: Duration, opts: &StepOpts<'_>) -> Result
         cmd.current_dir(cwd);
         crate::compiler_tmp::private_tmp(&mut cmd, cwd);
     }
+    crate::compiler_group::own_group(&mut cmd);
     if let Some(log) = opts.log {
         let out = log.try_clone().map_err(|e| StepError::Failed(e.to_string()))?;
         let err = log.try_clone().map_err(|e| StepError::Failed(e.to_string()))?;
@@ -539,14 +540,12 @@ fn run_step(argv: &[OsString], timeout: Duration, opts: &StepOpts<'_>) -> Result
             }
             Ok(None) => {
                 if opts.stopped.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    crate::compiler_group::stop(&mut child);
                     return Err(StepError::Aborted("stopped".into()));
                 }
                 let now = Instant::now();
                 if now >= step_deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    crate::compiler_group::stop(&mut child);
                     return Err(StepError::Aborted(format!(
                         "Command '{}' timed out after {} seconds",
                         argv[0].to_string_lossy(),
@@ -558,8 +557,7 @@ fn run_step(argv: &[OsString], timeout: Duration, opts: &StepOpts<'_>) -> Result
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                crate::compiler_group::stop(&mut child);
                 return Err(StepError::Failed(format!(
                     "failed while waiting for {}: {e}",
                     argv[0].to_string_lossy()
