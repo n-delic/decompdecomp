@@ -137,6 +137,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **A few stores or loads in the wrong order:** a store-order grid (`grid.py`). More than 8 statements: a move-one-line hill
   climb, not a full grid.
 - **The target reads a just-stored field back:** write the read-back.
+- **GCC, a base pointer reloaded before every store, register rows only: the sum and a value read through it have each
+  other's registers** (target `addu $v1,$a1,$v0; lhu $v0,0($v1)`): set one shared local before each statement,
+  `it = c->items; it[i].r = 0;`, at every site at once (25 -> 0; decomp-repair `shared_base_reload_local`,
+  docs/learnings/finding/shared-base-reload-local-unties-load-from-sum.md).
 - **A temporary the target keeps in one register across blocks:** reuse one local across the blocks. A local assigned twice
   moves address and constant builds.
 - **Raw offset accesses (`*(T *)((u8 *)p + 0x10)`):** retype as one struct per pointer family. Struct field versus plain
