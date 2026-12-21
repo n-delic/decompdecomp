@@ -122,6 +122,8 @@ def test_similar_suggestions_limit_metadata_first_and_reuse_ranked_results(tmp_p
     with net.store.tx() as db:
         db.execute("UPDATE projects SET arch='mips',big_endian=1,config=? WHERE id=1", (json.dumps(cfg),))
         db.execute("UPDATE functions SET target=?,relocs='[]' WHERE id=1", (code(1),))
+        db.execute("INSERT INTO functions(project_id,name,unit,status,size,n_insns,vram,target,relocs) "
+                   "VALUES(1,'g','','open',40,10,16384,?,'[]')", (code(3),))
         db.execute("INSERT INTO projects(id,slug,name,root,arch,big_endian,config) VALUES(2,'other','Other',?,'mips',1,?)", (str(tmp_path),json.dumps(cfg)))
         fid = db.execute("INSERT INTO functions(project_id,name,status,size,n_insns,vram,target,relocs,matched_source) VALUES(2,'helper','matched',40,10,8192,?,'[]','int helper(void){return 2;}')", (code(2),)).lastrowid
         db.execute("INSERT INTO cross_game_index VALUES(?,2,'different',?,40,0)", (fid, net.twins._compiler_key(cfg['compiler'])))
@@ -132,14 +134,22 @@ def test_similar_suggestions_limit_metadata_first_and_reuse_ranked_results(tmp_p
     first = net.twins.suggestions('game', 'f')
     assert first and first[0]['name'] == 'helper' and first[0]['kind'] == 'similar code; unverified'
     assert net.twins.suggestions('game', 'f') == first
-    shortlist = [q for q in queries if 'SELECT i.function_id,i.size FROM cross_game_index' in q]
-    assert len(shortlist) == 1 and 'LIMIT 400' in shortlist[0]
-    assert 'f.target' not in shortlist[0] and 'matched_source' not in shortlist[0]
-    plan = net.store.all('EXPLAIN QUERY PLAN ' + shortlist[0])
-    assert any('idx_cross_game_compiler_size' in r['detail'] for r in plan)
+    def reads(what):
+        return [q for q in queries if what in q]
+    # one read lists a game's matches, without code or C; one more has the code of the few to compare
+    assert len(reads('FROM cross_game_index i JOIN main.functions')) == 1
+    assert not any('target' in q or 'matched_source' in q for q in reads('FROM cross_game_index i JOIN main.functions'))
+    assert len(reads('SELECT id AS function_id,target,vram')) == 1
+    # the next function asks no game again: neither its matches nor code already decoded
+    queries.clear()
+    assert net.twins.suggestions('game', 'g')[0]['name'] == 'helper'
+    assert not reads('FROM cross_game_index i') and not reads('SELECT id AS function_id,target,vram')
     with net.store.tx() as db:
         db.execute("UPDATE functions SET name='new_helper' WHERE id=?", (fid,))
     assert net.twins.suggestions('game', 'f')[0]['name'] == 'new_helper'
+    with net.store.tx() as db:  # a donor that is no longer matched is offered no more, though its code is still kept
+        db.execute("UPDATE functions SET status='open',matched_source=NULL WHERE id=?", (fid,))
+    assert net.twins.suggestions('game', 'f') == []
 
 
 def test_hot_shared_inputs_survive_cache_churn():

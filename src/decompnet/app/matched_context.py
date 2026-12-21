@@ -69,7 +69,11 @@ def reference_hints(net, items):
             slug = item.get('source_slug')
             if slug:
                 owner = net.store.one('SELECT id FROM projects WHERE slug=?', slug)
-                row = net.project_store(owner['id']).one(query, fid) if owner else None
+                # (peeked: a donor's database was opened, with its checks, for one row)
+                peek = getattr(net, 'peek_project_rows', None)
+                found = [] if owner is None else (peek(owner['id'], query, fid) if peek is not None
+                                                  else net.project_store(owner['id']).all(query, fid))
+                row = found[0] if found else None
             else:
                 # Older cached hints retained only globally unique function IDs.
                 matches = [found for store, _ in net.project_stores() if (found := store.one(query, fid))]

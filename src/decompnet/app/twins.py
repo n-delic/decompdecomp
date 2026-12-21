@@ -35,6 +35,8 @@ from ..network import NetworkError
 from ..project import compiler_for
 from ..read_cache import ReadPending, patiently
 from ..repair_feedback import inherit_capture_policy, without_capture
+from .donor_index import KINDS as DONOR_KINDS
+from .donor_index import DonorIndex
 from .purpose_work import Executor
 
 log = logging.getLogger("decompdecomp")
@@ -568,6 +570,7 @@ class Twins:
         self.net = net
         self._prints: OrderedDict[int, tuple[float, tuple | None, dict[int, Print]]] = OrderedDict()  # (when, ROM layout, prints)
         self._index_stamps: dict[int, tuple] = {}
+        self._donors = DonorIndex()  # what each game offers as look-alikes (suggestions)
         self._print_generations = defaultdict(int)
         self._index_lock = threading.Lock()  # full refresh and new matches cannot erase each other's rows
         self._lock = threading.Lock()
@@ -1592,15 +1595,27 @@ class Twins:
         compiler = self._compiler_key(compiler_for(self.net.cfg(proj), fn["vram"], fn))
         from .shared_reuse import compatible
         projects = list(compatible(self.net, proj))
-        exact = []
         # Peeked: an agent's brief asks this of every compatible game, and opening each kept all of a home's
         # projects open (project_files.close_cold).
-        peek = getattr(self.net, 'peek_project_rows', None) or (lambda pid, sql, *a: self.net.project_store(pid).all(sql, *a))
+        rows_of = getattr(self.net, 'peek_project_rows', None)
+        peek = rows_of or (lambda pid, sql, *a: self.net.project_store(pid).all(sql, *a))
         # A few small rows from each game, kept until that game's database changes: asked afresh, the 300 projects
         # of a busy home made each brief ~1,000 reads.
-        rows_of = getattr(self.net, 'peek_project_rows', None)
         small = ((lambda pid, sql, *a: rows_of(pid, sql, *a, remember=True)) if rows_of is not None else peek)
+
+        def revisions(pid):
+            found = {r['kind']: r['revision'] for r in small(pid, 'SELECT kind,revision FROM read_revisions WHERE kind IN '
+                                                                 "('reuse_index','fingerprints','matched_evidence','project_list')")}
+            return {kind: found.get(kind, 0) for kind in ('reuse_index', 'fingerprints', 'matched_evidence', 'project_list')}
+        # One read a game answers both searches below, and the next function's (donor_index.py).
+        current = {p['id']: revisions(p['id']) for p in projects}
+        games = {pid: self._donors.game(pid, tuple(found[kind] for kind in DONOR_KINDS),
+                                        lambda sql, *a, pid=pid: peek(pid, sql, *a)) for pid, found in current.items()}
+        exact = []
         for other in projects:
+            ids = self._donors.exact(games[other['id']], compiler, target.key)
+            if not ids:
+                continue
             found = small(other['id'],
                 "SELECT i.function_id,f.name FROM cross_game_index i JOIN functions f ON f.id=i.function_id "
                 "AND f.status='matched' WHERE i.project_id=? AND i.fingerprint=? AND i.compiler=? LIMIT ?",
@@ -1621,40 +1636,34 @@ class Twins:
         if proj["arch"] != "mips" or len(hints) >= limit:
             return finish(hints)
         def candidates():
-            # Limit indexed metadata before reading any target blobs. Sorting the old joined
-            # projection materialized code bytes for every size-compatible function.
+            # Limit metadata before reading any target blobs. Sorting the old joined projection materialized code
+            # bytes for every size-compatible function.
             shortlist = []
             by_project = {p['id']:p for p in projects}
             for other in projects:
-                found = peek(other['id'],
-                    "SELECT i.function_id,i.size FROM cross_game_index i INDEXED BY idx_cross_game_compiler_size "
-                    "JOIN main.functions f INDEXED BY idx_functions_matched_id ON f.id=i.function_id AND f.status='matched' "
-                    "WHERE i.project_id=? AND i.fingerprint!=? AND i.compiler=? AND i.size BETWEEN ? AND ? "
-                    "ORDER BY ABS(i.size-?),i.function_id LIMIT 400", other['id'], target.key, compiler,
-                    max(ACROSS_MIN_BYTES, int(target.size * .75)), int(target.size / .75), target.size)
-                shortlist.extend(dict(row) | {'project_id':other['id']} for row in found)
-            shortlist.sort(key=lambda row:(abs(row['size']-target.size), row['function_id']))
-            selected = defaultdict(list)
-            for row in shortlist[:400]:selected[row['project_id']].append(row['function_id'])
-            rows = []
-            for pid, ids in selected.items():
-                found = peek(pid,
-                    'SELECT id AS function_id,name,target,vram FROM functions WHERE project_id=? '
-                    'AND id IN (SELECT value FROM json_each(?))', pid, json.dumps(ids))
-                rows.extend(dict(row) | {'game':by_project[pid]['name'], 'source_slug':by_project[pid]['slug']} for row in found)
-            ops = similarity.mips_mnemonics(fn['target'], bool(proj['big_endian']), fn['vram'] or 0)
-            by_id = {str(r['function_id']):r for r in rows}
-            decoded = {str(r['function_id']):similarity.mips_mnemonics(r['target'], bool(proj['big_endian']), r['vram'] or 0)
-                       for r in rows if r['target']}
-            return [{'name':by_id[fid]['name'], 'game':by_id[fid]['game'], 'score':round(score,3),
-                     'kind':'similar code; unverified', 'function_id':by_id[fid]['function_id'], 'source_slug':by_id[fid]['source_slug']}
-                    for fid, score in similarity.rank(ops, decoded, top=limit, floor=.8)]
-        kinds = ('reuse_index','fingerprints','matched_evidence','project_list')
-        def revisions(pid):
-            found = {r['kind']: r['revision'] for r in small(pid, 'SELECT kind,revision FROM read_revisions WHERE kind IN '
-                                                                 "('reuse_index','fingerprints','matched_evidence','project_list')")}
-            return tuple(found.get(kind, 0) for kind in kinds)
-        version = (self.net.store.read_version('project_list'), tuple((p['id'], *revisions(p['id'])) for p in projects))
+                shortlist.extend((*row, other['id']) for row in self._donors.near(games[other['id']], compiler, target.key,
+                    target.size, max(ACROSS_MIN_BYTES, int(target.size * .75)), int(target.size / .75), 400))
+            shortlist.sort(key=lambda row: row[:2])
+            selected = defaultdict(dict)
+            for _, fid, size, print_, pid in shortlist[:400]:
+                selected[pid][fid] = (size, print_)
+            big = bool(proj['big_endian'])
+            decoded = self._donors.mnemonics({(pid, fid): found for pid, ids in selected.items() for fid, found in sorted(ids.items())}, big,
+                lambda pid, ids: peek(pid, 'SELECT id AS function_id,target,vram FROM functions WHERE project_id=? '
+                                           'AND id IN (SELECT value FROM json_each(?))', pid, json.dumps(ids)),
+                lambda row: similarity.mips_mnemonics(row['target'], big, row['vram'] or 0))
+            ops = similarity.mips_mnemonics(fn['target'], big, fn['vram'] or 0)
+            owner = {str(fid): pid for pid, fid in decoded}
+            ranked = similarity.rank(ops, {str(fid): found for (_, fid), found in decoded.items()}, top=limit, floor=.8)
+            names = {}
+            for pid in {owner[fid] for fid, _ in ranked}:
+                names |= {str(r['function_id']): r['name'] for r in peek(pid,
+                    "SELECT id AS function_id,name FROM functions WHERE project_id=? AND status='matched' "
+                    'AND id IN (SELECT value FROM json_each(?))', pid, json.dumps([int(f) for f, _ in ranked if owner[f] == pid]))}
+            return [{'name':names[fid], 'game':by_project[owner[fid]]['name'], 'score':round(score,3),
+                     'kind':'similar code; unverified', 'function_id':int(fid), 'source_slug':by_project[owner[fid]]['slug']}
+                    for fid, score in ranked if fid in names]
+        version = (self.net.store.read_version('project_list'), tuple((pid, *found.values()) for pid, found in current.items()))
         # Keep only the strongest names/IDs/scores, never the 400 target blobs or decoded instruction lists.
         hints += self.net.project_store(proj['id']).read_cache.get(('suggestion-shortlist', proj['id'], target.key, compiler, target.size, limit),
                                               version, candidates)
