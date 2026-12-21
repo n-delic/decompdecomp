@@ -337,7 +337,7 @@ def test_the_judge_recovers_only_the_validated_tail_table_for_its_dispatch(tmp_p
     assert read(table, 13) is None
     assert RomNetwork.reader(engine, proj, {"rom_offset": 0x1080})(table, 12) is None
     assert RomNetwork.reader(engine, proj)(table, 12) is None
-    symbols = SimpleNamespace(by_name={}, by_addr={})
+    symbols = SimpleNamespace(by_name={}, by_addr={}, scopes={})
     assert PackReader(engine, proj, function).inputs(symbols)["slot_images"] == [(0x1140, table, table + 12)]
     assert PackReader(engine, proj, {"rom_offset": 0x1080}).inputs(symbols)["slot_images"] == []
 
@@ -390,7 +390,7 @@ def test_the_judge_reads_a_banks_switch_table_past_the_code_after_the_bank(tmp_p
     assert read(table, 12) == cases
     # the rival bank's functions still read their own bytes there, not this bank's table
     assert RomNetwork.reader(engine, proj, {"rom_offset": 0x1200})(table, 12) == bytes(rom[0x1240:0x124C])
-    inputs = PackReader(engine, proj, {"rom_offset": 0x1000}).inputs(SimpleNamespace(by_name={}, by_addr={}))
+    inputs = PackReader(engine, proj, {"rom_offset": 0x1000}).inputs(SimpleNamespace(by_name={}, by_addr={}, scopes={}))
     assert inputs["slot_images"] == [(0x1140, table, table + 12)]
 
 

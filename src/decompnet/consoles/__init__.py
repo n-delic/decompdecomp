@@ -385,6 +385,12 @@ class Console:
         """Additional load mappings for jump-table evidence during ROM import."""
         return ()
 
+    def overlay_images(self, image: bytes, segments: list[dict]) -> list[tuple[int, int, int]]:
+        """(rom_start, vram, vram_end) of each overlay as the game's own table records it, its data included. Only a
+        proven table counts: the judge reads a function's own overlay up to `vram_end` with it. A console whose split
+        gets whole overlays from the disc (PS1, PS2) has their data in the segments already."""
+        return []
+
     def import_pointer_is_data(self, image, offset):
         """Recognise a word whose native container gives it a data role."""
         return False

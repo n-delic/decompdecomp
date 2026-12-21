@@ -640,6 +640,11 @@ class Nintendo64(Console):
 
         return preserve(net, project, result, image, rows, log)
 
+    def overlay_images(self, image, segments):
+        from .overlay_records import read, resident
+
+        return [(row.start, row.vram, row.vram_end) for row in read(image, resident(segments))]
+
     def import_pointer_is_data(self, image, offset):
         from .packed_pointers import is_data
 

@@ -98,6 +98,17 @@ def read(image: bytes, resident) -> list[Record]:
     return sorted(rows + extra, key=lambda row: row.start)
 
 
+def resident(segments) -> list[tuple[int, int, int]]:
+    """The always-loaded program of a split game, where its table can be: the segments (config rows) that follow each
+    other from the first one, up to the first that shares its RAM with others."""
+    rows = []
+    for seg in sorted(segments, key=lambda seg: seg['rom_start']):
+        if seg.get('exclusive_ram_id') or rows and rows[-1][1] != seg['rom_start']:
+            break
+        rows.append((seg['rom_start'], seg['rom_end'], seg['vram']))
+    return rows
+
+
 def rebase(found, records) -> tuple[list[tuple[int, int, int]], set[int]]:
     """`found` (rom_start, rom_end, vram) with every range inside a record at the address the record gives, cut where
     an overlay starts or ends, and the starts of those ranges."""

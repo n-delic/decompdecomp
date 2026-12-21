@@ -385,6 +385,19 @@ def slot_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[i
     return out + unrelocated_data(entries, rom, big_endian=big_endian)
 
 
+def own_images(segments: list[dict], images) -> list[tuple[int, int, int, int, int]]:
+    """(code_rom_start, code_rom_end, rom_start, vram, vram_end) of the whole overlay each segment is a piece of, for
+    that segment's own code only. `images`: the overlays in the game's own table (Console.overlay_images).
+
+    The split knows an overlay's code; its data lies after the last piece, at addresses other overlays use too, so a
+    record a racing game's exact C defines there couldn't be checked ("multiple ROM overlays cover this address").
+    The table says how far the overlay goes. A segment the split puts at another ROM-to-RAM offset than the table
+    gets nothing: its functions' addresses are wrong, and so would be the bytes."""
+    return [(seg["rom_start"], seg["rom_end"], start, vram, end) for seg in segments for start, vram, end in images
+            if start <= seg["rom_start"] < seg["rom_end"] <= start + end - vram
+            and seg["vram"] - seg["rom_start"] == vram - start]
+
+
 def validated_tail_tables(cfg: dict, rom: bytes, *, big_endian: bool = True, occupied=()
                           ) -> list[tuple[int, int, int, int, int]]:
     """Recover only bounded jump tables in the final unmapped ROM tail, scoped to their source code.

@@ -383,11 +383,22 @@ class Core(Network):
         return table
 
     def _rom(self, proj) -> tuple[bytes, list[split.Segment]]:
+        """(ROM bytes, segments), kept while the project's settings name the same image and segments. A reimport drops
+        the entry in the app, but a worker process (Autopilot, the permuter) has an engine of its own, and a compile
+        that began before the reimport can put the old entry back: either judged with the old split until a restart."""
         pid = proj["id"]
+        try:
+            cfg = self.cfg(proj)
+            layout = (cfg["rom"], cfg["segments"])
+        except (KeyError, IndexError, TypeError):
+            layout = None  # (a row without its settings, as some callers hold: it can only take what is cached)
         lock = self.__dict__.setdefault('_roms_lock', threading.Lock())
+        layouts = self.__dict__.setdefault('_rom_layouts', {})
         with lock:
             cached = self._roms.get(pid)
-            if cached is not None:
+            if cached is not None and (layout is None or layouts.get(pid, layout) == layout):
+                if layout is not None:
+                    layouts[pid] = layout  # (the same objects next time: equal at a glance)
                 if isinstance(self._roms, OrderedDict):
                     self._roms.move_to_end(pid)
                 return cached
@@ -401,7 +412,7 @@ class Core(Network):
             hashes = self.__dict__.get('_runtime_memory_hashes')
             if hashes is not None:
                 hashes.pop(pid, None)
-            self._roms[pid] = entry
+            self._roms[pid], layouts[pid] = entry, (cfg["rom"], cfg["segments"])
             if isinstance(self._roms, OrderedDict):
                 self._roms.move_to_end(pid)
                 total = sum(len(item[0]) for item in self._roms.values())
@@ -657,9 +668,9 @@ class Core(Network):
 def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
     """Owner-scoped ROM data inferred from banks and bounded jump-table dispatches."""
     cache = net.__dict__.setdefault("_slot_images", OrderedDict())
-    rom_entry = id(net._rom(proj))
+    rom_entry = net._rom(proj)[1]  # (as in _split_facts)
     key = proj["root"]
-    if cache.get(key, (None,))[0] != rom_entry:
+    if cache.get(key, (None,))[0] is not rom_entry:
         import yaml
         banks = []
         for config in sorted(Path(proj["root"]).glob("*.yaml")):
@@ -678,6 +689,11 @@ def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
                     # (a bank's tables past other segments: only always-loaded memory rules them out)
                     banks.extend(split.bank_tables(data, rom, big_endian=big_endian, occupied=[
                         (vram, end) for _, vram, end in _load_images(net, proj)]))
+                    # last: the ranges above can be data proven to be loaded elsewhere
+                    cfg = net.cfg(proj)
+                    if cfg.get("platform"):
+                        overlays = consoles.get(cfg["platform"]).overlay_images(rom, cfg["segments"])
+                        banks.extend(split.own_images(cfg["segments"], overlays))
                 break
         if isinstance(cache, OrderedDict):
             _lru_put(cache, key, (rom_entry, banks), MAX_IMAGES)
@@ -710,9 +726,11 @@ def _load_images(net, proj) -> list[tuple[int, int, int]]:
 def _split_facts(net, proj) -> tuple[list[tuple[int, int, int]], dict[str, tuple[int, int]]]:
     """(loaded images, segment scopes) from a ROM project's splat config, read together: parsing one takes seconds."""
     cache = net.__dict__.setdefault("_images", OrderedDict())
-    rom_entry = id(net._rom(proj))  # rebuilt with the ROM's segments (a reimport drops both)
+    # Rebuilt with the ROM's segments (a reimport drops both). Their list itself is held, not the entry's id: Python
+    # gives a dropped entry's id to the next one, and the old split's images then passed for the new one's.
+    rom_entry = net._rom(proj)[1]
     key = proj["root"]  # (a project's folder: every row the reader is given has one)
-    if cache.get(key, (None,))[0] != rom_entry:
+    if cache.get(key, (None,))[0] is not rom_entry:
         import yaml
         images, scopes = [], {}
         for config in sorted(Path(proj["root"]).glob("*.yaml")):
