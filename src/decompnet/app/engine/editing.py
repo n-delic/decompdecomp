@@ -55,8 +55,6 @@ class EditMixin:
         proj = self.project_store(fn['project_id']).one("SELECT * FROM projects WHERE id=?", fn["project_id"])
         if not self.is_rom(proj):
             raise NetworkError("split_function is for ROM projects")
-        if fn["status"] == "matched":
-            raise NetworkError(f"{fn['name']} is matched; it can't be split")
         m = _ADDRESS.match(str(at).strip())
         if not m:
             raise NetworkError("`at` must be an address like 0x80001234")
@@ -79,7 +77,9 @@ class EditMixin:
             new = console.function_at(rom, addr, limit, new_name, segment=fn["unit"],
                                       rom_offset=fn["rom_offset"] + addr - fn["vram"] if nearby else None)
             if new is not None:
-                return self._add_function(proj, fn, new, syms, agent.id, new_name)
+                return self._add_function(proj, fn, new, syms, agent.id, new_name)  # cuts nothing of `fn`: a matched one may anchor it
+        if fn["status"] == "matched":
+            raise NetworkError(f"{fn['name']} is matched; it can't be split")
         if inside and not by_you and (why := self._split_runs_on(proj, fn, addr)):
             raise NetworkError(why)
         head, tail, head_padding, tail_padding = self._cut(proj, fn, addr, new_name, syms, agent.id, "split",

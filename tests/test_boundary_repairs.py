@@ -979,3 +979,15 @@ def test_reimport_leaves_a_decision_whose_bytes_changed_for_review(game):
     with net.store.tx() as db:db.execute("UPDATE functions SET size=4,target=? WHERE name='normal'",(raw(0x03e00008),))
     assert repair.replay_decisions(net,'game')==[]
     assert net._function('normal','game')['size']==4
+
+
+def test_a_function_the_split_missed_can_follow_a_matched_one_but_a_matched_one_is_never_cut(tmp_path,monkeypatch):
+    getter=[0x3c02800b,0x8c423630,JR_RA,NOP]
+    net,_=layout(tmp_path,monkeypatch,[('first',getter,'matched'),('rest',[0x7C000000]*3+getter,'open')])
+    with net.store.tx() as db:  # the body after the junk words is in no function
+        db.execute("DELETE FROM functions WHERE name='rest'");db.execute("DELETE FROM symbols WHERE name='rest'")
+    agent,_=net.local_agent('worker')
+    with pytest.raises(NetworkError,match='is matched'):net.split_function(agent,'game','first',f'0x{BASE+8:08X}')  # inside it
+    assert net._function('first','game')['size']==16
+    assert net.split_function(agent,'game','first',f'0x{BASE+28:08X}').startswith('✅')
+    assert net._function(f'func_{BASE+28:08X}','game')['size']==16 and net._function('first','game')['status']=='matched'
