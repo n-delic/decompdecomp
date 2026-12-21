@@ -146,6 +146,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   ours `move` first (a local) or `lw $a1, x($s0)` (the field read back):** the read-back is the source and the `lw` is the
   KMC compiler's; judge it under `sn-n64-272-0004`/`-0006` with any fence opened (80 under KMC -> 0; decomp-repair
   `stored_field_call_argument`, docs/learnings/function/sn272-stored-call-result-read-back-for-the-next-call.md).
+- **GCC 2.7.2 (SN build 0006), register rows only: the target clears a pointer with `move $a0,$zero` where ours copies a register
+  that holds another local's zero (`move $a0,$a1`):** that local has another width in the source. Retype it with every
+  local copied to or from it (`u16` for `& 0xFFFF` reads), and drop call arguments m2c read out of their stale `$a1`/`$a2`
+  (each alone no better, together 10 -> 0; decomp-repair `masked_copy_web_narrow`,
+  docs/learnings/function/sn272-word-copies-masked-read-stale-arguments.md).
 - **Two calls where the target has one:** one call per branch (cross-jumping merges the tail).
 - **GCC, register rows only: a pointer in `$a0` where the target has `$v1` (`lw $v1; lhu x($v1); lw $a0, y($v1)`), read in
   the arms of an `if` tree that picks a call's arguments into locals:** the pointer dies in the load that sets the
