@@ -1073,7 +1073,7 @@ For each manual step that moved the score, answer: **could the permuter have don
   - `gate.asm_has`: instructions the target's assembly must contain;
   - up to 8 `sites`, each a multi-line regex on the function body (comments and strings blanked, `@IDENT@` and
     `@INTEGER@` expanded) with named groups and a `replace` template (`{group}`, `{group:strip}`);
-  - `where` guards per site: `group_equals_any`, `declared_type` (integer);
+  - `where` guards per site: `group_equals_any`, `group_differs`, `declared_type` (integer), `asm_matches`;
   - `prepend_unless_declared` for a prototype, and `children` (`all`: every site in one child, `each`: one per site).
   Decide in this order, and say in the PR which one applied:
   1. **An existing rule or family nearly does it** (`families.py <words>`, `decomprepair rules list`): extend that

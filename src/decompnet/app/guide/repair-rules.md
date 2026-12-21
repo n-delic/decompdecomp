@@ -123,7 +123,9 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
 - `sites`: `match` is a Python regular expression (multi-line) run on the function body with comments and strings
   blanked; `@IDENT@` is a C identifier, `@INTEGER@` an integer type. Each `{group}` in `replace` is that group's text
   (`{group:strip}` without surrounding blanks). A later site never takes text an earlier site took. `where` guards:
-  `group_equals_any`, `declared_type` (the named group is declared an integer in the function) and `asm_matches`.
+  `group_equals_any`, `group_differs` (`{"group": "g1", "from": ["g2"]}`: the text of `g1` is none of the others',
+  as in "the two operands are not the same variable"), `declared_type` (the named group is declared an integer in the
+  function) and `asm_matches`. (Library releases before `group_differs` refuse a rule that has it.)
 - `{"asm_matches": "..."}` takes a site only when the target's assembly agrees with it: a multi-line regular expression
   on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
   the text the site captured. `"^addiu (?P<r>\\$\\w+), \\$\\w+, %lo\\({sym}\\)\\naddiu \\$\\w+, (?P=r), {k}$"` asks for
