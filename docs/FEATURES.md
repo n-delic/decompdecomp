@@ -887,7 +887,7 @@ When launched from a terminal, quitting reports each shutdown stage and the proj
 Stages taking more than five seconds print elapsed-time updates. Closing just the window while
 keeping work running is reported explicitly; it does not mean the app has quit.
 
-For development: `uv sync`, `uv run decomp` (separate `~/Decomp-RetroReversing-dev` state), and `uv run pytest -q`.
+For development: `uv sync`, `uv run decomp` (separate `~/Decomp-RetroReversing-dev` state), and `uv run python tools/affected_tests.py --run`.
 
 Enable **Settings → About → Use RAM for compiler scratch** once, then restart. Normal
 startup (`uv run decomp` from a checkout) creates compiler scratch in RAM automatically

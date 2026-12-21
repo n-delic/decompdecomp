@@ -393,7 +393,7 @@ Read [CONTRIBUTING.md](../CONTRIBUTING.md), [CONVENTIONS.md](CONVENTIONS.md) and
 ```bash
 uv sync
 uv run decomp              # the development copy: its own window, projects in ~/Decomp-dev (or $DECOMP_HOME)
-uv run pytest              # the tests
+uv run python tools/affected_tests.py --run   # the tests your change affects
 ```
 
 | Path | Contents |

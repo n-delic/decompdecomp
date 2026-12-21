@@ -320,7 +320,8 @@ def timings(output):
 def run(root, targets, wall, extra):
     command = [sys.executable, "-m", "pytest", "-q", "--durations=0", "--durations-min=0", *extra, *targets]
     process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               start_new_session=os.name == "posix")
+                               start_new_session=os.name == "posix",
+                               env=os.environ | {"DECOMP_TEST_PICKED": "1"})  # many changed test files are fine
     try:
         output, _ = process.communicate(timeout=wall)
         code = process.returncode

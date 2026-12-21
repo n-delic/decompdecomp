@@ -219,8 +219,36 @@ def _watch_memory(limit_mb, interval=1.0, stop=None):
         os._exit(70)
 
 
+# Agents ran the whole suite, or every file that mentioned a module's name, to check a one-line change. Instructions alone
+# did not stop it, so outside CI a run of more whole test files than this is refused: tools/affected_tests.py picks the
+# tests a change affects. Named tests (file::test) don't count. DECOMP_TEST_ALL=1 runs anything, when the user asks.
+MAX_TEST_FILES = 20
+
+
+def refusal(args, cwd, env) -> str:
+    """Why a run of `args` (pytest's, from `cwd`) is too broad for a user's computer; empty when it may run."""
+    if env.get("CI") or env.get("DECOMP_TEST_ALL") == "1" or env.get("DECOMP_TEST_PICKED") == "1":
+        return ""
+    files = set()
+    for arg in args:
+        if "::" in str(arg):
+            continue
+        path = Path(cwd, str(arg))
+        files.update(path.rglob("test_*.py") if path.is_dir() else [path])
+    if len(files) <= MAX_TEST_FILES:
+        return ""
+    return (f"Not running {len(files)} test files: that is for CI. Run the tests your change affects with\n"
+            "    uv run python tools/affected_tests.py --run\n"
+            f"or name at most {MAX_TEST_FILES} files or single tests (file::test). Only if the user asks for a broad "
+            "run: DECOMP_TEST_ALL=1.")
+
+
 def pytest_configure(config):
     _config["config"] = config
+    listing = config.option.collectonly or getattr(config.option, "lf", False)
+    if not listing and not hasattr(config, "workerinput"):  # (once, in the run itself, before anything is collected)
+        if why := refusal(config.args, config.invocation_params.dir, os.environ):
+            raise pytest.UsageError(why)
     if MEMORY_LIMIT_MB > 0 and memory_mb() is not None:
         import threading
         threading.Thread(target=_watch_memory, args=(MEMORY_LIMIT_MB,), name="test-memory-guard", daemon=True).start()

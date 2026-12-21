@@ -64,7 +64,7 @@ uv sync
 uv run decomp                 # the development copy of the app, in its own window; projects in ~/Decomp-RetroReversing-dev
 uv run python tools/affected_tests.py --run   # the tests your change affects (without --run: list them)
 uv run pytest tests/test_forks.py -q   # one file
-uv run pytest -q              # the whole suite (about 14,000 tests): CI's job, not a way to check a change
+DECOMP_TEST_ALL=1 uv run pytest -q   # the whole suite (about 14,000 tests): CI's job; only when the user asks
 uv run ruff check src tests projects   # the linter (CI runs it and the tests)
 ```
 
@@ -74,6 +74,10 @@ it), ranks them and stops at about 90 s of test time (`--budget`, `--limit`). It
 coverage: add a test file you know covers the change, and if it finds nothing or a run would be long, say in the
 pull request what was not run. A failure it picks up in code you didn't touch: check it against `main` before blaming
 your change.
+
+This is enforced, not only asked: outside CI, `pytest` refuses a run of more than 20 whole test files, the suite
+included (tests/conftest.py). Don't work around it by splitting a broad run into several or by setting
+`DECOMP_TEST_ALL` yourself.
 
 Test runs use at most 6 workers at low priority (`nice` 10), so several sessions' runs give way to the user's app
 (tests/conftest.py). On an idle computer, `uv run pytest -n 12 ...` asks for more workers and `DECOMP_TEST_NICE=0`
@@ -95,7 +99,7 @@ Testing a change must not touch it:
   (with `DECOMP_WINDOW=0`); stub them in tests.
 - Tests already run with a throwaway `DECOMP_HOME` and no window (tests/conftest.py). When the user's
   app runs from this checkout's `.venv`, run them in another environment so uv doesn't rebuild it underneath:
-  `UV_PROJECT_ENVIRONMENT=<scratch venv> uv run pytest -q`.
+  `UV_PROJECT_ENVIRONMENT=<scratch venv> uv run python tools/affected_tests.py --run`.
 - To try a change on a real project, work on a copy: `sqlite3 "file:$HOME/Decomp-RetroReversing/.decomp/decomp.db?mode=ro"
   ".backup <copy>/.decomp/decomp.db"` (and the project's own `project-databases/<id>.sqlite3`), copy the project
   folder, point `projects.root` in the copy at it, and point every folder its settings name at the copy too

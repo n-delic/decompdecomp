@@ -205,7 +205,8 @@ try {
 
 - Every behaviour change has a test in `tests/`.
 - To check a change, run `uv run python tools/affected_tests.py --run`: the tests that name what the diff changes,
-  ranked and capped (AGENTS.md, "Commands"). CI runs the whole suite.
+  ranked and capped (AGENTS.md, "Commands"). CI runs the whole suite; elsewhere `pytest` refuses more than 20 whole
+  test files (`tests/conftest.py`; `DECOMP_TEST_ALL=1` for a run you mean).
 - A test that needs a compiler, a tool or a real game skips when it's missing, and says what it needs:
   `pytest.mark.skipif(toolchains.installed("gcc-2.7.2-kmc") is None, reason="needs gcc-2.7.2-kmc")`. CI runs without
   any of them: the suite must pass there with those tests skipped.
@@ -225,7 +226,7 @@ not touch it.
   (`app/cli.py`), so never point a checkout at your real `~/Decomp-RetroReversing`. For an experiment, use a throwaway home:
   `DECOMP_HOME=<scratch> DECOMP_TRAY=0 uv run decomp`, with a PATH without agent CLIs.
 - If your app runs from the checkout's `.venv`, run the tests in another environment, so uv doesn't rebuild the one
-  your app uses: `UV_PROJECT_ENVIRONMENT=<scratch venv> uv run pytest -q`.
+  your app uses: `UV_PROJECT_ENVIRONMENT=<scratch venv> uv run python tools/affected_tests.py --run`.
 - To try a change on a real project, use a copy: `sqlite3 "file:$HOME/Decomp-RetroReversing/.decomp/decomp.db?mode=ro" ".backup
   <copy>/.decomp/decomp.db"`, copy the project's folder, and point `projects.root` in the copy at it. Read a live
   database only with `?mode=ro`.
