@@ -230,6 +230,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `subroutine_argN` locals; a record local only gives a frame too large, with the copy at `$sp + 0x20`. A function exact but for nops before its dead epilogue waits on an open predecessor: match that
   one next; the file starts at the epilogue's address mod 32
   (docs/learnings/function/ido-o1-record-argument-by-value-and-epilogue-start.md).
+- **IDO `-O1`, `$tN` rows from one missing `lbu` on, where the target compares a stack byte with a global and reads it again to store it
+  (`beq; nop; lbu; sb`):** an empty arm, `if (G == b) { } else { G = b; }`, not `!=`. With it: `(s8 *) p + 0xE214` for a word pointer's
+  byte offset, and a `register` local's word of frame counted into the buffer below it (4622 -> 3122 -> 2195 -> 0; decomp-repair
+  #4514's rules, docs/learnings/function/ido-o1-end-screen-empty-arm-reload-and-register-difference.md).
 - **IDO `-O1`, the frame 8 bytes too large and a word stored in the slot of a `bnez` (`bnez $t5; sw $t5, 0x40($sp)`) below every
   local:** an `||` value, `G = A || B;`, not m2c's `w = A; if (w == 0) { w = B; } G = w;` (its slot lies below the locals), with a
   `register s32` that takes `(A < B) & 0xFF` as `register u8`; each alone worse, together 5 -> 0. A `$t6`/`$t7` exchange from the first
