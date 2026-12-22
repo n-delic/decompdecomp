@@ -230,6 +230,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   descending frame word), an image record, `(w - 1) << 2` and never `* 4` (1786 instructions: 0 at the first compile). Look for a matched
   sibling drawer first. From m2c's draft: 41269 -> 0 (decomp-repair #4632's rules,
   docs/learnings/function/ido-o1-tile-image-drawer-from-packets-and-draft.md).
+- **IDO `-O1`, one row left, `lw $t0, K($sp)` where the target has `move $t0, $tN` for a `switch` on the value just compared:** the size tests in
+  front are a guard, `if ((w <= 0) || (h <= 0)) { return; }`, not `if ((w > 0) && (h > 0)) { .. }` (300 -> 0). A searched best whose packet
+  pointers lost their `spXX` names: declare each in its packet's own block (33454 -> 0 by the library; decomp-repair #4643's rules,
+  docs/learnings/function/ido-o1-scaled-tile-drawer-guard-return-and-packet-blocks.md).
 - **IDO `-O1`, a frame hole of one word above or below a frame record:** it is the home of a `register` local declared there, not a pad;
   `$s0..$s7` follow declaration order too, so the register numbers and the holes together give every declaration's place. With it: a
   table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
