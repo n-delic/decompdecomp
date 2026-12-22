@@ -131,6 +131,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   record defined in the unit (no `extern`), stored directly, the `lui`'s own symbol's member first (`BytePair G; G.b = 0xFE;
   G.a = 0xFF;`); the order alone is worse (515 -> 190 -> 0; decomp-repair `tentative_global_pair_direct` then
   `allocation_lever`, docs/learnings/function/ido-o1-defined-byte-pair-second-member-first.md).
+- **IDO `-O1`, one missing `move $s0, $tN` between an `andi` and the compares of `if (E != A) { if (E == B) .. } else ..`:** a
+  `switch` on the expression (`switch (p->b & 0xF)`), the `==` arm's case first (475 -> 360). A later `and` whose operands are
+  the wrong way round and won't exchange: `(1 << i) & *G` reads a record's first member (155 -> 0; decomp-repair
+  `nested_ne_expression_switch`, `bit_test_first_member`,
+  docs/learnings/function/ido-o1-switch-on-masked-field-and-first-member-bit-test.md).
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
   the object; put the function's matched contiguous predecessors' C in front, back to the nearest one at 0 mod 32 (up
   to seven: a thread entry's was six back), prototypes and data types reconciled; the judge accepts the unit
