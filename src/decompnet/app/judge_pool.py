@@ -15,11 +15,13 @@ import os
 import queue
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import edition, process_names, remote_judge
 
 WORKERS = 4  # beside the app's own compile pool: enough to be fast, few enough to leave the machine usable
+REMOTE_RETRY = (5.0, 120.0)  # seconds to wait after a remote batch scored nothing: first wait, longest wait (doubling)
 LAUNCH = ('import sys\nfrom decompnet.app.cli import main\nsys.exit(main(sys.argv[1:]))')
 
 
@@ -74,6 +76,8 @@ class JudgePool:
             self.workers.put(worker)
         self.errors = []
         self.remote = remote_judge.RemoteJudge.configured(net, slug, fn, self.request)
+        self._remote_misses = 0
+        self._remote_retry_at = 0.0
 
     def judge(self, source):
         worker = self.workers.get()
@@ -121,13 +125,28 @@ class JudgePool:
             for at in range(0, len(sources), chunk):
                 check()
                 batch = sources[at:at + chunk]
-                remote = self.remote.batch(batch, check) if self.remote else {}
-                if not remote:
-                    # An offline or stale verifier should only delay the first batch in this search.
-                    self.remote = None
+                remote = self._remote_batch(batch, check)
                 remaining = executor.map(self.judge, (source for i, source in enumerate(batch) if i not in remote))
                 scores.extend(remote[i] if i in remote else next(remaining) for i in range(len(batch)))
         return scores
+
+    def _remote_batch(self, batch, check):
+        """Scores the remote queue returned for `batch` ({} while it is unreachable or backing off).
+
+        A batch that scored nothing (a verifier still starting, a pack still downloading, an idle machine
+        that went to sleep) pauses remote judging for a growing while instead of ending it for the whole
+        search: a lent computer that joins a minute in then still helps, and the local judges carry the
+        search meanwhile."""
+        if not self.remote or time.monotonic() < self._remote_retry_at:
+            return {}
+        done = self.remote.batch(batch, check)
+        if done:
+            self._remote_misses = 0
+        else:
+            first, longest = REMOTE_RETRY
+            self._remote_retry_at = time.monotonic() + min(first * 2 ** self._remote_misses, longest)
+            self._remote_misses += 1
+        return done
 
     def close(self):
         for worker in self.all:

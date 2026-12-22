@@ -203,7 +203,7 @@ def run(net, agent, slug, function, revision, statements=None, patches=None, max
                 native, slug, fn, own['toolchain'], flags, sources, check, deadline, pool_workers=WORKERS
             )
         else:
-            with judge_pool.JudgePool(slug, fn, own['toolchain'], flags, size=WORKERS) as pool:
+            with judge_pool.JudgePool(slug, fn, own['toolchain'], flags, size=WORKERS, net=net) as pool:
                 scores = judge_until(pool, sources, check, WORKERS * 4)
                 errors = list(pool.errors)
     return report(net, agent, slug, function, fn, source, sources, scores, errors, limit)

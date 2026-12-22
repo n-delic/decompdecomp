@@ -242,7 +242,7 @@ def run(net, agent, slug, function, revision, families=None, steps=STEPS, childr
                     scorer.ensure_error(source)
                 errors = scorer.errors
         else:
-            with judge_pool.JudgePool(slug, fn, own['toolchain'], flags, size=WORKERS) as pool:
+            with judge_pool.JudgePool(slug, fn, own['toolchain'], flags, size=WORKERS, net=net) as pool:
                 final, best, taken, notes = chain(source, generator(net, proj, fn, flags),
                                                   lambda sources: pool.judge_many(sources, check=check, chunk=WORKERS * 4),
                                                   _families(families), steps, children, check, max_judged)

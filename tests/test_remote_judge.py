@@ -69,3 +69,30 @@ def test_local_verifier_is_reused_and_stops_with_the_desktop(monkeypatch, tmp_pa
     child.wait.assert_called_once_with(timeout=2)
     local.ensure("https://example.test", "verifier credential")
     launch.assert_called_once()
+
+
+def test_a_remote_batch_that_scores_nothing_pauses_remote_judging_instead_of_ending_it(monkeypatch, tmp_path):
+    """A verifier that is still starting must not switch remote judging off for the rest of the search."""
+    config = tmp_path / "judges.json"
+    config.write_text(json.dumps({"game": {"server": "https://example.test", "token": "test",
+                                          "pack_sha256": "a" * 64}}))
+    monkeypatch.setenv("DECOMP_REMOTE_JUDGES", str(config))
+    clock = [100.0]
+    monkeypatch.setattr(judge_pool.time, "monotonic", lambda: clock[0])
+    net = SimpleNamespace(_context=lambda *_: {"header": ""}, local_verifiers=None)
+    fn = {"name": "f", "target": b"bytes", "vram": 0, "unit": "", "project_id": 1}
+    with judge_pool.JudgePool("game", fn, "ido", ["-O2"], net=net) as pool:
+        answers = [{}, {}, {0: 0}]
+        asked = []
+        monkeypatch.setattr(pool.remote, "batch", lambda batch, check: asked.append(clock[0]) or answers.pop(0))
+        assert pool._remote_batch(["a"], lambda: None) == {}
+        assert pool._remote_batch(["a"], lambda: None) == {}  # still backing off: the queue is not asked
+        assert len(asked) == 1
+        clock[0] += 5.1
+        assert pool._remote_batch(["a"], lambda: None) == {}  # second miss: the wait doubles
+        clock[0] += 5.1
+        assert pool._remote_batch(["a"], lambda: None) == {}
+        assert len(asked) == 2
+        clock[0] += 10.1
+        assert pool._remote_batch(["a"], lambda: None) == {0: 0}  # it answered: no wait again
+        assert pool._remote_misses == 0
