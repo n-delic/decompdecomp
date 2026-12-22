@@ -19,15 +19,15 @@ function blockerReviewHTML(items) {
     const guidance=item.historical ? 'Older notes are not tied to the current build. Open the function and recheck the concern against its current source and compiler.'
       : changed.length ? 'The build inputs changed since these reports. Inspect the updated function before deciding whether the blocker still applies.'
       : 'Check the saved C and compiler settings against the agent notes before deciding the next experiment.';
-    return `<article class="blocker-review-card"><header><h3 class="mono">${esc(item.function)}</h3><span class="blocker-state">${state}</span></header><div class="blocker-facts"><span><b>${item.no_compile_releases}</b> ${item.no_compile_releases===1 ? 'report' : 'reports'} without a compile</span>${item.score!=null ? `<span>Saved score <b>${esc(item.score)}</b></span>` : ''}</div><p class="blocker-guidance">${guidance}</p>${!item.historical && changed.length ? `<p class="small muted">Changed: ${esc(changed.join(', '))}.</p>` : ''}<details class="blocker-evidence"><summary>Read agent notes <span class="muted">(${releases.length})</span></summary><ol>${releases.map(r=>`<li><header><b>${esc(r.agent)}</b>${r.at ? `<time datetime="${esc(new Date(r.at*1000).toISOString())}">${esc(new Date(r.at*1000).toLocaleString())}</time>` : ''}</header><span class="small muted">${r.compiled ? 'Compiled during this turn' : 'No compile during this turn'}</span><p>${esc(r.notes)}</p></li>`).join('')}</ol></details><footer><button type="button" class="primary small-btn" aria-label="Open ${esc(item.function)}" data-blocker-function="${esc(item.function)}">Open function <span aria-hidden="true">↗</span></button>${item.needs_review ? `<button type="button" class="ghost small-btn" title="Record this review; matching status and paused work stay unchanged" aria-label="Mark ${esc(item.function)} reviewed" data-ack-blocker="${esc(item.function)}">Mark reviewed</button>` : ''}</footer></article>`;
+    return `<article class="blocker-review-card"><header><h3 class="mono">${esc(item.function)}</h3><span class="blocker-state">${state}</span></header><div class="blocker-facts"><span><b>${item.no_compile_releases}</b> ${item.no_compile_releases===1 ? 'report' : 'reports'} without a compile</span>${item.score!=null ? `<span>Saved score <b>${esc(item.score)}</b></span>` : ''}</div><p class="blocker-guidance">${guidance}</p>${!item.historical && changed.length ? `<p class="small muted">Changed: ${esc(changed.join(', '))}.</p>` : ''}<details class="blocker-evidence"><summary>Read agent notes <span class="muted">(${releases.length})</span></summary><ol>${releases.map(r=>`<li><header><b>${esc(r.agent)}</b>${r.at ? `<time datetime="${esc(new Date(r.at*1000).toISOString())}">${esc(new Date(r.at*1000).toLocaleString())}</time>` : ''}</header><span class="small muted">${r.compiled ? 'Compiled during this turn' : 'No compile during this turn'}</span><p>${esc(r.notes)}</p></li>`).join('')}</ol></details><footer><button type="button" class="primary small-btn" aria-label="Open ${esc(item.function)}" data-blocker-function="${esc(item.function)}">Open function <span aria-hidden="true">↗</span></button><button type="button" class="ghost small-btn" title="Hide this report; matching status and paused work stay unchanged" aria-label="Dismiss the report for ${esc(item.function)}" data-dismiss-blocker="${esc(item.function)}">Dismiss</button></footer></article>`;
   }).join('');
 }
-let blockerReviewRequest=0;
+let blockerReviewRequest=0, blockerLoadedAt=0, blockerDismissing=null;
 async function loadBlockerReviews() {
   const slug=S.slug, gen=S.gen, request=++blockerReviewRequest;
   if (!slug) return;
   const items=$("agentBlockerItems");
-  if(items.dataset.slug!==slug){items.dataset.slug=slug;items.innerHTML='<p class="small muted">Loading reports…</p>';$("agentBlockerContext").textContent='— Loading';}
+  if(items.dataset.slug!==slug){items.dataset.slug=slug;items.innerHTML='<p class="small muted">Loading reports…</p>';$("agentBlockerContext").textContent='— Loading';$("agentBlockerDismissAll").hidden=true;}
   const refresh=$("agentBlockerRefresh");
   refresh.disabled=true; refresh.innerHTML='<span class="spin-dot" aria-hidden="true"></span> Refreshing…';
   refresh.setAttribute("aria-busy","true");
@@ -39,26 +39,36 @@ async function loadBlockerReviews() {
     const count=result.items.filter(i=>i.needs_review).length;
     $("agentBlockerContext").textContent=count ? `— ${count} ${count===1 ? "needs" : "need"} review` : result.items.length ? '— Updated inputs to inspect' : '— Nothing to review';
     $("agentBlockerItems").innerHTML=blockerReviewHTML(result.items);
+    blockerLoadedAt=result.loaded_at;
+    $("agentBlockerDismissAll").hidden=!result.items.length && !result.more;
+    $("agentBlockerDismissAll").disabled=blockerDismissing===slug;
   }catch(error){if(S.slug===slug && S.gen===gen && request===blockerReviewRequest){$("agentBlockerContext").textContent='— Could not load';showJobError(work,error.message);}}
   finally{finish();if(request===blockerReviewRequest){refresh.disabled=false;refresh.textContent='↻ Refresh';refresh.removeAttribute("aria-busy");}}
 }
 $("agentBlockerRefresh").onclick=event=>{event.preventDefault();event.stopPropagation();loadBlockerReviews();};
+async function dismissBlockers(button, name) {
+  const slug=S.slug, gen=S.gen, work=$("agentBlockerWork"), label=button.textContent;
+  if(button.disabled || blockerDismissing===slug)return;
+  blockerDismissing=slug;
+  button.innerHTML='<span class="spin-dot" aria-hidden="true"></span> Dismissing…';
+  button.setAttribute("aria-busy","true");
+  const finish=beginWork(work,name===null ? 'Dismissing all reports' : 'Dismissing report',[button],'');
+  const status=$("agentBlockerStatus");status.hidden=true;
+  try{
+    const result=await api('/api/agent-review',{method:'POST',body:{slug,before:blockerLoadedAt,...(name===null ? {all:true} : {function:name})}});
+    blockerDismissing=null;
+    if(S.slug!==slug || S.gen!==gen)return;
+    await loadBlockerReviews();
+    if(S.slug===slug && S.gen===gen){status.textContent=`Dismissed ${result.dismissed} ${result.dismissed===1 ? 'report' : 'reports'}. Function status and paused work are unchanged.`;status.hidden=false;}
+  }catch(error){if(S.slug===slug && S.gen===gen)showJobError(work,error.message);}
+  finally{if(blockerDismissing===slug)blockerDismissing=null;finish();button.textContent=label;button.removeAttribute("aria-busy");}
+}
+$("agentBlockerDismissAll").onclick=()=>dismissBlockers($("agentBlockerDismissAll"),null);
 $("agentBlockerItems").onclick=async event=>{
   const link=event.target.closest('[data-blocker-function]');
   if(link){openFn(link.dataset.blockerFunction);return;}
-  const ack=event.target.closest('[data-ack-blocker]');
-  if(!ack || ack.disabled)return;
-  const slug=S.slug, gen=S.gen, work=$("agentBlockerWork");
-  ack.innerHTML='<span class="spin-dot" aria-hidden="true"></span> Marking reviewed…';
-  ack.setAttribute("aria-busy","true");
-  const finish=beginWork(work,'Saving review',[ack],'');
-  try{
-    await api('/api/agent-review',{method:'POST',body:{slug,function:ack.dataset.ackBlocker}});
-    if(S.slug!==slug || S.gen!==gen)return;
-    await loadBlockerReviews();
-    if(S.slug===slug && S.gen===gen){const status=$("agentBlockerStatus");status.textContent='Marked reviewed. Function status and paused work are unchanged.';status.hidden=false;}
-  }catch(error){if(S.slug===slug && S.gen===gen)showJobError(work,error.message);}
-  finally{finish();ack.textContent='Mark reviewed';ack.removeAttribute("aria-busy");}
+  const button=event.target.closest('[data-dismiss-blocker]');
+  if(button)await dismissBlockers(button,button.dataset.dismissBlocker);
 };
 
 function dataRegionHTML(items) {

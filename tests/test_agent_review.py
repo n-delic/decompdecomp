@@ -17,7 +17,7 @@ def test_repeated_unchanged_reports_request_review_without_changing_function(tmp
     assert item['needs_review'] and item['no_compile_releases']==3
     assert dict(net._function('f','game'))==before
     assert 'not a no-C verdict' in agent_review.brief(net,net.project_row('game'),fn)
-    agent_review.acknowledge(net,'game','f')
+    assert dismiss(net)==1
     assert agent_review.listing(net,'game')['items']==[]
 
 
@@ -31,10 +31,43 @@ def test_retry_reason_names_changed_inputs_and_resets_release_scope(tmp_path):
     item=agent_review.listing(net,'game')['items'][0]
     assert 'source' in item['changed'] and not item['current'] and not item['needs_review']
     assert 'source changed' in agent_review.brief(net,net.project_row('game'),fn)
-    with pytest.raises(NetworkError,match='Inputs changed'):
-        agent_review.acknowledge(net,'game','f')
     agent_review.observe(net,fn,agent,'No compile: blocked',{'compiles':0})
     assert agent_review.listing(net,'game')['items'][0]['no_compile_releases']==1
+
+
+def dismiss(net, name=None):
+    return agent_review.dismiss(net,'game',agent_review.listing(net,'game')['loaded_at'],name)['dismissed']
+
+
+@pytest.mark.parametrize('name', [None, 'f'])
+def test_dismiss_hides_a_changed_report_until_a_new_blocker(tmp_path, name):
+    net, agent, fn = game(tmp_path)
+    agent_review.observe(net,fn,agent,'No compile: blocked',{'compiles':0})
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(){return 2;}' WHERE id=?",(fn['id'],))
+    fn=net._function('f','game')
+    before=dict(fn)
+    assert agent_review.listing(net,'game')['items'][0]['changed']
+    assert dismiss(net,name)==1
+    assert agent_review.listing(net,'game')['items']==[]
+    assert dict(net._function('f','game'))==before
+    agent_review.observe(net,fn,agent,'Session ended, handoff saved',{'compiles':0})
+    assert agent_review.listing(net,'game')['items']==[]
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(){return 3;}' WHERE id=?",(fn['id'],))
+    agent_review.observe(net,net._function('f','game'),agent,'No compile: blocked',{'compiles':0})
+    assert agent_review.listing(net,'game')['items'][0]['function']=='f'
+
+
+def test_dismiss_keeps_a_report_made_after_the_list_loaded(tmp_path):
+    net, agent, fn = game(tmp_path)
+    loaded_at=agent_review.listing(net,'game')['loaded_at']
+    for _ in range(3):
+        agent_review.observe(net,fn,agent,'No compile: blocked',{'compiles':0})
+    assert agent_review.dismiss(net,'game',loaded_at)['dismissed']==0
+    assert agent_review.listing(net,'game')['items']
+    with pytest.raises(NetworkError,match='no longer in this project'):
+        agent_review.dismiss(net,'game',loaded_at,'gone')
 
 
 def test_compiled_work_and_ordinary_no_compile_release_do_not_escalate(tmp_path):
@@ -91,8 +124,9 @@ def test_historical_notes_are_reviewable_but_never_presented_as_current_scope(tm
     assert item['historical'] and not item['current'] and item['needs_review']
     assert 'unrecorded' in item['changed'][0]
     assert not agent_review.load(net,agent_review.PREFIX+str(fn['id']))
-    agent_review.acknowledge(net,'game','f')
+    assert dismiss(net)==1
     assert agent_review.listing(net,'game')['items']==[]
+    assert agent_review.brief(net,net.project_row('game'),fn)==''
 
 
 def test_api_and_mcp_expose_structured_experiment_handoffs(tmp_path):

@@ -63,12 +63,16 @@ def observe(net, fn, agent, notes, progress, snapshot=None):
             state['reviewed'] = prior.get('reviewed', False)
         if prior.get('facts') and prior['facts'] != evidence:
             state['changed'] = [k for k in evidence if evidence[k] != prior['facts'].get(k)]
+        # The user's dismissal lasts until an agent reports a blocker again.
+        if prior.get('dismissed') and not (concern and not compiled):
+            state['dismissed'] = True
         db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key,json.dumps(state)))
 
 
 def entry(net, proj, fn, state):
     current = facts(net, proj, fn)
-    changes = [k for k in current if current[k] != state.get('facts', {}).get(k)]
+    # A dismissed report from older notes records no build inputs, so nothing to compare.
+    changes = [k for k in current if current[k] != state['facts'].get(k)] if state.get('facts') else []
     releases = state.get('releases', [])
     blockers = [r for r in releases if r.get('concern') and not r.get('compiled')]
     return {'function':fn['name'], 'score':fn['best_score'], 'releases':releases,
@@ -82,23 +86,41 @@ def listing(net, slug):
         return _listing(net,slug)
 
 
+def _candidates(proj):
+    """The open functions that may have a report the user hasn't dismissed, as SQL and its values."""
+    return ('SELECT f.*,s.value AS review FROM functions f LEFT JOIN settings s ON s.key=? || f.id '
+            "WHERE f.project_id=? AND f.status='open' AND (s.value IS NOT NULL AND "
+            "json_extract(s.value,'$.dismissed') IS NULL OR s.value IS NULL AND EXISTS("
+            "SELECT 1 FROM notes n WHERE n.function_id=f.id AND (n.text LIKE '%no%compile%' "
+            "OR n.text LIKE '%not compiled%' OR n.text LIKE '%didn%compile%'))) ORDER BY f.id",
+            (PREFIX, proj['id']))
+
+
+NOTES = ('SELECT n.text,n.created_at,a.name AS agent FROM notes n LEFT JOIN agents a ON a.id=n.agent_id '
+         'WHERE n.function_id=? ORDER BY n.id DESC LIMIT 12')
+
+
+def _historical(rows):
+    """Blocker reports in notes written before releases recorded their build inputs; three make an entry."""
+    evidence = [{'agent':r['agent'] or 'Earlier agent','notes':r['text'][:1000], 'at':r['created_at'],
+                 'compiled':False,'concern':True} for r in rows
+                if NO_COMPILE.search(r['text']) and CONCERN.search(r['text'])]
+    return evidence if len(evidence) >= 3 else []
+
+
 def _listing(net, slug):
     store = net.project_store(slug)
     proj = net.project_row(slug)
-    rows = store.all('SELECT f.*,s.value AS review FROM functions f LEFT JOIN settings s ON s.key=? || f.id '
-                         "WHERE f.project_id=? AND f.status='open' AND (s.value IS NOT NULL OR EXISTS("
-                         "SELECT 1 FROM notes n WHERE n.function_id=f.id AND (n.text LIKE '%no%compile%' OR n.text LIKE '%not compiled%' OR n.text LIKE '%didn%compile%'))) "
-                         'ORDER BY f.id LIMIT 200', PREFIX, proj['id'])
+    loaded_at = time.time()
+    sql, values = _candidates(proj)
+    rows = store.all(sql+' LIMIT 201', *values)
     items = []
-    for fn in rows:
+    for fn in rows[:200]:
         if fn['review']:
             item = entry(net,proj,fn,json.loads(fn['review']))
         else:
-            notes=store.all('SELECT n.text,n.created_at,a.name AS agent FROM notes n LEFT JOIN agents a ON a.id=n.agent_id '
-                                'WHERE n.function_id=? ORDER BY n.id DESC LIMIT 12',fn['id'])
-            evidence=[{'agent':r['agent'] or 'Earlier agent','notes':r['text'][:1000], 'at':r['created_at'],
-                       'compiled':False,'concern':True} for r in notes if NO_COMPILE.search(r['text']) and CONCERN.search(r['text'])]
-            if len(evidence)<3:
+            evidence = _historical(store.all(NOTES, fn['id']))
+            if not evidence:
                 continue
             item={'function':fn['name'],'score':fn['best_score'],'releases':evidence,
                   'no_compile_releases':len(evidence),'needs_review':True,'current':False,'historical':True,
@@ -106,31 +128,37 @@ def _listing(net, slug):
                   'note':'Historical agent notes, not verified no-C evidence or proof that current inputs are unchanged.'}
         if item['needs_review'] or item['changed']:
             items.append(item)
-    return {'items':items, 'limit':200}
+    return {'items':items, 'limit':200, 'more':len(rows)>200, 'loaded_at':loaded_at}
 
 
-def acknowledge(net, slug, name):
-    with view(net):
-        return _acknowledge(net,slug,name)
+def dismiss(net, slug, before, name=None):
+    """Hide one function's blocker report, or every report when no name is given.
 
-
-def _acknowledge(net, slug, name):
-    # Review metadata uses the saved row; resolving an engine function can start
-    # whole-project verification, which is unnecessary for acknowledgment.
+    Unlike the list, this has no limit and works after the build inputs changed. A report made after
+    ``before``, when the list was loaded, stays: the user hasn't seen it. Matching status and paused
+    work are untouched, and a new blocker report ends the dismissal (observe).
+    """
     store = net.project_store(slug)
     proj = net.project_row(slug)
-    fn = store.one('SELECT * FROM functions WHERE project_id=? AND name=?',proj['id'],name)
-    if fn is None:
-        raise NetworkError('That function is no longer in this project. Refresh the review.')
-    state = load(net,PREFIX+str(fn['id']),project_id=fn['project_id'])
-    if state and state.get('facts') != facts(net,proj,fn):
-        raise NetworkError('Inputs changed; refresh the review before acknowledging it.')
-    if not state:
-        state={'facts':facts(net,proj,fn),'releases':[]}
-    state['reviewed'] = True
+    sql, values = _candidates(proj)
+    if name is not None:
+        if not store.one('SELECT 1 FROM functions WHERE project_id=? AND name=?', proj['id'], name):
+            raise NetworkError('That function is no longer in this project. Refresh the review.')
+        sql = sql.replace(' ORDER BY f.id', ' AND f.name=? ORDER BY f.id')
+        values += (name,)
+    count = 0
     with store.tx() as db:
-        db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(PREFIX+str(fn['id']),json.dumps(state)))
-    return {'reviewed':True}
+        for fn in db.execute(sql, values).fetchall():
+            state = json.loads(fn['review']) if fn['review'] else {}
+            reports = state.get('releases', []) if fn['review'] else _historical(db.execute(NOTES, (fn['id'],)))
+            if not reports and not state:
+                continue
+            if any(r.get('concern') and not r.get('compiled') and r['at'] > before for r in reports):
+                continue
+            state = dict(state, releases=state.get('releases', []), reviewed=True, dismissed=True)
+            db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (PREFIX+str(fn['id']), json.dumps(state)))
+            count += 1
+    return {'dismissed':count}
 
 
 def brief(net, proj, fn):

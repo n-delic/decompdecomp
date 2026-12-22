@@ -246,8 +246,11 @@ def register(app: App) -> None:
         return listing(net,slug)
 
     def p_agent_review(slug, request, data):
-        from ..agent_review import acknowledge
-        return acknowledge(net,slug,data.get('function',''))
+        from ..agent_review import dismiss
+        before = data.get('before')
+        if not isinstance(before, (int, float)):
+            raise NetworkError('Refresh the review, then dismiss again.')
+        return dismiss(net,slug,before,None if data.get('all') is True else str(data.get('function','')))
 
     def p_overview(slug, request, data):
         settings.data["last_project"] = slug

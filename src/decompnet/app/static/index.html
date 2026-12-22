@@ -1239,10 +1239,11 @@
     <details class="panel settings-disclosure" id="agentBlockerReviews">
       <summary class="panel-head"><h2>Agent blocker review <span class="disclosure-context" id="agentBlockerContext">— Loading</span></h2><button class="disclosure-action" type="button" id="agentBlockerRefresh">↻ Refresh</button></summary>
       <div class="pad blocker-review">
-        <p class="blocker-intro">Agents reported repeated blockers without a new compile. Read their notes, inspect the function, then mark the report reviewed.</p>
+        <p class="blocker-intro">Agents reported repeated blockers without a new compile. Read their notes and inspect the function, or dismiss the reports you don’t need.</p>
+        <div><button type="button" class="ghost small-btn" id="agentBlockerDismissAll" hidden>Dismiss all</button></div>
         <div id="agentBlockerItems" class="blocker-review-items"></div>
         <p class="small" id="agentBlockerStatus" role="status" hidden></p>
-        <details class="blocker-help"><summary>What does “Mark reviewed” do?</summary><p>It records that you reviewed these reports. It does not change the function’s matching status, prove it needs assembly, or resume paused work. To investigate, open the function and check its saved C, compiler settings and agent notes.</p></details>
+        <details class="blocker-help"><summary>What does “Dismiss” do?</summary><p>It hides the report; “Dismiss all” hides every report in this project. A report can return if agents report a new blocker after the build inputs change. Dismissing does not change the function’s matching status, prove it needs assembly, or resume paused work. To investigate, open the function and check its saved C, compiler settings and agent notes.</p></details>
         <div id="agentBlockerWork"></div>
       </div>
     </details>
