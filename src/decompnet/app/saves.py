@@ -2024,14 +2024,17 @@ def _restore_set_aside(store, project_id: int, items: list[dict]) -> None:
 
 
 def _decided_after(row, saved_at) -> bool:
-    """Whether a function's meta records a boundary decision newer than a manifest saved at `saved_at`."""
+    """Whether a function's meta records a boundary decision newer than a manifest saved at `saved_at`. A decision
+    that stuck_boundaries re-applied counts from then (`restored`): saves written since its first time can still list
+    the joined extent, and joining it again would undo the repair."""
     try:
         decision = json.loads(row["meta"] or "{}").get("boundary_decision")
     except ValueError:
         return False
     if not isinstance(decision, dict):
         return False
-    return saved_at is None or float(decision.get("time") or 0) > float(saved_at)
+    made = max(float(decision.get("time") or 0), float(decision.get("restored") or 0))
+    return saved_at is None or made > float(saved_at)
 
 
 def _join_saved_layout(net, proj, layout: list[dict], report=None, saved_at=None) -> None:

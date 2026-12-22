@@ -260,12 +260,16 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     def restore_lost_profiles(slug, log):
         from . import lost_profiles
         lost_profiles.restore(net, slug, log)
+    def repair_stuck_boundaries(slug, log):
+        from . import stuck_boundaries
+        stuck_boundaries.repair(net, slug, log)
 
     net.project_activity.maintain(startup, [
         ('Console upgrades', console_start),
         ('SDK naming', lambda slug, log: (log.check_cancel(), name_functions(net, slug))),
         ('Archive verified matches', lambda slug, log: net.match_library.backfill(log, only_changed=True, slug=slug)),
         ('Restore lost compiler profiles', restore_lost_profiles),
+        ('Recreate entries a sync joined back', repair_stuck_boundaries),
     ])
     startup.start()
     from . import public_progress as progress_page
