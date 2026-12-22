@@ -270,6 +270,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   decomp-repair `ido_addressed_pair_home_order`). A 16.16 matrix-to-float loop with a `volatile s32` word is libultra's punned
   `q = *(s32 *) &e;` shape (1072 -> 0; `ido_fixed_matrix_words_punned`,
   docs/learnings/function/ido-o2-fixed-matrix-words-punned-and-deepest-home-frame.md).
+- **IDO `-O2`, float-register rows only, and the target reloads a float parameter after a call into a register that a later `mov.s` and
+  `cvt.s.d` write again:** the parameter holds every step: `arg0 = fabs(E + arg0);`, `arg0 = arg0 - 0.5; return 1.0 - 2.0 * arg0;`, not
+  m2c's temporary and one-expression `return` (55 -> 25 -> 0; decomp-repair `dead_param_inplace_reuse` then `local_stepped_in_place`,
+  docs/learnings/function/ido-o2-float-parameter-stepped-through-falloff.md).
 - **IDO `-O2`, a constant two expressions share is in `$v1` where the target has `$t6` and a `move $at, $t6` after a division's
   overflow check:** m2c spread a product out, `(x * -0x100) + 0x1F400`; write `(500 - x) * 256` (165 -> 0; decomp-repair
   `scaled_difference_numerator_factored`). A target with `bnel`/`bgezl` is `-mips2`, whatever flags the brief's neighbours line
