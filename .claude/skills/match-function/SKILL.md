@@ -221,6 +221,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
   `p++, i++` in the `for` header (3236 -> 0, a typed rewrite judged 39 at once; decomp-repair #4268's nine rules,
   docs/learnings/function/ido-o1-square-registration-typed-records.md).
+- **IDO `-O1`, a draft whose `s32 spXX` at an odd offset the target reads with `lbu`/`lhu`, and count-downs testing the decremented value beside
+  `or $s0, $tN, $zero; addiu $tM, $tN, -1`:** the slots are members of a record a callee fills through `&spYY`, the loops `while (n--)`. Write
+  the records and it is nearly exact at once (an 843-instruction bank loader: 11974 -> 1125 at the first compile, then the byte sum's high half
+  first, 0); from the draft decomp-repair #4622's rules and the older families do it (12054 -> 0,
+  docs/learnings/function/ido-o1-sample-bank-loader-from-draft.md).
 - **IDO `-O1`, a best stuck in the tens of thousands and an m2c draft full of `var_s0_2`, `(v + 1) & 0xFF` and `goto loop_N`:** start from
   the draft: every `var_sN`/`temp_sN` is a `register` local, the webs of one register one `register u8` (31709 -> 12587 alone), declared in `$sN`
   order above the stack locals; then byte `for` loops, `sp58[i]` for `M2C_FIELD((sp + i), ..)`, `!(x % 4)` for `(x % 4) == 0` (0; decomp-repair
