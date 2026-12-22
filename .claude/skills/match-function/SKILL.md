@@ -221,6 +221,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   declared where slots are missing (1780 instructions: 17538 -> 2304 at the first compile -> 1275). Then two registers exchanged
   from one place on: turn round the comparison just before the first row (`G > n` for `n < G`; 0). From the best the library now
   gets there alone (decomp-repair #4621, docs/learnings/function/ido-o1-controller-pak-thread-records-and-draft-steps.md).
+- **IDO `-O1`, a drawer of a thousand instructions that writes packets through a pointer to the cursor (`s32 **arg0`), its best a `switch` with no
+  case labels:** `#define PKT(a, b) { Packet *g = (*gfx)++; g->w0 = (a); g->w1 = (b); }`, a block's `g` a packet (each takes its own
+  descending frame word), an image record, `(w - 1) << 2` and never `* 4` (1786 instructions: 0 at the first compile). Look for a matched
+  sibling drawer first. From m2c's draft: 41269 -> 0 (decomp-repair #4632's rules,
+  docs/learnings/function/ido-o1-tile-image-drawer-from-packets-and-draft.md).
 - **IDO `-O1`, a frame hole of one word above or below a frame record:** it is the home of a `register` local declared there, not a pad;
   `$s0..$s7` follow declaration order too, so the register numbers and the holes together give every declaration's place. With it: a
   table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
