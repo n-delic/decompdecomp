@@ -79,6 +79,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   of those arguments; the target's `jal` order and the saved registers the results wait in give the order. Write it in
   place of the guessed argument (`h(a, f(x), f(x), s, g())`, 250 -> 0, IDO -O1; decomp-repair
   `discarded_call_argument_fold`, docs/learnings/function/ido-o1-discarded-call-is-a-logging-argument.md).
+- **IDO `-O1`, m2c's draft of a large function in the thousands, its frame far too large, with dozens of `temp_*` locals:** don't tune
+  it. Write it once from the target with records, one local per named slot in descending `spXX` order, `for` loops, a
+  `switch` where `$s0` holds only the tested value, and `*p->track[i].cur++` (1331 instructions: 12033 -> 1335 on the first
+  compile, then 0; docs/learnings/function/ido-o1-sequence-player-typed-rewrite-and-draft-shapes.md).
 - **IDO `-O1`, a call given `$sp + K` in `$a0` whose `$v0` is never read, and a callee whose matched C ends `*(T *)arg0 = v; return
   arg0;`:** it returns a record: `v = f(x);`, or the call written straight in a by-value argument (`h(f(x), g(x), k(x))`, whose
   temporaries sit at the frame's bottom). With it: the register pointer declared first and narrow register locals last, a
