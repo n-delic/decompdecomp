@@ -203,6 +203,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   shares a source line; and `sll 2; subu; sll` whose last shift goes to another register is `(x * 3) << 5` or `[x * 3 + k]`, not
   `x * 0x60` (1689 -> 0; decomp-repair `split_block_copy_rejoin`, `stride_product_two_shifts`,
   `frame_bytes_halfwords_record_pairs`, docs/learnings/function/ido-o1-split-palette-copy-and-record-store-line-pairs.md).
+- **IDO `-O1`, `lwl/lwr` from a record and `swl/swr` into `0x4..0xC($sp)` before a `jal`, where ours has one `lw` an argument:** not word
+  reads: two-halfword records passed by value, `f(p, *(Pair *)(q + 0xE), ..)`, the callee's parameters typed (7465 -> 2778; then
+  `x + x * 3` as `x * 4`, one pointer for `arr[1 - i]`, the register locals declared first: 0). decomp-repair
+  `word_read_pair_arguments_by_value` (docs/learnings/function/ido-o1-word-reads-are-pairs-by-value-panel-swap.md).
 - **IDO `-O1`, a frame hole of one word above or below a frame record:** it is the home of a `register` local declared there, not a pad;
   `$s0..$s7` follow declaration order too, so the register numbers and the holes together give every declaration's place. With it: a
   table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
