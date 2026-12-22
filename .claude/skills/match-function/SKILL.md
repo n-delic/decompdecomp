@@ -260,6 +260,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
   (docs/learnings/function/ido-o2-zeroed-word-pairs-are-u64-members.md).
+- **IDO `-O2`, `sb $zero` to a global, then to 2, 1 and 0 of the byte after it, then unaligned word copies from the stack:** an unrolled
+  `for (i = 0; i < 4; i++) { *ptr++ = 0; }` and one record copy through that cursor, from a record local (libultra's EEPROM
+  packets; 3545 -> 0; decomp-repair `unrolled_clear_cursor_record_copy`, `stack_bytes_record_local`,
+  `cursor_fill_do_while_indexed_for`, `global_cursor_set_first`,
+  docs/learnings/function/ido-o2-eeprom-packet-unrolled-clear-cursor.md).
 - **IDO `-O2` leaf, only the `addiu $sp` rows differ:** the frame ends at the deepest declared local that has a home, so words declared
   above an address-taken local push it down even when they live in registers: leave `(frame - home - size) / 4` words above it (2 -> 0;
   decomp-repair `ido_addressed_pair_home_order`). A 16.16 matrix-to-float loop with a `volatile s32` word is libultra's punned
