@@ -246,6 +246,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   decomp-repair `ido_addressed_pair_home_order`). A 16.16 matrix-to-float loop with a `volatile s32` word is libultra's punned
   `q = *(s32 *) &e;` shape (1072 -> 0; `ido_fixed_matrix_words_punned`,
   docs/learnings/function/ido-o2-fixed-matrix-words-punned-and-deepest-home-frame.md).
+- **IDO `-O2`, a constant two expressions share is in `$v1` where the target has `$t6` and a `move $at, $t6` after a division's
+  overflow check:** m2c spread a product out, `(x * -0x100) + 0x1F400`; write `(500 - x) * 256` (165 -> 0; decomp-repair
+  `scaled_difference_numerator_factored`). A target with `bnel`/`bgezl` is `-mips2`, whatever flags the brief's neighbours line
+  gives (docs/learnings/function/ido-o2-fog-range-numerator-product.md).
 - **GCC 2.7.2, a call's result stored to a field and passed to the next call: `sw $v0, x($s0); move $a1, $v0` in the target,
   ours `move` first (a local) or `lw $a1, x($s0)` (the field read back):** the read-back is the source and the `lw` is the
   KMC compiler's; judge it under `sn-n64-272-0004`/`-0006` with any fence opened (80 under KMC -> 0; decomp-repair
