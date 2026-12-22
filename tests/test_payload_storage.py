@@ -153,6 +153,37 @@ def test_a_statement_is_routed_to_its_detail_view_once(data,monkeypatch):
     assert net.store.conn._route(sql)=='SELECT source FROM attempt_details AS attempts WHERE function_id=?'
 
 
+def test_routing_never_waits_for_the_route_cache_lock(data,monkeypatch):
+    """Every statement passes _route inside its connection's call lock: a thread holding a game's lock waited there
+    up to 186 s while the app was busy, so a held cache lock must neither block a lookup nor a new statement."""
+    import threading
+    import time
+    from collections import OrderedDict
+    net,fid=data
+    add(net,fid,'held '*100)
+    monkeypatch.setattr(payload_storage,'_routes',OrderedDict())
+    known='SELECT source FROM attempts WHERE function_id=?'
+    assert net.store.one(known,fid)['source']=='held '*100  # cached
+    held,release=threading.Event(),threading.Event()
+
+    def hold():
+        with payload_storage._routes_lock:
+            held.set()
+            release.wait(5)
+    holder=threading.Thread(target=hold)
+    holder.start()
+    held.wait(2)
+    try:
+        started=time.monotonic()
+        assert net.store.one(known,fid)['source']=='held '*100
+        assert net.store.one('SELECT source AS s FROM attempts WHERE function_id=?',fid)['s']=='held '*100  # new
+        assert time.monotonic()-started<1
+    finally:
+        release.set()
+        holder.join()
+    assert (known,net.store.conn.detail_tables) in payload_storage._routes
+
+
 def test_options_reject_accidental_retention():
     for rules in ({'days':-1},{'days':True},{'automatic':'yes'}):
         with pytest.raises(ValueError):database_storage.options(rules)

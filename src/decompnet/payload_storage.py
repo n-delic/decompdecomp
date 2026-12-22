@@ -337,11 +337,18 @@ class Connection(sqlite3.Connection):
         tables=self.detail_tables
         if type(tables) is not frozenset:tables=self.detail_tables=frozenset(tables)
         key=(sql,tables)
-        with _routes_lock:
-            routed=_routes.get(key)
-            if routed is not None:
-                _routes.move_to_end(key)
-                return routed
+        # Looked up without the lock, which is only taken when free (project_files._remembered does the same): every
+        # statement of the app passes here, inside its connection's call lock, and under load a thread that held this
+        # lock waited long for the interpreter to run it again. The project-lock diagnostics then found the holder of a
+        # game's lock waiting on this line for up to 186 s, while that game's tool calls queued behind it.
+        routed=_routes.get(key)
+        if routed is not None:
+            if _routes_lock.acquire(blocking=False):
+                try:
+                    if key in _routes:_routes.move_to_end(key)
+                finally:
+                    _routes_lock.release()
+            return routed
         probed=False
         if not DDL.match(sql):
             def part(text):
@@ -362,10 +369,12 @@ class Connection(sqlite3.Connection):
             bits=QUOTED.split(sql)
             routed=''.join(part(bit) if i%2==0 else bit for i,bit in enumerate(bits))
         else:routed=sql
-        if not probed:
-            with _routes_lock:
+        if not probed and _routes_lock.acquire(blocking=False):  # (busy: kept by the next statement like it)
+            try:
                 _routes[key]=routed
                 while len(_routes)>ROUTES:_routes.popitem(last=False)
+            finally:
+                _routes_lock.release()
         return routed
 
     @serialized
