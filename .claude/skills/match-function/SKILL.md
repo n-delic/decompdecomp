@@ -252,6 +252,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   at `-O2` too, in declaration order from the top, though they live in registers. Declare the array after every scalar, and
   size it as what it is (`[16]`, not what fills the frame); 3 -> 0 (decomp-repair `ido_local_array_declared_last`,
   `ido_passed_word_array_matrix_size`, docs/learnings/function/ido-o2-passed-matrix-declared-last.md).
+- **IDO `-O1`, `sll 2; addiu 4` where the target has `addiu 1; sll 2`, and register rows after each:** an exclusive edge is shifted, not multiplied:
+  `((x + 1) << 2)` (18 sites, 5878 -> 468). Then one pointer local per packet at function level in place of a shared one and a pad array, scalars
+  in the order they are set, and the inner `&&` test as a guard with `return;` when a `switch` reloads what the target moves (0; decomp-repair
+  #4564's rules, docs/learnings/function/ido-o1-scaled-sprite-drawer-shifted-edges-and-packet-locals.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
