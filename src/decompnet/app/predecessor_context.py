@@ -10,9 +10,10 @@ from elftools.elf.elffile import ELFFile
 
 from ..elfobj import _function_symbols
 
-# Every auxiliary entry is linked and must be exact, so the cap only bounds the work: eight lets a unit start at the
-# file's 32-aligned start six functions back (a thread entry behind a 2,688-byte fault thread), predecessor_units.py.
-MAX_FUNCTIONS=8
+# Every auxiliary entry is linked and must be exact, so the cap only bounds the work: a unit starts at the file's
+# 32-aligned start (predecessor_units.py), six functions back for a thread entry behind a 2,688-byte fault thread and
+# eight back for the next function of another file (nine with the entry).
+MAX_FUNCTIONS=16
 
 
 def entries(obj):

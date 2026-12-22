@@ -1,4 +1,5 @@
 """The matched-predecessor lane: a dead epilogue after an infinite loop is placed by its real predecessors' C."""
+from decompnet.app import predecessor_context
 from decompnet.app import predecessor_units as pu
 
 LOOP_ASM = """glabel func_80083910
@@ -199,3 +200,45 @@ def test_variants_offer_one_unit_per_predecessor_count_only_for_a_dead_epilogue(
     assert out[0][1].index('s32 second(s32 arg0)') < out[0][1].index('void entry(void)')
     assert 'void first(u8 *arg0)' in out[1][1] and 'void first' not in out[0][1]
     assert pu.variants(_Net(rows), proj, fn, C, PLAIN_ASM) == []
+
+
+def test_unit_drops_a_volatile_only_difference_instead_of_casting_the_value():
+    """`((volatile s32) D)` casts a value, so it is no volatile access and the predecessor that declared it volatile
+    came out short: its closing test becomes a guard return, which reads D again without the qualifier."""
+    plain = 'extern s32 gD;\nvoid head(void) { gD = 1; }\n'
+    second = ('extern volatile s32 gD;\nvoid check(void) {\n    gD = 2;\n'
+              '    if (gD != 0) {\n        take(gD);\n        take(gD);\n    }\n}\n')
+    entry = 'extern s32 gD;\nvoid entry(void) { while (1) { take(gD); } }\n'
+    text = pu.unit([plain, second, entry], 'entry')
+    assert 'volatile' not in text and '((s32) gD)' not in text
+    assert text.count('extern s32 gD;') == 3
+    assert 'if (gD == 0) { return; }\n    {\n        take(gD);\n        take(gD);\n    }\n}' in text
+
+
+def test_unit_keeps_the_entry_s_volatile_accesses():
+    plain = 'extern s32 gD;\nvoid head(void) { gD = 1; }\n'
+    entry = 'extern volatile s32 gD;\nvoid entry(void) { gD = 0; while (1) { take(gD); } }\n'
+    text = pu.unit([plain, entry], 'entry')
+    body = text.split('void head(void) { gD = 1; }')[1]
+    assert 'extern s32 gD;' in body and 'extern volatile' not in text
+    assert '(*(volatile s32 *) &gD) = 0;' in body and 'take((*(volatile s32 *) &gD));' in body
+
+
+def test_unit_reads_another_type_without_casting_to_a_volatile_value():
+    first = 'extern s32 gD;\nvoid head(void) { gD = 1; }\n'
+    second = 'extern volatile u16 gD;\nvoid check(void) { take(gD); }\n'
+    text = pu.unit([first, second, 'void entry(void) { while (1); }\n'], 'entry')
+    assert 'take(((u16) gD));' in text and 'volatile' not in text
+
+
+def test_variants_reach_eight_predecessors_and_the_judge_takes_the_nine_functions():
+    proj = {'id': 1, 'arch': 'mips'}
+    rows, vram = [], 0x80001000
+    for i in range(8):
+        size = 0x40 if i == 0 else 0x50
+        rows.append(_row(f'p{i}', vram, size, source=f'void p{i}(void) {{\n}}\n'))
+        vram += size
+    fn = {'name': 'entry', 'vram': vram}
+    out = pu.variants(_Net(rows), proj, fn, 'void entry(void) { while (1); }\n', LOOP_ASM)
+    assert any('void p0(void)' in text and 'void p7(void)' in text for _, text in out)
+    assert predecessor_context.MAX_FUNCTIONS >= 9 and pu.MAX_PREDECESSORS == predecessor_context.MAX_FUNCTIONS - 1

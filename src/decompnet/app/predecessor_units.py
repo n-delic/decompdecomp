@@ -20,6 +20,12 @@ scalar declaration, and every other file keeps its own meaning by casts at each 
 of a value or an address, never `*(T *)&D`: IDO builds that address in a register (`lui; addiu; lw 0(..)`) where the
 plain symbol is `lui; lw %lo(D)`, which made a matched predecessor 16 bytes longer.
 
+Declarations that differ by `volatile` are no exception to cast away: `((volatile s32) D)` casts a value, so it is not a
+volatile access, and a matched predecessor came out 8 bytes short. The unit declares the symbol without `volatile`; a
+predecessor that declared it volatile has its closing `if (D != 0) { .. }` written as a guard return (IDO reads `D`
+again after the label, as the volatile read did), and the entry, whose own C must keep its accesses, reads and writes it
+through `*(volatile T *)&D`. The judge links every function of the unit, so a unit that guesses wrong is refused.
+
 How many predecessors: the epilogue's padding is counted from the object's start, so the unit must start where the
 file did, at 0 mod 32. A 45-instruction thread entry starting at 28 mod 32 had its nearest 32-aligned matched
 predecessor six functions back (behind a 2,688-byte fault thread); one to three predecessors all start at 16 mod 32 and
@@ -31,7 +37,7 @@ import re
 from ..forks.csource import _blank, find
 
 FAMILY = 'matched_predecessor_context'
-MAX_PREDECESSORS = 7   # predecessor_context.MAX_FUNCTIONS counts the entry too
+MAX_PREDECESSORS = 15  # predecessor_context.MAX_FUNCTIONS counts the entry too
 NEAREST = 3            # units offered whatever their start's alignment
 MAX_SOURCE = 96 * 1024
 
@@ -163,6 +169,56 @@ def _narrow_int_width(words, name):
     return _NARROW_WIDTH.get(head)
 
 
+def _object_volatile(words, name):
+    """Whether the declaration makes the symbol itself volatile (a pointer to or array of volatile keeps it in the
+    pointer type a cast writes, so those are left as they are)."""
+    decl = _declarator(words, name)
+    return bool(re.search(r'\bvolatile\b', decl)) and '*' not in decl and '[' not in decl
+
+
+def _unqualified(words, name):
+    words = words.removeprefix('extern ').strip()
+    return re.sub(r'\bvolatile\s+', '', words) if _object_volatile(words, name) else words
+
+
+def _volatile_uses(text, name, words):
+    """`text` with each use of `name` as a volatile access of the type `words` declares it with."""
+    kind = re.sub(r'\b' + re.escape(name) + r'\b', '', _declarator(words, name), count=1).strip().removesuffix(';')
+    access = f'(*({kind.strip()} *) &{name})'
+    for hit in reversed(list(re.finditer(r'(?<![\w.>])' + re.escape(name) + r'\b', _blank(text)))):
+        text = text[:hit.start()] + access + text[hit.end():]
+    return text
+
+
+def _closing_brace(clean, opening):
+    depth = 0
+    for at in range(opening, len(clean)):
+        depth += {'{': 1, '}': -1}.get(clean[at], 0)
+        if depth == 0:
+            return at
+    return None
+
+
+def _guard_returns(text, name):
+    """`text` with the closing `if (name != 0) { BODY }` of each void function written `if (name == 0) { return; }
+    { BODY }`."""
+    for start, end, kind, function, words in reversed(_top_level(text)):
+        if kind != 'definition' or _return_type(words, function).removeprefix('static ') != 'void':
+            continue
+        clean = _blank(text[start:end])
+        last = clean.rfind('}')
+        condition = r'\bif\s*\(\s*' + re.escape(name) + r'\s*(?:!=\s*0\s*)?\)\s*(?=\{)'
+        for hit in re.finditer(condition, clean):
+            before = clean[:hit.start()]
+            close = _closing_brace(clean, hit.end())
+            if (before.count('{') - before.count('}') != 1 or not before.rstrip().endswith((';', '{', '}'))
+                    or close is None or clean[close + 1:last].strip()):
+                continue
+            text = text[:start + hit.start()] + f'if ({name} == 0) {{ return; }}\n    ' + text[start + hit.end():]
+            break
+    return text
+
+
 def _is_read(text, after, name):
     """Whether `text[after:]` reads `name` (as opposed to only assigning to it)."""
     clean = _blank(text[after:])
@@ -230,7 +286,7 @@ def unit(sources, entry):
     for text, items in parsed:
         for _, end, kind, name, words in items:
             if kind == 'data' and len(data[name]) > 1:
-                own = words.removeprefix('extern ').strip()
+                own = _unqualified(words, name)
                 reads = _is_read(text, end, name)
                 if name not in canonical:
                     canonical[name] = own
@@ -247,11 +303,14 @@ def unit(sources, entry):
                         canonical_read[name] = True
     out, declared, typedefs = [], set(), {}
     for index, (text, items) in enumerate(parsed):
-        edits, renames, retyped = [], [], {}
+        edits, renames, retyped, volatiles = [], [], {}, {}
         for start, end, kind, name, words in items:
             if kind == 'data' and name in canonical and words.removeprefix('extern ').strip() != canonical[name]:
                 edits.append((start, end, f'extern {canonical[name]}'))
-                retyped[name] = words
+                if _object_volatile(words.removeprefix('extern ').strip(), name):
+                    volatiles[name] = words
+                if _unqualified(words, name) != canonical[name]:
+                    retyped[name] = _unqualified(words, name)
             elif kind == 'prototype' and name in defined:
                 at, header = defined[name]
                 # From the definition's own file on, the definition declares it; an earlier file that prototypes it
@@ -275,9 +334,15 @@ def unit(sources, entry):
             text = text[:start] + lead + replacement + text[end:]
         for name in renames:
             text = _rename(text, name, f'{name}_u{index}')
-        for name, words in retyped.items():
+        entry_file = index == len(parsed) - 1
+        for name in [*retyped, *(name for name in volatiles if name not in retyped)]:
             head = text.index(f'extern {canonical[name]}') + len(f'extern {canonical[name]}')
-            body = _retyped_uses(text[head:], name, words)
+            if name in volatiles and entry_file:
+                body = _volatile_uses(text[head:], name, volatiles[name])
+            else:
+                body = _guard_returns(text[head:], name) if name in volatiles else text[head:]
+                if name in retyped:
+                    body = _retyped_uses(body, name, retyped[name])
             if body is None:
                 return None
             text = text[:head] + body
