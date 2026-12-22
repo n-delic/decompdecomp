@@ -344,6 +344,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   two zeros are spelled differently in the source, `f(m, 0, w, h, 0.0f, ..)`, with an `f32` prototype; alike they are one constant (610 -> 0). A tile drawer over a
   vertex grid whose cursor is the second parameter goes from m2c's draft 27262 -> 0 by rules alone (decomp-repair #4582's `m2c_vertex_tile_grid_loops`,
   `m2c_packet_run_second_param_cursor`; docs/learnings/function/ido-o2-vertex-grid-backdrop-second-parameter-cursor.md).
+- **IDO `-O2`, a render-state writer (geometry, colour, cycle and render mode compared with the state last sent, a packet in many arms, the cursor returned)
+  kept as a stub under `-O1`:** write it from the SDK macros with every `_SHIFTL` mask, one `r, g, b, a` for both colours, locals in the blocks that use them
+  (2052 at once, then 27 -> 2 -> 0). `lwl/lwr; mtc1` is a packed record's float: `*(__unaligned f32 *) &m->r`. `ori $t, $zero, 1` is `G |= 1` after `G = 0`. m2c's
+  draft reaches 0 by the library (54655 -> 0; decomp-repair #4605's rules, docs/learnings/function/ido-o2-material-state-writer-packets-in-arms.md).
 - **IDO `-O2`, a pointer read twice in one block sits in `$v0` where the target has `$a2`, and every register after it is one too low:** its
   local is also set in an earlier loop: `w = p->tab; p->cur = w; v = w;` there, a copy that leaves no instruction (425 -> 0; 40 spellings
   of the later block did nothing). Four `andi 1; beqz` tests with a `sra 1` between them are one unrolled `for`, and m2c's `var_tN` and
