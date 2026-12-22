@@ -149,7 +149,7 @@ class RustJudge:
                     [str(program.resolve()), "desktop-judge"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     creationflags=NO_WINDOW, encoding="utf-8",
                 )
-                if self._request("ping", {}) != 2:  # 2: constants are read at their own image too
+                if self._request("ping", {}) != 3:  # 3: a %lo places a literal its %hi shares an upper half with
                     self.available = False
                     self.close()
                     return None

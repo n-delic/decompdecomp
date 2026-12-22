@@ -17,6 +17,28 @@ from decompnet.compiler import compile_source
 from decompnet.project import compiler_config
 from decompnet.rom import match
 from decompnet.rom.symbols import SymbolTable
+from tests.test_rom_jump_table import (  # noqa: F401 (`judge` runs every case through both linkers)
+    NAME,
+    RODATA,
+    SHF_ALLOC,
+    SHF_EXECINSTR,
+    SHT_PROGBITS,
+    SHT_REL,
+    SHT_STRTAB,
+    SHT_SYMTAB,
+    STB_GLOBAL,
+    STB_LOCAL,
+    STRTAB,
+    STT_FUNC,
+    STT_SECTION,
+    SYMTAB,
+    TEXT,
+    _elf,
+    _relocations,
+    _symbols,
+    _words,
+    judge,
+)
 
 POOL = 0x8017E270
 SOURCE = '''typedef struct { short a; short b; } Pair;
@@ -90,3 +112,34 @@ def test_a_low_half_that_names_another_upper_half_still_conflicts(tmp_path):
         target.append((off, kind, POOL + value))
     result = match.link(obj, 'f', match.RomTarget('f', 0x80001000, bytes(size), target), SymbolTable(), read)
     assert result.problems
+
+
+# The same shape without IDO, through both linkers: the app's judge is the Rust one, which did not get #7975 and
+# refused eight exact matches of an N64 platformer.
+LUI, HIGH, LOW = 0x3C010000, 0xC4290000, 0xC4280004  # lui $at; lwc1 $f9, 0($at); lwc1 $f8, 4($at)
+DOUBLE = struct.pack('>d', 0.04)
+
+
+def _double_after_sum(lui_names):
+    code = _words([LUI, LOW, HIGH, 0x03E00008, 0], '>')
+    relocs = ((0, match.R_MIPS_HI16), (4, match.R_MIPS_LO16), (8, match.R_MIPS_LO16))
+    symtab, strtab = _symbols('>', [('', 0, 0, STB_LOCAL, STT_SECTION, RODATA),
+                                    (NAME, 0, len(code), STB_GLOBAL, STT_FUNC, TEXT)])
+    obj = _elf('>', [
+        ('.text', SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, code, 0, 0),
+        ('.rodata', SHT_PROGBITS, SHF_ALLOC, 0, DOUBLE, 0, 0),
+        ('.symtab', SHT_SYMTAB, 0, 0, symtab, STRTAB, 2),
+        ('.strtab', SHT_STRTAB, 0, 0, strtab, 0, 0),
+        ('.rel.text', SHT_REL, 0, 0, _relocations('>', [(at, kind, 1) for at, kind in relocs]), SYMTAB, TEXT),
+    ])
+    named = {0: lui_names, 4: POOL + 4, 8: POOL}
+    words = [match._patch(word, kind, named[at], 0) for (at, kind), word in zip(relocs, (LUI, LOW, HIGH))]
+    target = match.RomTarget(NAME, 0x80001000, _words([*words, 0x03E00008, 0], '>'),
+                             [(at, kind, named[at]) for at, kind in relocs], big_endian=True)
+    return match.link(obj, NAME, target, SymbolTable(), lambda at, n: DOUBLE[at - POOL:at - POOL + n] or None)
+
+
+def test_both_linkers_place_a_double_by_its_low_halves():
+    result = _double_after_sum(POOL + 4)  # the `lui` named after the `%lo` of the low word
+    assert result.exact, result.problems
+    assert not _double_after_sum(POOL + 0x10004).exact

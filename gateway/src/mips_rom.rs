@@ -13,7 +13,7 @@ use crate::mips_link::{bytes, patch};
 mod data;
 pub use data::link_data;
 
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 type Key = (usize, i64);
 type Read = (i64, usize, Option<String>);
 
@@ -128,6 +128,8 @@ struct Linker<'a, R> {
     placements: BTreeMap<Key, i64>,
     data: BTreeMap<Key, Datum>,
     data_order: Vec<Key>,
+    /// Data only a `%hi` has placed so far: a `%lo` with the same upper half may still move it.
+    hi_placed: BTreeSet<Key>,
     /// Data placed where only the ROM's code says it is (#335): a table there with no ROM bytes is a problem.
     unnamed: BTreeSet<Key>,
     problems: Vec<String>,
@@ -211,6 +213,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             data: BTreeMap::new(),
             data_order: Vec::new(),
             unnamed: BTreeSet::new(),
+            hi_placed: BTreeSet::new(),
             problems: Vec::new(),
             required: Vec::new(),
             mismatches: Vec::new(),
@@ -482,7 +485,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             if want.is_none_or(|(kind, _)| kind != row.kind) {
                 want = self.raw_ref(relocs, k);
             }
-            let Some((_, address)) = want.filter(|&(kind, _)| kind == row.kind) else {
+            let Some((_, mut address)) = want.filter(|&(kind, _)| kind == row.kind) else {
                 let label = if let Some((name, residual)) = named {
                     format!("{name}+0x{residual:X}")
                 } else {
@@ -493,7 +496,24 @@ impl<'a, R: Reader> Linker<'a, R> {
                 ));
                 return Ok(None);
             };
-            if *self.placements.entry(key).or_insert(address) != address {
+            // match.address: a `%hi` holds only the upper half, so the `%lo` places the datum. IDO loads a
+            // double's halves the other way round after a sum, and the disassembler names the `lui` after the first.
+            let previous = *self.placements.entry(key).or_insert(address);
+            let same_half = (previous + 0x8000) >> 16 == (address + 0x8000) >> 16;
+            if previous == address {
+                if row.kind != 5 {
+                    self.hi_placed.remove(&key);
+                } else if !self.data.contains_key(&key) {
+                    self.hi_placed.insert(key);
+                }
+            } else if same_half && row.kind == 5 {
+                address = previous;
+            } else if same_half && self.hi_placed.remove(&key) {
+                self.placements.insert(key, address);
+                if let Some(datum) = self.data.get_mut(&key) {
+                    datum.address = address;
+                }
+            } else {
                 self.problem(format!(
                     "{}+0x{off:X} is used for two different ROM addresses",
                     self.section_name(row.section)?
