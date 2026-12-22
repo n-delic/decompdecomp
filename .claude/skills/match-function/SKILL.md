@@ -247,6 +247,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   whole through the cursor, `ptr += sizeof(rec); ptr[0] = 0xFE;`, a `u8` parameter (libultra's serial packets; 4190 -> 0; decomp-repair
   `serial_packet_draft_record_copy`, `cleared_channels_cursor_loop`,
   docs/learnings/function/ido-o2-serial-packet-behind-cleared-channel-bytes.md).
+- **IDO `-O2`, a loop written as the target shows it, unrolled twice (`if (n & 1) { i = 1; BODY } do { i += 2; BODY BODY } while (i != n);`):**
+  one `for (i = 0; i < n; i++)`; its record pointer read again for each record and the reads written as members (`v->x += d->x`, not
+  `v->x = *(f32 *)(o + 0xF0) + d->x`); then two registers exchanged in every row is the order of the two loads before the loop (list
+  pointer before the count). 2965 -> 325 -> 0 (decomp-repair `unrolled_pair_loop_for`, `repeated_block_order_swap`,
+  docs/learnings/function/ido-o2-unrolled-pair-loop-member-updates-and-setup-load-order.md).
 - **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
