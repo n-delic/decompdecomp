@@ -314,12 +314,19 @@ def _initial_merge(manifest: dict, projected: dict[str, str], disk: dict[str, st
     identities = {"layout": lambda item: item.get("name"), "symbols": lambda item: item.get("name"),
                   "notes": lambda item: (item.get("function"), item.get("text"), item.get("by", "")),
                   "knowledge": lambda item: item, "set_aside": lambda item: item.get("vram")}
+    local_layout_names = {row.get("name") for row in local.get("layout") or [] if isinstance(row, dict)}
     for key, identity in identities.items():
         current = manifest.get(key) or []
         known = {identity(item) for item in current}
         for item in local.get(key) or []:
             ident = identity(item)
-            if ident not in known and (key != "layout" or not any(row.get("vram") == item.get("vram") for row in current)):
+            # Overlays share VRAM across units, so a same-VRAM row in the folder is only a rename when the database
+            # no longer has that row's name (#169).
+            if ident not in known and (
+                key != "layout"
+                or not any(row.get("vram") == item.get("vram") and row.get("name") not in local_layout_names
+                           for row in current)
+            ):
                 current.append(item)
                 known.add(ident)
         manifest[key] = current
@@ -333,8 +340,10 @@ def _initial_merge(manifest: dict, projected: dict[str, str], disk: dict[str, st
             if name in projected:
                 pending[name] = projected[name]
     manifest["headers"] = headers
+    layout_files = {saves._source_file(item["name"]) for item in manifest.get("layout") or []
+                    if isinstance(item, dict) and isinstance(item.get("name"), str)}
     for name, text in projected.items():
-        if name.startswith(("src/", "best/")) and name not in disk:
+        if name.startswith(("src/", "best/")) and name not in disk and Path(name).name in layout_files:
             pending[name] = text
     return manifest, pending
 
@@ -967,9 +976,11 @@ class Progress:
                     manifest["saved_at"] = time.time()
                     manifest["revision"] = saves._next_revision(net, proj, folder)
                     pending[saves.MANIFEST] = json.dumps(manifest, indent=1) + "\n"
+                layout_files = {saves._source_file(item["name"]) for item in manifest.get("layout") or []
+                                if isinstance(item, dict) and isinstance(item.get("name"), str)}
                 for name in legacy_newer:
                     source = f"src/{saves._source_file(name)}"
-                    if source in rendered:
+                    if source in rendered and (before is not None or Path(source).name in layout_files):
                         pending[source] = rendered[source]
                 if (before is not None and saves.MANIFEST in rendered and previous.manifest is not None
                         and saves.MANIFEST in disk and previous.manifest != rendered[saves.MANIFEST]):
