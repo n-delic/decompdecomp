@@ -234,3 +234,43 @@ def test_old_setup_vm_gets_this_copys_script(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_setup, "_run", lambda *a, **k: _json.dumps(meta))
     script, image = cloud_setup._vm_recipe(Net(tmp_path), lambda *_: None, "proj")
     assert image == "img:latest" and "--tmpfs /data" in script
+
+
+def _arm_net(tmp_path, compilers):
+    net = Net(tmp_path)
+    cfg = {"compiler": {"toolchain": compilers[0]},
+           "function_compilers": {f"f{i}": {"toolchain": t} for i, t in enumerate(compilers[1:])}}
+    net.project_row = lambda slug, sync=True: {"slug": slug}
+    net.cfg = lambda proj: cfg
+    return net
+
+
+def _create(monkeypatch, tmp_path, compilers, arm_image_built=True):
+    from decompnet.app import cloud_offload
+    calls = stub(monkeypatch, {"compute instances describe": "",
+                               "artifacts docker images describe": "sha256:abc" if arm_image_built else ""})
+    monkeypatch.setattr(cloud_offload, "settings", lambda net: {"url": "", "token": "t", "parallel": 4})
+    monkeypatch.setattr(cloud_offload.Client, "health", lambda self: {"version": "x"})
+
+    class Tunnel:
+        def poll(self):
+            return None
+    monkeypatch.setattr(cloud_setup.subprocess, "Popen", lambda *a, **k: Tunnel())
+    monkeypatch.setattr(cloud_setup, "gcloud", lambda: "gcloud")
+    net = _arm_net(tmp_path, compilers)
+    cloud_setup._write_state(net, target="spot", project="p", spot_script="#!/bin/sh", spot_image="reg/img:latest")
+    cloud_setup.prepare(net, Log(), "game")
+    return next(c for c in calls if c[:3] == ["compute", "instances", "create"])
+
+
+def test_a_project_whose_compilers_all_run_on_arm_gets_an_arm_vm(monkeypatch, tmp_path):
+    create = _create(monkeypatch, tmp_path, ["gcc-2.7.2-kmc", "ido-7.1"])
+    assert f"--machine-type={cloud_setup.ARM_MACHINE}" in create and "--image-family=cos-arm64-stable" in create
+    assert any(a.startswith("--metadata=offload-image=reg/img:arm64,") for a in create)
+
+
+def test_one_x86_only_compiler_or_no_arm_image_keeps_the_x86_vm(monkeypatch, tmp_path):
+    for compilers, built in ((["gcc-2.7.2-kmc", "sn-n64-281"], True), (["ido-7.1"], False)):
+        create = _create(monkeypatch, tmp_path, compilers, built)
+        assert f"--machine-type={cloud_setup.MACHINE}" in create and "--image-family=cos-stable" in create
+        assert any(a.startswith("--metadata=offload-image=reg/img:latest,") for a in create)

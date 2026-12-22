@@ -37,6 +37,10 @@ SERVICE = "offload-worker"
 VM = "decomp-offload"
 ZONE = "us-central1-a"
 MACHINE = "c2d-highcpu-16"
+# A project whose compilers all have Linux Arm builds (KMC GCC, IDO: #8014) runs on an Arm spot VM from the arm64 image
+# (#8034): its 16 vCPUs are 16 whole cores (C2D's are 8, two threads each) at about the same spot price per vCPU.
+ARM_MACHINE = "t2a-standard-16"
+ARM_TAG = "arm64"
 SPOT_PARALLEL = 4  # searches at once on its 16 cores
 SPOT_IDLE_MINUTES = 15
 SPOT_URL = "http://127.0.0.1:18080"  # what the settings show for spot VMs; each run's tunnel gets its own free port
@@ -335,6 +339,30 @@ def _vm_recipe(net, log, project: str) -> tuple[str, str]:
         raise NetworkError("Click Update the spot VM in the cloud card first: it records what each project's VM is made with.") from None
 
 
+def _project_compilers(net, slug: str) -> set[str]:
+    """The toolchains a project's functions are judged with: its compiler, its ranges' and single functions'."""
+    cfg = net.cfg(net.project_row(slug, sync=False))
+    profiles = [cfg.get("compiler"), *(cfg.get("compiler_ranges") or []), *(cfg.get("function_compilers") or {}).values()]
+    return {p["toolchain"] for p in profiles if isinstance(p, dict) and isinstance(p.get("toolchain"), str)}
+
+
+def _arm_image(net, log, slug: str, image: str, project: str) -> str | None:
+    """The arm64 image for this project's VM, when every compiler it uses has a Linux Arm build and that image has
+    been built (cloudbuild.yaml with _PLATFORM=linux/arm64); otherwise None, and the VM is x86-64 as before."""
+    from .. import toolchains
+    try:
+        used = _project_compilers(net, slug)
+        arm = bool(used) and all(toolchains.known(t) and toolchains.get(t).parts_for("linux-aarch64") for t in used)
+    except Exception:
+        return None
+    if not arm or ":" not in image.rsplit("/", 1)[-1]:
+        return None
+    candidate = image.rsplit(":", 1)[0] + ":" + ARM_TAG
+    found = _run(log, ["artifacts", "docker", "images", "describe", candidate, f"--project={project}",
+                       "--format=value(image_summary.digest)"], "find the Arm image", quiet=True, check=False).strip()
+    return candidate if found else None
+
+
 _tunnel: dict = {}
 _tunnel_lock = threading.Lock()
 
@@ -367,13 +395,17 @@ def prepare(net, log, slug: str = "") -> str | None:
                   quiet=True, check=False).strip()
     if not status:
         script, image = _vm_recipe(net, log, project)
-        log(f"Creating this project's spot VM {name} ({MACHINE}, {ZONE})")
+        arm = _arm_image(net, log, slug, image, project)
+        machine, family = (ARM_MACHINE, "cos-arm64-stable") if arm else (MACHINE, "cos-stable")
+        image = arm or image
+        log(f"Creating this project's spot VM {name} ({machine}, {ZONE})"
+            + (": its compilers all run natively on Arm" if arm else ""))
         folder = Path(tempfile.mkdtemp(prefix="decomp-vm-"))
         try:
             (folder / "startup.sh").write_text(script, encoding="utf-8")
             (folder / "token").write_text(token, encoding="utf-8")  # a file, so the token never shows in a process list
-            _run(log, ["compute", "instances", "create", name, *where, f"--machine-type={MACHINE}",
-                       "--provisioning-model=SPOT", "--instance-termination-action=STOP", "--image-family=cos-stable",
+            _run(log, ["compute", "instances", "create", name, *where, f"--machine-type={machine}",
+                       "--provisioning-model=SPOT", "--instance-termination-action=STOP", f"--image-family={family}",
                        "--image-project=cos-cloud", "--scopes=cloud-platform", "--boot-disk-size=50GB",
                        "--boot-disk-type=pd-balanced",  # the standard disk kept the cores waiting
                        f"--metadata=offload-image={image},offload-idle-minutes={SPOT_IDLE_MINUTES}",
