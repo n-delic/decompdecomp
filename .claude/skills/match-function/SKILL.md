@@ -181,6 +181,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **IDO, a store's address built `lui $v0; addiu $v0` (uopt's `$v0`/`$v1`) in an `-O1` function, each value stored
   twice:** the function is `-O2` and the stores are chained, `G2 = G1 = arg0;` (each alone worse; one trial: 90 -> 0;
   decomp-repair `same_value_store_chain`, docs/learnings/function/ido-o2-chained-store-setter.md).
+- **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
+  stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
+  another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
+  (docs/learnings/function/ido-o2-zeroed-word-pairs-are-u64-members.md).
 - **GCC 2.7.2, a call's result stored to a field and passed to the next call: `sw $v0, x($s0); move $a1, $v0` in the target,
   ours `move` first (a local) or `lw $a1, x($s0)` (the field read back):** the read-back is the source and the `lw` is the
   KMC compiler's; judge it under `sn-n64-272-0004`/`-0006` with any fence opened (80 under KMC -> 0; decomp-repair
