@@ -124,11 +124,13 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   names: the function's `body` (the default), its `signature` (the parameter list), the `declarations` before its
   definition (externs, prototypes), its `return_type` (the definition up to its name), or `helpers` (the bodies of the
   `static` or `inline` functions of the file that it calls). Library releases before a place refuse a rule that names it.
-  In `match`, `@IDENT@` is a C identifier, `@INTEGER@` an integer type. Each `{group}` in `replace` is that group's text
+  In `match`, `@IDENT@` is a C identifier, `@INTEGER@` an integer type, `@PARENS@`
+  one balanced parenthesised group (without `;{}`) and `@BODY@` what stands between a block's braces, its own blocks
+  included (`\\{(?P<body>@BODY@)\\}`), both up to ten deep. Each `{group}` in `replace` is that group's text
   (`{group:strip}` without surrounding blanks). A later site never takes text an earlier site took. `where` guards:
   `group_equals_any`, `group_differs` (`{"group": "g1", "from": ["g2"]}`: the text of `g1` is none of the others',
   as in "the two operands are not the same variable"), `declared_type` (the named group is declared an integer in the
-  function, or a 64-bit one with `"kind": "int64"`), `never_written_through` (`{"never_written_through": "g"}`: the named
+  function, or a 64-bit one with `"kind": "int64"`; `"kind": "byte_array"` asks for `extern u8 name[];` above it), `never_written_through` (`{"never_written_through": "g"}`: the named
   group is a pointer the body only reads through, never writing its pointee or handing its value on, as adding `const`
   to it needs) and `asm_matches`. (Library releases before `group_differs` or `never_written_through` refuse a rule that
   has them.)
@@ -145,7 +147,15 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   `"unnamed_in_body": "name"` beside `asm_matches`, the first match of the target whose `name` the function never
   mentions is taken (`rules/inserted_volatile_read_lhu.json` in the library inserts a discarded volatile read of such a
   global). (Library releases before this refuse a rule that has either.)
-- `children.all` is one child with every site rewritten; `children.each` adds one child per site.
+- A body site with `"row_table": {"table": "t", "row": "k", "element": "c"}` (`element` optional: the type of a cast
+  the read goes through) is one read of a flat table at `row * K`: the table's `extern T NAME[];` becomes `NAME[][K]`,
+  only when every mention of the table is such a read at one stride and the shared header does not name it
+  (`rules/flat_table_row_subscript.json`). Such a rule has no `children.each`.
+- A site with `"drop_unused": ["t"]` folds away the local its group names: the declaration goes once nothing else
+  mentions it.
+- `children.all` is one child with every site rewritten; `children.each` adds one child per site. With
+  `"require_all_sites": true` there is no child unless every site made an edit, so half a rewrite is never offered.
+  (Library releases before these keys, tokens or kinds refuse a rule that has them.)
 - Escape every backslash in the JSON string (`\\s`, `\\t`, `\\(`). A pattern that repeats a repeated group, like `(a+)+`,
   is refused, and so is one over 2,000 characters.
 
