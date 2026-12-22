@@ -268,6 +268,11 @@ def unrelocated_pointers(rom: bytes, mine: bytes, code_pointers, order: str) -> 
     return bytes(out)
 
 
+def _hi_half(addr: int) -> int:
+    """The `%hi` of an address: its upper half, carrying the lower half's sign."""
+    return ((addr + 0x8000) >> 16) & 0xFFFF
+
+
 class _Linker:
     def __init__(self, obj: bytes, name: str, target: RomTarget, symbols: SymbolTable, read: ReadFn, *,
                  prefer_base: bool = False, prepared: dict | None = None):
@@ -284,6 +289,7 @@ class _Linker:
         self.data: dict[tuple[int, int], int] = {}  # every datum of its own the candidate uses -> ROM address
         self.widths: dict[tuple[int, int], int | None] = {}  # bytes the code loads from it (None: its address is used)
         self.unnamed: set[tuple[int, int]] = set()  # data placed where only the ROM's code says it is (#335)
+        self._hi_placed: set[tuple[int, int]] = set()  # data only a `%hi` has placed so far: a `%lo` may move it
         self._data_relocs: dict[int, list] = {}
         self._holds: dict[tuple[int, int, int], bool] = {}  # holds_own_word's answers
         self.words: list[int] = []
@@ -408,11 +414,26 @@ class _Linker:
                 self.problem(f"your code refers to {label} where the ROM's code has no address")
                 return None
             addr = want[1]
-            prev = self.local_map.setdefault((shndx, off), addr)
-            if prev != addr:
+            key = (shndx, off)
+            prev = self.local_map.setdefault(key, addr)
+            if prev == addr:
+                if r["type"] == R_MIPS_HI16 and key not in self.data:
+                    self._hi_placed.add(key)
+                elif r["type"] != R_MIPS_HI16:
+                    self._hi_placed.discard(key)
+            elif _hi_half(prev) == _hi_half(addr) and r["type"] == R_MIPS_HI16:
+                addr = prev  # a `%hi` holds only the upper half, which both addresses share
+            elif _hi_half(prev) == _hi_half(addr) and key in self._hi_placed:
+                # Only a `%hi` placed this datum so far, and it can't tell neighbours with one upper half apart: the
+                # assembler pairs a `lui` with whichever `%lo` comes first in the source, the disassembler with the
+                # first one after it, and IDO loads a double's halves the other way round after a sum
+                # (`lwc1 $f8, 0x4C; ...; lwc1 $f9, 0x48`). The `%lo` places it.
+                self._hi_placed.discard(key)
+                self.local_map[key] = self.data[key] = addr
+            else:
                 self.problem(f"{self.elf.get_section(shndx).name}+0x{off:X} is used for two different ROM addresses")
                 return None
-            self.unnamed.add((shndx, off))
+            self.unnamed.add(key)
         self.data.setdefault((shndx, off), addr)
         if r["type"] != R_MIPS_HI16:  # the instruction that uses the address says how much of the data it reads
             width = _WIDTH.get(self.words[r["off"] // 4] >> 26) if r["off"] // 4 < len(self.words) else None
