@@ -275,6 +275,12 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   packets; 3545 -> 0; decomp-repair `unrolled_clear_cursor_record_copy`, `stack_bytes_record_local`,
   `cursor_fill_do_while_indexed_for`, `global_cursor_set_first`,
   docs/learnings/function/ido-o2-eeprom-packet-unrolled-clear-cursor.md).
+- **IDO `-O2`, a loop's global stored `lui $at; sh $v1, %lo(G)($at)` each time where ours has its address in a saved register:** a
+  `static` declared inside the function (at file scope it changes nothing). Then hoisted addresses right but in the wrong
+  `$s1`..`$s3`: the source had a never-taken arm that used the first one (libultra's `if (first)` clock arm), whose flag is set
+  before the loop (2070 -> 774 -> 149 -> 10 -> 0; decomp-repair `extern_scalar_function_static`, `clock_accumulate_dead_first_read`,
+  `global_masked_step_tested`, `passed_local_third_frame_word`,
+  docs/learnings/function/ido-o2-function-static-counter-and-dead-first-tick-arm.md).
 - **IDO `-O2` leaf, only the `addiu $sp` rows differ:** the frame ends at the deepest declared local that has a home, so words declared
   above an address-taken local push it down even when they live in registers: leave `(frame - home - size) / 4` words above it (2 -> 0;
   decomp-repair `ido_addressed_pair_home_order`). A 16.16 matrix-to-float loop with a `volatile s32` word is libultra's punned
