@@ -1,0 +1,39 @@
+---
+title: A menu button handler's dead volatile read, a callee that takes no argument, and arm stores kept apart
+kind: function
+compiler: gcc-2.7.2-kmc -G0 -mips3 -mgp32 -mfp32 -O2
+evidence: verified
+date: 2026-12-22
+---
+
+What the function looked like: a 54-instruction N64 menu button handler. It reads the pad's pressed buttons, then on
+A (0x8000) plays a sound, and on B/Start (0x5000) plays the button sound. Both arms then pick a close code (0x13 with a
+global flag set to 1 when a byte global is set, else 8) and call one closer with it. The first arm also makes one more
+call when the byte parameter is nonzero. The saved best was m2c's draft with search scaffolding (a phantom
+`long long`, a `once` goto ladder), and it scored 405.
+
+The source change and measurements (app judge, `fast_judge` and `compile_and_diff`; exact source 0, each line its
+score with only that edit undone):
+- `*(volatile u16 *)&D_80134840;` after `pressed = buttonsPressed[padIndex].f0;`: 480 without it. The target's
+  `lui; addiu; lhu $v0, 0x0($v0)` loads a value nothing reads. The matched menu neighbours all have this line.
+- `playMenuSound(0x56)`, not m2c's `playMenuSound(arg0, 0x56)` (the callee's matched C takes one argument): 105.
+- `func_80064750()` with `void func_80064750(void);`, not `func_80064750(8)`: 200. The `$a0 = 8` before the `jal` is
+  the join's `code = 8` that the `beqz` put in its delay slot, and the `jal`'s own slot is a `nop`. The callee is
+  unmatched, but its first block writes `$a0` before anything reads it.
+- `if (arg0 & 0xFF) { func_80064750(); } code = 8;`, not `code = 8; if (..) { f(); code = 8; }`: 527.
+- In the first arm, `code = 0x13; menuToggleValue = 1;`, the reverse of the second arm's order: 750 in the same order.
+  Equal statements end in equal insns, so jump2 cross-jumps one arm into the other's tail. The scheduler gives both
+  copies the same final order, so the bytes of the two arms still agree.
+
+What the library does (decomprepair 0.6.1127, every module and rule run directly on each leave-one-out state):
+`call_arity_from_registers` drops the stray first argument, `adjacent_init_swap` and `same_line_store_reverse` reverse
+the arm's stores, and `default_into_else` / `delay_slot_duplicate` sink the constant. Nothing inserts the dead volatile
+read (the symbol is only in the target), and nothing drops an argument that only the unmatched callee's code shows
+is unused. Both are on the repair list. From the saved best no single child improves: all five edits are needed together.
+
+Failed experiments: the m2c order in both arms (750); `code = 8` before and inside the `if` (527); `target_call_arity`'s
+child drops playMenuSound's last argument, not its first (no better).
+
+Controlled evidence: one function. A KMC menu handler whose target has an unused `lhu` of a hardware-shadow global right
+after the pad read needs the discarded `*(volatile u16 *)&G;` statement. A constant left in `$a0` by a branch's delay
+slot before a `jal` whose own slot is a `nop` belongs to the join, not to the call.
