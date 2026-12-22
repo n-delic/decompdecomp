@@ -85,6 +85,12 @@ class LendHost:
             out.write(token)
         return token
 
+    @staticmethod
+    def _account_flags() -> list[str]:
+        """Let the server pair this account's own computers with no code (it asks Tailscale who a caller is)."""
+        program, owner = collab.tailscale_program(), collab.tailscale_owner()
+        return ["--tailscale", program, "--owner", owner] if program and owner else []
+
     def token(self) -> str:
         try:
             return (self.dir / "admin-token").read_text(encoding="utf-8").strip()
@@ -108,7 +114,7 @@ class LendHost:
             with (logs / "lend-host.log").open("ab") as errors:
                 process = subprocess.Popen(
                     [process_names.rust(exe, "lend-host"), "hosted", "serve", "--dir", str(self.dir),
-                     "--listen", f"{ips[0]}:{PORT}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+                     "--listen", f"{ips[0]}:{PORT}", *self._account_flags()], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
                     close_fds=True, creationflags=NO_WINDOW)
             found: list[str] = []
             reader = threading.Thread(target=lambda: found.append(process.stdout.readline().decode("ascii", "replace")),

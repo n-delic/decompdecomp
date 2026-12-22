@@ -1656,18 +1656,33 @@ def tailscale_program() -> str | None:
     return None
 
 
-def tailscale_self() -> tuple[str, list[str]] | None:
-    """(this computer's tailnet DNS name, its IPv4 tailnet addresses), or None without a running Tailscale."""
+def tailscale_status() -> dict | None:
+    """`tailscale status --json`, or None without a running Tailscale."""
     ts = tailscale_program()
     if not ts:
         return None
     try:
         res = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=5,
                              encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
-        me = json.loads(res.stdout).get("Self") or {}
+        status = json.loads(res.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
+    return status if isinstance(status, dict) else None
+
+
+def tailscale_self() -> tuple[str, list[str]] | None:
+    """(this computer's tailnet DNS name, its IPv4 tailnet addresses), or None without a running Tailscale."""
+    if (status := tailscale_status()) is None:
+        return None
+    me = status.get("Self") or {}
     return (me.get("DNSName") or "").rstrip("."), [a for a in me.get("TailscaleIPs") or [] if "." in a]
+
+
+def tailscale_owner() -> str | None:
+    """The id of the Tailscale account this computer is signed in to (the same one `tailscale whois` reports for
+    each of your other computers), or None when it isn't known."""
+    me = ((tailscale_status() or {}).get("Self") or {})
+    return str(me["UserID"]) if me.get("UserID") else None
 
 
 def _local_addresses() -> list[dict]:

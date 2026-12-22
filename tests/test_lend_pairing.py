@@ -31,6 +31,17 @@ def test_a_code_is_traded_for_a_token_that_only_its_owner_can_read(tmp_path):
     assert lend_pairing.read_pairs(tmp_path) == []
 
 
+def test_no_code_is_sent_for_a_computer_of_the_hosts_own_account(tmp_path):
+    seen = []
+
+    def post(url, **kwargs):
+        seen.append(kwargs["json"])
+        return reply(200, {"name": "mini", "token": "dd_t"})
+
+    assert lend_pairing.pair(tmp_path, "studio", "", "mini", post=post)["server"] == "http://studio:6491"
+    assert seen == [{"code": "", "name": "mini"}]
+
+
 def test_a_host_that_refuses_or_is_unreachable_says_what_to_do(tmp_path):
     with pytest.raises(NetworkError, match="expired"):
         lend_pairing.pair(tmp_path, "http://h:1", "X", "n",
@@ -46,10 +57,20 @@ def test_a_host_that_refuses_or_is_unreachable_says_what_to_do(tmp_path):
     assert lend_pairing.read_pairs(tmp_path) == []
 
 
-@pytest.mark.parametrize("server", ["", "studio:8080", "ftp://studio", "http://studio/path", "http://studio/?a=1"])
-def test_only_a_bare_host_address_is_accepted(server):
-    with pytest.raises(NetworkError, match="address"):
+@pytest.mark.parametrize("server", ["", "   ", "ftp://studio", "http://studio/path", "http://studio/?a=1", "a b",
+                                    "http://user:pw@studio", "studio:notaport"])
+def test_only_a_host_name_or_address_is_accepted(server):
+    with pytest.raises(NetworkError, match="tailnet name"):
         lend_pairing.clean_server(server)
+
+
+@pytest.mark.parametrize("typed, stored", [
+    ("studio", "http://studio:6491"), (" Studio.my-tailnet.ts.net ", "http://Studio.my-tailnet.ts.net:6491"),
+    ("100.64.0.5", "http://100.64.0.5:6491"), ("studio:7000", "http://studio:7000"),
+    ("http://studio:6491/", "http://studio:6491"), ("https://studio.example", "https://studio.example"),
+    ("http://studio", "http://studio")])
+def test_whatever_is_typed_is_stored_as_one_address(typed, stored):
+    assert lend_pairing.clean_server(typed) == stored
 
 
 def test_the_host_asks_for_a_code_with_its_admin_token():

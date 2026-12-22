@@ -27,9 +27,10 @@ async function renderLend() {
       ${pairs.map(p => `<div class="row"><span class="mono small">${esc(p.server)}</span><span class="muted small">as ${esc(p.name)}</span>
         <button type="button" class="small-btn" data-lend="${lending.server === p.server ? 'stop' : 'start'}" data-server="${esc(p.server)}">${lending.server === p.server ? 'Stop lending' : 'Start lending'}</button>
         <button type="button" class="small-btn" data-lend="remove" data-server="${esc(p.server)}" aria-label="Forget the pairing with ${esc(p.server)}">Forget</button></div>`).join('') || '<p class="small muted">Not paired with any computer yet.</p>'}
-      <label class="field"><span>Host address</span><input id="lendServer" class="mono" placeholder="http://studio.my-tailnet.ts.net:6491"></label>
-      <label class="field"><span>Pairing code</span><input id="lendCodeInput" class="mono" placeholder="ABCDE-23456" autocomplete="off"></label>
-      <div class="row"><button type="button" class="primary small-btn" id="lendPair">Pair with this host</button></div>
+      <label class="field"><span>Computer to help</span><input id="lendServer" class="mono" placeholder="studio" autocomplete="off" spellcheck="false"></label>
+      <p class="small muted">Type its name on your Tailscale network. If it's signed in to the same Tailscale account as this computer, that is all.</p>
+      <label class="field" id="lendCodeField" hidden><span>Pairing code</span><input id="lendCodeInput" class="mono" placeholder="ABCDE-23456" autocomplete="off"></label>
+      <div class="row"><button type="button" class="primary small-btn" id="lendPair">Connect and lend this computer</button></div>
       <pre id="lendLog" class="joblog" hidden></pre></div></details>`;
     const log = $('lendLog');
     let busy = false;
@@ -48,11 +49,18 @@ async function renderLend() {
       () => post('/api/lend/host', { action: host.running ? 'stop' : 'start' }));
     $('lendCode').onclick = () => act('Making a pairing code', [$('lendCode')], async () => {
       const made = await post('/api/lend/host', { action: 'code' });
-      $('lendCodeBox').innerHTML = `<p>On the other computer, pair with <span class="mono">${esc(made.address)}</span> and this code (it works once, for ten minutes):</p>${cmdBox(made.code)}`;
+      $('lendCodeBox').innerHTML = `<p>On the other computer, pair with <span class="mono">${esc(made.address)}</span> and this code (only needed from a computer that isn't signed in to the same Tailscale account; it works once, for ten minutes):</p>${cmdBox(made.code)}`;
       wireCopies($('lendCodeBox'));
     });
-    $('lendPair').onclick = () => act('Pairing', [$('lendPair'), $('lendServer'), $('lendCodeInput')],
-      () => post('/api/lend/pair', { server: $('lendServer').value.trim(), code: $('lendCodeInput').value.trim() }));
+    $('lendPair').onclick = () => act('Connecting', [$('lendPair'), $('lendServer'), $('lendCodeInput')], async () => {
+      try {
+        await post('/api/lend/pair', { server: $('lendServer').value.trim(), code: $('lendCodeInput').value.trim(), start: true });
+      } catch (error) {
+        // a computer of another account: show the code box and say why, keeping what was typed
+        if (/pairing code/i.test(error.message)) { $('lendCodeField').hidden = false; $('lendCodeInput').focus(); }
+        throw error;
+      }
+    });
     root.querySelectorAll('[data-lend]').forEach(button => {
       const server = button.dataset.server, what = button.dataset.lend;
       button.onclick = () => act(what === 'start' ? 'Starting to lend' : what === 'stop' ? 'Stopping' : 'Forgetting the pairing', [button],

@@ -16,12 +16,13 @@
 //! claims, so a claim is one atomic update of the project's file.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -880,6 +881,9 @@ impl Project {
 
 // ------------------------------------------------------------------------------------------------------ the server
 
+/// Whether the computer at an address is signed in to the same account as this one (`--tailscale`, `--owner`).
+pub type SameAccount = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+
 pub struct Hosted {
     dir: PathBuf,
     server: Mutex<Connection>,
@@ -893,6 +897,8 @@ pub struct Hosted {
     pub rate: f64,
     /// (when this minute began, wrong pairing codes in it).
     pair_failures: Mutex<(Instant, u32)>,
+    /// Set when the server knows its owner on a tailnet: a computer of that account pairs without a code.
+    same_account: Mutex<Option<SameAccount>>,
     projects: Mutex<HashMap<String, Arc<Project>>>,
     users: Mutex<HashMap<i64, Arc<Semaphore>>>,
 }
@@ -915,6 +921,7 @@ impl Hosted {
             buckets: Mutex::new(HashMap::new()),
             rate: RATE,
             pair_failures: Mutex::new((Instant::now(), 0)),
+            same_account: Mutex::new(None),
             projects: Mutex::new(HashMap::new()),
             users: Mutex::new(HashMap::new()),
         })
@@ -969,12 +976,56 @@ impl Hosted {
             self.pair_failures.lock().unwrap().1 += 1;
             return Err(Problem("that pairing code is wrong, already used or expired; make a new one on the host".into()));
         }
+        self.new_verifier(name, false)
+    }
+
+    /// Pair a computer with no code because it is signed in to the owner's own account (checked by `same_account`
+    /// from the connection's address, which a tailnet's tunnels authenticate). Pairing again from the same computer
+    /// replaces its token rather than adding a second user.
+    pub fn pair_peer(&self, peer: IpAddr, name: &str) -> Result<Value, Problem> {
+        let check = self.same_account.lock().unwrap().clone();
+        let Some(check) = check else {
+            return Err(Problem("this host needs a pairing code: make one in its Lend computers panel".into()));
+        };
+        {
+            let mut failures = self.pair_failures.lock().unwrap();
+            if failures.0.elapsed() > Duration::from_secs(60) {
+                *failures = (Instant::now(), 0);
+            }
+            if failures.1 >= PAIR_ATTEMPTS {
+                return Err(Problem("too many refused pairings; wait a minute and try again".into()));
+            }
+        }
+        if !check(peer) {
+            self.pair_failures.lock().unwrap().1 += 1;
+            return Err(Problem(
+                "this computer isn't signed in to the same Tailscale account as the host, so it needs a pairing code: \
+                 make one in the host's Lend computers panel"
+                    .into(),
+            ));
+        }
+        self.new_verifier(name, true)
+    }
+
+    fn new_verifier(&self, name: &str, replace: bool) -> Result<Value, Problem> {
         let base: String = name
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
             .take(40)
             .collect();
         let base = if base.is_empty() { "peer".to_string() } else { base };
+        if replace {
+            let role: Option<String> = self
+                .server
+                .lock()
+                .unwrap()
+                .query_row("SELECT role FROM users WHERE name=?", [&base], |r| r.get(0))
+                .optional()?;
+            if role.as_deref() == Some("verifier") {
+                let token = self.rotate(&base).map_err(Problem)?;
+                return Ok(json!({"name": base, "token": token}));
+            }
+        }
         for n in 1..=50 {
             let candidate = if n == 1 { base.clone() } else { format!("{base}-{n}") };
             match self.add_user(&candidate, "verifier") {
@@ -1709,14 +1760,18 @@ async fn pairing(State(hosted): State<Arc<Hosted>>, headers: HeaderMap) -> Respo
     blocking(move || hosted.pairing_code()).await
 }
 
-/// POST /v1/pair {code, name}: no token yet, the code is the credential. Answers {name, token} of a new verifier.
-async fn pair(State(hosted): State<Arc<Hosted>>, body: Bytes) -> Response {
+/// POST /v1/pair {code?, name}: no token yet. The code is the credential; without one, a computer signed in to the
+/// owner's own Tailscale account is enough. Answers {name, token} of a new verifier.
+async fn pair(State(hosted): State<Arc<Hosted>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, body: Bytes) -> Response {
     let body = match json_body(&body) {
         Ok(b) => b,
         Err(bad) => return bad,
     };
-    let code = body.get("code").and_then(Value::as_str).unwrap_or("").to_string();
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    if code.is_empty() {
+        return blocking(move || hosted.pair_peer(peer.ip(), &name)).await; // runs `tailscale whois`: not on the executor
+    }
     blocking(move || hosted.pair(&code, &name)).await
 }
 
@@ -1860,11 +1915,24 @@ pub fn router(hosted: Arc<Hosted>, max_body: usize) -> Router {
 }
 
 /// `decomp-mcp-gateway hosted ...`
+/// `tailscale whois` of an address: the account (its numeric id) the computer behind it is signed in to. A tagged
+/// device or another account's shared computer has a different id, so only the owner's own computers match.
+fn tailscale_account(program: String, owner: String) -> SameAccount {
+    Arc::new(move |peer: IpAddr| {
+        let Ok(out) = std::process::Command::new(&program).args(["whois", "--json", &peer.to_string()]).output() else {
+            return false;
+        };
+        let Ok(found) = serde_json::from_slice::<Value>(&out.stdout) else { return false };
+        found["UserProfile"]["ID"].as_i64().map(|id| id.to_string()) == Some(owner.clone())
+    })
+}
+
 pub async fn main(args: Vec<String>) -> i32 {
     let mut args = args.into_iter();
     let command = args.next().unwrap_or_default();
     let (mut dir, mut listen, mut name, mut role) = (None, "127.0.0.1:8080".to_string(), None, "agent".to_string());
     let (mut project, mut access, mut rate) = (None, None, RATE);
+    let (mut tailscale, mut owner): (Option<String>, Option<String>) = (None, None);
     while let Some(flag) = args.next() {
         let value = args.next();
         match (flag.as_str(), value) {
@@ -1874,6 +1942,8 @@ pub async fn main(args: Vec<String>) -> i32 {
             ("--role", Some(v)) => role = v,
             ("--project", Some(v)) => project = Some(v),
             ("--access", Some(v)) => access = Some(v),
+            ("--tailscale", Some(v)) => tailscale = Some(v),
+            ("--owner", Some(v)) => owner = Some(v),
             ("--rate", Some(v)) => match v.parse::<f64>() {
                 Ok(r) if r >= 1.0 => rate = r,
                 _ => {
@@ -1894,6 +1964,9 @@ pub async fn main(args: Vec<String>) -> i32 {
     let hosted = match Hosted::open(&dir) {
         Ok(mut h) => {
             h.rate = rate;
+            if let (Some(program), Some(owner)) = (tailscale, owner) {
+                *h.same_account.lock().unwrap() = Some(tailscale_account(program, owner));
+            }
             Arc::new(h)
         }
         Err(e) => {
@@ -1958,7 +2031,7 @@ pub async fn main(args: Vec<String>) -> i32 {
             };
             println!("LISTENING {}", listener.local_addr().map(|a| a.port()).unwrap_or(0));
             let app = router(hosted, 4 * 1024 * 1024);
-            let server = axum::serve(listener, app).with_graceful_shutdown(async {
+            let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;
             });
             if let Err(e) = server.await {
@@ -2077,6 +2150,43 @@ mod tests {
         let old = fresh.pairing_code().unwrap()["code"].as_str().unwrap().to_string();
         fresh.server.lock().unwrap().execute("UPDATE pairing SET expires=1", []).unwrap();
         assert!(fresh.pair(&old, "x").unwrap_err().0.contains("expired"));
+    }
+
+    #[test]
+    fn a_computer_of_the_owners_account_pairs_without_a_code_and_others_do_not() {
+        let dir = tempfile_dir::Dir::new();
+        let hosted = Hosted::open(&dir.0).unwrap();
+        let mine: IpAddr = "100.64.0.2".parse().unwrap();
+        let stranger: IpAddr = "100.64.0.9".parse().unwrap();
+        assert!(hosted.pair_peer(mine, "mini").unwrap_err().0.contains("needs a pairing code")); // no owner known
+        *hosted.same_account.lock().unwrap() = Some(Arc::new(move |peer| peer == mine));
+        let first = hosted.pair_peer(mine, "mini").unwrap();
+        assert_eq!(first["name"], "mini");
+        let again = hosted.pair_peer(mine, "mini").unwrap(); // the same computer again: a new token, not "mini-2"
+        assert_eq!(again["name"], "mini");
+        assert_ne!(first["token"], again["token"]);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, format!("Bearer {}", first["token"].as_str().unwrap()).parse().unwrap());
+        assert!(hosted.user(&headers).is_none(), "the replaced token must stop working");
+        let err = hosted.pair_peer(stranger, "mini").unwrap_err().0;
+        assert!(err.contains("same Tailscale account") && err.contains("pairing code"));
+        for _ in 0..PAIR_ATTEMPTS {
+            let _ = hosted.pair_peer(stranger, "x");
+        }
+        assert!(hosted.pair_peer(mine, "mini").unwrap_err().0.contains("too many")); // refused pairings lock it
+    }
+
+    #[test]
+    fn a_peer_never_takes_over_an_admin_users_name() {
+        let dir = tempfile_dir::Dir::new();
+        let hosted = Hosted::open(&dir.0).unwrap();
+        let admin_token = hosted.add_user("owner", "admin").unwrap();
+        *hosted.same_account.lock().unwrap() = Some(Arc::new(|_| true));
+        let paired = hosted.pair_peer("100.64.0.2".parse().unwrap(), "owner").unwrap();
+        assert_eq!(paired["name"], "owner-2");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, format!("Bearer {admin_token}").parse().unwrap());
+        assert_eq!(hosted.user(&headers).unwrap().role, "admin"); // its token still works
     }
 
     #[test]

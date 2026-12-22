@@ -255,21 +255,31 @@ On a copy of v-rally, the whole loop ran with the real compilers:
 ## Pair another of your computers
 
 A computer of yours that is idle can lend its processors to the server that owns the work, with no tokens or settings
-files to copy. The server makes a one-time code and the other computer trades it for its own verifier token:
+files to copy. A computer signed in to the same Tailscale account as the host needs only the host's name:
 
 ```sh
-# on the server's computer: an admin's token asks for a code (works once, expires after ten minutes)
-curl -s -X POST -H "Authorization: Bearer dd_ADMIN" http://studio.my-tailnet.ts.net:8080/v1/pairing
-# {"code":"K7M2Q-9XRTD","expires_in":600.0}
-
-# on the idle computer
-decomp lend-pair --server http://studio.my-tailnet.ts.net:8080 --code K7M2Q-9XRTD
+decomp lend-pair --server studio          # the host's name on your tailnet; port 6491 is assumed
 decomp lend-pair --list
-decomp lend-pair --remove http://studio.my-tailnet.ts.net:8080
+decomp lend-pair --remove http://studio:6491
 ```
 
-- The code is the only credential `POST /v1/pair` accepts. It is stored as a hash, spent by its first use, and the
-  server refuses every code for a minute after ten wrong ones. Letters are case-insensitive and the dash is optional.
+The host asks Tailscale (`tailscale whois`) which account the caller's tailnet address belongs to, and accepts it when
+it is the host's own account. Another account's shared computer, or a tagged device, is refused and needs a code,
+which the host makes (it works once and expires after ten minutes):
+
+```sh
+# on the server's computer: an admin's token asks for a code
+curl -s -X POST -H "Authorization: Bearer dd_ADMIN" http://studio.my-tailnet.ts.net:6491/v1/pairing
+# {"code":"K7M2Q-9XRTD","expires_in":600.0}
+
+# on the other computer
+decomp lend-pair --server studio --code K7M2Q-9XRTD
+```
+
+Pairing again from the same computer replaces its token (no second user), and never touches an admin's.
+
+- A code is stored as a hash, spent by its first use, and the
+  server refuses every pairing for a minute after ten wrong codes or refused computers. Letters are case-insensitive and the dash is optional.
 - The new user has the `verifier` role, named after the computer (made unique), so it can lease queued work and
   register compiler servers but cannot claim functions or administer the server.
 - The token is kept in `.decomp/lend-pairs.json` (owner-only).
@@ -282,7 +292,7 @@ decomp lend-pair --remove http://studio.my-tailnet.ts.net:8080
   computer's Tailscale address on port 6491 only, never the LAN or all interfaces. It refuses to start without
   Tailscale. **Make a pairing code** shows a code and the address to pair with. The server's admin token is made once
   and kept owner-only in `.decomp/lend-host/`.
-- **Pair with this host**, then **Start lending** (an idle computer) runs a verifier that leases only search trials
+- **Connect and lend this computer** (on an idle computer: type the host's name, then one click) pairs and runs a verifier that leases only search trials
   from that host, with two to four slots at low priority, until you stop it or quit the app.
 - While a lent computer is connected, the Deep Permuter's pair and two-move search batches go to it. The host
   publishes the project's pack by itself when it hasn't for ten minutes, so no `DECOMP_REMOTE_JUDGES` file or SHA is

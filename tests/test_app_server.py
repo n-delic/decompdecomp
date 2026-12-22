@@ -265,7 +265,7 @@ def test_lend_routes_report_state_and_refuse_what_cannot_work(app):
     assert client.post('/api/lend/host',json={'action':'code'}).status_code==403  # a write needs the header
     assert 'Start lending' in client.post('/api/lend/host',headers=h,json={'action':'code'}).json()['error']
     assert client.post('/api/lend/host',headers=h,json={'action':'nope'}).status_code==400
-    assert 'address' in client.post('/api/lend/pair',headers=h,json={'server':'studio','code':'X'}).json()['error']
+    assert 'tailnet name' in client.post('/api/lend/pair',headers=h,json={'server':'http://studio/path','code':'X'}).json()['error']
     assert 'isn\'t paired' in client.post('/api/lend/lending',headers=h,json={'action':'start','server':'http://studio:6491'}).json()['error']
     assert client.post('/api/lend/lending',headers=h,json={'action':'stop'}).json()['lending']['running'] is False
     assert net.lend.status()['pairs']==[]

@@ -41,7 +41,8 @@ def register(app: App) -> None:
 
     @mcp.custom_route("/api/lend/pair", methods=["POST"])
     async def api_lend_pair(request: Request) -> Response:
-        """Pair this computer with a host, trading its code for a token; or forget a pairing."""
+        """Pair this computer with a host (a computer of the host's own Tailscale account needs no code), and with `start`
+        begin lending at once; or forget a pairing."""
         if (bad := guard(request, write=True)):
             return bad
         data = await body(request)
@@ -51,8 +52,10 @@ def register(app: App) -> None:
                     await call(net.lend.lender.stop)
                 await call(lend_pairing.unpair, net.lend.internal, str(data["remove"]))
             else:
-                await call(lend_pairing.pair, net.lend.internal, str(data.get("server", "")), str(data.get("code", "")),
-                           str(data.get("name", "")))
+                item = await call(lend_pairing.pair, net.lend.internal, str(data.get("server", "")),
+                                  str(data.get("code", "")), str(data.get("name", "")))
+                if data.get("start"):  # one step for the usual case: connect, then lend
+                    await call(net.lend.lender.start, item["server"])
         except NetworkError as error:
             return fail(error)
         return JSONResponse(await call(net.lend.status))
