@@ -173,6 +173,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   the step belongs in the `for` header after the counter's (`x++, p += 3`; the other order changes nothing), and the compare reads a
   record's named member (30 -> 5 -> 0; decomp-repair `counted_for_cursor_step_to_header`, `byte_compare_member_read`,
   docs/learnings/function/ido-o1-window-scan-cursor-step-and-member-compare.md).
+- **IDO `-O1`, a float squared three times through m2c copies (`t1 = v * v; v = t1; t2 = v * t1; ...`) where the target saves
+  `$f20`/`$f22` and stores all three products to one slot:** `v *= (v *= (v *= v));`, the temporaries' declarations dropped; then
+  `x /= f(..)` for `x = x / f(..)`, and the parameter reused as a bit loop's exponent as a local of its own (1520 -> 0; decomp-repair
+  `ido_float_power_nested_compound`, `ido_parameter_bit_loop_own_local`,
+  docs/learnings/function/ido-o1-nested-compound-float-power.md). Audio library code: write it from the SDK's shape first.
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
   the object; put the function's matched contiguous predecessors' C in front, back to the nearest one at 0 mod 32 (up
   to seven: a thread entry's was six back), prototypes and data types reconciled; the judge accepts the unit
