@@ -283,6 +283,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   macro's, each channel masked, `((r & 0xFF) << 24) | ... | (a & 0xFF)`: a byte's mask leaves no `andi` but takes a temporary. With
   it, a pointer per packet and no local for a command word (375 with these two, the masks 0; decomp-repair rule `gbi_packet_macro_words`,
   docs/learnings/function/ido-o2-packet-words-shiftl-masks-number-temporaries.md).
+- **IDO `-O2`, `lbu $v0` just after a call with an unused result where ours has `$v1`:** the callee is `void`, not `s32 f();` (15 -> 0). Two
+  bytes summed, then four a pass, each masked `andi 0xff`: one `for` over the byte array with a `u8` sum (count 4n + 2). `$v0` tested and
+  `$a3` returned after every call: one status local (2253 -> 243 -> 43 -> 15 -> 0; decomp-repair `peeled_byte_checksum_for`,
+  `block_tail_same_return_drop`, `status_pair_one_local`, `unused_result_callee_void`,
+  docs/learnings/function/ido-o2-pak-id-read-void-callee-checksum-and-status-pair.md).
 - **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
