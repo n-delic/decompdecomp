@@ -302,6 +302,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `addiu $a3, $sp, K` in branch slots, where ours steps a pointer to an end address:** the element is `*(&buf[0] + i)` or `p[i]` on a pointer
   local, not `buf[i]` (1540 -> 0; decomp-repair `accumulated_element_address_sum`, from m2c's draft
   `m2c_frame_bytes_or_unrolled_for`; docs/learnings/function/ido-o2-buffer-element-address-sum-keeps-counter.md).
+- **IDO `-O2`, a callback table's pointer in `$v1` and its scaled index copied to `$a0` (`move $a0, $t0; beqz $v1; jalr $v1`) where ours has
+  `$v0` and `$v1`:** no function pointer local: `if (T[r.type] != NULL) { T[r.type](p); }`, at every callback at once (90 -> 0). `$v0` left
+  out after a call whose result is unused means a callee that returns a value, even if its own C is `void` (decomp-repair
+  `callback_table_local_inlined`, `callback_table_shared_index_split`, `global_sum_argument_staged`,
+  docs/learnings/function/ido-o2-asset-loader-callback-tables-read-twice.md).
 - **IDO `-O2`, m2c's `M2C_UNK sp60; u16 sp54; s32 sp50;` where `sp60` and `sp54` only end pointer walks from `&sp50`:** one record read into
   the frame, its names compared with `for (i = 0; i < 16; i++) { if (dir.game_name[i] != arg3[i]) { fail = 1; break; } }`; the ends are
   IDO's, not locals (libultra's pak file search; 718 for 71 attempts, the SDK's shape 0 at once, from the draft 674 -> 619 -> 18 -> 0;
