@@ -198,6 +198,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   shares a source line; and `sll 2; subu; sll` whose last shift goes to another register is `(x * 3) << 5` or `[x * 3 + k]`, not
   `x * 0x60` (1689 -> 0; decomp-repair `split_block_copy_rejoin`, `stride_product_two_shifts`,
   `frame_bytes_halfwords_record_pairs`, docs/learnings/function/ido-o1-split-palette-copy-and-record-store-line-pairs.md).
+- **IDO `-O1`, a frame hole of one word above or below a frame record:** it is the home of a `register` local declared there, not a pad;
+  `$s0..$s7` follow declaration order too, so the register numbers and the holes together give every declaration's place. With it: a
+  table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
+  `p++, i++` in the `for` header (3236 -> 0, a typed rewrite judged 39 at once; decomp-repair #4268's nine rules,
+  docs/learnings/function/ido-o1-square-registration-typed-records.md).
 - **IDO `-O1`, only stack rows left and the target's frame larger:** the hole is unused locals: a pad between two `spXX` homes, or
   above the first one up to the frame's top (`s32 pad[10]; s16 sp1E;`), with the draft's never-read scalars dropped (16 -> 0
   twice, 27 -> 0; decomp-repair `ido_sp_frame_gaps`, docs/learnings/function/ido-frame-top-gap-and-unread-scalars.md).
