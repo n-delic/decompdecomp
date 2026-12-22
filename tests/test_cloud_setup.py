@@ -240,8 +240,13 @@ def _arm_net(tmp_path, compilers):
     net = Net(tmp_path)
     cfg = {"compiler": {"toolchain": compilers[0]},
            "function_compilers": {f"f{i}": {"toolchain": t} for i, t in enumerate(compilers[1:])}}
-    net.project_row = lambda slug, sync=True: {"slug": slug}
-    net.cfg = lambda proj: cfg
+    import json as _json
+
+    # The real lookup (Network._project, project.settings), not stubs: stubbed accessors that Network doesn't have
+    # let the Arm check pass its tests while every real project silently got the x86 VM.
+    from decompnet.network import Network
+    assert callable(Network._project)
+    net._project = lambda slug: {"slug": slug, "config": _json.dumps(cfg)}
     return net
 
 

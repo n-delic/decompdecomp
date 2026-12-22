@@ -341,7 +341,8 @@ def _vm_recipe(net, log, project: str) -> tuple[str, str]:
 
 def _project_compilers(net, slug: str) -> set[str]:
     """The toolchains a project's functions are judged with: its compiler, its ranges' and single functions'."""
-    cfg = net.cfg(net.project_row(slug, sync=False))
+    from ..project import settings
+    cfg = settings(net._project(slug)["config"])
     profiles = [cfg.get("compiler"), *(cfg.get("compiler_ranges") or []), *(cfg.get("function_compilers") or {}).values()]
     return {p["toolchain"] for p in profiles if isinstance(p, dict) and isinstance(p.get("toolchain"), str)}
 
@@ -352,14 +353,21 @@ def _arm_image(net, log, slug: str, image: str, project: str) -> str | None:
     from .. import toolchains
     try:
         used = _project_compilers(net, slug)
-        arm = bool(used) and all(toolchains.known(t) and toolchains.get(t).parts_for("linux-aarch64") for t in used)
-    except Exception:
+        x86_only = sorted(t for t in used if not (toolchains.known(t) and toolchains.get(t).parts_for("linux-aarch64")))
+    except Exception as error:  # the x86 VM always works: say why Arm was passed over rather than fail the run
+        log(f"Using an x86 VM: couldn't read this project's compilers for the Arm check ({error})")
         return None
-    if not arm or ":" not in image.rsplit("/", 1)[-1]:
+    if not used or x86_only:
+        if x86_only:
+            log(f"Using an x86 VM: {', '.join(x86_only)} has no Linux Arm build")
+        return None
+    if ":" not in image.rsplit("/", 1)[-1]:
         return None
     candidate = image.rsplit(":", 1)[0] + ":" + ARM_TAG
     found = _run(log, ["artifacts", "docker", "images", "describe", candidate, f"--project={project}",
                        "--format=value(image_summary.digest)"], "find the Arm image", quiet=True, check=False).strip()
+    if not found:
+        log(f"Using an x86 VM: no Arm image {candidate} has been built yet")
     return candidate if found else None
 
 
