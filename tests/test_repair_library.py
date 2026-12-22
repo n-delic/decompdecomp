@@ -6,6 +6,7 @@ hostile tarball, a read-only package or a missing cargo each leave the package a
 import hashlib
 import io
 import tarfile
+import threading
 
 import pytest
 
@@ -358,6 +359,22 @@ def test_a_library_that_cannot_read_rules_from_a_folder_is_compiled_for_a_new_ru
     assert nl.ensure_repair_library(package)
     releases.install("b", rules__two_json=b"{}")
     assert nl.ensure_repair_library(package) and releases.runs == 2
+
+
+def test_a_caller_that_will_not_compile_does_not_wait_for_another_build(releases, package):
+    """A matcher's setup waited 17.5 minutes on build.lock while another process compiled, then used the bundled
+    library anyway."""
+    releases.install("a")
+    assert nl.ensure_repair_library(package)
+    pin = releases.install("b", rules__two_json=b"{}")  # reusable, but another process holds the build folder
+    with nl._build_lock(nl._repair_library_cache(pin).parent) as held:
+        assert held
+        done = []
+        caller = threading.Thread(target=lambda: done.append(nl.ensure_repair_library(package, compile_it=False)), daemon=True)
+        caller.start()
+        caller.join(30)
+        assert done == [False] and releases.runs == 1
+    assert nl.ensure_repair_library(package, compile_it=False) and releases.runs == 1
 
 
 def test_a_matching_session_takes_a_built_library_and_never_compiles_one(releases, package):

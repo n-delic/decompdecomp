@@ -296,8 +296,9 @@ INCREMENTAL_RELEASE = {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"}
 
 
 @contextmanager
-def _build_lock(folder: Path):
-    """Hold `folder`/build.lock while building: `uv sync` and the app may build at once, and both use the one source folder."""
+def _build_lock(folder: Path, wait: bool = True):
+    """Hold `folder`/build.lock while building: `uv sync` and the app may build at once, and both use the one source folder.
+    Yields whether it is held: with `wait` False, another holder (a build of many minutes) means False at once."""
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / "build.lock", "a+b") as handle:
         try:
@@ -305,16 +306,26 @@ def _build_lock(folder: Path):
         except ImportError:  # Windows: msvcrt locks a byte range
             import msvcrt
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
             try:
-                yield
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            except OSError:
+                if wait:
+                    raise
+                yield False
+                return
+            try:
+                yield True
             finally:
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             return
-        fcntl.flock(handle, fcntl.LOCK_EX)
         try:
-            yield
+            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
@@ -470,7 +481,8 @@ def _place(library: Path, cache: Path, code: str) -> Path:
 
 def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True) -> Path | None:
     """Make the pinned library in `cache` and return its file, or None (the app then keeps what it has): the library of an
-    earlier pin when the Rust source is the same, otherwise a cargo build, unless `compile_it` is False."""
+    earlier pin when the Rust source is the same, otherwise a cargo build, unless `compile_it` is False. Such a caller never
+    waits for another process's build either: it goes without."""
     import tempfile
     cargo = shutil.which("cargo") if compile_it else None
     if cargo is None and not any((folder / CODE_MARK).is_file() for folder in _ref_folders(cache.parent)):
@@ -481,7 +493,11 @@ def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True) -> Pa
     # crates are reused), seconds instead of the minutes a fresh folder took for each library update. Cargo locks it, so two
     # builds at once (uv sync and the app) wait for each other instead of clashing.
     target = cache.parent / "target"
-    with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch, _build_lock(cache.parent):
+    with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch, \
+            _build_lock(cache.parent, wait=compile_it) as held:
+        if not held:
+            log.info("another process is building the repair library; not waiting for it")
+            return None
         scratch = Path(scratch)
         archive = scratch / "source.tar.gz"
         if not _fetch(pin["url"], pin["sha256"], archive):
