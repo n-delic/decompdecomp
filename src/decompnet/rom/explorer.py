@@ -34,6 +34,7 @@ MIN_TABLE_BYTES = 64 * 1024  # what the files of one table must span, at least
 MAX_BASE_SEARCHES = 4  # tables per scan whose base is looked for in the image
 MAX_LZHUF_EXPANSION = 32 * 1024 * 1024  # what the tables' LZHUF files may expand to per scan (pure Python: ~5 s)
 CONTINUATION_SLACK = 0x1000  # bytes a segment's continuation may run past the last address the code references
+BOOT_COPY = 0x100000  # how much of a cartridge the N64's boot code copies to RAM
 MAX_REFERENCE_GAP = 0x4000  # a longer stretch of addresses the code never names ends a segment's data
 MIN_LOOSE_CODE = 32  # fewer loose bytes that decode are as likely a few pointers or floats as instructions
 MAX_LOOSE_CODE = 64 * 1024  # a longer unclaimed stretch inside a segment is not decoded to tell
@@ -261,6 +262,32 @@ def _padded_base(image,values,check):
     return base if score>=0.6*len(starts) and score>=2*rival else None
 
 
+def _boot_data(segments, bss, size):
+    """Gaps between segments that the boot loader already copied to RAM: everything from the first segment's start up
+    to the .bss its entry code clears is the program's initialised data.
+
+    A puzzle game's import ended its last code segment 0x2b0 KB short of the .bss its entry code clears, and 180 KB of
+    tables between, pointed at only by other data, stayed unknown: no function names them.
+    """
+    code = sorted((s for s in segments if s['rom_end'] > s['rom_start']), key=lambda s: s['rom_start'])
+    if bss is None or not code:
+        return []
+    first = code[0]
+    base = first['vram']-first['rom_start']
+    end = bss-base
+    # The N64 boot code copies 1 MiB; a .bss further off means the game loads the rest itself.
+    if not first['rom_start'] < end <= min(size, first['rom_start']+BOOT_COPY):
+        return []
+    result, at = [], first['rom_start']
+    for lo, hi in sorted((s['rom_start'], s['rom_end']) for s in code)+[(end, end)]:
+        if at < min(lo, end):
+            result.append(dict(first, rom_start=at, rom_end=min(lo, end), vram=base+at,
+                               continued='Before the .bss the entry code clears: initialised data the boot loader '
+                                         'copies to RAM with the program.'))
+        at = max(at, hi)
+    return result
+
+
 def _continuations(segments, functions, symbols, assets, size):
     """Bytes right after a code segment that load with it, though the import's segment stops short of them.
 
@@ -361,7 +388,7 @@ def _instructions(code, address, capstone):
 
 
 def analyse(image, segments, functions, symbols, *, big_endian=True, progress=lambda _: None, check=lambda: None, ranges=(), assets=(),
-            header=(), capstone=None):
+            header=(), capstone=None, bss=None):
     """Partition the entire image, retaining overlapping mappings rather than choosing an overlay.
 
     `header` is the console's fixed layout at the image's start ((start, end, label), Console.rom_header: the N64's
@@ -376,7 +403,7 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
     for s in segments:
         if not 0 <= s['rom_start'] < s['rom_end'] <= size:
             raise ValueError('A segment exceeds the analysis image. Reimport the project before scanning.')
-    continued = _continuations(segments, functions, symbols, assets, size)
+    continued = _continuations(segments, functions, symbols, assets, size) + _boot_data(segments, bss, size)
     segments += continued
     by_address=sorted(segments,key=lambda s:s['vram'])
     addresses=[s['vram'] for s in by_address]

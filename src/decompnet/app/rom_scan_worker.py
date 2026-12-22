@@ -112,7 +112,8 @@ def scan(request, log, progress):
                          ranges=[chain["source"] for chain in flow["chains"]], assets=assets,
                          # A fork's image is the game's file, not a cartridge image: its start is not the header.
                          header=() if source["fork"] else console.rom_header,
-                         capstone=arch.get(source["arch"]).capstone.get(big_endian))
+                         capstone=arch.get(source["arch"]).capstone.get(big_endian),
+                         bss=None if source["fork"] else console.bss_start(image))
         if observation:
             report["runtime_observation"] = observation.get("state")
         resource_catalog.attach(report)

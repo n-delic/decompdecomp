@@ -71,7 +71,8 @@ def scan(project: dict, database: Path) -> tuple[dict, bytes]:
     assets = resource_catalog.regions(image) + console.asset_regions(
         image, context=dict(functions=functions, symbols=symbols, segments=segments, gp=cfg.get('gp', 0)))
     report = analyse(image, segments, functions, symbols, big_endian=big_endian, assets=assets,
-                     header=console.rom_header, capstone=arch.get(project['arch']).capstone.get(big_endian))
+                     header=console.rom_header, capstone=arch.get(project['arch']).capstone.get(big_endian),
+                     bss=console.bss_start(image))
     report['seconds'] = round(time.time() - started, 1)
     report['image'] = str(image_path)
     return report, image

@@ -217,21 +217,27 @@ def read_info(data: bytes) -> tuple[bytes, RomInfo]:
 
 def bss_start(rom: bytes) -> int | None:
     """Where the program's .bss starts, from the boot stub at the entry point (ROM 0x1000), which libultra games
-    begin with: `lui $t0, hi; addiu $t0, $t0, lo` (or `ori`), then a loop storing zero through $t0. None when the
-    entry doesn't start that way: the game boots its own way, and its data has to be found otherwise."""
+    begin with: `lui $t0, hi; addiu $t0, $t0, lo` (or `ori`), then a loop storing zero through $t0. Some stubs
+    set $sp first (two games kept 180 KB of boot data unknown for it). None when the entry doesn't start that way:
+    the game boots its own way, and its data has to be found otherwise."""
     if len(rom) < 0x1040:
         return None
     words = struct.unpack(">16I", rom[0x1000:0x1040])
-    if words[0] >> 16 != 0x3C08:  # lui $t0
+    at = 0
+    while at < 3 and words[at] >> 16 in (0x3C1D, 0x27BD, 0x37BD):  # lui/addiu/ori of $sp
+        at += 1
+    if words[at] >> 16 != 0x3C08:  # lui $t0
         return None
-    high, low = words[0] & 0xFFFF, words[1] & 0xFFFF
-    if words[1] >> 16 == 0x2508:  # addiu $t0, $t0
+    # its other half, with `lui $t1` sometimes scheduled between them
+    low_at = next((i for i in range(at + 1, at + 4) if words[i] >> 16 in (0x2508, 0x3508)), None)
+    if low_at is None:
+        return None
+    high, low = words[at] & 0xFFFF, words[low_at] & 0xFFFF
+    if words[low_at] >> 16 == 0x2508:  # addiu $t0, $t0
         start = ((high << 16) + (low - 0x10000 if low & 0x8000 else low)) & 0xFFFFFFFF
-    elif words[1] >> 16 == 0x3508:  # ori $t0, $t0
+    else:  # ori $t0, $t0
         start = (high << 16) | low
-    else:
-        return None
-    # the loop that clears it: `sw $zero, 0($t0)` within the next few instructions
-    if not any(w == 0xAD000000 for w in words[2:8]):
+    # the loop that clears it: `sw $zero, x($t0)` soon after
+    if not any(w >> 16 == 0xAD00 for w in words[at + 2:at + 12]):
         return None
     return start if 0x80000000 <= start < 0x80800000 else None

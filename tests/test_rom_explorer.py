@@ -66,6 +66,19 @@ def test_bytes_between_segments_at_one_offset_load_with_them():
     assert all(not r['mappings'] for r in report['regions'] if 64<=r['start']<128)
 
 
+def test_bytes_before_the_bss_the_entry_clears_are_boot_data():
+    """A puzzle game kept 180 KB of tables, pointed at only by other data, past its last code segment."""
+    image=bytes(range(256))*0x40
+    segments=[mapping(end=0x100),mapping('later',0x200,0x300,0x90000000)]
+    report=analyse(image,segments,[],[],bss=0x80000400)
+    rows=report['regions']
+    assert all(r['kind']=='data' and r['mappings'] for r in rows if 0x100<=r['start']<0x200 or 0x300<=r['start']<0x400)
+    assert all(r['kind']=='unknown' for r in rows if r['start']>=0x400)
+    # No .bss known, or one past what the boot code copies: nothing is added.
+    for bss in (None,0x80200000):
+        assert all(r['kind']=='unknown' for r in analyse(image,segments,[],[],bss=bss)['regions'] if r['start']>=0x300)
+
+
 def test_a_decoded_program_copy_past_its_mapped_code_is_its_data():
     """A 2-D party game's decoded program left 348 KB of tables after its last function unknown."""
     image=bytes(range(256))*4

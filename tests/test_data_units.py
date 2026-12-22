@@ -31,6 +31,12 @@ def image():
 def test_the_boot_stub_says_where_bss_starts():
     assert bss_start(image()) == BSS
     assert bss_start(bytes(0x2000)) is None  # a game that boots its own way: found otherwise
+    # A stub that sets $sp first, or schedules `lui $t1` between the halves of $t0, and clears with a negative offset.
+    for words in ((0x3C1D8010, 0x27BD82D8, 0x3C088000, 0x25080540, 0xAD00FFFC),
+                  (0x3C088000, 0x3C090000, 0x25080540, 0x35290040, 0xAD000000)):
+        rom = bytearray(image())
+        rom[0x1000:0x1040] = struct.pack(">16I", *words, *[0] * (16 - len(words)))
+        assert bss_start(bytes(rom)) == BSS
 
 
 def build(tmp_path):
