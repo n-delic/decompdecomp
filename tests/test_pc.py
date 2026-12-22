@@ -6287,3 +6287,60 @@ def test_a_64_bit_game_reaches_the_users_own_x64_copy(tmp_path, monkeypatch):
     # can (installed is True because built.own is found). Before the fix, a 64-bit game got own=None here too.
     rows = scratch_pe.program_compilers(data)
     assert rows and all(installed for *_, installed in rows)
+
+
+# --------------------------------------------------- copies that share a build number (Visual C++ 2005 RTM and SP1)
+def test_builds_md_reads_a_copy_whose_id_names_its_revision():
+    """A copy registered under a build number another copy took is named by its whole file version
+    (own-14.0.50727.762): /MD is still decided by the product that version is, with and without -x64."""
+    dll = scratch_pe.read_pe(_importing(["KERNEL32.dll", "VCRUNTIME140.dll", "api-ms-win-crt-string-l1-1-0.dll"]))
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7")
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7-x64")
+    assert not scratch_pe.builds_md(dll, "own-15.0.30729.1")  # (2008: its msvcr90 isn't yet)
+
+
+def test_set_own_compiler_writes_a_whole_build_id_whole(tmp_path):
+    """A project switched to the copy whose id is its whole file version stores that id everywhere, as it does a
+    three-number one."""
+    root = _project(tmp_path, PROGRAM, ROWS)
+    manifest = {"created": "from scratch", "platform": "pc", "version": "game", "compiler": "MSVC/6.0"}
+    (root / ".decomp.wtf.json").write_text(json.dumps(manifest))
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    fp = ForkProject(root)
+    pc = consoles.get("pc")
+    sources = sorted(pc.file_ranges(fp))
+    pc.set_own_compiler(fp, "MSVC/own-14.0.50727.762", sources)
+    assert 'MSVC_VERSION = "own-14.0.50727.762"' in (root / "tools/configure.py").read_text()
+    assert json.loads((root / ".decomp.wtf.json").read_text())["compiler"] == "MSVC/own-14.0.50727.762"
+    assert pc.file_compiler(fp, "") == "MSVC/own-14.0.50727.762"
+
+
+def test_configure_builds_a_file_with_the_second_of_two_copies_of_one_build_number(tmp_path, monkeypatch):
+    """2005's RTM and SP1 are both 14.0.50727: the second copy's compiler is offered under its whole file version, and
+    a file that names it builds with that copy's cl.exe. A file that named the first copy's before the second was set
+    up builds with the first's still."""
+    root = tmp_path / "project"
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    (root / "src/auto").mkdir(parents=True)
+    (root / "src/auto/one.cpp").write_text("int f(void) { return 1; }\n")
+    (root / "src/auto/two.cpp").write_text("int g(void) { return 2; }\n")
+    config = root / "config/TEST/functions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"exe": "orig/test.exe", "units": {"one": {}, "two": {}}}))
+    (root / "include").mkdir()
+
+    def built_with(one: str, two: str) -> list[str]:
+        """The cl.exe build.ninja gives each file (its `cl =`: the --own arguments in it name every copy's)."""
+        config.with_name("file_compilers.json").write_text(json.dumps({"src/auto/one.cpp": one, "src/auto/two.cpp": two}))
+        own = [replace(c, runner="none") for c in kits.compilers(("visualcpp",))]
+        subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", *scratch_pe.own_compiler_args(own)],
+                       check=True, capture_output=True, timeout=30, cwd=root)
+        ninja = re.sub(r"\$\n\s*", "", (root / "build.ninja").read_text(encoding="utf-8"))  # (its long lines whole)
+        return re.findall(r"^  cl = (.*)$", ninja, re.M)
+
+    _own_copies(tmp_path, monkeypatch, "14.0.50727.42")
+    rtm = str(tmp_path.resolve() / "vc0/VC/bin/cl.exe")
+    assert built_with("own-14.0.50727", "own-14.0.50727") == [rtm, rtm]
+    sp1 = make_vc(tmp_path / "sp1", "14.0.50727.762").resolve() / "bin/cl.exe"
+    toolchains.install("visualcpp", folder=tmp_path / "sp1", accept_license=True, log=lambda *_: None)
+    assert built_with("own-14.0.50727", "own-14.0.50727.762") == [rtm, str(sp1)]

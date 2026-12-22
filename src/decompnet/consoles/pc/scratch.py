@@ -3066,7 +3066,9 @@ def builds_md(pe: PE, compiler: str) -> bool:
     """Whether a program's files build with /MD: it imports its C runtime from DLLs (dll_runtime), and it builds
     with Visual C++ 2015 or newer, a pack's or the user's own (DLL_RUNTIME_FROM: older ones' runtimes, msvcrt and
     msvcr71, aren't yet)."""
-    if own := re.fullmatch(r"own-(\d+\.\d+\.\d+)(?:-x64)?", compiler or ""):  # (a copy's: its cl.exe's, "own-19.29.30137")
+    # (a copy's: its cl.exe's, "own-19.29.30137"; a fourth number names a copy when another of that build number is
+    # set up, "own-14.0.50727.762")
+    if own := re.fullmatch(r"own-(\d+\.\d+\.\d+(?:\.\d+)?)(?:-x64)?", compiler or ""):
         version = rich_version(own.group(1))[0]
     else:
         version = m.group() if (m := re.match(r"\d+\.\d+", compiler or "")) else None

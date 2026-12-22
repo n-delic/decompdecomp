@@ -183,3 +183,10 @@ def test_each_visual_cpp_takes_what_the_catalogue_says(pack, version):
                 and "D9035" not in out:  # (2005 and later still build /GX, saying it's deprecated)
             wrong.append(f"{f.flag}: catalogue says {'yes' if takes else 'no'}, cl.exe: {out.strip()[:160]!r}")
     assert not wrong, f"Visual C++ {version}:\n" + "\n".join(wrong)
+
+
+def test_a_copy_named_by_its_whole_build_reads_as_its_product():
+    """kits/visualcpp.py names a copy by its whole file version when an earlier copy took its build number
+    (2005's RTM and SP1 are both 14.0.50727): its flags are still its product's."""
+    assert clflags.version_key("MSVC/own-14.0.50727.762") == (8, 0, 0)
+    assert clflags.version_key("own-19.29.30137.7-x64") == (14, 29, 0)
