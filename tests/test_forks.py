@@ -1994,6 +1994,34 @@ def test_one_sha1_file_per_version_with_a_baserom_per_version(tmp_path):
     assert need["path"] == "baserom.jp.z64" and need["sha1"] == "2" * 40
 
 
+def test_a_configure_script_that_builds_one_release_refuses_the_others_roms(tmp_path):
+    """An N64 decomp with checksums for two releases whose configure.py is fixed to the second one: setting it up
+    from the first ended in a compiler error about headers only the built release has."""
+    from decompnet.forks.project import ForkError
+
+    rom = bytes.fromhex("80371240") + bytes(4096)
+    mine = tmp_path / "mine.z64"
+    mine.write_bytes(rom)
+    root = tmp_path / "project"
+    root.mkdir()
+    script = ('GAME_VERSION = "us1"\nDEFINE = f"-DGAME_VERSION={GAME_VERSION}"\n'
+              'parser.add_argument("--verbose")\n')
+    (root / "configure.py").write_text(script)
+    (root / "README.md").write_text("Rename the rom to `baserom.us1.z64`.\n")
+    (root / "checksum.us0.sha1").write_text(f"{hashlib.sha1(rom).hexdigest()}  build/g.z64\n")
+    (root / "checksum.us1.sha1").write_text(f"{'1' * 40}  build/g.z64\n")
+    project = ForkProject(root, create_state=False)
+    assert project.rom_originals() == {"us1": "1" * 40}
+    assert project.needs()["path"] == "baserom.us1.z64"
+    with pytest.raises(ForkError, match="us0 release.*builds only us1"):
+        project.place_game(mine, mine.name)
+    # a script that lets the release be chosen keeps them all
+    (root / "configure.py").write_text(script + 'parser.add_argument("--version")\n')
+    assert set(ForkProject(root, create_state=False).rom_originals()) == {"us0", "us1"}
+    (root / "configure.py").write_text(script + "if args.old:\n    GAME_VERSION = 'us0'\n")
+    assert set(ForkProject(root, create_state=False).rom_originals()) == {"us0", "us1"}
+
+
 def test_decomp_yaml_hash_comes_from_the_versions_own_checksum_file(tmp_path):
     (tmp_path / "decomp.yaml").write_text(
         "name: g\nversions:\n- name: us\n  paths:\n    baserom: ver/us/baserom.z64\n"

@@ -764,6 +764,39 @@ class ForkProject:
                         ".z64 copy where the project's README says to put it."}
 
     def decomp_yaml_roms(self) -> dict[str, tuple[str, str | None]]:
+        """The ROMs the project can be set up from (_named_roms), without the versions its configure.py can't build."""
+        roms = self._named_roms()
+        only = self._only_built_version(roms)
+        return {only: roms[only]} if only else roms
+
+    def _only_built_version(self, roms: dict) -> str | None:
+        """The one version of several that configure.py builds: it fixes `GAME_VERSION = "us1"` with no option to
+        change it. Such a project can carry hashes and splat configs of other releases whose work has hardly begun;
+        offering those ROMs ended in a compiler error about headers only the built release has."""
+        if len(roms) < 2:
+            return None
+        try:
+            script = (self.root / "configure.py").read_text(errors="replace", encoding="utf-8")
+        except OSError:
+            return None
+        if re.search(r"""["']--(?:version|ver|region)["']""", script):
+            return None
+        for name, value in re.findall(r"""^((?:GAME_)?VERSION|REGION)\s*=\s*["']([\w.-]+)["']""", script, re.M):
+            if value in roms and len(re.findall(rf"^[ \t]*{name}\s*=(?!=)", script, re.M)) == 1:
+                return value
+        return None
+
+    def _unbuilt_version(self, sha1: str | None) -> str | None:
+        """Why the ROM with this hash is refused, when it is a release the project names but doesn't build."""
+        roms = self._named_roms()
+        only = self._only_built_version(roms)
+        other = next((v for v, (_, digest) in roms.items() if digest and digest == sha1), None) if only else None
+        if not other or other == only:
+            return None
+        return (f"That file is the {other} release, but this project's configure.py builds only {only}.\n"
+                f"Supply the {only} ROM, or import your ROM as a project of its own to decompile the release you have.")
+
+    def _named_roms(self) -> dict[str, tuple[str, str | None]]:
         """{version: (where the project wants its ROM, its SHA-1 or None)} from the project's decomp.yaml (the
         decomp.dev convention many community decomps keep: a `versions` list whose `paths` name the original image
         as `target` or `baserom`). The hash is the entry's `sha1`, else a `checksum*.sha1` / `<version>.sha1` file
@@ -1345,6 +1378,8 @@ class ForkProject:
                     return dest
             inner = self._from_disc(src.read_bytes(), Path(need["path"]).name) if src.stat().st_size < 1 << 30 else None
             if inner is None or hashlib.sha1(inner).hexdigest() != need["sha1"]:
+                if why := self._unbuilt_version(normalized_sha1 or supplied_sha1):
+                    raise ForkError(f"{why}\n{details}")
                 raise ForkError("That file does not match the version this project expects.\n"
                                 f"Expected SHA-1: {need['sha1']}\n{details}\n"
                                 "Check the project's README for the required region and revision.")
