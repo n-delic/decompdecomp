@@ -260,6 +260,50 @@ def test_csource_without_strips_only_removed_functions_pragmas():
     assert "#pragma optimization_level 0\nint after(void) { return 3; }\n#pragma optimization_level reset\n" in cleaned
 
 
+def test_csource_without_strips_removed_functions_leading_comment():
+    """Removing a function from a batch must also strip its attached leading comment so it doesn't land on the next
+    function, while leaving other functions' comments and blank-line-separated file headers intact."""
+    source = (
+        "/* file header */\n"
+        "\n"
+        "/* first comment */\n"
+        "int first(void) { return 1; }\n"
+        "// second comment\n"
+        "int second(void) { return 2; }\n"
+    )
+    only_second = csource.without(source, ["first"])
+    assert "/* file header */" in only_second
+    assert "first comment" not in only_second
+    assert "int first(void)" not in only_second
+    assert "// second comment\nint second(void) { return 2; }\n" in only_second
+
+    only_first = csource.without(source, ["second"])
+    assert "/* file header */" in only_first
+    assert "second comment" not in only_first
+    assert "int second(void)" not in only_first
+    assert "/* first comment */\nint first(void) { return 1; }\n" in only_first
+
+    wrapped = (
+        "// keep comment\n"
+        "#pragma optimization_level 0\n"
+        "int keep(void) { return 1; }\n"
+        "#pragma optimization_level reset\n"
+        "// drop comment\n"
+        "#pragma optimization_level 0\n"
+        "int drop(void) { return 2; }\n"
+        "#pragma optimization_level reset\n"
+    )
+    cleaned = csource.without(wrapped, ["drop"])
+    assert "drop comment" not in cleaned
+    assert "int drop(void)" not in cleaned
+    assert (
+        "// keep comment\n"
+        "#pragma optimization_level 0\n"
+        "int keep(void) { return 1; }\n"
+        "#pragma optimization_level reset\n"
+    ) == cleaned
+
+
 def test_rom_attempt_many_strips_other_definitions(tmp_path, monkeypatch):
     """#420: batch compile_and_diff on a ROM project must judge and save each function with only its own definition,
     not the entire multi-function batch."""

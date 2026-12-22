@@ -211,11 +211,12 @@ def pragmas_around(text: str, lo: int, hi: int) -> tuple[int, int]:
 
 
 def without(text: str, names) -> str:
-    """`text` with the file-scope definitions of `names` (and any #pragma lines wrapping them) removed."""
+    """`text` with the file-scope definitions of `names` (and any #pragma wrappers or attached comments) removed."""
     for name in names:
         span = find(text, name)
         if span and at_file_scope(text, span[0]):
             lo, hi = pragmas_around(text, *span)
+            lo = comment_above(text, lo)
             text = text[:lo] + text[hi:]
     return text
 
