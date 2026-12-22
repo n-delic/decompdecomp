@@ -3414,15 +3414,19 @@ class ForkEngine:
             code, after, path, before = self._place(proj, fp, unit, fn, source, names, comment, prelude)
             with self.net.store.tx() as db:  # claim bookkeeping, as for ROM projects
                 self.net._expire_claims(db)
-                claim = db.execute("SELECT agent_id FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
+                claim = db.execute("SELECT agent_id, expires_at FROM claims WHERE function_id=?",
+                                   (fn["id"],)).fetchone()
                 if claim is not None and claim["agent_id"] != agent.id:
                     raise NetworkError(f"{fn['name']} is claimed by {self.net._agent_name(claim['agent_id'])}")
                 now = time.time()
                 if claim is None and fn["status"] != "matched":
                     db.execute("INSERT INTO claims VALUES(?,?,?,?)",
                                (fn["id"], agent.id, now, now + self.net.claim_ttl))
-                elif claim is not None:
-                    db.execute("UPDATE claims SET expires_at=? WHERE function_id=?",
+                elif claim is not None and claim["expires_at"] < now + self.net.claim_ttl / 2:
+                    # (a hold with more than half its time left isn't written again: the permuters' tries ran this
+                    # for every variant, a database commit each, and it cut a Deep permuter search's longer hold
+                    # short, so the search wrote its own back on the next variant)
+                    db.execute("UPDATE claims SET expires_at=MAX(expires_at, ?) WHERE function_id=?",
                                (now + self.net.claim_ttl, fn["id"]))
             # What matches in the file as it is now is what this change must keep (not the database's idea of it,
             # which a change outside decompdecomp or a different measurement can leave behind)

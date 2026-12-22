@@ -164,13 +164,16 @@ def _hold(net, agent, fn, function, slug):
     now = time.time()
     with net.store.tx() as db:
         net._expire_claims(db)
-        claim = db.execute('SELECT agent_id FROM claims WHERE function_id=?', (fn['id'],)).fetchone()
+        claim = db.execute('SELECT agent_id, expires_at FROM claims WHERE function_id=?', (fn['id'],)).fetchone()
         if claim is not None and claim['agent_id'] != agent.id:
             raise NetworkError('This function is claimed by another helper; wait for it to be released.')
         if claim is None and fn['status'] != 'matched':
             db.execute('INSERT INTO claims VALUES(?,?,?,?)', (fn['id'], agent.id, now, now + net.claim_ttl))
-        elif claim is not None:
-            db.execute('UPDATE claims SET expires_at=? WHERE function_id=?', (now + net.claim_ttl, fn['id']))
+        elif claim is not None and claim['expires_at'] < now + net.claim_ttl / 2:
+            # (a hold with more than half its time left isn't written again, and one that is longer is never cut
+            # short: a Deep permuter search holds its function past its deadline, and a batch's write would end that)
+            db.execute('UPDATE claims SET expires_at=MAX(expires_at, ?) WHERE function_id=?',
+                       (now + net.claim_ttl, fn['id']))
     return None
 
 
