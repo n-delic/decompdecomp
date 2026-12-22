@@ -288,6 +288,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   9469), `u32` words, the colour word's last channel `((u32) a & 0xFF)`; a target with `bnel` and no 64-bit instruction under a `-mips3` profile is
   `-mips2` (11080 -> 0). From m2c's draft 22268 -> 0 (decomp-repair #4407's rules,
   docs/learnings/function/ido-o2-tiled-background-composite-macros-one-line.md).
+- **IDO `-O2`, a pointer read twice in one block sits in `$v0` where the target has `$a2`, and every register after it is one too low:** its
+  local is also set in an earlier loop: `w = p->tab; p->cur = w; v = w;` there, a copy that leaves no instruction (425 -> 0; 40 spellings
+  of the later block did nothing). Four `andi 1; beqz` tests with a `sra 1` between them are one unrolled `for`, and m2c's `var_tN` and
+  `var_tN_2` are one local (decomp-repair #4414's rules, m2c's draft 12265 -> 0;
+  docs/learnings/function/ido-o2-keyframe-setup-bit-select-loop-and-shared-search-start.md).
 - **IDO `-O2`, `lbu $v0` just after a call with an unused result where ours has `$v1`:** the callee is `void`, not `s32 f();` (15 -> 0). Two
   bytes summed, then four a pass, each masked `andi 0xff`: one `for` over the byte array with a `u8` sum (count 4n + 2). `$v0` tested and
   `$a3` returned after every call: one status local (2253 -> 243 -> 43 -> 15 -> 0; decomp-repair `peeled_byte_checksum_for`,
