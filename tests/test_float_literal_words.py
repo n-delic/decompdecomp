@@ -233,3 +233,9 @@ def test_raw_pool_loads_of_an_overlay_without_kseg0_name_their_word_by_address()
     net.symbols = lambda project_id: SymbolTable([])
     fn = {'name': 'f', 'vram': 0x80269000, 'asm': RAW_ASM}
     assert float_literal_words.read(net, PROJ, fn) == {'D_0020E3D4': 0x3D4CCCCD, 'D_0020E3DC': 0x40000000}
+
+
+def test_two_lwc1_through_at_are_one_eight_byte_load():
+    asm = ('lui $at, %hi(D_80092328)\nlwc1 $f19, %lo(D_80092328)($at)\nlwc1 $f18, %lo(D_80092328 + 0x4)($at)\n'
+           'lui $at, %hi(D_80092000)\nlwc1 $f4, %lo(D_80092000)($at)\n')
+    assert float_literal_words.loads(asm) == {'D_80092328': 8, 'D_80092000': 4}
