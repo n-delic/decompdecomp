@@ -283,6 +283,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   macro's, each channel masked, `((r & 0xFF) << 24) | ... | (a & 0xFF)`: a byte's mask leaves no `andi` but takes a temporary. With
   it, a pointer per packet and no local for a command word (375 with these two, the masks 0; decomp-repair rule `gbi_packet_macro_words`,
   docs/learnings/function/ido-o2-packet-words-shiftl-masks-number-temporaries.md).
+- **IDO `-O2`, a display list written packet by packet with every instruction right but stores, cursor steps and masks in another order:** a
+  composite macro is ONE source line: `gDPLoadTextureTile`'s seven packets, `gSPTextureRectangle`'s three (1225 -> 0). With it: corners as `x << 2` (`x * 4`
+  9469), `u32` words, the colour word's last channel `((u32) a & 0xFF)`; a target with `bnel` and no 64-bit instruction under a `-mips3` profile is
+  `-mips2` (11080 -> 0). From m2c's draft 22268 -> 0 (decomp-repair #4407's rules,
+  docs/learnings/function/ido-o2-tiled-background-composite-macros-one-line.md).
 - **IDO `-O2`, `lbu $v0` just after a call with an unused result where ours has `$v1`:** the callee is `void`, not `s32 f();` (15 -> 0). Two
   bytes summed, then four a pass, each masked `andi 0xff`: one `for` over the byte array with a `u8` sum (count 4n + 2). `$v0` tested and
   `$a3` returned after every call: one status local (2253 -> 243 -> 43 -> 15 -> 0; decomp-repair `peeled_byte_checksum_for`,
