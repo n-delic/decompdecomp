@@ -1056,6 +1056,23 @@ class Network:
                        (json.dumps(meta), fn["id"]))
             self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (you gave it back to the agents)")
 
+    def unmatch(self, function: str, project: str | None = None) -> None:
+        """The user removes a matched function's match so it is open again (for example when misidentified data
+        accidentally matched C and should be set aside). Clears its matched and best sources while keeping attempt
+        history."""
+        fn = self._function(function, project)
+        if fn["status"] != "matched":
+            raise NetworkError(f"{fn['name']} isn't matched (it's {fn['status']}): only a matched function can be unmatched")
+        with self.store.tx() as db:
+            db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
+            changed = db.execute(
+                "UPDATE functions SET status='open', matched_source=NULL, matched_agent_id=NULL, matched_at=NULL, "
+                "best_source=NULL, best_score=NULL, best_agent_id=NULL, readable=0 "
+                "WHERE id=? AND status='matched'", (fn["id"],)).rowcount
+            if not changed:
+                raise NetworkError(f"{fn['name']} isn't matched any more")
+            self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (you unmatched it)")
+
     def release_stopped(self, agent_ids, why: str) -> list[str]:
         """The claims of agents whose process is gone, released at once with a note (`why`), instead of holding their
         functions until CLAIM_TTL runs out: after an update or a restart of the app, every open function looked held

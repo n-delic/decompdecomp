@@ -134,6 +134,12 @@ class Core(Network):
     def _keeps_set_aside_list(self, fn) -> bool:
         return not self.is_rom(self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"]))
 
+    def unmatch(self, function: str, project: str | None = None) -> None:
+        if (fork := self.fork_slug(project)):
+            self.forks.unmatch(fork, function)
+            return
+        super().unmatch(function, project)
+
     def console(self, proj) -> consoles.Console:
         """The project's console (consoles/): what the engine asks, instead of comparing platform names."""
         return consoles.of(self.cfg(proj))

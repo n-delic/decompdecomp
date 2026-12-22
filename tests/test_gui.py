@@ -470,3 +470,15 @@ def test_manual_mcp_connections_handle_failed_project_loads():
         pytest.skip('needs node')
     subprocess.run([NODE, str(Path(__file__).with_name('gui_manual_mcp.js'))], check=True,
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_unmatch_button_is_human_only_and_guarded():
+    root = Path(__file__).resolve().parent.parent / "src" / "decompnet" / "app"
+    routes_src = (root / "routes" / "projects.py").read_text(encoding="utf-8")
+    assert '"/api/unmatch": (p_unmatch, ["POST"])' in routes_src
+    assert not re.search(r"\bunmatch\b", (root / "tools.py").read_text(encoding="utf-8"))
+    assert not re.search(r"\bunmatch\b", (root / "tool_policy.py").read_text(encoding="utf-8"))
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_unmatch.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
