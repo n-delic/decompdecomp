@@ -390,6 +390,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   parameter's together (420 -> 0; decomp-repair `constant_matrix_elements_named_members`). m2c's run of `f32 spXX` with
   `addiu $aN, $sp, X` before a call is one record per passed address, every address an argument (17160 -> 90,
   docs/learnings/function/ido-o2-matrix-concat-frame-records-named-members.md).
+- **IDO `-O2`, a matrix's translation row of `x - (a sum of products)` where the target ends the second sum's `add.s` before the
+  first `sub.s`:** the three sums are locals set before the first store, and angles scaled by one constant are read first and
+  scaled in place after (`a *= K;`). Start from m2c's `-O2` draft, not a tuned `-O1` best (6208 -> 2344 -> 384 -> 0; decomp-repair
+  `float_fields_read_before_shared_scale`, `pivot_dot_sums_before_stores`, docs/learnings/function/ido-pivot-matrix-from-m2c-draft.md).
 - **IDO `-O2`, a 4x4 float matrix built on the stack and copied out three words a pass (m2c: sixteen `f32 spNN` and
   `M2C_MEMCPY_ALIGNED(arg, &sp2C, 0x3C)`):** one record assigned whole, `*arg1 = mtx;`; a slot loaded, stored and read back is
   a local stepped from itself; the locals kept in registers are declared above the first `spXX` (11983 -> 0 from the draft;
