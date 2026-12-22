@@ -189,6 +189,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   (`predecessor_context`). The Deep Permuter's `predecessor_units` lane
   offers it; frame homes from m2c's `spXX` names with pads for the holes are decomp-repair `ido_sp_frame_gaps` (8888 -> 0,
   docs/learnings/function/ido-fault-thread-frame-pads-and-predecessor-context.md).
+- **IDO `-O1`, neighbouring constant stores to one stack record swapped in pairs (`sb 0x21; sb 0x20; sh 0x24; sh 0x22`):** each pair
+  shares a source line; and `sll 2; subu; sll` whose last shift goes to another register is `(x * 3) << 5` or `[x * 3 + k]`, not
+  `x * 0x60` (1689 -> 0; decomp-repair `split_block_copy_rejoin`, `stride_product_two_shifts`,
+  `frame_bytes_halfwords_record_pairs`, docs/learnings/function/ido-o1-split-palette-copy-and-record-store-line-pairs.md).
 - **IDO `-O1`, only stack rows left and the target's frame larger:** the hole is unused locals: a pad between two `spXX` homes, or
   above the first one up to the frame's top (`s32 pad[10]; s16 sp1E;`), with the draft's never-read scalars dropped (16 -> 0
   twice, 27 -> 0; decomp-repair `ido_sp_frame_gaps`, docs/learnings/function/ido-frame-top-gap-and-unread-scalars.md).
