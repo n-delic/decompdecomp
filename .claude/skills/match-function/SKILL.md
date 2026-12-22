@@ -216,6 +216,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   reads: two-halfword records passed by value, `f(p, *(Pair *)(q + 0xE), ..)`, the callee's parameters typed (7465 -> 2778; then
   `x + x * 3` as `x * 4`, one pointer for `arr[1 - i]`, the register locals declared first: 0). decomp-repair
   `word_read_pair_arguments_by_value` (docs/learnings/function/ido-o1-word-reads-are-pairs-by-value-panel-swap.md).
+- **IDO `-O1`, a very large message thread whose best is in the tens of thousands (m2c's `loop_1:` with a queue read, two jump
+  tables):** size is no reason to release it: records for the state and each message, one local per `spXX` slot, unused words
+  declared where slots are missing (1780 instructions: 17538 -> 2304 at the first compile -> 1275). Then two registers exchanged
+  from one place on: turn round the comparison just before the first row (`G > n` for `n < G`; 0). From the best the library now
+  gets there alone (decomp-repair #4621, docs/learnings/function/ido-o1-controller-pak-thread-records-and-draft-steps.md).
 - **IDO `-O1`, a frame hole of one word above or below a frame record:** it is the home of a `register` local declared there, not a pad;
   `$s0..$s7` follow declaration order too, so the register numbers and the holes together give every declaration's place. With it: a
   table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
