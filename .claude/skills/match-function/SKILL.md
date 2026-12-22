@@ -234,6 +234,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   front are a guard, `if ((w <= 0) || (h <= 0)) { return; }`, not `if ((w > 0) && (h > 0)) { .. }` (300 -> 0). A searched best whose packet
   pointers lost their `spXX` names: declare each in its packet's own block (33454 -> 0 by the library; decomp-repair #4643's rules,
   docs/learnings/function/ido-o1-scaled-tile-drawer-guard-return-and-packet-blocks.md).
+- **IDO `-O1`, thousands of instructions, all state in word globals, and an m2c draft of `t = G + f(..); G = t; g(.., t, ..)` and `do { ..
+  } while (t < K);`:** no size to release it for: rewrite the whole draft with one script (`G += f(..); g(.., G, ..)`, `for` on the global,
+  no `(u8) G` where the target loads the word into `$aN`, the early exit's arm last, the arms' shared tail after the `switch`); 5608
+  instructions: 85307 -> 20007 at the first compile -> 0 (decomp-repair #4665's rules,
+  docs/learnings/function/ido-o1-file-list-screen-large-m2c-draft-by-rules.md).
 - **IDO `-O1`, a frame hole of one word above or below a frame record:** it is the home of a `register` local declared there, not a pad;
   `$s0..$s7` follow declaration order too, so the register numbers and the holes together give every declaration's place. With it: a
   table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
