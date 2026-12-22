@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -1638,9 +1639,26 @@ def local_addresses() -> list[dict]:
     return _addresses[1]
 
 
+# Where the desktop installs put Tailscale's command: neither is on the PATH, so the app, which most people use, hid it.
+TAILSCALE_PROGRAMS = ("/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                      "~/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                      "C:/Program Files/Tailscale/tailscale.exe", "C:/Program Files (x86)/Tailscale/tailscale.exe")
+
+
+def tailscale_program() -> str | None:
+    """Tailscale's command line: on the PATH, else where its macOS and Windows apps install it."""
+    if found := shutil.which("tailscale"):
+        return found
+    for candidate in TAILSCALE_PROGRAMS:
+        path = Path(candidate).expanduser()
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
 def tailscale_self() -> tuple[str, list[str]] | None:
     """(this computer's tailnet DNS name, its IPv4 tailnet addresses), or None without a running Tailscale."""
-    ts = shutil.which("tailscale")
+    ts = tailscale_program()
     if not ts:
         return None
     try:

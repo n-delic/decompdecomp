@@ -140,3 +140,18 @@ def test_a_real_host_pairs_a_second_computer_with_a_code(tmp_path, monkeypatch):
     finally:
         host.stop()
     assert not host.running()
+
+
+def test_tailscale_is_found_where_its_apps_install_it(tmp_path, monkeypatch):
+    from decompnet.app import collab
+
+    monkeypatch.setattr(collab.shutil, "which", lambda name: None)
+    monkeypatch.setattr(collab, "TAILSCALE_PROGRAMS", (str(tmp_path / "missing"),))
+    assert collab.tailscale_program() is None
+    app = tmp_path / "Tailscale"
+    app.write_text("#!/bin/sh\n")
+    app.chmod(0o755)
+    monkeypatch.setattr(collab, "TAILSCALE_PROGRAMS", (str(tmp_path / "missing"), str(app)))
+    assert collab.tailscale_program() == str(app)
+    monkeypatch.setattr(collab.shutil, "which", lambda name: "/usr/bin/tailscale")
+    assert collab.tailscale_program() == "/usr/bin/tailscale"  # the PATH wins
