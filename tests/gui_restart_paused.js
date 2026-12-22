@@ -135,11 +135,22 @@ const makeSession = (id, state, label = id) => ({
   await btn.onclick();
   requireOk(toasts[2].kind === "err" && toasts[2].message.includes("Could not restart 1 paused agent"),
     `unexpected all-failed toast: ${JSON.stringify(toasts[2])}`);
+  requireOk(polls === 3, "expected poll(false) after all-failed");
+
+  // Many failures are capped in the toast
+  nextApi = async () => ({ ok: true, restarted: 1, errors: ["a: e1", "b: e2", "c: e3", "d: e4", "e: e5"] });
+  await btn.onclick();
+  requireOk(toasts[3].kind === "err" && toasts[3].message.includes("5 failed") &&
+    toasts[3].message.includes("a: e1; b: e2; c: e3; ... and 2 more") &&
+    !toasts[3].message.includes("d: e4") && !toasts[3].message.includes("e: e5"),
+  `unexpected capped toast: ${JSON.stringify(toasts[3])}`);
+  requireOk(polls === 4, "expected poll(false) after capped failure");
 
   // Network/API error path
   nextApi = async () => { throw new Error("server <down>"); };
   await btn.onclick();
   requireOk(btn.disabled === false, "#restartPaused must re-enable after thrown error");
-  requireOk(toasts[3].kind === "err" && toasts[3].message === "server &lt;down&gt;",
-    `unexpected error toast: ${JSON.stringify(toasts[3])}`);
+  requireOk(toasts[4].kind === "err" && toasts[4].message === "server &lt;down&gt;",
+    `unexpected error toast: ${JSON.stringify(toasts[4])}`);
+  requireOk(polls === 5, "expected poll(false) after thrown error");
 })();

@@ -937,6 +937,33 @@ def test_restart_paused_restarts_only_paused_helpers_on_the_project_and_keeps_th
     }
 
 
+def test_restart_paused_continues_past_unexpected_error(tmp_path, quiet, monkeypatch):
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    (paused_a,) = m.start("claude", "game", 1, {"model": "paused-a"})
+    (paused_boom,) = m.start("claude", "game", 1, {"model": "paused-boom"})
+    (paused_b,) = m.start("claude", "game", 1, {"model": "paused-b"})
+    for sid in (paused_a, paused_boom, paused_b):
+        m.sessions[sid].state = "paused"
+        m._save(m.sessions[sid])
+    real_restart = m.restart
+
+    def flaky_restart(sid):
+        if sid == paused_boom:
+            raise RuntimeError("can't start new thread")
+        real_restart(sid)
+
+    monkeypatch.setattr(m, "restart", flaky_restart)
+
+    restarted, errors = m.restart_paused("game")
+
+    assert restarted == 2
+    assert errors == [f"{m.sessions[paused_boom].label}: can't start new thread"]
+    assert m.sessions[paused_a].state == "starting"
+    assert m.sessions[paused_boom].state == "paused"
+    assert m.sessions[paused_b].state == "starting"
+
+
 def test_remove_paused_stops_and_deletes_only_paused_helpers_on_the_project(tmp_path, quiet):
     net = _game(tmp_path)
     m = agents.Manager(net, tmp_path, URL)

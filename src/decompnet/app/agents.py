@@ -822,7 +822,9 @@ class Manager:
                 try:
                     self.restart(sid)
                     restarted += 1
-                except ValueError as e:
+                except Exception as e:
+                    if not isinstance(e, ValueError):
+                        log.exception("restarting paused helper %s failed", sid)
                     label = (getattr(s, "label", "") or getattr(s, "agent_name", "") or sid) if s is not None else sid
                     errors.append(f"{label}: {e}")
         return restarted, errors

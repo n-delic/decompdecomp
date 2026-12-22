@@ -187,18 +187,21 @@ $("restartPaused").onclick = async () => {
   try {
     const { restarted, errors = [] } = await api("/api/agents/restart", { method: "POST", body: { slug: S.slug, restart_paused: true } });
     if (errors.length) {
+      const shown = errors.slice(0, 3);
+      const more = errors.length - shown.length;
+      const summary = `${shown.join("; ")}${more ? `; ... and ${more} more` : ""}`;
       const msg = restarted
-        ? `Restarted ${plural(restarted, "paused agent")}; ${plural(errors.length, "failed")}: ${errors.join("; ")}`
-        : `Could not restart ${plural(errors.length, "paused agent")}: ${errors.join("; ")}`;
+        ? `Restarted ${plural(restarted, "paused agent")}; ${plural(errors.length, "failed")}: ${summary}`
+        : `Could not restart ${plural(errors.length, "paused agent")}: ${summary}`;
       toast(esc(msg), "err");
     } else {
       toast(`Restarted ${plural(restarted, "paused agent")}.`);
     }
-    poll(false);
   } catch (e) {
     toast(esc(e.message), "err");
   } finally {
     button.disabled = false;
+    poll(false);
   }
 };
 $("removePaused").onclick = async () => {
