@@ -92,7 +92,7 @@ _APP_RULE_FILES = (
     'repair_effects.py', 'repair_diversity.py', 'scan_donor_ranking.py', 'inert_pair_search.py',
     'lifetime_diagnostics.py', 'compiler_diagnostics.py', 'stack_layout.py', 'permuter_focus.py',
     'search_frontier.py', 'allocation_evidence.py', 'repair_sequences.py', 'repair_sequence_metrics.py',
-    'expression_recipes.py', 'repair_tokens.py', 'matching_preflight.py', 'allocation_search.py',
+    'expression_recipes.py', 'repair_tokens.py', 'matching_preflight.py', 'allocation_search.py', 'debug_pairs.py',
     'repair_ranking.py', 'repair_preflight.py', 'later_local_operations.py', 'later_local_phases.py',
     'lifetime_donor_ranking.py', 'residual_followups.py', 'constant_initializer_staging.py', 'integer_abi.py',
     'integer_repair_support.py', 'scalar_storage_reuse.py', 'loop_storage_shapes.py', 'loop_repair_lane.py',

@@ -6,7 +6,7 @@ import threading
 from .. import compiler, toolchains
 from ..network import NetworkError
 from ..project import compiler_for
-from . import switch_tables, trial_bookkeeping
+from . import debug_pairs, switch_tables, trial_bookkeeping
 from .candidate_diagnostics import unresolved
 
 MAX_PROFILES = 4
@@ -17,7 +17,7 @@ class PreflightStopped(Exception):
     pass
 
 
-def run(net, proj, fn, log=lambda text: None, check=lambda: None, max_profiles=MAX_PROFILES):
+def run(net, proj, fn, log=lambda text: None, check=lambda: None, max_profiles=MAX_PROFILES, only_pairs=False):
     """Only one preflight per function; another worker can continue without duplicating probes."""
     locks = net.__dict__.setdefault('_matching_preflight_locks', {})
     lock = locks.setdefault(fn['id'], threading.Lock())
@@ -25,12 +25,12 @@ def run(net, proj, fn, log=lambda text: None, check=lambda: None, max_profiles=M
         return {'tested': 0}
     try:
         with trial_bookkeeping.scope():
-            return _run(net, proj, fn, log, check, max_profiles)
+            return _run(net, proj, fn, log, check, max_profiles, only_pairs)
     finally:
         lock.release()
 
 
-def _run(net, proj, fn, log, check, max_profiles):
+def _run(net, proj, fn, log, check, max_profiles, only_pairs=False):
     """Use installed profiles only; an applied winner is rejudged and scoped by the existing settings gate."""
     if max_profiles <= 0:
         return {'tested': 0}
@@ -129,6 +129,12 @@ def _run(net, proj, fn, log, check, max_profiles):
     # Keep the complete load/store hypothesis ahead of isolated scheduling probes.
     halfword = [(list(flags), source) for flags, source in halfword_store_scheduling.probes(dict(proj), dict(fn), own)]
     probes[1:1] = halfword
+    # A source change that only matches together with -g (debug_pairs), for a saved C already near. `only_pairs` is the
+    # autopilot's pass, which asks for those and the saved C's own score, not the whole flag sweep.
+    pairs = debug_pairs.probes(net, proj, fn, own, context['header'] if context else '') if promising else []
+    probes[1:1] = pairs
+    if only_pairs:
+        probes = probes[:1] + pairs
     probes = list(dict.fromkeys((tuple(flags),source) for flags,source in probes))
     probes = [(list(flags),source) for flags,source in probes]
     candidates = [(own['toolchain'], tuple(flags)) for flags, _ in probes]
@@ -150,6 +156,10 @@ def _run(net, proj, fn, log, check, max_profiles):
         with compiler.cancellable(ensure):
             for index, (flags, source) in enumerate(probes):
                 probe_key = key+':probe:'+hashlib.sha256(repr((flags,source)).encode()).hexdigest()
+                if (flags, source) in pairs:  # the same verdict whether the full sweep or the pairs alone asked
+                    probe_key = ('debug-pair-v1:'+revision()+':'+
+                                 net._comparison_digest(proj, fn, fn['best_source'], [(own['toolchain'], tuple(flags))])+':'+
+                                 hashlib.sha256(repr((flags,source)).encode()).hexdigest())
                 memo = ('reuse_trials', fn['id'], probe_key)
                 feedback = trial_bookkeeping.lookup(store, memo)
                 if feedback is None:
@@ -216,15 +226,16 @@ def _run(net, proj, fn, log, check, max_profiles):
                         ('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)',
                          (fn['id'], probe_key, 'profile', 'completed bounded profile', feedback))],
                         memo=(memo, feedback))
-                if index == 0 and item.get('inferred'):
+                if index == 0 and item.get('inferred') and not only_pairs:
                     # Keep these trials when resuming a small budget, even if no live diff survives.
                     inferred = [(variant, source) for variant in item['inferred']]
-                    probes[1:] = halfword + inferred + [probe for probe in probes[1:]
-                                                        if probe not in halfword and probe not in inferred]
-                if index == 0 and item.get('paired'):
+                    lead = halfword + pairs
+                    probes[1:] = lead + inferred + [probe for probe in probes[1:]
+                                                    if probe not in lead and probe not in inferred]
+                if index == 0 and item.get('paired') and not only_pairs:
                     joined = [(list(flags), text) for flags, text in item['paired']]
                     probes[1:] = joined + [probe for probe in probes[1:] if probe not in joined]
-                if index == 0 and item.get('jump_profiles'):
+                if index == 0 and item.get('jump_profiles') and not only_pairs:
                     jump_probes = [(flags, source) for flags in item['jump_profiles']]
                     for child in item.get('jump_sources', ()):
                         jump_probes.extend((flags, child) for flags in [list(own['flags']), *item['jump_profiles']])
@@ -233,7 +244,7 @@ def _run(net, proj, fn, log, check, max_profiles):
                     old = result.get('jump_table_profile')
                     if old is None or item['score'] < old['score']:
                         result['jump_table_profile'] = item
-                if index == 0 and item.get('relocation_source'):
+                if index == 0 and item.get('relocation_source') and not only_pairs:
                     relocation_source = item['relocation_source']
                     probes.insert(1, (list(own['flags']), relocation_source))
                     result['link'] = item['link']

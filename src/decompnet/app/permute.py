@@ -592,14 +592,17 @@ class Permuter:
             # source-only scores discard their corrected loop exit. No claim is held yet.
             from decomprepair import guarded_loop_repairs, strided_table_loop
 
-            from . import matching_preflight
+            from . import debug_pairs, matching_preflight
             own = compiler_for(self.net.cfg(proj),fn['vram'],fn)
-            if (not fork and hasattr(self.net,'_comparison_digest')
-                    and (guarded_loop_repairs.probes(proj,fn,own,header) or strided_table_loop.probes(proj,fn,own,header))):
+            joint = only_pairs = False
+            if not fork and hasattr(self.net,'_comparison_digest'):
+                joint = bool(guarded_loop_repairs.probes(proj,fn,own,header) or strided_table_loop.probes(proj,fn,own,header))
+                only_pairs = not joint and bool(debug_pairs.probes(self.net,proj,fn,own,header))
+            if joint or only_pairs:
                 try:
                     paired=matching_preflight.run(self.net,proj,fn,log.info,
                         lambda:not st.stop.is_set() and time.monotonic()<deadline,
-                        max_profiles=min(4,budget-attempts))
+                        max_profiles=min(4,budget-attempts), **({'only_pairs': True} if only_pairs else {}))
                 except NetworkError as error:
                     log.info('permuter: joint profile check deferred: %s',error)
                     continue
