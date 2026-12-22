@@ -13,7 +13,7 @@ use crate::mips_link::{bytes, patch};
 mod data;
 pub use data::link_data;
 
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 type Key = (usize, i64);
 type Read = (i64, usize, Option<String>);
 
@@ -22,6 +22,16 @@ pub trait Reader {
 
     async fn read_bytes(&mut self, address: i64, size: usize) -> Result<Option<Vec<u8>>, String> {
         let value = self.ask(json!({"read": [address, size]})).await?;
+        if value.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(bytes(&value)?))
+        }
+    }
+
+    /// The bytes loaded with the function's own code (match.data_read), where the reader can tell.
+    async fn read_own(&mut self, address: i64, size: usize) -> Result<Option<Vec<u8>>, String> {
+        let value = self.ask(json!({"own_read": [address, size]})).await?;
         if value.is_null() {
             Ok(None)
         } else {

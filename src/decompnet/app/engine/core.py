@@ -38,6 +38,11 @@ MAX_CMAPS = 16
 MAX_IMAGES = 16
 
 
+def _wrong_constants(count: int) -> str:
+    return (f"{count} match{'' if count == 1 else 'es'} reopened: the C had constants the game doesn't "
+            "(its code is kept as the best attempt)")
+
+
 class _WeakLock:
     """Weak-referenceable Lock wrapper so per-function draft locks reclaim idle entries automatically."""
     __slots__ = ('_lock', '__weakref__')
@@ -220,7 +225,7 @@ class Core(Network):
         row = self.project_row(slug)
         if slug in self.links:
             return None
-        from .. import assembly_reconsideration, score_version
+        from .. import assembly_reconsideration, constant_recheck, score_version
         # saved bests scored under older penalties: rescored first, so none blocks a better source (score_version.py)
         rescored = score_version.refresh(self, row, log)
         rescored_said = f"{rescored} saved best score{'' if rescored == 1 else 's'} updated to this version's scoring"
@@ -237,7 +242,11 @@ class Core(Network):
             # Capability fixes can ship without a package-version change. Only this
             # narrow, self-retiring review runs again; console/range work stays gated.
             reconsidered = assembly_reconsideration.run(self, row, log)
+            # (self-retiring too: the judge's stricter constant check needs no new package version)
+            wrong = self._recheck_constants(row, log) if self.cfg(row).get(constant_recheck.KEY) != constant_recheck.REVISION else 0
             said = [rescored_said] if rescored else []
+            if wrong:
+                said.append(_wrong_constants(wrong))
             if restored:
                 said.append(restored_said)
             if reconsidered:
@@ -262,6 +271,9 @@ class Core(Network):
             profiles = restore_profiles(self, slug, log)
             if profiles:
                 done.append(f"{profiles} match{'' if profiles == 1 else 'es'} given back the compiler {'it' if profiles == 1 else 'they'} matched with")
+            # before the boundary fixes, which one match that no longer reproduces stops
+            if wrong := self._recheck_constants(self.project_row(slug), log):
+                done.append(_wrong_constants(wrong))
             # A start or end the bytes prove wrong, in a project imported before the importer fixed them.
             from ..boundary_repairs import apply_entry_fixes
             try:
@@ -295,6 +307,16 @@ class Core(Network):
         with self.project_store(row['id']).tx() as db:
             self._event(db, row["id"], None, "analysis", f"decompdecomp {__version__}: {said}")
         return said
+
+    def _recheck_constants(self, proj, log) -> int:
+        """Matches the judge passed without comparing their constants, judged again (constant_recheck)."""
+        from .. import constant_recheck
+
+        if not self.is_rom(proj) or proj["arch"] != "mips":
+            return 0
+        wrong = constant_recheck.run(self, proj, log)
+        self._update_cfg(proj["slug"], lambda cfg: cfg.update({constant_recheck.KEY: constant_recheck.REVISION}))
+        return wrong
 
     def fork_slug(self, project: str | None) -> str | None:
         """The slug when `project` is a fork of a public decomp, else None. (A project's kind never changes, so this
@@ -489,6 +511,24 @@ class Core(Network):
                     at = start + addr - vram
                     return rom[at:at + n]
             return None
+
+        if owner is not None:
+            delta = owner.vram - owner.rom_start
+
+            def own_image(addr: int, n: int) -> bytes | None:
+                """The bytes loaded with the caller's code at its ROM-to-RAM offset, whether or not a segment maps
+                them: for the judge's constants. None past the ROM, or beyond code that loads at another offset
+                (a game that copies an overlay's data on its own keeps it elsewhere in the ROM)."""
+                if addr < 0x80000000 <= owner.vram:
+                    addr |= 0x80000000  # a module linked without its KSEG0 bit (split.unrelocated_data)
+                at = addr - delta
+                if at < 0 or at + n > len(rom):
+                    return None
+                low, high = min(at, owner.rom_start), max(at + n, owner.rom_end)
+                if any(s.rom_start < high and low < s.rom_end and s.vram - s.rom_start != delta for s in segs):
+                    return None
+                return rom[at:at + n]
+            read.own_image = own_image
         return read
 
     def _function(self, name: str, project: str | None):

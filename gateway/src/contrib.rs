@@ -250,6 +250,10 @@ impl mips_rom::Reader for WorkReader<'_> {
             let (address, size): (i64, usize) = serde_json::from_value(range.clone()).map_err(|e| e.to_string())?;
             return Ok(json!(self.read(address, size).map(|b| hex(&b))));
         }
+        // `read` above already maps unclaimed addresses at the function's own offset.
+        if request.get("own_read").is_some() {
+            return Ok(Value::Null);
+        }
         if let Some(name) = request["library_name"].as_str() {
             return Ok(json!(rom_project::compiler_library_name(name)));
         }

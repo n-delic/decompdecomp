@@ -27,6 +27,10 @@ class PackReader:
     def __call__(self, address, size):
         return self.fallback(address, size)
 
+    @property
+    def own_image(self):
+        return getattr(self.fallback, "own_image", None)
+
     def inputs(self, symbols):
         return {**self.base_inputs(symbols), "slot_images": self.slot_images()}
 
@@ -87,6 +91,10 @@ def link_rom(obj, target, symbols, read, exchange):
             return read.inputs(symbols)
         if "read" in request:
             data = read(*request["read"])
+            return data.hex() if data is not None else None
+        if "own_read" in request:
+            own_image = getattr(read, "own_image", None)
+            data = own_image(*request["own_read"]) if own_image is not None else None
             return data.hex() if data is not None else None
         if "switch_extent" in request:
             address, offsets = request["switch_extent"]

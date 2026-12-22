@@ -1417,11 +1417,13 @@ class CompilerMixin:
             if fn is None or fn["status"] != "matched":
                 continue
             own = compiler_for(cfg, fn["vram"], fn)
-            _, d, _ = self._judge_with(proj, fn, own["toolchain"], list(own["flags"]), fn["matched_source"] or "")
+            exact, d, _ = self._judge_with(proj, fn, own["toolchain"], list(own["flags"]), fn["matched_source"] or "")
+            # (exact instructions with other data score 0 in the diff: an open function's best is never a 0)
+            score = None if d is None else d.score if exact else max(1, d.score)
             with self.project_store(proj['id']).tx() as db:
                 db.execute("UPDATE functions SET status='open', best_source=matched_source, best_agent_id=matched_agent_id, "
                            "best_score=?, matched_source=NULL, matched_agent_id=NULL, matched_at=NULL WHERE id=?",
-                           (d.score if d is not None else None, fn["id"]))
+                           (score, fn["id"]))
                 self._event(db, proj["id"], None, "reopen", f"{name}: open again ({why})")
             opened.append(name)
         return opened

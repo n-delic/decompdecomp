@@ -510,8 +510,8 @@ def _judge_with_mips_linker(packs, request, lines, out):
         return link_overlay(obj, name, target, info, exchange)
 
     compare_token = mips_comparer.set(compare if request.get("compare_mips") == 1 else None)
-    inputs_token = project_inputs.set(request.get("rom_mips") == 1 and request.get("project_mips") == 1)
-    rom_token = rom_linker.set(link_rom if request.get("rom_mips") == 1 else None)
+    inputs_token = project_inputs.set(request.get("rom_mips") == 2 and request.get("project_mips") == 1)
+    rom_token = rom_linker.set(link_rom if request.get("rom_mips") == 2 else None)
     overlay_token = overlay_linker.set(overlay if request.get("link_uso") == 1 else None)
     link_token = instruction_linker.set(link)
     prepare_token = elf_preparer.set(prepare if request.get("parse_mips") == 1 else None)

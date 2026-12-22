@@ -328,6 +328,11 @@
   replay reviewed donor and runtime-only mappings without requiring rediscovery, and carry the same verified
   identities through rooms: a room layout alone cannot safely recreate an entry missing from a guest's image map.
 
+- Done (MIPS ROM mode): a candidate's constants that no segment maps are compared with the bytes loaded with the
+  function's code at its ROM-to-RAM offset (the judge took them for .bss and accepted any value), and Check again
+  reopens matches saved with wrong ones. Planned: find where an overlay keeps data the game loads apart from its
+  code (one N64 game does); constants there are still not compared.
+
 - N64 reimport stages non-overlapping existing entries omitted by the new split when the analysis image and each
   body still match. It retains them only when a temporary split reproduces both the new and existing bodies.
   Across ROM consoles, when boundary repair recreates an omitted matched entry with identical bytes and placement,

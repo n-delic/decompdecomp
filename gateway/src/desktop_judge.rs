@@ -161,7 +161,7 @@ impl Judge {
         let action = message["action"].take();
         let request = &mut message["request"];
         match action.as_str() {
-            Some("ping") => Ok(json!(1)),
+            Some("ping") => Ok(json!(2)),
             Some("compare_mips") => mips_diff::evidence(request),
             Some("link_uso") => mips_uso::link(request),
             Some("rom_data_mips") => {

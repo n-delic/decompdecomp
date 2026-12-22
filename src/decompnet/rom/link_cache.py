@@ -33,12 +33,17 @@ class SearchLinks:
             self.results.clear()
             self.bytes = 0
 
+        own_image = getattr(read, 'own_image', None)
+
+        def reread(addr, length, own):
+            return own_image(addr, length) if own else read(addr, length)
+
         cached = self.results.get(obj)
         if cached is not None:
             result, reads, size = cached
             # Overlay manifests and payloads may change independently of the
             # database. Recreate the reader and verify every byte range used.
-            if all(read(addr, length) == data for (addr, length), data in reads.items()):
+            if all(reread(*key) == data for key, data in reads.items()):
                 self.results.move_to_end(obj)
                 add('link_cache_hits', 1)
                 return _copy(result)
@@ -49,11 +54,11 @@ class SearchLinks:
         read_bytes = 0
         cacheable = len(obj) <= _MAX_BYTES
 
-        def record(addr, length):
+        def record(addr, length, own=False):
             nonlocal read_bytes, cacheable
-            data = read(addr, length)
+            data = reread(addr, length, own)
             if cacheable:
-                key = addr, length
+                key = addr, length, own
                 if key in reads:
                     cacheable = reads[key] == data
                 else:
@@ -63,6 +68,8 @@ class SearchLinks:
                         reads[key] = data
             return data
 
+        if own_image is not None:
+            record.own_image = lambda addr, length: record(addr, length, True)
         result = build(record)
         candidate = result.candidate
         size = len(obj) + read_bytes + len(result.linked_code or b'')

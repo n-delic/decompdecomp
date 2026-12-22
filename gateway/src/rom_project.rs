@@ -390,6 +390,25 @@ impl View<'_> {
         Ok(None)
     }
 
+    /// The bytes loaded with the caller's code at its ROM-to-RAM offset, whether or not a segment maps them; `None`
+    /// past the image, or beyond code that loads at another offset (engine/core.py's `own_image`).
+    fn own_image(&self, address: i64, size: usize) -> Option<&[u8]> {
+        let owner = self.owner?;
+        let delta = owner.vram.checked_sub(owner.rom_start)?;
+        // a module linked without its KSEG0 bit (split.unrelocated_data)
+        let address = if address < 0x8000_0000 && owner.vram >= 0x8000_0000 { address | 0x8000_0000 } else { address };
+        let start = usize::try_from(address.checked_sub(delta)?).ok()?;
+        let end = start.checked_add(size)?;
+        let (low, high) = ((start as i64).min(owner.rom_start), (end as i64).max(owner.rom_end));
+        let elsewhere = self.project.layout.segments.iter().any(|segment| {
+            segment.rom_start < high && low < segment.rom_end && segment.vram.checked_sub(segment.rom_start) != Some(delta)
+        });
+        if elsewhere {
+            return None;
+        }
+        self.project.image.get(start..end)
+    }
+
     pub(crate) fn resolve(&self, name: &str) -> Option<i64> {
         self.project.resolve(name)
     }
@@ -427,6 +446,11 @@ impl View<'_> {
             return Ok(Some(json!(self
                 .read(address, size)?
                 .map(crate::mips_rom::hex))));
+        }
+        if let Some(range) = request.get("own_read") {
+            let (address, size) =
+                serde_json::from_value(range.clone()).map_err(|error| error.to_string())?;
+            return Ok(Some(json!(self.own_image(address, size).map(crate::mips_rom::hex))));
         }
         if let Some(name) = request["library_name"].as_str() {
             return Ok(Some(json!(compiler_library_name(name))));
@@ -519,6 +543,20 @@ mod tests {
         assert_eq!(unknown.read(0x3001, 3).unwrap(), Some(b"ata".as_slice()));
         assert_eq!(unknown.read(0x3001, 4).unwrap(), None);
         assert_eq!(unknown.read(0x4000, 4).unwrap(), None);
+    }
+
+    #[test]
+    fn a_constant_no_segment_maps_is_read_at_the_owners_rom_offset() {
+        let project = project();
+        // "resident" loads ROM offset 16 at 0x2000, so 0x2004 is ROM offset 20, which no segment holds.
+        let own = |offset, address| {
+            project.view(offset).unwrap().lookup(&json!({"own_read": [address, 4]})).unwrap().unwrap()
+        };
+        assert_eq!(project.view(Some(16)).unwrap().read(0x2004, 4).unwrap(), None);
+        assert_eq!(own(Some(16), 0x2004), json!(crate::mips_rom::hex(b"data")));
+        assert_eq!(own(Some(16), 0x1FFC), Value::Null); // code there loads at another offset
+        assert_eq!(own(Some(16), 0x5000), Value::Null); // past the image
+        assert_eq!(own(None, 0x2004), Value::Null); // no caller: no image of its own
     }
 
     #[test]

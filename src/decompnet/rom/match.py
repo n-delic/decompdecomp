@@ -63,6 +63,8 @@ _WIDTH = {0x20: 1, 0x24: 1, 0x28: 1, 0x21: 2, 0x25: 2, 0x29: 2, 0x23: 4, 0x27: 4
 _ADDS = {0x20, 0x21, 0x22, 0x23, 0x2C, 0x2D, 0x2E, 0x2F}  # SPECIAL's add/addu/sub/subu/dadd/daddu/dsub/dsubu
 _ADDI = {0x08, 0x09, 0x18, 0x19}  # addi/addiu/daddi/daddiu
 _LUI = 0x0F
+# Sections a compiler or assembler keeps constants in (literal pools, strings, const data, switch tables)
+_CONSTANT_SECTIONS = (".rodata", ".rdata", ".lit")
 
 ReadFn = Callable[[int, int], "bytes | None"]
 # Only the hosted worker's per-request protocol can install this routine; ordinary attempts stay in-process.
@@ -702,7 +704,7 @@ class _Linker:
                 if own is None or own in self.data:
                     continue
                 pointer = addr + at - off
-                rom = self.required_read(pointer, 4)
+                rom = self.data_read(shndx, pointer, 4)
                 if rom is None:
                     continue
                 self.local_map[own] = self.data[own] = int.from_bytes(rom, self.target.order)
@@ -730,6 +732,20 @@ class _Linker:
                     and witness['entry_count']==len(offsets)):
                 return witness['entry_count']*4
         return None
+
+    def data_read(self, shndx: int, addr: int, size: int) -> bytes | None:
+        """The ROM bytes a datum of the candidate's stands for.
+
+        No segment maps the data a game keeps between its code (a racing game's float pool in the raw bytes before
+        the code that loads it), and unmapped memory passes as .bss: 127.0f for the game's 128.0f scored 0, and
+        functions were saved as matched with invented constants. A compiler's constants are loaded with the code, so
+        those are also read at its ROM-to-RAM offset (`own_image`, on readers made for one function)."""
+        data = self.required_read(addr, size)
+        if data is None and self.elf.get_section(shndx).name.startswith(_CONSTANT_SECTIONS):
+            own_image = getattr(self.read, "own_image", None)
+            if own_image is not None:
+                return own_image(addr, size)
+        return data
 
     def required_read(self, addr: int, size: int) -> bytes | None:
         data = self.read(addr, size)
@@ -773,7 +789,7 @@ class _Linker:
             # stream. Prove the dispatch extent before checking the rest.
             if extent := self.switch_extent(addr, code_pointers):
                 n = extent
-        rom = self.required_read(addr, n)
+        rom = self.data_read(shndx, addr, n)
         if rom is None:
             # Normal judging allows a datum in BSS (a value or pointer the game keeps there, written as an
             # initialized static). #335: not a table of addresses the code indexes, reached only through an address

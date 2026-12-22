@@ -133,6 +133,22 @@ impl<'a, R: Reader> Linker<'a, R> {
         ))
     }
 
+    /// The ROM bytes a datum of the candidate's stands for (match.data_read): a compiler's constants that no
+    /// segment maps are read at the function's own ROM-to-RAM offset, so unmapped memory can't pass for .bss.
+    async fn data_read(
+        &mut self,
+        section: usize,
+        address: i64,
+        size: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let rom = self.read(address, size, true).await?;
+        let constant = [".rodata", ".rdata", ".lit"];
+        if rom.is_some() || !constant.iter().any(|&prefix| self.section_name(section).is_ok_and(|name| name.starts_with(prefix))) {
+            return Ok(rom);
+        }
+        self.reader.read_own(address, size).await
+    }
+
     pub(super) async fn place_pointees(&mut self) -> Result<(), String> {
         let mut pending = self.data_order.clone();
         while let Some(key @ (section, off)) = pending.pop() {
@@ -156,7 +172,7 @@ impl<'a, R: Reader> Linker<'a, R> {
                 let raw = data.get(at..at + 4).ok_or("invalid MIPS data pointer")?;
                 let (_, own) = self.pointee(symbol, i64::from(self.elf.word(raw))).await?;
                 if let Some(own) = own.filter(|key| !self.data.contains_key(key)) {
-                    if let Some(rom) = self.read(address + at as i64 - off, 4, true).await? {
+                    if let Some(rom) = self.data_read(section, address + at as i64 - off, 4).await? {
                         let address = i64::from(self.elf.word(&rom));
                         self.placements.insert(own, address);
                         self.place_data(own, address, Some(None));
@@ -325,7 +341,7 @@ impl<'a, R: Reader> Linker<'a, R> {
                 }
             }
         }
-        let Some(rom) = self.read(address, size, true).await? else {
+        let Some(rom) = self.data_read(section, address, size).await? else {
             // #335: a table of addresses the code indexes, placed only by the ROM's code where the ROM stores
             // nothing, isn't .bss: skipping it let a wrong entry match. Other data with no ROM bytes is skipped.
             if run >= 8 && width.is_none() && self.unnamed.contains(&key) {
