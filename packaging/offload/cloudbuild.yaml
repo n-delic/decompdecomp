@@ -2,6 +2,8 @@
 # and the compiler layer until their inputs change (docs/PERMUTER_OFFLOAD.md, "Cloud Run"):
 #   gcloud builds submit --config packaging/offload/cloudbuild.yaml --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT/REPO/offload-worker .
 # A private image of your own with IDO and SN: --substitutions=^~^_IMAGE=...~_ACCEPT_PROPRIETARY=ido,sn
+# An Arm image (for Arm VMs; KMC GCC and IDO only): add ~_PLATFORM=linux/arm64~_TAG=arm64. Cloud Build's machines are
+# x86-64, so it is built under QEMU: slower, and its compilers image takes most of an hour the first time.
 steps:
 # The compilers image's name: a fingerprint of the compiler list (install_free.py --manifest).
 - name: python:3.12-slim
@@ -9,6 +11,7 @@ steps:
   args:
   - -c
   - |
+    TARGET_PLATFORM="$$(echo ${_PLATFORM} | sed 's#/#-#; s#amd64#x86_64#; s#arm64#aarch64#')" \
     ACCEPT_PROPRIETARY="${_ACCEPT_PROPRIETARY}" PYTHONPATH=src python packaging/offload/install_free.py --manifest /workspace/manifest.json &&
     echo "c-$$(sha256sum /workspace/manifest.json | cut -c1-16)" > /workspace/compilers_tag && cat /workspace/compilers_tag
 # Build the compilers image only when none has that name; then the worker, which copies the compilers from it.
@@ -18,22 +21,25 @@ steps:
   - -c
   - |
     COMPILERS="${_IMAGE}-compilers:$$(cat /workspace/compilers_tag)" &&
+    docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null &&
     docker buildx create --use --driver docker-container >/dev/null &&
     if docker buildx imagetools inspect "$$COMPILERS" >/dev/null 2>&1; then
       echo "Reusing the compilers image $$COMPILERS"
     else
       echo "Building the compilers image $$COMPILERS (the compiler list changed)" &&
-      docker buildx build --platform linux/amd64 -f packaging/offload/Dockerfile --target compilers-image \
+      docker buildx build --platform ${_PLATFORM} -f packaging/offload/Dockerfile --target compilers-image \
         --build-arg ACCEPT_PROPRIETARY=${_ACCEPT_PROPRIETARY} -t "$$COMPILERS" --push .
     fi &&
-    docker buildx build --platform linux/amd64 -f packaging/offload/Dockerfile \
+    docker buildx build --platform ${_PLATFORM} -f packaging/offload/Dockerfile \
       --build-arg ACCEPT_PROPRIETARY=${_ACCEPT_PROPRIETARY} --build-arg COMPILERS="$$COMPILERS" \
-      --cache-from type=registry,ref=${_IMAGE}:buildcache \
-      --cache-to type=registry,ref=${_IMAGE}:buildcache,mode=max \
-      -t ${_IMAGE}:latest --push .
+      --cache-from type=registry,ref=${_IMAGE}:buildcache-${_TAG} \
+      --cache-to type=registry,ref=${_IMAGE}:buildcache-${_TAG},mode=max \
+      -t ${_IMAGE}:${_TAG} --push .
 substitutions:
   _IMAGE: ''
   _ACCEPT_PROPRIETARY: ''
+  _PLATFORM: linux/amd64
+  _TAG: latest
 options:
   machineType: E2_HIGHCPU_32
-timeout: 5400s
+timeout: 10800s

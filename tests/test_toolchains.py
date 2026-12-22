@@ -907,3 +907,7 @@ def test_ido_recomp_build_copies_the_flat_folder_of_programs(tmp_path):
     dest.mkdir()
     toolchains._build_ido_recomp(archive, dest, {"subdir": source.name, "version": "7.1"}, lambda _: None)
     assert sorted(p.name for p in dest.iterdir()) == ["cc", "uopt"]
+
+
+def test_linux_arm_builds_the_mips_binutils_the_n64_judge_uses():
+    assert [p.get("build") for p in toolchains.get("binutils-mips").parts_for("linux-aarch64")] == ["mips-binutils"]

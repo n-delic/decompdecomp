@@ -570,3 +570,25 @@ def test_interrupted_cloud_runs_go_on_before_startup_maintenance():
     assert "Go on with interrupted cloud runs" not in source
     body = source[source.index("def resume_work"):]
     assert body.index("cloud_offload.resume(") < body.index("net.source_queue.resume()")
+
+
+def test_an_arm_image_gets_only_the_compilers_with_linux_arm_builds(monkeypatch, tmp_path):
+    """Cloud Build writes the manifest on x86-64 for an arm64 image too: TARGET_PLATFORM picks the image's compilers,
+    and names the platform so the two images' compilers layers never share a name."""
+    import json
+    import runpy
+    from pathlib import Path
+
+    from decompnet import toolchains
+    monkeypatch.setattr(toolchains, "current_platform", toolchains.current_platform)  # restored after the test
+    script = str(Path(__file__).parents[1] / "packaging" / "offload" / "install_free.py")
+    monkeypatch.setenv("ACCEPT_PROPRIETARY", "ido,sn")
+    monkeypatch.setenv("TARGET_PLATFORM", "linux-aarch64")
+    out = tmp_path / "manifest.json"
+    monkeypatch.setattr("sys.argv", ["install_free.py", "--manifest", str(out)])
+    with pytest.raises(SystemExit):
+        runpy.run_path(script)
+    manifest = json.loads(out.read_text())
+    assert manifest["platform"] == "linux-aarch64"
+    assert {"gcc-2.7.2-kmc", "ido-7.1", "ido-5.3", "binutils-mips", "m2c"} <= set(manifest["packs"])
+    assert not any(tid.startswith("sn-n64") or tid.endswith("-psx") for tid in manifest["packs"])

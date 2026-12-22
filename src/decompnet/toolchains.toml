@@ -1376,7 +1376,7 @@ url = "https://github.com/decompals/binutils-mips-ps2-decompals/archive/1cb36733
 sha256 = "83817a54570e6b62b87f9a7be31114965750894b547629e187f380079a96f988"
 file = "binutils-mips-source-v0.10.tar.gz"
 subdir = "binutils-mips-ps2-decompals-1cb36733961d0ffa2d169ef16032066d94096ac0"
-platforms = ["macos-x86_64", "macos-arm64"]
+platforms = ["macos-x86_64", "macos-arm64", "linux-aarch64"]
 build = "mips-binutils"
 [[binutils-mips.parts]]
 url = "https://github.com/decompals/binutils-mips-ps2-decompals/releases/download/v0.10/binutils-mips-ps2-decompals-windows-x86-64.zip"

@@ -137,11 +137,11 @@ class BuildNarrator:
 
 
 # Each build leaves its image behind (70 GB in a week of updates, billed per GB): keep the build cache, the newest
-# image (`latest`, which a spot VM pulls), the one Cloud Run runs (`deployed`), the compilers images (`c-<fingerprint>`,
+# image (`latest`, which a spot VM pulls; `arm64`, an Arm VM's), the one Cloud Run runs (`deployed`), the compilers images (`c-<fingerprint>`,
 # rebuilt only when the compiler list changes) and the 3 newest; the rest go after a day.
 CLEANUP_POLICY = [
     {"name": "keep-tagged", "action": {"type": "Keep"},
-     "condition": {"tagState": "TAGGED", "tagPrefixes": ["latest", "buildcache", "deployed", "c-"]}},
+     "condition": {"tagState": "TAGGED", "tagPrefixes": ["latest", "arm64", "buildcache", "deployed", "c-"]}},
     {"name": "keep-recent", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 3}},
     {"name": "delete-old", "action": {"type": "Delete"}, "condition": {"tagState": "ANY", "olderThan": "1d"}},
 ]

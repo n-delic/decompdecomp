@@ -2,7 +2,8 @@
 # The Deep Permuter's offload worker (src/decompnet/offload_worker.py), for any container host.
 #   docker build -f packaging/offload/Dockerfile -t decomp-offload .
 #   docker run -p 8080:8080 -e DECOMP_OFFLOAD_TOKEN=<secret> decomp-offload
-# docs/PERMUTER_OFFLOAD.md has each provider's steps. x86-64 only: the Linux compilers are x86-64 builds.
+# docs/PERMUTER_OFFLOAD.md has each provider's steps. Built for the platform asked for (--platform linux/amd64 or
+# linux/arm64): an arm64 image holds only the compilers with Linux Arm builds (KMC GCC, IDO; no SN or PS1/PS2 ones).
 #
 # Ordered so a rebuild redoes only what changed: each Rust part has a stage keyed on its own source (the gateway's
 # folder, the repair library's pin), and the compilers are installed keyed on the toolchain list, before the app's
@@ -16,7 +17,7 @@
 # Without one (a plain docker build) they are installed here, in the stages below.
 ARG COMPILERS=compilers-image
 
-FROM --platform=linux/amd64 rust:1-slim-bookworm AS chef
+FROM rust:1-slim-bookworm AS chef
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates python3 \
     && rm -rf /var/lib/apt/lists/* && cargo install cargo-chef --locked
 
@@ -54,14 +55,15 @@ RUN cargo build --release --lib --locked --manifest-path /repair/Cargo.toml --ta
 # The compilers image: every free compiler and tool (install_free.py), so a new instance starts ready. Proprietary
 # compilers only by name, for a private image of your own: --build-arg ACCEPT_PROPRIETARY=ido. It holds only
 # /opt/toolchains (the tools' own Python included), so it is reused unchanged until the compiler list changes.
-FROM --platform=linux/amd64 python:3.12-slim AS compilers-manifest
+FROM python:3.12-slim AS compilers-manifest
 ARG ACCEPT_PROPRIETARY=""
 COPY src/ /build/src/
 COPY packaging/offload/install_free.py /build/
 RUN ACCEPT_PROPRIETARY="$ACCEPT_PROPRIETARY" PYTHONPATH=/build/src python /build/install_free.py --manifest /manifest.json
 
-FROM --platform=linux/amd64 debian:bookworm-slim AS compilers-install
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zstd xz-utils g++ make zlib1g-dev \
+FROM debian:bookworm-slim AS compilers-install
+# clang, bison, flex: Linux Arm builds KMC GCC, MIPS binutils and Ghidra's decompiler from source (x86-64 has releases)
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zstd xz-utils g++ make zlib1g-dev clang bison flex \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 # the tools' virtual environments (m2c, the permuter...) get a Python inside /opt/toolchains, so they never point at
@@ -83,7 +85,7 @@ COPY --from=compilers-install /opt/toolchains /opt/toolchains
 FROM ${COMPILERS} AS compilers
 
 # The Python dependencies, keyed on the lock file.
-FROM --platform=linux/amd64 rust:1-slim-bookworm AS python
+FROM rust:1-slim-bookworm AS python
 RUN apt-get update && apt-get install -y --no-install-recommends python3 curl git ca-certificates build-essential \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -92,7 +94,7 @@ COPY pyproject.toml uv.lock ./
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_LINK_MODE=copy
 RUN uv sync --frozen --no-dev --no-install-project
 
-FROM --platform=linux/amd64 debian:bookworm-slim
+FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zstd xz-utils g++ make zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=python /opt/python /opt/python

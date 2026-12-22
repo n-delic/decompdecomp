@@ -1,4 +1,4 @@
-"""Install every free compiler and tool that has a Linux x86-64 build, for the offload worker's image.
+"""Install every free compiler and tool that has a build for the image's platform (Linux x86-64 or Arm), for the offload worker's image.
 
 `decomp setup` installs only what an N64 start needs; a worker searches functions from any ROM console, so it gets
 all of them up front (a new Cloud Run instance must start ready). Proprietary packs are left out unless named below, and
@@ -18,6 +18,11 @@ SKIP = {"mupenre", "n64recomp", "torch"}
 # on the manifest below, not on toolchains.py, so an unrelated edit there no longer reinstalls and re-uploads gigabytes.
 INSTALLER_VERSION = 2  # also names the compilers image (cloudbuild.yaml): bump it to rebuild that
 from decompnet import toolchains
+
+# The manifest is written on the build host, which may not be the image's platform (Cloud Build runs on x86-64 and
+# builds the arm64 image too): TARGET_PLATFORM (linux-x86_64, linux-aarch64) picks the compilers for the image's.
+if target := os.environ.get("TARGET_PLATFORM"):
+    toolchains.current_platform = lambda: target
 
 accepted = {name.strip() for name in os.environ.get("ACCEPT_PROPRIETARY", "").split(",") if name.strip()}
 
@@ -59,6 +64,7 @@ if sys.argv[1:2] == ["--manifest"]:
         for data in [root / "decompnet" / "toolchains.toml"]:
             shutil.copy2(data, target / "decompnet" / data.name)
     Path(sys.argv[2]).write_text(json.dumps({"installer": INSTALLER_VERSION, "accepted": sorted(accepted),
+                                             "platform": toolchains.current_platform(),
                                              "packs": entries}, sort_keys=True, indent=1, default=str))
     sys.exit(0)
 
