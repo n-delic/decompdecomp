@@ -544,6 +544,11 @@ def hosted_publish(args) -> int:
     return publish_main(args.slug, args.server, args.token, home_dir())
 
 
+def lend_pair(args) -> int:
+    from .lend_pairing import main as pairing
+    return pairing(args, home_dir() / ".decomp")
+
+
 def judge_worker(args) -> int:
     from ..hosted_judge import main as judge
     return judge(home_dir(), Path(args.packs) if args.packs else None, Path(args.cache) if args.cache else None)
@@ -1395,6 +1400,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="a verifier's token on that server (or DECOMP_VERIFIER_TOKEN)")
     hl.add_argument("--remote", help="the project's slug on the server (default: the same)")
     hl.add_argument("--remove", action="store_true", help="stop taking matches from it")
+    lp = sub.add_parser("lend-pair", help="pair with another of your computers so it can lend its idle processors")
+    lp.add_argument("--server", help="the host's address, http://name:port")
+    lp.add_argument("--code", help="the one-time code the host shows")
+    lp.add_argument("--name", help="what the host calls this computer (default: its host name)")
+    lp.add_argument("--list", action="store_true", help="show the hosts this computer is paired with")
+    lp.add_argument("--remove", metavar="SERVER", help="forget a pairing")
     ii = sub.add_parser("install-info", help=argparse.SUPPRESS)  # the installers: where updates come from
     ii.add_argument("--channel", choices=["release", "branch"], default="release")
     ii.add_argument("--branch", default="")
@@ -1415,7 +1426,7 @@ def main(argv: list[str] | None = None) -> int:
             "set-aside": set_aside_cmd, "boundary": boundary_cmd, "deep-pass": deep_pass_cmd,
             "install-info": install_info, "hosted-export": hosted_export,
             "judge-worker": judge_worker, "hosted-link": hosted_link,
-            "hosted-publish": hosted_publish}.get(args.cmd, run)(args)
+            "hosted-publish": hosted_publish, "lend-pair": lend_pair}.get(args.cmd, run)(args)
 
 
 if __name__ == "__main__":

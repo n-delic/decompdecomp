@@ -252,6 +252,30 @@ On a copy of v-rally, the whole loop ran with the real compilers:
   server's own.
 - Fork (project-mode) projects. Only ROM projects export.
 
+## Pair another of your computers
+
+A computer of yours that is idle can lend its processors to the server that owns the work, with no tokens or settings
+files to copy. The server makes a one-time code and the other computer trades it for its own verifier token:
+
+```sh
+# on the server's computer: an admin's token asks for a code (works once, expires after ten minutes)
+curl -s -X POST -H "Authorization: Bearer dd_ADMIN" http://studio.my-tailnet.ts.net:8080/v1/pairing
+# {"code":"K7M2Q-9XRTD","expires_in":600.0}
+
+# on the idle computer
+decomp lend-pair --server http://studio.my-tailnet.ts.net:8080 --code K7M2Q-9XRTD
+decomp lend-pair --list
+decomp lend-pair --remove http://studio.my-tailnet.ts.net:8080
+```
+
+- The code is the only credential `POST /v1/pair` accepts. It is stored as a hash, spent by its first use, and the
+  server refuses every code for a minute after ten wrong ones. Letters are case-insensitive and the dash is optional.
+- The new user has the `verifier` role, named after the computer (made unique), so it can lease queued work and
+  register compiler servers but cannot claim functions or administer the server.
+- The token is kept in `.decomp/lend-pairs.json` (owner-only). Bind the server to your tailnet address, not to all
+  interfaces. Starting the server and the verifier from the app comes next; for now follow "Delegate desktop ROM
+  searches" below with the paired token as `verifier_token`.
+
 ## Delegate desktop ROM searches to another computer
 
 The desktop Deep Permuter can send score-only pair and two-move search batches to

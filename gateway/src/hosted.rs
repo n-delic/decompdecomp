@@ -53,6 +53,12 @@ const MAX_TRIES: i64 = 3;
 const REMEMBER: Duration = Duration::from_secs(10);
 /// Tool calls a user may make a minute, unless `serve --rate` says otherwise.
 pub const RATE: f64 = 600.0;
+/// A pairing code (POST /v1/pairing) works once, for this long.
+const PAIR_SECONDS: f64 = 600.0;
+/// Wrong codes a minute, for the whole server, before every code is refused until the minute ends.
+const PAIR_ATTEMPTS: u32 = 10;
+/// 32 characters (so a random byte maps evenly), without 0, 1, I and O: a code is read off one screen and typed on another.
+const PAIR_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const PROJECT_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS claims(function_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, user_name TEXT NOT NULL,
@@ -74,6 +80,7 @@ CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT
     token_hash TEXT NOT NULL UNIQUE, role TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS access(user_id INTEGER NOT NULL, slug TEXT NOT NULL, PRIMARY KEY(user_id, slug));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pairing(code_hash TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS verifiers(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, name TEXT NOT NULL,
     projects TEXT NOT NULL, toolchains TEXT NOT NULL, slots INTEGER NOT NULL, version TEXT NOT NULL,
     registered_at REAL NOT NULL, last_seen REAL NOT NULL, UNIQUE(user_id, name));
@@ -884,6 +891,8 @@ pub struct Hosted {
     /// user -> (calls left, when counted): `rate` calls a minute each.
     buckets: Mutex<HashMap<i64, (f64, Instant)>>,
     pub rate: f64,
+    /// (when this minute began, wrong pairing codes in it).
+    pair_failures: Mutex<(Instant, u32)>,
     projects: Mutex<HashMap<String, Arc<Project>>>,
     users: Mutex<HashMap<i64, Arc<Semaphore>>>,
 }
@@ -905,6 +914,7 @@ impl Hosted {
             policy: Mutex::new(None),
             buckets: Mutex::new(HashMap::new()),
             rate: RATE,
+            pair_failures: Mutex::new((Instant::now(), 0)),
             projects: Mutex::new(HashMap::new()),
             users: Mutex::new(HashMap::new()),
         })
@@ -924,6 +934,56 @@ impl Hosted {
             )
             .map_err(|e| e.to_string())?;
         Ok(token)
+    }
+
+    /// A one-time code another computer of the owner's trades for a verifier's token (POST /v1/pair). Only the code's
+    /// hash is kept; it expires after PAIR_SECONDS and is spent by its first use.
+    pub fn pairing_code(&self) -> Result<Value, Problem> {
+        let mut bytes = [0u8; 10];
+        getrandom::getrandom(&mut bytes).expect("random bytes");
+        let code: String = bytes.iter().map(|b| PAIR_ALPHABET[(*b as usize) % 32] as char).collect();
+        let db = self.server.lock().unwrap();
+        db.execute("DELETE FROM pairing WHERE expires<=?", [now()])?;
+        db.execute("INSERT INTO pairing VALUES(?,?)", params![hash_token(&code), now() + PAIR_SECONDS])?;
+        Ok(json!({"code": format!("{}-{}", &code[..5], &code[5..]), "expires_in": PAIR_SECONDS}))
+    }
+
+    /// Spend a pairing code: a new verifier user named after `name` (made unique) and its token.
+    pub fn pair(&self, code: &str, name: &str) -> Result<Value, Problem> {
+        {
+            let mut failures = self.pair_failures.lock().unwrap();
+            if failures.0.elapsed() > Duration::from_secs(60) {
+                *failures = (Instant::now(), 0);
+            }
+            if failures.1 >= PAIR_ATTEMPTS {
+                return Err(Problem("too many wrong pairing codes; wait a minute and try again".into()));
+            }
+        }
+        let normal: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+        let spent = self
+            .server
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM pairing WHERE code_hash=? AND expires>?", params![hash_token(&normal), now()])?;
+        if spent == 0 {
+            self.pair_failures.lock().unwrap().1 += 1;
+            return Err(Problem("that pairing code is wrong, already used or expired; make a new one on the host".into()));
+        }
+        let base: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .take(40)
+            .collect();
+        let base = if base.is_empty() { "peer".to_string() } else { base };
+        for n in 1..=50 {
+            let candidate = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+            match self.add_user(&candidate, "verifier") {
+                Ok(token) => return Ok(json!({"name": candidate, "token": token})),
+                Err(e) if e.contains("UNIQUE") => continue,
+                Err(e) => return Err(Problem(e)),
+            }
+        }
+        Err(Problem("too many computers are paired with this name; choose another".into()))
     }
 
     pub fn user(&self, headers: &HeaderMap) -> Option<User> {
@@ -1641,6 +1701,25 @@ async fn create_user(State(hosted): State<Arc<Hosted>>, headers: HeaderMap, body
     }
 }
 
+/// POST /v1/pairing (admins): a one-time code to pair another of the owner's computers as a verifier.
+async fn pairing(State(hosted): State<Arc<Hosted>>, headers: HeaderMap) -> Response {
+    if let Err(denied) = admin(&hosted, &headers) {
+        return denied;
+    }
+    blocking(move || hosted.pairing_code()).await
+}
+
+/// POST /v1/pair {code, name}: no token yet, the code is the credential. Answers {name, token} of a new verifier.
+async fn pair(State(hosted): State<Arc<Hosted>>, body: Bytes) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(bad) => return bad,
+    };
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("").to_string();
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    blocking(move || hosted.pair(&code, &name)).await
+}
+
 /// GET /v1/users (admins): every user, its role and projects, and the server's access policy.
 async fn list_users(State(hosted): State<Arc<Hosted>>, headers: HeaderMap) -> Response {
     if let Err(denied) = admin(&hosted, &headers) {
@@ -1769,6 +1848,8 @@ pub fn router(hosted: Arc<Hosted>, max_body: usize) -> Router {
         .route("/v1/work/lease", post(lease))
         .route("/v1/work/release", post(release_work))
         .route("/v1/users", post(create_user).get(list_users))
+        .route("/v1/pairing", post(pairing))
+        .route("/v1/pair", post(pair))
         .route("/v1/users/{name}", axum::routing::delete(remove_user))
         .route("/v1/users/{name}/token", post(rotate))
         .route("/v1/users/{name}/access", post(grant))
@@ -1962,6 +2043,40 @@ mod tests {
         assert!(info.contains("void small(){}"));
         assert!(p.call(&user(1), "get_claims", &json!({})).unwrap().contains("\"claims\":[]"));
         assert_eq!(p.matches(0.0).unwrap()["matches"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_pairing_code_makes_one_verifier_once() {
+        let dir = tempfile_dir::Dir::new();
+        let hosted = Hosted::open(&dir.0).unwrap();
+        let code = hosted.pairing_code().unwrap()["code"].as_str().unwrap().to_string();
+        assert_eq!(code.len(), 11);
+        let typed = code.to_lowercase().replace('-', " ");  // read off one screen, typed on another
+        let paired = hosted.pair(&typed, "studio mac!").unwrap();
+        assert_eq!(paired["name"], "studiomac");
+        let token = paired["token"].as_str().unwrap().to_string();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        assert_eq!(hosted.user(&headers).unwrap().role, "verifier");
+        assert!(hosted.pair(&code, "again").is_err()); // spent
+        let second = hosted.pairing_code().unwrap()["code"].as_str().unwrap().to_string();
+        assert_eq!(hosted.pair(&second, "studiomac").unwrap()["name"], "studiomac-2"); // names stay unique
+    }
+
+    #[test]
+    fn wrong_pairing_codes_lock_pairing_for_the_minute_and_expired_ones_fail() {
+        let dir = tempfile_dir::Dir::new();
+        let hosted = Hosted::open(&dir.0).unwrap();
+        let code = hosted.pairing_code().unwrap()["code"].as_str().unwrap().to_string();
+        for _ in 0..PAIR_ATTEMPTS {
+            assert!(hosted.pair("AAAAA-AAAAA", "x").unwrap_err().0.contains("wrong"));
+        }
+        assert!(hosted.pair(&code, "x").unwrap_err().0.contains("too many")); // even the right one
+        let other = tempfile_dir::Dir::new();
+        let fresh = Hosted::open(&other.0).unwrap();
+        let old = fresh.pairing_code().unwrap()["code"].as_str().unwrap().to_string();
+        fresh.server.lock().unwrap().execute("UPDATE pairing SET expires=1", []).unwrap();
+        assert!(fresh.pair(&old, "x").unwrap_err().0.contains("expired"));
     }
 
     #[test]
