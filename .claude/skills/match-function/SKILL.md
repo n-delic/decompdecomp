@@ -373,6 +373,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `M2C_MEMCPY_ALIGNED(arg, &sp2C, 0x3C)`):** one record assigned whole, `*arg1 = mtx;`; a slot loaded, stored and read back is
   a local stepped from itself; the locals kept in registers are declared above the first `spXX` (11983 -> 0 from the draft;
   decomp-repair #4410's rules, docs/learnings/function/ido-o2-look-at-matrix-copied-frame-record-from-draft.md).
+- **IDO `-O2`, a float element loaded, stored to the frame and loaded straight back (`lwc1 $ft0, 0($a0); swc1 $ft0, 0x20($sp); lwc1 $ft3,
+  0x20($sp)`), homes going down in the order of the reads:** no locals: those words are common subexpressions uopt had no register for. Read and
+  write the elements in place as named members of a record (`a->m00 *= s1;`; `a[0]` 1290), one local a row for the sum and then its
+  reciprocal (11128 -> 0; decomp-repair `matrix_rows_normalised_in_place`, then `inferred_record_layout`,
+  docs/learnings/function/ido-o2-matrix-rows-normalised-in-place.md).
 - **IDO `-O2`, float products shared by several stores, computed in the target just above the store that first reads each, and
   register rows everywhere:** the products' frame homes read downwards (the first `swc1` of each) are the order of their
   statements: write them all in one block before the first store, in that order (7311 -> 0; decomp-repair
