@@ -35,7 +35,7 @@ Run this command in a terminal:
 curl -fsSL https://decomp.ndelic.com/install.sh | bash
 ```
 
-Linux packages are also on the [latest release](https://github.com/n-delic/decompdecomp/releases/latest):
+Linux packages are also on the [latest release](https://github.com/decompteam/decompdecomp/releases/latest):
 
 ```
 sudo apt install ./decompdecomp_*_amd64.deb        # Debian, Ubuntu, Pop!_OS, Mint
@@ -44,7 +44,7 @@ chmod +x decompdecomp-*-x86_64.AppImage && ./decompdecomp-*-x86_64.AppImage   # 
 ```
 
 ### Windows
-Download and open `decompdecomp-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/n-delic/decompdecomp/releases/latest). Setup
+Download and open `decompdecomp-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/decompteam/decompdecomp/releases/latest). Setup
 installs WebView2 and .NET Framework 4.8 when they are missing.
 
 For a portable copy, extract `decompdecomp-<version>-windows-x64-portable.zip` from the same release and open
@@ -61,7 +61,7 @@ For a portable copy, extract `decompdecomp-<version>-windows-x64-portable.zip` f
 To install from source with [uv](https://docs.astral.sh/uv/getting-started/installation/), open a new PowerShell window and run:
 
 ```powershell
-uv tool install --python 3.12 "decompnet @ https://github.com/n-delic/decompdecomp/archive/refs/heads/main.tar.gz"
+uv tool install --python 3.12 "decompnet @ https://github.com/decompteam/decompdecomp/archive/refs/heads/main.tar.gz"
 decomp setup
 decomp shortcut
 decomp
@@ -69,14 +69,14 @@ decomp
 
 ### macOS (Intel and Apple Silicon)
 For an app in `/Applications`, download `macos_arm64` (Apple Silicon) or `macos_x86_64` (Intel) from the
-[latest release](https://github.com/n-delic/decompdecomp/releases/latest). Unzip it, move `decompdecomp.app` to Applications. macOS may ask for approval on the first launch. Install the free compilers and tools from Setup.
+[latest release](https://github.com/decompteam/decompdecomp/releases/latest). Unzip it, move `decompdecomp.app` to Applications. macOS may ask for approval on the first launch. Install the free compilers and tools from Setup.
 
 To install the current source instead, run:
 
 ```sh
 curl -fsSL https://decomp.ndelic.com/install.sh | bash -s -- --source branch:main
 # Alternatively, install a local checkout:
-git clone https://github.com/n-delic/decompdecomp.git
+git clone https://github.com/decompteam/decompdecomp.git
 cd decompdecomp
 bash site/public/install.sh
 ```
@@ -168,7 +168,7 @@ verified match.
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 - [The guide](docs/GUIDE.md) and [ROADMAP.md](ROADMAP.md): how it works, what is planned, and which feature works on which console.
-- [Issues](https://github.com/n-delic/decompdecomp/issues): problems and requests. [Discord](https://discord.gg/hhEm3zZagB): questions and progress.
+- [Issues](https://github.com/decompteam/decompdecomp/issues): problems and requests. [Discord](https://discord.gg/hhEm3zZagB): questions and progress.
 
 ## Credits
 decompdecomp continues [decomp.wtf](https://github.com/i12bp8/decomp.wtf) by [Sam Wolfs (@i12bp8)](https://github.com/i12bp8), who made it up to version 0.10.6

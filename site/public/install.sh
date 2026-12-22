@@ -22,7 +22,7 @@
 set -euo pipefail
 
 VERSION="1.0.11-alpha.4"
-REPO="n-delic/decompdecomp"
+REPO="decompteam/decompdecomp"
 START=1
 SOURCE="${DECOMP_SOURCE:-}"
 [ -z "$SOURCE" ] && [ -n "${DECOMP_BRANCH:-}" ] && SOURCE="branch:${DECOMP_BRANCH}"

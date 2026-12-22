@@ -1252,7 +1252,7 @@ subdir = "dtk-template-95a941f755919ebe50c1725a4ce73524470e7a02"
 # cc = ["{tc}/bin/ppu-lv2-gcc", "-c"]
 # flags = ["-O2"]
 # [["ppu-lv2-gcc-1.9.0".parts]]
-# url = "https://github.com/n-delic/decompdecomp/releases/download/ps3-gcc-1.9.0/ppu-lv2-gcc-1.9.0.tar.xz"
+# url = "https://github.com/decompteam/decompdecomp/releases/download/ps3-gcc-1.9.0/ppu-lv2-gcc-1.9.0.tar.xz"
 # sha256 = "8ad0d07500cdf4e5b2fe3e3dbabf1bce41e6928bd51d1edb3d3e42c51057f53b"
 # subdir = "ppu-lv2-gcc-1.9.0"
 # platforms = ["linux-x86_64"]
@@ -1268,7 +1268,7 @@ subdir = "dtk-template-95a941f755919ebe50c1725a4ce73524470e7a02"
 # cc = ["{tc}/bin/ppu-lv2-gcc", "-c"]
 # flags = ["-O2"]
 # [["ppu-lv2-gcc-2.7.0".parts]]
-# url = "https://github.com/n-delic/decompdecomp/releases/download/ps3-gcc-2.7.0/ppu-lv2-gcc-2.7.0.tar.xz"
+# url = "https://github.com/decompteam/decompdecomp/releases/download/ps3-gcc-2.7.0/ppu-lv2-gcc-2.7.0.tar.xz"
 # sha256 = "be179831ffde0bc185c68939dd43213d05afd4a502de6f56c8b6e6f5f3fc651c"
 # subdir = "ppu-lv2-gcc-2.7.0"
 # platforms = ["linux-x86_64"]
