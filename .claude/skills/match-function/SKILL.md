@@ -303,6 +303,12 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   IDO's, not locals (libultra's pak file search; 718 for 71 attempts, the SDK's shape 0 at once, from the draft 674 -> 619 -> 18 -> 0;
   decomp-repair `m2c_directory_entry_name_scans`, `guarded_goto_block_step_for`, `m2c_masked_halfword_parameters_u16`,
   docs/learnings/function/ido-o2-pak-file-search-directory-record-scans.md).
+- **IDO `-O2`, a halfword copied to the frame (`lhu $at; sh $at, 0($s2)`) and read back as `lhu K($sp)`, `lbu K($sp)`, `lbu K+1($sp)`, in a loop
+  unrolled twice:** a two-byte unit assigned whole in one `for`, its type a union of a `u16` and a record of two NAMED bytes (`u8 b[2]`
+  4950, named 15), the member first in `!=` (0); a word and its `andi 0xFF` copy as the outer counter is a `u8` (libultra's pak checker;
+  from the draft 5120 -> 2534 -> 350 -> 150 -> 0; decomp-repair `unrolled_byte_pair_unit_scan_for`, `goto_masked_counter_byte_for`,
+  `unrolled_field_clear_shared_counter_for`, `delay_slot_masked_last_argument_u8`,
+  docs/learnings/function/ido-o2-pak-checker-two-byte-unit-scan.md).
 - **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
