@@ -108,3 +108,15 @@ def test_project_mode_says_how_to_switch_the_file(tmp_path, monkeypatch):
     assert 'try_compiler(function="f8", compiler="mwcc-2"' in text and "suggest(" not in text
     monkeypatch.setattr(profile_attempts, "_file_compiler", lambda *_: "mwcc-2")
     assert "search_flags(" in "\n".join(profile_attempts.brief_lines(net, proj, fn))
+
+
+def test_an_attempt_naming_the_other_instruction_set_is_handed_on_with_the_shown_flags(monkeypatch):
+    lw_nothing_between = [0x8C880000, 0x250A0001]  # a load used at once: -mips2
+    fn = {'name': 'f', 'target': b''.join(w.to_bytes(4, 'big') for w in lw_nothing_between)}
+    item = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips1'], 'score': 480, 'source': 'x'}
+    proj = {'big_endian': True}
+    net = SimpleNamespace(cfg=lambda proj: {'compiler': {'toolchain': 'ido-5.3', 'flags': ['-O1', '-mips1']}})
+    monkeypatch.setattr(profile_attempts, '_fork', lambda *a: False)
+    fn['vram'] = 0x80000400
+    said = profile_attempts._how(net, proj, fn, item)
+    assert 'flags="-O2 -mips2"' in said and 'flags="-O2 -mips1"' not in said

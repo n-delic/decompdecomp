@@ -493,6 +493,15 @@ def neighbour_lead(net, proj, fn, own) -> tuple | None:
     return None
 
 
+def _kept_keys(attempt, words) -> set:
+    """The planned profiles a kept attempt is judged under: its own, and the same with the instruction set the target
+    shows. An attempt kept at 480 under `-O2 -mips1` was exact as it stood under `-O2 -mips2`, the only levels planned
+    for that target, and sat unnoticed for three weeks."""
+    if not attempt:
+        return set()
+    return {key(attempt), key(_shown_isa(attempt, words))}
+
+
 def marker_lead(net, proj, fn, own):
     """What a pass's marker says besides its inputs: the neighbours' profile, that the project's `-g3` was planned
     (project_default_twins), and that the target shows another instruction set (opt_levels.ido_isa). Only functions it applies to are probed again for it, so no new SIGNATURE is needed."""
@@ -506,9 +515,12 @@ def marker_lead(net, proj, fn, own):
         row = dict(fn)
         words = words_of(bytes(row.get('target') or b''), bool(dict(proj).get('big_endian', True)))
         shown = [_shown_isa(p, words) is not p for p in ([own, net.cfg(proj).get('compiler')] if twins else [own])]
+        attempt = _kept_profile_attempt(net, proj, fn)
+        switched = attempt is not None and _shown_isa(attempt, words) is not attempt
     except Exception:  # noqa: BLE001 - as above
-        shown = []
-    return (lead, 'isa') if any(shown) else lead
+        shown, switched = [], False
+    lead = (lead, 'isa') if any(shown) else lead
+    return (lead, 'kept isa') if switched else lead
 
 
 def marker_key(net, fn, source, own, lead=None) -> str:
@@ -751,6 +763,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
     if draft and draft.strip() == source.strip():
         draft = None
     kept_attempt = _kept_profile_attempt(net, proj, fn)
+    kept_keys = _kept_keys(kept_attempt, facts.words if facts.arch == 'mips' else [])
     plain = plain_form(source, fn['name'], facts.header)
     if plain and draft and plain.strip() == draft.strip():
         plain = None
@@ -766,7 +779,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
         for item in planned:
             profile = {'toolchain': item['toolchain'], 'flags': item['flags']}
             for text in (source, plain if item['toolchain'] != facts.own['toolchain'] else None, draft,
-                         kept_attempt['source'] if kept_attempt and key(kept_attempt) == key(item) else None):
+                         kept_attempt['source'] if key(item) in kept_keys else None):
                 if text:
                     wanted.append((profile, ido_compat.adapted(profile['toolchain'], text)))
         native_profile_judge.prefetch(net, fn, wanted)
@@ -789,7 +802,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
                     return True
                 if stripped is not None:
                     scores.append({**item, 'score': stripped, 'source': plain, 'plain': True})
-            if (kept_attempt and key(kept_attempt) == key(item)
+            if (key(item) in kept_keys
                     and kept_attempt.get('source', '').strip() not in {source.strip(), (draft or '').strip()}
                     and search.limit - search.tested >= RESERVE):
                 search.check()

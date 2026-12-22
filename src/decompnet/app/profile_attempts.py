@@ -92,9 +92,25 @@ def _file_compiler(net, proj, fn) -> str | None:
     return consoles.get(cfg.get("platform")).file_compiler(fp, source) if source else None
 
 
+def _shown_flags(net, proj, fn, item) -> list[str] | None:
+    """The attempt's flags with the instruction set the target shows in place of the one they name, or None."""
+    from ..arch.mips_profile_evidence import words_of
+    from . import opt_levels
+    try:
+        words = words_of(bytes(fn["target"] or b""), bool(dict(proj).get("big_endian", True)))
+        return opt_levels.ido_isa(item["toolchain"], item["flags"], words)
+    except Exception:  # noqa: BLE001 - it only adds advice
+        return None
+
+
 def _how(net, proj, fn, item) -> str:
     """The calls that check the attempt and, when it is exact, make it the match."""
     name, tool, flags = fn["name"], item["toolchain"], " ".join(item["flags"])
+    switched = _shown_flags(net, proj, fn, item)
+    if switched:
+        note = (f"The target's loads show the other MIPS instruction set than these flags name: use "
+                f"{' '.join(switched)}. ")
+        return note + _how(net, proj, fn, {**item, "flags": switched})
     if _fork(net, proj):
         if tool == _file_compiler(net, proj, fn):
             return (f'It used other flags for the file: search_flags(function="{name}", source=<this C>) checks them, '
@@ -129,7 +145,9 @@ def hint(net, proj, fn) -> str:
     item = closer(net, proj, fn)
     if item is None:
         return ""
-    return (f"A closer attempt (score {item['score']}) is kept under {item['toolchain']} {' '.join(item['flags'])}: "
+    switched = _shown_flags(net, proj, fn, item)
+    note = f" (the target shows {' '.join(switched)}: use that)" if switched else ""
+    return (f"A closer attempt (score {item['score']}) is kept under {item['toolchain']} {' '.join(item['flags'])}{note}: "
             'get_function(section="brief") shows its C and how to use it.')
 
 

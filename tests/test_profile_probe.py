@@ -1390,3 +1390,34 @@ def test_a_kmc_function_whose_moves_are_daddu_leads_with_gcc_281_under_its_own_f
                for p in profile_probe.plan(N64, facts(own=KMC_O1, words=[ADDU_S1_A0, JR, NOP])))
     assert all(p['family'] != 'gcc281_assembler'
                for p in profile_probe.plan(N64, facts(own=SN, words=[DADDU_S1_A0, JR, NOP])))
+
+
+@pytest.mark.parametrize('words,judged', [([LW_T0, USE_T0], True), ([], False)])
+def test_a_kept_attempt_is_judged_under_the_instruction_set_the_target_shows(monkeypatch, words, judged):
+    """Kept at 480 under `-O2 -mips1`, exact unchanged under `-O2 -mips2`: the only levels planned for that target."""
+    plan = [{'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips2'], 'family': 'level', 'why': 'w'}]
+    search, _ = arrange(monkeypatch, {}, plan=plan)
+    monkeypatch.setattr(profile_probe, 'gather', lambda *a: facts(own={'toolchain': 'ido-5.3', 'flags': ['-O1', '-mips1']},
+                                                                  words=words))
+    monkeypatch.setattr(profile_probe, '_kept_profile_attempt',
+                        lambda *a: {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips1'], 'source': 'KEPT', 'score': 480})
+    asked = []
+    from decompnet.app import deep_profiles
+
+    def probe(search_, agent, proj, fn, source, profile, **kw):
+        search_.tested += 1
+        asked.append((source, profile['flags']))
+        return 100
+    monkeypatch.setattr(deep_profiles, 'probe', probe)
+    profile_probe.run(search, None, PROJ, FN, 'C', climb=False)
+    assert (('KEPT', ['-O2', '-mips2']) in asked) is judged
+
+
+def test_only_a_function_whose_kept_attempt_names_the_other_instruction_set_is_probed_again(monkeypatch):
+    net = SimpleNamespace(cfg=lambda proj: {})
+    monkeypatch.setattr(profile_probe, 'neighbour_lead', lambda *a: None)
+    fn = {**FN, 'vram': 0x80000400, 'target': struct.pack('>2I', LW_T0, USE_T0)}
+    for flags, lead in ((['-O2', '-mips1'], (None, 'kept isa')), (['-O2', '-mips2'], None)):
+        monkeypatch.setattr(profile_probe, '_kept_profile_attempt',
+                            lambda *a, flags=flags: {'toolchain': 'ido-5.3', 'flags': flags, 'source': 'K', 'score': 1})
+        assert profile_probe.marker_lead(net, PROJ, fn, {'toolchain': 't', 'flags': []}) == lead
