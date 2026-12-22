@@ -169,6 +169,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   return i; } i -= 1; } while (i >= 0);` and one `return e;` (580 -> 20). `addu` with the product first for `((char *) (&p[i * K])) + off`
   on a byte pointer: a record element or `(&p[0])[i * K]` (20 -> 0; decomp-repair `goto_loop_else_return_do_while`,
   `char_cast_row_subscript_base_first`, docs/learnings/function/ido-o1-goto-loop-exit-return-and-cast-row-base.md).
+- **IDO `-O1`, the target saves `$s0` and only a copy loop uses it (`move $s0, $t7; addiu $t3, $t7, -1; beqz $s0; sw $t3`):** no value lives
+  across the calls; the loop is `while (n--) { *d++ = *s++; }` (`while (n-- != 0)` gives `sltu $s0`). A pad in the saved best then stands
+  in for the `$s0` save: drop it, and count with the `for` loops' own local when both have one home (1645 -> 0; decomp-repair
+  `guarded_countdown_postdec_while`, `guarded_do_mid_step_for`, `declared_start_to_for_header`, `unread_narrow_scalars_frame_record`,
+  docs/learnings/function/ido-o1-postdecrement-copy-loop-and-shared-counter-home.md).
 - **IDO `-O1`, register rows at an inner loop's tail where a pointer steps, or `beq` operands that no swap of `v != p[1]` turns round:**
   the step belongs in the `for` header after the counter's (`x++, p += 3`; the other order changes nothing), and the compare reads a
   record's named member (30 -> 5 -> 0; decomp-repair `counted_for_cursor_step_to_header`, `byte_compare_member_read`,
