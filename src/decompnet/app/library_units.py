@@ -184,12 +184,18 @@ def evidence(net, proj, fn) -> list[str]:
 
 def profiles(own) -> list[dict]:
     """IDO at -O3: the function's own flags with that level (no -g, which turns it off), its own compiler first. A game
-    built with another compiler still links the library SGI built, so it gets IDO's usual flags."""
+    built with another compiler still links the library SGI built, so it gets IDO's usual flags.
+
+    SGI built the library at `-mips2` (`file_level`) whatever the game uses, so that goes first: a `static` helper's
+    exact unit in a `-mips1` game was judged only under the game's flags, scored 120 and was dropped."""
     from .opt_levels import family
     mine = own['toolchain'] if family(own['toolchain']) == 'ido' else None
     rest = [f for f in own['flags'] if not _LEVEL.fullmatch(f)] if mine else list(DEFAULT_FLAGS)
     order = dict.fromkeys(tid for tid in (mine, 'ido-5.3', 'ido-7.1') if tid)
-    return [{'toolchain': tid, 'flags': ['-O3', *rest]} for tid in order if _ready(tid)]
+    sets = [rest]
+    if '-mips2' not in rest:
+        sets.insert(0, ['-mips2', *(f for f in rest if f not in ('-mips1', '-mips3'))])
+    return [{'toolchain': tid, 'flags': ['-O3', *flags]} for tid in order if _ready(tid) for flags in sets]
 
 
 def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:

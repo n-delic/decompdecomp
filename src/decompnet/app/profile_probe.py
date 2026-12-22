@@ -372,7 +372,7 @@ def level_probes(facts) -> list[dict]:
         # at the function's own level, after its -g3 twin
         at = 1 if flag_sets and flag_sets[0] == opt_levels.ido_debug_twin(own['flags']) else 0
         out.insert(at, probe({'toolchain': own['toolchain'], 'flags': other}, 'level',
-                             'its code does not show which MIPS instruction set built it'))
+                             'the target does not show that its flags name the right MIPS instruction set'))
     return out
 
 

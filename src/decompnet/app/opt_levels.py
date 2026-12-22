@@ -58,9 +58,15 @@ def ido_isa(toolchain: str, flags, words) -> list[str] | None:
 def ido_unshown_isa(toolchain: str, flags, words) -> list[str] | None:
     """IDO flags with the other of `-mips1` and `-mips2`, when the target's code shows neither: the two assemblers order
     some instructions differently, so a function can be exact only under the one its profile doesn't name, with nothing
-    to tell (an N64 SDK routine of 39 instructions: 60 under `-mips1`, exact under `-mips2`)."""
-    from ..arch.mips_profile_evidence import mips_isa
+    to tell (an N64 SDK routine of 39 instructions: 60 under `-mips1`, exact under `-mips2`).
+
+    For `-mips3` flags over a target with no doubleword instruction, `-mips2`: IDO keeps unsigned values in 64-bit
+    registers under `-mips3` (`dsll32`/`dsrl32`), so an N64 display-list drawer stood at 9,350 after 147 attempts and
+    was exact at the second compile under `-mips2`. Only a trial: a `-mips3` range may be right for other functions."""
+    from ..arch.mips_profile_evidence import has_doubleword, mips_isa
     flags = flags.split() if isinstance(flags, str) else list(flags)
+    if family(toolchain) == 'ido' and '-mips3' in flags and words and not has_doubleword(words) and mips_isa(words) != '-mips1':
+        return ['-mips2' if f == '-mips3' else f for f in flags]
     if family(toolchain) != 'ido' or not {'-mips1', '-mips2'} & set(flags) or not words or mips_isa(words) is not None:
         return None
     swap = {'-mips1': '-mips2', '-mips2': '-mips1'}

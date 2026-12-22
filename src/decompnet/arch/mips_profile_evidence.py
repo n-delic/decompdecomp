@@ -196,6 +196,17 @@ def _transfers(word) -> bool:
         or (op == 0x11 and (word >> 21) & 31 == 8)
 
 
+def has_doubleword(words) -> bool:
+    """Whether any instruction works on 64-bit integer registers, which only MIPS III has."""
+    for word in words:
+        op, form, funct = word >> 26, (word >> 21) & 31, word & 63
+        if op in (0x18, 0x19, 0x1A, 0x1B, 0x27, 0x2C, 0x2D, 0x37, 0x3F) or (op == 0x11 and form in (1, 5)) \
+                or (op == 0 and funct in (0x14, 0x16, 0x17, 0x1C, 0x1D, 0x1E, 0x1F, 0x2C, 0x2D, 0x2E, 0x2F,
+                                          0x38, 0x3A, 0x3B, 0x3C, 0x3E, 0x3F)):
+            return True
+    return False
+
+
 def mips_isa(words) -> str | None:
     """'-mips1' or '-mips2', the instruction set IDO built the code for, or None when nothing in it says.
 

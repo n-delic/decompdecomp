@@ -93,6 +93,10 @@ def test_the_profiles_are_ido_at_o3(monkeypatch):
     monkeypatch.setattr(library_units, '_ready', lambda toolchain: True)
     assert library_units.profiles(OWN) == [
         {'toolchain': tid, 'flags': ['-O3', '-mips2', '-G', '0', '-woff', '649']} for tid in ('ido-7.1', 'ido-5.3')]
+    # a game built at -mips1 still links a -mips2 library: that first, its own flags after
+    one = library_units.profiles({'toolchain': 'ido-5.3', 'flags': ['-O1', '-mips1', '-G', '0']})
+    assert [(p['toolchain'], p['flags']) for p in one[:2]] == [
+        ('ido-5.3', ['-O3', '-mips2', '-G', '0']), ('ido-5.3', ['-O3', '-mips1', '-G', '0'])]
     # a GCC game links the library SGI built
     gcc = library_units.profiles({'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2', '-mips3']})
     assert [p['toolchain'] for p in gcc] == ['ido-5.3', 'ido-7.1'] and '-mips3' not in gcc[0]['flags']

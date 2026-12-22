@@ -1435,3 +1435,15 @@ def test_only_a_function_whose_kept_attempt_names_the_other_instruction_set_is_p
         monkeypatch.setattr(profile_probe, '_kept_profile_attempt',
                             lambda *a, flags=flags: {'toolchain': 'ido-5.3', 'flags': flags, 'source': 'K', 'score': 1})
         assert profile_probe.marker_lead(net, PROJ, fn, {'toolchain': 't', 'flags': []}) == lead
+
+
+def test_a_mips3_ido_profile_is_tried_at_mips2_when_no_instruction_is_64_bit():
+    """A display-list drawer stood at 9,350 under its range's -mips3 and was exact at -mips2."""
+    from decompnet.app import opt_levels
+    flags = ['-O2', '-mips3', '-32']
+    bnel = 0x55000002
+    assert opt_levels.ido_unshown_isa('ido-5.3', flags, [bnel, 0]) == ['-O2', '-mips2', '-32']
+    for wide in (0xDFBF0000, 0x0008403C, 0x44230000):  # ld, dsll32, dmfc1
+        assert opt_levels.ido_unshown_isa('ido-5.3', flags, [bnel, wide]) is None
+    assert opt_levels.ido_unshown_isa('gcc-2.7.2-kmc', flags, [bnel, 0]) is None
+    assert opt_levels.ido_isa('ido-5.3', flags, [bnel, 0]) is None
