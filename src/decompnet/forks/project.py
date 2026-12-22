@@ -31,7 +31,15 @@ from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW, console_python, stop_process_tree
 
-from ..limits import CompilerMemoryWatchdog, attach_job, capped, default_cap, killed_for_memory, release_job, stop_group
+from ..limits import (
+    CompilerMemoryWatchdog,
+    capped,
+    default_cap,
+    killed_for_memory,
+    popen_in_job,
+    release_job,
+    stop_group,
+)
 from ..network import NetworkError
 from . import objdiff
 
@@ -680,13 +688,13 @@ class ForkProject:
         cmd = [console_python(executable), *cmd[1:]]  # not pythonw.exe: its tools' compilers would flash consoles
         log("$ " + " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd)))
         try:
-            # (in a process group of its own off Windows, so a step stopped at its limit takes its compilers with it)
-            proc = subprocess.Popen(capped(cmd), cwd=self.root, env=env, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, errors="replace", encoding="utf-8",
-                                    creationflags=NO_WINDOW, start_new_session=os.name != "nt")
+            # (in a process group of its own off Windows, and paused into a Job Object on Windows, so a step stopped
+            # at its limit takes every compiler it starts with it: #228, #403)
+            proc = popen_in_job(capped(cmd), cwd=self.root, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", encoding="utf-8",
+                                creationflags=NO_WINDOW, start_new_session=os.name != "nt")
         except FileNotFoundError:
             return None, [f"{cmd[0]} isn't installed"], ""
-        attach_job(proc)  # (Windows: its commands are stopped with it, even once it's gone; elsewhere its session)
         out, seen, quiet = [], collections.Counter(), [0]
 
         def read() -> None:
