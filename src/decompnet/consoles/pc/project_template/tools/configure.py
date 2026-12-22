@@ -192,8 +192,9 @@ def main() -> None:
             def compiler_of(source: str):
                 version = versions.get(source, MSVC_VERSION)
                 cl, includes = msvc(version)
-                # (the runner too: a harness object compiles through what runs its compiler, as its plain object would)
-                return cl, includes, [*CL_FLAGS, *more.get(source, [])], runner(version)
+                # (the runner too: a harness object compiles through what runs its compiler, as its plain object
+                # would; CL_FLAGS and the file's own kept apart, so ltcg.py can keep the file's /Ob if it has one)
+                return cl, includes, CL_FLAGS, more.get(source, []), runner(version)
 
             harness, harness_files = ltcg.write_rules(
                 n, units=list(units), source_of=source_of, build=BUILD, config=CONFIG, compiler_of=compiler_of, py=PY,

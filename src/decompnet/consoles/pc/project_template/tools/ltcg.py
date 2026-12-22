@@ -57,6 +57,7 @@ LINK_LINE = re.compile(r"^[ \t]*//[ \t]*HARNESS-LINK:[ \t]*([^\r\n]*)", re.M)
 # undecorated, take their operands on the stack and pop them (ret 16), as the C runtime's do.
 CRT_STUBS = {
     "fltused": "int _fltused = 0x9875;\n",
+    "security_cookie": "void __fastcall __security_check_cookie(unsigned int cookie) { }\n",
     "purecall": "int __cdecl _purecall(void) { return 0; }\n",
     "ftol2": "long __cdecl _ftol2(void) { return 0; }\n",
     "chkstk": "void __cdecl _chkstk(void) { }\n",
@@ -113,12 +114,49 @@ def link_flags(paths: list[Path]) -> list[str]:
     return [f for f in out if not f.lower().startswith("/d2:")] + d2[-1:]
 
 
+INLINING = re.compile(r"[-/]Ob\d?", re.I)
+
+
+def _harness_flags(flags: list[str], more: list[str] = ()) -> list[str]:
+    """The unit's compile flags for a harness file: the game's own, with /GL for the linker and /Ob1 in place of its
+    inlining setting. The driver calls the unit's functions and takes their addresses; with /Ob2 (what /O2 sets) the
+    compiler inlines a function's body into HarnessEntry and the linker emits no function of that name, or one under
+    a custom convention, so nothing of it can be compared. /Ob1 keeps them as functions (XBOX_CL_FLAGS has it for the
+    same reason). `more`: the unit's per-file flags (file_flags.json) after `flags`, as configure.py's cl rule passes
+    them; an /Ob there is the game's project's own setting for that file, and is kept, so only a unit without one
+    gets /Ob1."""
+    base = [f for f in flags if f.upper() != "/GL" and not INLINING.fullmatch(f.strip())]
+    extra = [f for f in more if f.upper() != "/GL"]
+    replace = [] if any(INLINING.fullmatch(f.strip()) for f in extra) else ["/Ob1"]
+    return [*base, *extra, *replace, "/GL"]
+
+
+def _librarian(cl: str) -> Path:
+    """The pack's lib.exe for `cl`: the one beside the compiler, or another build of the same Visual C++ in the pack
+    (the msvc2005 pack's 8.0SP1 has no lib.exe: 8.0's builds the same COFF archive)."""
+    beside = Path(cl).parent
+    for p in (beside / "lib.exe", beside / "LIB.EXE"):
+        if p.exists():
+            return p
+    # The pack's folder for the same Visual C++ (8.0SP1 -> 8.0, 10.0SP1 -> 10.0), its lib.exe under either spelling
+    # (a case-sensitive filesystem finds neither the other's): `*ib.exe` would take a neighbour's dlib.exe, and does.
+    major = beside.parent.name.split(".")[0]
+    for folder in sorted(beside.parent.parent.glob(f"{major}.*")):
+        if not re.fullmatch(rf"{re.escape(major)}\.\d+(?:SP\d+)?", folder.name, re.I):
+            continue  # (8.0SP1-tools and the like: another build of the same Visual C++ has a plain version name)
+        for p in (folder / "Bin" / "lib.exe", folder / "Bin" / "LIB.EXE"):
+            if p.is_file():
+                return p
+    return beside / "lib.exe"
+
+
 def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, compiler_of, py: str,
                 headers: list[str]) -> tuple[set[str], list[str]]:
     """Ninja rules and builds for every unit whose driver defines HarnessEntry. `compiler_of(source)`: the unit's
-    (cl.exe, header folders, flags, runner), the runner what runs the compiler as for a plain unit (configure.py:
-    compile.py's --wrapper or --wine); its linker is the one beside the compiler. Returns (those units' source files,
-    the harness files the build depends on, so editing a driver re-runs configure)."""
+    (cl.exe, header folders, flags, per-file flags, runner), the flags as configure.py's cl rule passes them (CL_FLAGS
+    then the file's own), the runner what runs the compiler as for a plain unit (configure.py: compile.py's
+    --wrapper or --wine); its linker is the one beside the compiler. Returns (those units' source files, the harness
+    files the build depends on, so editing a driver re-runs configure)."""
     q = subprocess.list2cmdline
     shell = shlex.join if sys.platform != "win32" else q  # for the shell ninja runs, as configure.py writes its rules
     out = build / "ltcg"
@@ -144,15 +182,15 @@ def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, co
         src = Path(source_of(unit))
         if not src.exists() or not has_entry(driver):
             continue
-        cl, includes, flags, runner = compiler_of(src.as_posix())
+        cl, includes, flags, more, runner = compiler_of(src.as_posix())
         beside = Path(cl).parent
         link = next((p for p in (beside / "link.exe", beside / "LINK.EXE") if p.exists()), beside / "link.exe")
-        lib = next((p for p in (beside / "lib.exe", beside / "LIB.EXE") if p.exists()), beside / "lib.exe")
+        lib = _librarian(cl)
         if support_lib is None:  # shortcut: one support.lib for every unit, built by the first one's Visual C++
             support_lib = (out / "support.lib").as_posix()
             n.build(support_lib, "ltcg_support", implicit=["tools/ltcg.py"],
                     variables={"cl": cl, "lib": str(lib), "runner": shell(runner).replace("$", "$$")})
-        gl = [f for f in flags if f.upper() != "/GL"] + ["/GL"]
+        gl = _harness_flags(flags, more)
         sources = [src, driver, *extras]
         objs = []
         for i, path in enumerate(sources):

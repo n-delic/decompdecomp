@@ -504,6 +504,17 @@ class Build:
         """The packs have the very build that compiled it."""
         return (self.version, self.build) in self.builds
 
+    @property
+    def mostly_whole_program(self) -> bool:
+        """More than half of its compiled files were built for whole-program optimisation (/GL)."""
+        return self.whole_program * 2 > self.compiled > 0
+
+    def harness(self, ltcg: bool | None = None) -> bool:
+        """Whether the game builds in harness mode (tools/ltcg.py): its units with a driver that defines HarnessEntry
+        link with /GL and /LTCG, as an Xbox game's do. `ltcg`: the user's choice (None: from the Rich header; True:
+        always; False: never). 64-bit games can't: the harness reads 32-bit x86 calling conventions."""
+        return not self.x64 and ltcg is not False and (self.whole_program > 0 or ltcg is True)
+
     def summary(self) -> str:
         """What the program is, in one line, for the import's log."""
         made = (f"built with {self.compiler}" if self.version else
@@ -512,8 +523,9 @@ class Build:
                  if self.whole_program else "no whole-program optimisation")
         return f"{self.machine}, {made}, {glued}, {f'wrapped in {self.wrapper}' if self.wrapper else 'no DRM or packer found'}"
 
-    def blockers(self) -> list[str]:
-        """Why decompdecomp can't start a project for this program, each with what it means: none, it can."""
+    def blockers(self, ltcg: bool | None = None) -> list[str]:
+        """Why decompdecomp can't start a project for this program, each with what it means: none, it can. `ltcg`: the
+        user's answer to the import's link-time code generation question (None: from the Rich header)."""
         out = []
         if self.damaged:
             out.append(CUT_SHORT)
@@ -526,15 +538,17 @@ class Build:
         elif self.wrapper:
             out.append(f"it's wrapped in {self.wrapper}, DRM that encrypts or hides its code: decompdecomp never removes "
                        "or gets around protection, so it works only on programs without it, such as a DRM-free release")
-        # a game that is mostly LTCG is refused rather than left to agents for weeks (most of it can't match); a few
-        # such files (a library built with /GL) only cost their own functions, which cannot_match says
-        if self.whole_program * 2 > self.compiled > 0:
+        # a game that is mostly LTCG builds in harness mode (forks/ltcg.py: each unit's driver, /GL and /LTCG); one
+        # told not to, or a 64-bit one (whose harness the template can't build), is refused rather than left to agents
+        # for weeks: most of it can't match on its own. A few such files (a library built with /GL) are left to
+        # cannot_match's sentence
+        if self.mostly_whole_program and not self.harness(ltcg):
             out.append(f"{self.whole_program} of its {self.compiled} compiled files were built with whole-program "
                        "optimisation (/GL and /LTCG): the linker made their code for the whole program at once, "
                        "inlining across files, so no file's code can be matched on its own")
         return out
 
-    def cannot_match(self) -> list[str]:
+    def cannot_match(self, ltcg: bool | None = None) -> list[str]:
         """Why a program decompdecomp does start can't match (all of it, or some): none, it can."""
         out = []
         # before 6.0 only the user's own copy builds it (no pack has one: its own word); 2015 builds with 2017's
@@ -560,10 +574,26 @@ class Build:
                 out.append(f"it was built with {self.compiler}, and decompdecomp has no {bits}Visual C++ {year} "
                            f"yet: it builds with {theirs}, the nearest it has, so little of it matches until {year}'s "
                            f"comes (ROADMAP.md, Newer Windows games){own}")
-        if self.whole_program:
+        if self.whole_program and self.harness(ltcg):
+            out.append(f"{self.whole_program} of its {self.compiled} compiled files were built with whole-program "
+                       "optimisation (/GL): their functions match in harness mode (tools/ltcg.py), when their unit's "
+                       "driver in harness/ calls them")
+        elif self.whole_program:
             out.append(f"{self.whole_program} of its {self.compiled} compiled files were built with whole-program "
                        "optimisation (/GL): their functions can't match")
         return out
+
+
+def _whole_program_plan():
+    """pc.create's `plan` for a game built with whole-program optimisation (/GL): the template's LTCG setting and a
+    driver skeleton per unit (forks/ltcg.py prepare), so each unit whose driver calls its functions builds in harness
+    mode (tools/ltcg.py: /GL, /LTCG through Visual C++'s linker). The game's own compiler flags stay its own."""
+    from ...forks import ltcg as ltcg_mode
+
+    def plan(pe, functions) -> dict:
+        return {"manifest": {"ltcg": True},
+                "prepare": lambda root, groups: ltcg_mode.prepare(root, groups)}
+    return plan
 
 
 def _pack() -> list[str]:
@@ -676,11 +706,12 @@ def program_compilers(data: bytes) -> list[tuple[str, int, str, bool]]:
     return out
 
 
-def game_info(path: Path) -> dict:
-    """The game's facts, after its headers say decompdecomp can start it (a ForkError says why not)."""
+def game_info(path: Path, ltcg: bool | None = None) -> dict:
+    """The game's facts, after its headers say decompdecomp can start it (a ForkError says why not). `ltcg`: the
+    user's answer to the import's link-time code generation question (None: from the Rich header)."""
     data = path.read_bytes()
     built = describe(data)
-    if why := built.blockers():
+    if why := built.blockers(ltcg):
         raise ForkError(f"decompdecomp can't start this program: {'; and '.join(why)}.")
     pe = read_pe(data)
     stem = re.sub(r"[^a-z0-9]+", "", path.stem.lower()) or "game"
@@ -705,7 +736,7 @@ def game_info(path: Path) -> dict:
         why = f"it was built with {built.compiler}; the closest the compiler packs have is"
     return {"platform": "pc", "id": stem, "title": path.stem, "region": "PC", "sha1": hashlib.sha1(data).hexdigest(),
             "timestamp": pe.timestamp, "compiler": version, "compiler_why": why, "summary": built.summary(),
-            "cannot_match": built.cannot_match(), "exact": exact,
+            "cannot_match": built.cannot_match(ltcg), "exact": exact, "ltcg": built.harness(ltcg),
             "modern_eh": built.own is not None and _version_key(built.version) >= (8, 0),
             "target": "x64" if built.machine == MACHINES[X64_MACHINE] else "x86"}
 
@@ -3525,7 +3556,8 @@ def _run(cmd: list[str], root: Path, what: str, log, platform: str = "pc") -> No
 
 def create(root: Path, game: Path, *, compiler: str | None = None, log=print, info: dict | None = None,
            platform: str = "pc", what: str = "your copy of the game's program (.exe)",
-           cl_flags: list[str] | None = None, game_step: str = "", args: list[str] | None = None, plan=None) -> dict:
+           cl_flags: list[str] | None = None, game_step: str = "", args: list[str] | None = None, plan=None,
+           ltcg: bool | None = None) -> dict:
     """Make the project in `root` (which must not exist yet) and build it once. Returns facts about the game. Another
     console whose games are x86 programs in another format gives the program as a PE (`game`) and says what it is
     (`info`, as game_info's; `platform`, `what`), its compiler flags (`cl_flags`), how the README's reader gets the
@@ -3536,7 +3568,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     files and settings before the first build, and keys for the manifest."""
     from ...forks import ghidra
 
-    info = info or game_info(game)
+    info = info or game_info(game, ltcg)
     version = info["id"]
     compiler = (compiler or f"MSVC/{info['compiler']}").removeprefix("MSVC/")
     from . import X64_SUFFIX, WindowsPC
@@ -3588,6 +3620,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if not groups:  # (with no source file, build.ninja's delink rule makes nothing: "expected path", said ninja)
         raise ForkError(no_code(pe, found))
     log(f"{sum(map(len, groups.values()))} functions; {info['compiler_why']}: Visual C++ {compiler}")
+    if plan is None and info.get("ltcg"):
+        plan = _whole_program_plan()
     plan = plan(pe, [f for fns in groups.values() for f in fns]) if plan is not None else {}
     cl_flags = plan.get("cl_flags", cl_flags)
     pes, file_compilers = {"": pe}, {}
@@ -3635,7 +3669,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
             else:
                 log(f"{m.rel} was built with {m.built.compiler}: its files build with Visual C++ {compiler} until "
                     f"{toolchains.get(compiler_pack(version_of)).name} is installed (Setup), then with try_compiler")
-        for why in m.built.cannot_match():
+        for why in m.built.cannot_match(ltcg):  # (the user's answer too: a /GL DLL is told harness mode can match it)
             log(f"what can't match in {m.rel}: {why}")
         log(f"{m.rel}: {len(starts)} functions, {named} named by its "
             + ("debug information and " if found_debug is not None else "") + "exports")
