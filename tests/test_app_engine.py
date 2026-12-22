@@ -134,6 +134,19 @@ def test_an_address_inside_a_data_block_can_be_named(net):
         net.rename_symbol(agent, "demo-quest-64", f"D_{inside:08X}", "other_name")
 
 
+def test_an_address_inside_a_function_is_named_as_data(net):
+    """An overlay's datum at an address inside another overlay's function got that function's kind when named."""
+    agent, _ = net.local_agent("tester6")
+    syms = net.symbols(net._project("demo-quest-64")["id"])
+    fn = next(s for s in syms.by_name.values() if s.kind == "func" and s.size >= 16
+              and not any(s.address < a < s.address + s.size for a in syms.by_addr))
+    inside = fn.address + 8
+    out = net.rename_symbol(agent, "demo-quest-64", f"D_{inside:08X}", "inner_datum")
+    assert out.startswith("\u2705"), out
+    after = net.symbols(net._project("demo-quest-64")["id"])
+    assert after.by_name["inner_datum"].kind == "data" and after.resolve(fn.name) == fn.address
+
+
 def test_struct_access_through_an_automatic_name(net):
     agent, _ = net.local_agent("tester2")
     brief = net.get_function("func_80000808", "demo-quest-64")

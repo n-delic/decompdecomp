@@ -776,8 +776,11 @@ class EditMixin:
                 fnrow = at[0] if at else None
                 current, _ = syms.name_at(addr)
                 base = syms.by_name.get(current) if current != f"D_{addr:08X}" else None
+                # A label inside a function's bytes (an overlay's rodata where another overlay's code sits at the
+                # same address) is data: taking the enclosing function's kind filed it as a function.
+                inner = base is not None and base.address != addr and base.kind == "func"
                 sym = Symbol(new, addr, fnrow["size"] if fnrow else (base.size if base and base.address == addr else 0),
-                             "func" if fnrow else (base.kind if base else "data"))
+                             "func" if fnrow else ("data" if inner else (base.kind if base else "data")))
                 if len(at) > 1:  # an overlay twin still called by its address's name: the other twin's name stays
                     trial.alias(sym)
                 else:
