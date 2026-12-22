@@ -46,6 +46,8 @@ From m2c's draft (15652): the cursor is on the repair list (free number of links
 decomp-repair #4550's rules `m2c_field_ptr_index_byte_type` 8553, `unrolled_two_value_fill_for` 4760, `goto_peeled_word_fill_for` 4760,
 `offset_do_while_next_counter_for` 6463, `spilled_value_store_at_its_reload` 6492, the void callee 6292, then the draft's aliases dropped
 966, one counter 570, a `void **` stepped by one element 420, `u8` bytes 0. The library reaches 0 from 420 by itself.
+By itself the library goes from 6292 to 1281 (2500 variants judged) and stalls there on two cursors m2c keeps in two locals each
+(`temp_t2 = cursor; .. var_t2 = temp_t2;`); decomp-repair #4555's `once_set_pointer_copy_drop` takes them, 1281 -> 936 -> 0.
 
 One function; why uopt folds a chain that starts at a copy and not one that starts at the call's result (another block, across the
 NULL test) is a hypothesis, read from these compiles.
