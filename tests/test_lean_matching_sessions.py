@@ -48,6 +48,22 @@ def test_default_assembly_uses_mismatch_and_paging_is_explicit(tmp_path,monkeypa
     assert 'Focus at target line 20' in agent_tokens.assembly(net,'game','f',agent=agent)
 
 
+def test_pages_asked_from_the_first_line_show_every_line_once(tmp_path,monkeypatch):
+    """An agent paging a 287 line listing lost lines: start=0 with a limit got the focused view (12:52), so the pages
+    it read on from start=limit never held the rest."""
+    net,_=_game(tmp_path,[('f',287,'open')]);agent,_=net.local_agent('a')
+    monkeypatch.setattr(net,'_asm_text',lambda *args:'\n'.join(f'op{i}' for i in range(287)))
+    for paging in ({'limit':120},{'start':0,'limit':120},{'start':0}):
+        start,seen=0,[]
+        while start<287:
+            args={**paging,'start':start} if start else paging
+            text=agent_tokens.assembly(net,'game','f',agent=agent,**args)
+            assert not text.startswith('Focus'),text
+            page=text.splitlines()[1:]
+            seen+=page;start+=len(page)
+        assert seen==[f'op{i}' for i in range(287)]
+
+
 def test_budget_waits_for_parallel_tools_and_blocks_new_calls():
     budget=session_budget.Budget(tools=1,chars=10000)
     budget.begin();budget.begin()

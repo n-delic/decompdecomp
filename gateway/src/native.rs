@@ -1302,7 +1302,7 @@ fn get_assembly(db: &Connection, agent_id: i64, agent_name: &str, slug: &str, pr
     let f = exact_function(db, slug, name)?;
     let Py::Int(function_id) = field(&f, "id")? else { return None };
     let kept = routes.diffs.contains(&(agent_id, *function_id));
-    let mut automatic = focus.is_empty() && start == 0;
+    let mut automatic = focus.is_empty() && arguments.get("start").is_none() && arguments.get("limit").is_none();
     if focus == "page" {
         focus.clear();
         automatic = false;

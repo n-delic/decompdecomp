@@ -446,9 +446,13 @@ def claim_packet(net, agent, slug, text):
     return rendered
 
 
-def assembly(net, slug, function, start=0, limit=60, focus="", agent=None):
+def assembly(net, slug, function, start=None, limit=None, focus="", agent=None):
     fn = net._function(function, slug)
-    automatic = not focus and start == 0
+    # The focused view is for a call that names no lines. An explicit start=0 is a page from the first line: answered
+    # with lines 12:52 instead, a caller reading on from start=limit never saw the rest.
+    automatic = not focus and start is None and limit is None
+    start = 0 if start is None else start
+    limit = 60 if limit is None else limit
     if focus == 'page':
         focus = ''
         automatic = False

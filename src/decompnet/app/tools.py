@@ -834,7 +834,7 @@ HANDLERS: dict[str, Callable[..., str]] = {
         local_experiments.run(net,agent,slug,function,revision,families,max_trials,anchor=anchor,compare=compare),
     "compile_family": agent_tokens.local_family,
     "family_targets": agent_tokens.family_targets,
-    "get_assembly": lambda net, agent, slug, function, start=0, limit=60, focus="": agent_tokens.assembly(net, slug, function, start, limit, focus, agent),
+    "get_assembly": lambda net, agent, slug, function, start=None, limit=None, focus="": agent_tokens.assembly(net, slug, function, start, limit, focus, agent),
     "claim_function": lambda net, agent, slug, function="", strategy="", count=1, fallback=True, max_insns=0:
         _claim(net, agent, slug, function, strategy, count, fallback, max_insns),
     "get_function": agent_tokens.function_view,
@@ -1757,8 +1757,9 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         return await run(ctx, 'family_targets', function=function, family=family, expression=expression)
 
     @tool
-    async def get_assembly(ctx: Context, function: str, start: int = 0, limit: int = 60, focus: str = "") -> str:
-        """Read target assembly: focus="mismatch" for the first differing target instruction, or a callee symbol/short anchor. Default focuses the first mismatch, or a bounded body region. Focus returns at most 40 lines. Use focus="page" for explicit start/limit paging (up to 200 lines)."""
+    async def get_assembly(ctx: Context, function: str, start: int | None = None, limit: int | None = None,
+                           focus: str = "") -> str:
+        """Read target assembly: focus="mismatch" for the first differing target instruction, or a callee symbol/short anchor. With no start, limit or focus: the first mismatch, or a bounded body region. Focus returns at most 40 lines. Pass start/limit (or focus="page") for exact paging from a line (up to 200 lines)."""
         return await run(ctx, 'get_assembly', function=function, start=start, limit=limit, focus=focus)
 
     @tool

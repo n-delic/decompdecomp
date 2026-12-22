@@ -44,6 +44,8 @@ def game_with_code(setup):  # noqa: F811
 
 CASES = [
     ("get_assembly", {"function": "f"}),
+    ("get_assembly", {"function": "f", "start": 0}),
+    ("get_assembly", {"function": "f", "limit": 3}),
     ("get_assembly", {"function": "f", "start": 2, "limit": 3, "focus": "page"}),
     ("get_assembly", {"function": "f", "focus": "jr"}),
     ("get_assembly", {"function": "f", "focus": "nowhere"}),

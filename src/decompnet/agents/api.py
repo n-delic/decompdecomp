@@ -769,7 +769,7 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                              s(function=st("function", True), revision=st("candidate revision", True),
                                patches={"type": "array", "minItems": 1, "maxItems": 6, "req": True,
                                         "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}, "occurrence": {"type": "integer", "minimum": 0}}, "required": ["old", "new"]}})),
-        "get_assembly": ("Read target assembly: focus=mismatch or a callee symbol/short anchor for a bounded region; omit focus to page.",
+        "get_assembly": ("Read target assembly: focus=mismatch or a callee symbol/short anchor for a bounded region; pass start/limit to page.",
                          s(function=st("function", True), start=it("zero-based line"), limit=it("up to 200 lines"), focus=st("mismatch:N, body, symbol or short assembly anchor"))),
         "claim_function": ("Reserve the next function or batch and return saved candidate C. No diagnostic build or draft during claiming. "
                            "Use get_assembly/get_function(section=brief) for supporting evidence and get_claims to recover leases.",
