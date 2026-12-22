@@ -313,6 +313,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   from the draft 5120 -> 2534 -> 350 -> 150 -> 0; decomp-repair `unrolled_byte_pair_unit_scan_for`, `goto_masked_counter_byte_for`,
   `unrolled_field_clear_shared_counter_for`, `delay_slot_masked_last_argument_u8`,
   docs/learnings/function/ido-o2-pak-checker-two-byte-unit-scan.md).
+- **IDO `-O2`, m2c's 64-bit times in halves (`sltu` borrows, `__ll_mul`, `__ull_div`, `__ull_to_d`, a minimum compared half by half):** `u64` record
+  members and plain arithmetic. With it: `(u32) f` where the target has `cfc1; ctc1; cvt.w.s`, and a row picked by the record's own byte as
+  `idx = p->index; p->rows[idx].x` (the local puts the byte in `$v0`, the subscript the base first). One missing `beqz $sN` at a later loop's
+  entry, on a counter set to a constant above: `(y & 0xFFFFFFFF)` keeps the test uopt folds (9714 -> 0; decomp-repair #4439's rules,
+  docs/learnings/function/ido-o2-profiler-bars-u64-halves-and-kept-counter-test.md).
 - **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
