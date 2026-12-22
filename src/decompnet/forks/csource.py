@@ -158,29 +158,54 @@ def replace(text: str, name: str, code: str) -> str:
 
 
 _PRAGMA = re.compile(r"^#\s*pragma\b")
+_PRAGMA_PUSH = re.compile(r"^#\s*pragma\s+(?:push\b|([A-Za-z_]\w*)\s*\(\s*push\b)", re.I)
+_PRAGMA_POP = re.compile(r"^#\s*pragma\s+(?:pop\b|([A-Za-z_]\w*)\s*\(\s*pop\b)", re.I)
+_PRAGMA_SETTING = re.compile(r"^#\s*pragma\s+([A-Za-z_]\w*)\s+(.+)$")
+
+
+def _pragma_kind(line: str) -> tuple[str, str] | None:
+    """('open' or 'close', key) for a wrapper #pragma line, or None for anything else (including asm stubs)."""
+    if not _PRAGMA.match(line) or is_stub(line):
+        return None
+    if m := _PRAGMA_PUSH.match(line):
+        return ("open", (m.group(1) or "push").lower())
+    if m := _PRAGMA_POP.match(line):
+        return ("close", (m.group(1) or "push").lower())
+    if m := _PRAGMA_SETTING.match(line):
+        name, arg = m.group(1).lower(), m.group(2).strip().lower()
+        if re.match(r"^(?:reset|pop|off)\b", arg):
+            return ("close", name)
+        return ("open", name)
+    return None
 
 
 def pragmas_around(text: str, lo: int, hi: int) -> tuple[int, int]:
     """Widen a definition's span over the #pragma lines right above and below it (its wrapper), and the comment
     between them and the definition (a polish puts one there: stopping at it left the file's #pragma push behind, never
-    popped, when the next rewrite came without the comment)."""
+    popped, when the next rewrite came without the comment).
+
+    Upward scans stop at asm stubs and closing pragmas so a preceding neighbour's push/reset wrapper isn't taken;
+    downward scans stop at the first non-pragma line and only take closing pragmas that balance one taken above."""
     start = above = comment_above(text, lo)
+    opened: list[str] = []
     while start > 0:
         prev = text.rfind("\n", 0, start - 1) + 1
         line = text[prev:start].strip()
-        if not _PRAGMA.match(line):
+        kind = _pragma_kind(line)
+        if kind is None or kind[0] != "open":
             break
+        opened.append(kind[1])
         start = prev
     start = start if start < above else lo
     end = hi
-    while end < len(text):
+    while end < len(text) and opened:
         nl = text.find("\n", end)
         nl = len(text) if nl < 0 else nl
         line = text[end:nl].strip()
-        if line and not _PRAGMA.match(line):
+        kind = _pragma_kind(line)
+        if kind is None or kind[0] != "close" or kind[1] not in opened:
             break
-        if not line and end != hi:
-            break
+        opened.remove(kind[1])
         end = nl + 1 if nl < len(text) else nl
     return start, end
 

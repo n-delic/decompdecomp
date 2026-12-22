@@ -189,26 +189,75 @@ def test_csource_without_removes_other_definitions_only():
     and calls/blocks inside the kept function's body."""
     source = (
         "int other(int x);\n"
-        "#pragma optimization_level 0\n"
         "int other(int x) {\n"
         "    return x + 1;\n"
         "}\n"
-        "#pragma optimization_level reset\n"
+        "#pragma optimization_level 0\n"
         "int target(int x) {\n"
         "    while (other(x)) {\n"
         "        x--;\n"
         "    }\n"
         "    return x;\n"
         "}\n"
+        "#pragma optimization_level reset\n"
         "int third(void) { return 0; }\n"
     )
     cleaned = csource.without(source, ["other", "third"])
     assert "int other(int x);" in cleaned
     assert "return x + 1;" not in cleaned
-    assert "optimization_level" not in cleaned
+    assert "#pragma optimization_level 0\n" in cleaned
+    assert "#pragma optimization_level reset\n" in cleaned
     assert "int third(void)" not in cleaned
     assert "int target(int x)" in cleaned
     assert "while (other(x))" in cleaned
+
+
+def test_csource_without_strips_only_removed_functions_pragmas():
+    """Removing a wrapped function strips both its push and reset without touching a wrapped neighbour or a following
+    GLOBAL_ASM stub (or pragmas after a blank line)."""
+    source = (
+        "#pragma optimization_level 0\n"
+        "int keep(void) { return 1; }\n"
+        "#pragma optimization_level reset\n"
+        "#pragma optimization_level 0\n"
+        "int drop(void) { return 2; }\n"
+        "#pragma optimization_level reset\n"
+        '#pragma GLOBAL_ASM("asm/nonmatchings/main/next.s")\n'
+        "\n"
+        "#pragma optimization_level 0\n"
+        "int after(void) { return 3; }\n"
+        "#pragma optimization_level reset\n"
+    )
+    cleaned = csource.without(source, ["drop"])
+    assert "int drop(void)" not in cleaned
+    assert cleaned.count("#pragma optimization_level 0") == 2
+    assert cleaned.count("#pragma optimization_level reset") == 2
+    assert "int keep(void)" in cleaned
+    assert "int after(void)" in cleaned
+    assert '#pragma GLOBAL_ASM("asm/nonmatchings/main/next.s")' in cleaned
+
+    unwrapped = (
+        "#pragma optimization_level 0\n"
+        "int keep(void) { return 1; }\n"
+        "#pragma optimization_level reset\n"
+        "int drop(void) { return 2; }\n"
+        '#pragma GLOBAL_ASM("asm/nonmatchings/main/next.s")\n'
+    )
+    cleaned = csource.without(unwrapped, ["drop"])
+    assert "int drop(void)" not in cleaned
+    assert "#pragma optimization_level 0\nint keep(void) { return 1; }\n#pragma optimization_level reset\n" in cleaned
+    assert '#pragma GLOBAL_ASM("asm/nonmatchings/main/next.s")' in cleaned
+
+    blank_gap = (
+        "int drop(void) { return 2; }\n"
+        "\n"
+        "#pragma optimization_level 0\n"
+        "int after(void) { return 3; }\n"
+        "#pragma optimization_level reset\n"
+    )
+    cleaned = csource.without(blank_gap, ["drop"])
+    assert "int drop(void)" not in cleaned
+    assert "#pragma optimization_level 0\nint after(void) { return 3; }\n#pragma optimization_level reset\n" in cleaned
 
 
 def test_rom_attempt_many_strips_other_definitions(tmp_path, monkeypatch):
@@ -294,7 +343,7 @@ def test_export_rom_strips_extra_functions_from_matched_source(tmp_path, monkeyp
     real_run = subprocess.run
 
     def fake_run(argv, *args, **kwargs):
-        if len(argv) >= 2 and argv[1] == "build.py":
+        if len(argv) >= 2 and argv[-1] == "build.py":
             return SimpleNamespace(returncode=0, stdout="identical\n", stderr="")
         return real_run(argv, *args, **kwargs)
 
@@ -337,7 +386,7 @@ def test_export_rom_falls_back_when_extra_functions_remain(tmp_path, monkeypatch
     real_run = subprocess.run
 
     def fake_run(argv, *args, **kwargs):
-        if len(argv) >= 2 and argv[1] == "build.py":
+        if len(argv) >= 2 and argv[-1] == "build.py":
             return SimpleNamespace(returncode=0, stdout="identical\n", stderr="")
         return real_run(argv, *args, **kwargs)
 

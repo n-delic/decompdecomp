@@ -93,8 +93,8 @@ class JudgeMixin:
         fork = self.fork_slug(project)
         head = (f"## CLAIMED {len(rows)} small functions: {', '.join(names)}\n"
                 f"Write all of them, then judge them in one call: compile_and_diff(function=\"{', '.join(names)}\", "
-                f"source=<all {len(rows)} definitions>). Each is judged on its own and saved as soon as it matches; "
-                "then fix what's left (one at a time is fine). release_function any you can't do.")
+                f"source=<all {len(rows)} definitions>). Each is judged on its own (the other definitions removed) and "
+                "saved as soon as it matches; then fix what's left (one at a time is fine). release_function any you can't do.")
         briefs = [self.forks.brief(r, agent, "CLAIMED") if fork else self._brief(r, agent, "CLAIMED") for r in rows]
         return "\n\n---\n\n".join([head, *briefs])
 
