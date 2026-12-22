@@ -260,6 +260,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   list pointer steps in the `for` header after the counter (`count--, s++`). The same statements on separate lines gave 360, on one
   line 0 (from the saved near-match 380 -> 100 -> 20 -> 0; decomp-repair `packet_statements_line_join`,
   `counted_for_cursor_step_to_header`, `parameter_copy_drop`, docs/learnings/function/ido-o2-returned-cursor-packets-one-line.md).
+- **IDO `-O2`, a text drawer (glyph lookup, then `0xE4`/`0xE1`/`0xF1` packets on a returned cursor) kept in the thousands under `-O1`:** write it from
+  `gSPTextureRectangle` under `-O2 -mips2`: one line a packet on the parameter itself, `_SHIFTL`'s masks even where they change nothing (`(r & 0xFF) << 24`,
+  `((s << 5) & 0xFFFF) << 16`), globals by name (no `p = &G`), the string stepped as the parameter (50 at once; then the two stores each arm shares in the other
+  order, 0). From m2c's draft the library goes 3915 -> 0 in six steps (decomp-repair #4388's rules,
+  docs/learnings/function/ido-o2-text-drawer-returned-cursor-from-draft.md).
 - **IDO `-O2`, `sb $zero` to a global, three more off the next byte's own symbol (`2`, `1`, `0($v0)`), then `swl`/`swr` pairs and a
   terminator byte:** one buffer: `u8 *ptr = G;` (declared before the record), `for (i = 0; i < 4; i++) { *ptr++ = 0; }`, the record copied
   whole through the cursor, `ptr += sizeof(rec); ptr[0] = 0xFE;`, a `u8` parameter (libultra's serial packets; 4190 -> 0; decomp-repair
