@@ -3,6 +3,7 @@ DECOMP_COMPILE_DIR, the include directory cached once per header version instead
 folder, the compiler's own temporary files, and what happens when the chosen folder can't be used. A Deep
 permuter search compiles every variant it tries, and every one of them wrote to the disk."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ import pytest
 
 from decompnet import compiler, seeds, wsl
 from decompnet.compiler import CompilerConfig, compile_source
+from decompnet.forks.project import ForkProject
 
 # A stand-in compiler: its object is the folder it ran in, so a test can see where the compile's files went.
 WHERE = [sys.executable, "-c", "import os; open('func.o', 'wb').write(os.getcwd().encode())"]
@@ -645,3 +647,27 @@ def test_m2c_works_in_the_chosen_folder_and_falls_back_when_it_cannot(tmp_path, 
     said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("compile folder")]
     assert len(said) == 1 and "No space left" in said[0]
     assert not list(chosen.iterdir())
+
+
+def _build_temp(root, created):
+    """The temp folder a project's build step gets, as a program it runs sees it."""
+    root.mkdir(exist_ok=True)
+    (root / ".decomp.wtf.json").write_text(json.dumps({"created": created}))
+    ok, said = ForkProject(root).run([sys.executable, "-c", "import tempfile; print('temp=' + tempfile.gettempdir())"],
+                                     log=lambda *_: None)
+    assert ok, said
+    return Path(said.split("temp=", 1)[1].splitlines()[0])
+
+
+def test_a_game_started_from_scratch_builds_with_its_temp_files_in_the_compile_folder(tmp_path, monkeypatch,
+                                                                                      no_temp_vars):
+    system = _system_temp(monkeypatch, tmp_path)
+    for name in ("TEMP", "TMP"):
+        monkeypatch.setenv(name, str(system))
+    root = tmp_path / "project"
+    assert _build_temp(root, "from scratch").samefile(system)  # no compile folder: as before
+    folder = _chosen(tmp_path)
+    assert _build_temp(root, "from scratch").samefile(folder)
+    assert _build_temp(root, "from a fork").samefile(system)  # a fork's build steps aren't decompdecomp's
+    folder.rmdir()  # a RAM disk after a restart: the build still works
+    assert _build_temp(root, "from scratch").samefile(system)

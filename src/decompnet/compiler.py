@@ -401,12 +401,7 @@ def _cached_headers(files: dict[str, bytes], parent: str | None):
         # every file, not just the folder: a RAM disk can be made again empty, and a system cleans old files one by one
         # from its temp folders (macOS's after 3 days, in use or not), where the chosen folder may be
         if slot is None or not all(f.is_file() for f in slot[2]):
-            root = _CACHE_ROOTS.get(where[0])
-            if root is None or not root.is_dir():
-                if (gone := _CACHE_HELD.pop(root, None)) is not None:
-                    gone.close()  # the lock of a cache that vanished
-                root = _CACHE_ROOTS[where[0]] = _new_cache_root(parent)
-            entry = Path(tempfile.mkdtemp(dir=root))
+            entry = Path(tempfile.mkdtemp(dir=_cache_root(parent)))
             try:
                 _write_headers(files, entry)
             except BaseException:
@@ -447,6 +442,26 @@ def _lock(path: Path, create: bool):
         f.close()
         return None
     return f
+
+
+def _cache_root(parent: str | None) -> Path:
+    """This process's cache in `parent`, made when there's none (yet, or any more). Called with _CACHE_LOCK held."""
+    root = _CACHE_ROOTS.get(parent or "")
+    if root is None or not root.is_dir():
+        if (gone := _CACHE_HELD.pop(root, None)) is not None:
+            gone.close()  # the lock of a cache that vanished
+        root = _CACHE_ROOTS[parent or ""] = _new_cache_root(parent)
+    return root
+
+
+def project_work_dir(project: Path) -> Path:
+    """Where a project's working copy goes (ForkProject.working_copy): in this process's cache, so it's private to the
+    user and removed as the cache is, where compiles work (chosen_compile_dir)."""
+    name = hashlib.sha256(str(project).encode()).hexdigest()[:8]  # (short: old compilers on Windows take 260 letters)
+    with _CACHE_LOCK:
+        work = _cache_root(chosen_compile_dir()) / "projects" / name
+        work.mkdir(parents=True, exist_ok=True)
+    return work.resolve()  # (macOS's temp folder is itself behind a link: a file's path in it came out as outside it)
 
 
 def _new_cache_root(parent: str | None) -> Path:

@@ -524,6 +524,7 @@ class WindowsPC(Console):
     # the symbol tools/names.py gives it, and the report keeps that symbol. A real name is kept by address in
     # functions.json's "names", which names.py reads too, so a renamed function still pairs (and so do its callers).
     renames_in_report = False
+    builds_in_temp = True
     names_structors = True  # names.py pairs ??0CFoo@@... and ??1CFoo@@... with the function named CFoo::CFoo, ~CFoo
 
     def rename_symbol(self, fp, version: str, old: str, new: str) -> dict:
