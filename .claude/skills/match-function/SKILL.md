@@ -303,6 +303,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `cvt.s.d` write again:** the parameter holds every step: `arg0 = fabs(E + arg0);`, `arg0 = arg0 - 0.5; return 1.0 - 2.0 * arg0;`, not
   m2c's temporary and one-expression `return` (55 -> 25 -> 0; decomp-repair `dead_param_inplace_reuse` then `local_stepped_in_place`,
   docs/learnings/function/ido-o2-float-parameter-stepped-through-falloff.md).
+- **IDO `-O2`, float products shared by several stores, computed in the target just above the store that first reads each, and
+  register rows everywhere:** the products' frame homes read downwards (the first `swc1` of each) are the order of their
+  statements: write them all in one block before the first store, in that order (7311 -> 0; decomp-repair
+  `ido_quaternion_products_before_matrix`, docs/learnings/finding/ido-o2-shared-product-homes-give-statement-order.md).
 - **IDO `-O2`, a constant two expressions share is in `$v1` where the target has `$t6` and a `move $at, $t6` after a division's
   overflow check:** m2c spread a product out, `(x * -0x100) + 0x1F400`; write `(500 - x) * 256` (165 -> 0; decomp-repair
   `scaled_difference_numerator_factored`). A target with `bnel`/`bgezl` is `-mips2`, whatever flags the brief's neighbours line
