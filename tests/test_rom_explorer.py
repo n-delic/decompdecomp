@@ -131,6 +131,18 @@ def test_data_the_code_references_past_its_segment_is_mapped_up_to_its_bss():
     assert all(r['end']<=0x100 for r in report['regions'] if r['mappings'])
 
 
+def test_data_read_at_its_physical_address_is_mapped_with_the_segment():
+    # A segment run through the TLB names its data without the 0x80000000.
+    image=bytes(range(256))*0x100
+    refs=[(4,5,0x400),(8,5,0x800),(12,5,0xc10),(16,5,0xc20)]
+    report=analyse(image,[mapping(end=0x100)],[function(relocs=refs)],[])
+    mapped=[r for r in report['regions'] if r['mappings']]
+    assert mapped[-1]['end']==0xc30 and mapped[-1]['mappings'][0]['address']>=0x80000000
+    # Too few such numbers are more likely constants than addresses.
+    report=analyse(image,[mapping(end=0x100)],[function(relocs=refs[:2])],[])
+    assert all(r['end']<=0x100 for r in report['regions'] if r['mappings'])
+
+
 def test_compressed_stream_crosses_page_boundary_and_only_validated_extent_is_counted():
     stream=zlib.compress(b'hello world'*100)
     offset=PAGE_BYTES-1
@@ -1150,6 +1162,34 @@ def test_offset_tables_name_the_files_they_divide_the_image_into(layout):
     assert [files[f'{name}/{i}'] for i in range(20)]==[(data+a,data+b) for a,b in zip(offsets,offsets[1:])]
     assert any(e['label']=='Offset table (20 files)' for r in rows if r['start']==TABLE_AT for e in r['evidence'])
     assert not [r for r in rows if data<=r['start']<data+offsets[-1] and r['kind']=='unknown']
+
+
+def test_a_table_of_starts_followed_by_their_ends_names_the_last_file():
+    # An N64 adventure game keeps each archive as a table of starts, then the matching ends: read as one table of
+    # offsets, the last file of every archive (259 KB of one game) showed as unknown.
+    image,data,offsets=_offset_table_image('absolute')
+    image=bytearray(image)
+    words=[data+o for o in offsets]
+    struct.pack_into(f'>{2*len(words)-2}I',image,TABLE_AT,*words[:-1],*words[1:])
+    rows=analyse(bytes(image),[],[],[])['regions']
+    name=f'offset table {TABLE_AT:#x}'
+    last=[r for r in rows if r['archive_path']==f'{name}/19']
+    assert (min(r['start'] for r in last),max(r['end'] for r in last))==(data+offsets[-2],data+offsets[-1])
+
+
+def test_a_table_of_start_end_pairs_names_every_file():
+    image,data,offsets=_offset_table_image('absolute')
+    image=bytearray(image)
+    words=[data+o for o in offsets]
+    struct.pack_into(f'>{2*len(words)-2}I',image,TABLE_AT,*[w for pair in zip(words,words[1:]) for w in pair])
+    rows=analyse(bytes(image),[],[],[])['regions']
+    name=f'offset table {TABLE_AT:#x}'
+    spans={}
+    for r in rows:
+        if r['archive_path']:
+            lo,hi=spans.get(r['archive_path'],(r['start'],r['end']))
+            spans[r['archive_path']]=(min(lo,r['start']),max(hi,r['end']))
+    assert [spans[f'{name}/{i}'] for i in range(20)]==[(data+a,data+b) for a,b in zip(offsets,offsets[1:])]
 
 
 def test_rising_words_inside_a_validated_asset_are_its_fields_not_a_file_table():

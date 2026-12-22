@@ -35,6 +35,7 @@ MIN_TABLE_BYTES = 64 * 1024  # what the files of one table must span, at least
 MAX_BASE_SEARCHES = 4  # tables per scan whose base is looked for in the image
 MAX_LZHUF_EXPANSION = 32 * 1024 * 1024  # what the tables' LZHUF files may expand to per scan (pure Python: ~5 s)
 CONTINUATION_SLACK = 0x1000  # bytes a segment's continuation may run past the last address the code references
+ALIAS_REFERENCES = 4  # physical-address references needed before they count: small numbers are easy to mistake for them
 BOOT_COPY = 0x100000  # how much of a cartridge the N64's boot code copies to RAM
 MAX_REFERENCE_GAP = 0x4000  # a longer stretch of addresses the code never names ends a segment's data
 BOOT_REFERENCES = 16  # addresses that must name a gap at the boot segment's offset, when its own offset names none
@@ -183,7 +184,7 @@ def _offset_table_clues(image, functions, big_endian, check, inside=()):
     inside=sorted(inside);inside_starts=[a for a,_ in inside];inside_ends=[]
     for a,b in inside:inside_ends.append(max(inside_ends[-1] if inside_ends else 0,b))
 
-    def table(start,values):
+    def table(start,values,extent=None):
         """The table's clues, or [] when these words don't describe files."""
         i=bisect.bisect_right(inside_starts,start)-1
         if i>=0 and start<inside_ends[i]:return []
@@ -203,7 +204,7 @@ def _offset_table_clues(image, functions, big_endian, check, inside=()):
         claimed.append((files[0][0],files[-1][1]))  # several tables into the same data (sub-indexes) name it once
         origin='ROM 0' if not base else 'the table itself' if base==start else f'{base:#x}, where most files begin after padding'
         name=f'offset table {start:#x}'
-        clues=[dict(offset=start,size=4*len(values),kind='container',label=f'Offset table ({len(files):,} files)',
+        clues=[dict(offset=start,size=extent or 4*len(values),kind='container',label=f'Offset table ({len(files):,} files)',
                     confidence='tentative',reason=f'{len(values):,} rising, aligned offsets, counted from {origin}, that '
                     'divide the image into files outside the table and any function. Inferred from the words alone: '
                     'the code that reads the table has not been found.')]
@@ -220,10 +221,32 @@ def _offset_table_clues(image, functions, big_endian, check, inside=()):
     for i,v in enumerate(words):
         if i%65536==0:check()
         if v%4 or v>size or run and v<=words[i-1]:
-            if run>MIN_TABLE_FILES:clues+=table(4*(i-run),words[i-run:i])
+            if run>MIN_TABLE_FILES:
+                values=words[i-run:i]
+                # A table of starts followed by the table of their ends: the second repeats the starts from the
+                # second on and adds the last file's end, which the starts alone leave unmapped.
+                skip=0 if values[0] else 1  # a zero word of padding before the table joins its run
+                starts=values[skip:]
+                end_at=i+len(starts)-1
+                last=words[end_at] if end_at<len(words) else 0
+                if words[i:end_at]==starts[1:] and starts[-1]<last<=size and not last%4:
+                    clues+=table(4*(i-run+skip),starts+(last,),extent=8*len(starts))
+                else:clues+=table(4*(i-run),values)
             run=0 if v%4 or v>size else 1
         else:run+=1
     if run>MIN_TABLE_FILES:clues+=table(4*(len(words)-run),words[len(words)-run:])
+    # Tables of (start, end) pairs where each file ends at the next one's start: the words repeat, so they never rise
+    # strictly. An N64 adventure game lists its ~70 streams this way (240 KB shown as unknown).
+    i=0
+    while i<len(words)-3:
+        if i%65536==0:check()
+        if words[i+1]!=words[i+2] or not words[i]<words[i+1] or words[i]%4:
+            i+=1;continue
+        j,values=i,[words[i]]
+        while j+1<len(words) and words[j]==values[-1]<words[j+1]<=size and not words[j+1]%4:
+            values.append(words[j+1]);j+=2
+        if len(values)>MIN_TABLE_FILES:clues+=table(4*i,tuple(values),extent=4*(j-i))
+        i=max(j,i+1)
     return clues
 
 
@@ -350,7 +373,14 @@ def _continuations(segments, functions, symbols, assets, size):
                 reach = max(reach, ends.get(a, a+1), a+1)
             return named, reach
         owner = 'the segment'
+        name_base = base
         named, reach = named_at(base)
+        # A game that runs a segment through the TLB at its physical address names its data there: one N64 game's
+        # jump tables and floats after its 45 KB overlay are read at 0x0020A810, not 0x8020A810.
+        if not named and base+lo >= 0x80000000:
+            aliased, reached = named_at(base-0x80000000)
+            if len(aliased) >= ALIAS_REFERENCES:
+                named, reach, name_base = aliased, reached, base-0x80000000
         # A packed model-and-level game's second segment runs from a relocated copy, while the 160 KB of data after
         # it stays where the boot code loaded it: the first segment's offset, which 687 of its addresses name.
         boot = code[0]['vram'] - code[0]['rom_start']
@@ -358,10 +388,10 @@ def _continuations(segments, functions, symbols, assets, size):
             named, reach = named_at(boot)
             if len(named) < BOOT_REFERENCES:
                 continue
-            base, owner = boot, code[0]['name']
+            base, name_base, owner = boot, boot, code[0]['name']
         if not named:
             continue
-        end = min(limit, reach-base)
+        end = min(limit, reach-name_base)
         end = limit if limit-end <= CONTINUATION_SLACK else min(limit, (end+15) & ~15)
         reason = (f"Past the end of {s['name']}, and the code references it ({len(named)} addresses): "
                   f"data that loads with {owner}, at its ROM-to-RAM offset.")
