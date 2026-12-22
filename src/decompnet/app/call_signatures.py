@@ -8,8 +8,8 @@ spelling of the code around such a call; the fix was the call. This compares, fo
 
 - its argument count with the callee's matched definition (strong: the matched C compiles to the callee's bytes) and
   with the shared header's prototype, and the two of those with each other (return type too);
-- with the target's call site (MIPS): the argument registers it sets before the `jal` (a lower bound of the
-  arguments) and whether it reads `$v0` after it (the result used or not);
+- with the target's call site (MIPS): the argument registers and outgoing stack words (`0x10($sp)` on) it sets before
+  the `jal` (a lower bound of the arguments) and whether it reads `$v0` after it (the result used or not);
 - the function's own parameters with what its matched callers pass and what its target reads before writing.
 
 Each finding names the concrete edit. Pure: the worker (hosted_judge `signatures`) gathers the sources. A lead, not
@@ -172,7 +172,8 @@ def _jumps(mnemonic):
 
 
 def call_sites(asm, aliases=None):
-    """[{'callee', 'arg_regs' (highest $aN set before the jal, +1), 'set_args' (the positions of the $aN set there),
+    """[{'callee', 'arg_regs' (highest $aN set before the jal, +1), 'set_args' (the argument positions set there: the $aN, and
+    the outgoing stack words from `0x10($sp)` as 4 on),
     'result' (True read, False overwritten unread, None unknown)}] for each `jal` of a MIPS target. `aliases` maps the
     assembly's labels to function names."""
     aliases = aliases or {}
@@ -181,14 +182,16 @@ def call_sites(asm, aliases=None):
     for i, (mnemonic, ops, _) in enumerate(insns):
         if mnemonic != 'jal' or not ops:
             continue
-        written = set()
+        written, stacked = set(), set()
         if i + 1 < len(insns):
             written |= _writes(*insns[i + 1][:2])  # the delay slot
+            stacked |= _stack_arguments(*insns[i + 1][:2])
         for j in range(i - 1, -1, -1):
             m, o, label = insns[j]
             if _jumps(m) or (j > 0 and _jumps(insns[j - 1][0])):  # a branch, or the delay slot of one
                 break
             written |= _writes(m, o)
+            stacked |= _stack_arguments(m, o)
             if label:
                 break
         arg_regs = max((ARG_REGS.index(r) + 1 for r in written if r in ARG_REGS), default=0)
@@ -213,8 +216,29 @@ def call_sites(asm, aliases=None):
             if m.startswith('b') or m == 'j':
                 break
         out.append({'callee': aliases.get(ops[0], ops[0]), 'arg_regs': arg_regs, 'result': result,
-                    'set_args': sorted(ARG_REGS.index(r) for r in written if r in ARG_REGS)})
+                    'set_args': sorted({ARG_REGS.index(r) for r in written if r in ARG_REGS} | stacked)})
     return out
+
+
+STACK_STORE = re.compile(r'^(?:sw|sh|sb|swc1)$')
+STACK_SLOT = re.compile(r'^(-?(?:0x[0-9A-Fa-f]+|\d+))\(\$sp\)$')
+
+
+def _stack_arguments(mnemonic, ops):
+    """The argument positions from 4 on that a store to the outgoing area sets (o32: the fifth argument at `0x10($sp)`,
+    the sixth at `0x14($sp)`): a loader's `sw $v0, 0x10($sp)` before `jal` was advised away as m2c's guess because only
+    `$a0`-`$a3` were read, and the exact caller passes it."""
+    if not STACK_STORE.match(mnemonic) or len(ops) < 2:
+        return set()
+    hit = STACK_SLOT.match(ops[1].replace(' ', ''))
+    if not hit:
+        return set()
+    offset = int(hit[1], 0)
+    return {4 + (offset - 0x10) // 4} if offset >= 0x10 else set()
+
+
+def _argument_place(position):
+    return ARG_REGS[position] if position < len(ARG_REGS) else f'0x{0x10 + 4 * (position - len(ARG_REGS)):X}($sp)'
 
 
 def entry_params(asm):
@@ -290,15 +314,14 @@ def check(name, source, header='', callee_sources=None, caller_sources=None, asm
         if definition and definition['params'] is not None and not definition['varargs'] and n != definition['params']:
             if n > definition['params']:
                 extra = call['args'][definition['params']:]
-                kept = [ARG_REGS[p] for p in range(definition['params'], min(n, len(ARG_REGS)))
-                        if p in loaded[id(call)]]
+                kept = [_argument_place(p) for p in range(definition['params'], n) if p in loaded[id(call)]]
                 if kept:
                     # The matched callee ignores the argument, but this caller's code loads it: dropping it loses
                     # those instructions, so the exact source passes it.
                     add('extra-argument-loaded', callee, call['line'],
                         f"{where} passes {n} argument{'s' if n != 1 else ''}; {callee}'s matched C takes "
                         f"{definition['params']}, but the target sets {', '.join(kept)} just before the call: keep the "
-                        f"argument unless that register is only a temporary there (declare {callee} with the extra "
+                        f"argument unless it only still held a temporary there (declare {callee} with the extra "
                         f"parameter, or with `()`, for this caller).")
                 else:
                     add('extra-argument', callee, call['line'],

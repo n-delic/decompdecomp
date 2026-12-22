@@ -59,6 +59,23 @@ def test_an_argument_the_target_loads_for_the_call_is_not_advised_away():
     assert "the target sets $a1 just before the call: keep the argument" in kept["text"] and "drop" not in kept["text"]
 
 
+def test_a_fifth_argument_the_target_stores_to_the_outgoing_area_is_not_advised_away():
+    # A loader passes a fifth argument at 0x10($sp) that the callee's matched C never reads: the exact caller passes it
+    # (an N64 race setup, 191 instructions, 0 with it).
+    source = "void *find(u8 *, s16 *, s8, s8, s32);\nvoid f(void) {\n    s16 sp18;\n    find(0, &sp18, 0, 0, 1);\n}\n"
+    callees = {"find": "void *find(u8 *name, s16 *out, s8 lo, s8 hi) { return 0; }"}
+    asm = ("glabel f\n/* */ addiu $a1, $sp, 0x18\n/* */ addu $a0, $zero, $zero\n/* */ addiu $v0, $zero, 0x1\n"
+           "/* */ sw $v0, 0x10($sp)\n/* */ addu $a2, $zero, $zero\n/* */ jal find\n/* */ addu $a3, $zero, $zero\n"
+           "/* */ jr $ra\n/* */ nop\n")
+    assert cs.call_sites(asm)[0]["set_args"] == [0, 1, 2, 3, 4]
+    found = cs.check("f", source, "", callees, {}, asm)
+    assert ("extra-argument", "find") not in kinds(found)
+    kept = next(f for f in found if f["kind"] == "extra-argument-loaded")
+    assert "the target sets 0x10($sp) just before the call" in kept["text"]
+    plain = asm.replace("/* */ sw $v0, 0x10($sp)\n", "")
+    assert ("extra-argument", "find") in kinds(cs.check("f", source, "", callees, {}, plain))
+
+
 def test_the_target_call_site_reads_argument_registers_and_the_result():
     sites = cs.call_sites(ASM)
     assert [(s["callee"], s["arg_regs"], s["result"]) for s in sites] == [
