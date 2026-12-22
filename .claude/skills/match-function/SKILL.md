@@ -146,6 +146,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   the wrong way round and won't exchange: `(1 << i) & *G` reads a record's first member (155 -> 0; decomp-repair
   `nested_ne_expression_switch`, `bit_test_first_member`,
   docs/learnings/function/ido-o1-switch-on-masked-field-and-first-member-bit-test.md).
+- **IDO `-O1`, the arms of m2c's `if (v != A) { if (v != B) { if (v == C) {..} } else {..} } else {..}` in another order than the
+  target's, extra saved registers and a larger frame:** a `switch` on the expression, C's arm first and the others in the order
+  of their labels; then the `register` locals written where they are used (`f() % (c ? 7 : 9)`, `if (G-- == 0)`, `g(p, f(r) * K)`:
+  each alone may be worse) and dropped (2450 -> 0; decomp-repair `nested_ne_three_case_switch`, `saved_call_result_argument_inline`,
+  `row_product_before_column_index`, docs/learnings/function/ido-o1-three-case-ladder-and-undeclared-saved-values.md).
 - **IDO `-O1`, register rows nearly everywhere with every opcode right, and `(A == p[0]) && (B == (s8)p[1]) && (C == p[2])` on a
   byte pointer whose loads come out the other way round:** the pointer is a record's; read named members (`p->y`; an array
   member or `*(s8 *)(p + 1)` changes nothing), and take a counted list's row as an element (`&list->e[list->n]`), not
