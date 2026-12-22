@@ -249,6 +249,12 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   the records and it is nearly exact at once (an 843-instruction bank loader: 11974 -> 1125 at the first compile, then the byte sum's high half
   first, 0); from the draft decomp-repair #4622's rules and the older families do it (12054 -> 0,
   docs/learnings/function/ido-o1-sample-bank-loader-from-draft.md).
+- **IDO `-O1`, a function everybody released as too large (3939 instructions, best 102682):** size is no obstacle at -O1, where a wrong
+  statement costs its own rows and the register round after it. Read the whole target once and write it typed: records for the arrays, the
+  `sw` homes in descending order as the declarations, `for`/`switch`/`return` for the gotos (15368 at the first compile, rules to 0). Then: a
+  pointer and field loaded again after a test is `if (c) { WORK } else { return; }`, not a leaving guard; `andi $s4, $v0, 0xFF` is a `u8` callee.
+  Before reading a large best's diff, check that its `temp_sN` pointers are `register` (102682 -> 45523;
+  docs/learnings/function/ido-o1-menu-screen-drawer-typed-from-target.md).
 - **IDO `-O1`, a best stuck in the tens of thousands and an m2c draft full of `var_s0_2`, `(v + 1) & 0xFF` and `goto loop_N`:** start from
   the draft: every `var_sN`/`temp_sN` is a `register` local, the webs of one register one `register u8` (31709 -> 12587 alone), declared in `$sN`
   order above the stack locals; then byte `for` loops, `sp58[i]` for `M2C_FIELD((sp + i), ..)`, `!(x % 4)` for `(x % 4) == 0` (0; decomp-repair
