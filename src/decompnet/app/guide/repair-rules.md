@@ -128,7 +128,10 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   (`{group:strip}` without surrounding blanks). A later site never takes text an earlier site took. `where` guards:
   `group_equals_any`, `group_differs` (`{"group": "g1", "from": ["g2"]}`: the text of `g1` is none of the others',
   as in "the two operands are not the same variable"), `declared_type` (the named group is declared an integer in the
-  function, or a 64-bit one with `"kind": "int64"`) and `asm_matches`. (Library releases before `group_differs` refuse a rule that has it.)
+  function, or a 64-bit one with `"kind": "int64"`), `never_written_through` (`{"never_written_through": "g"}`: the named
+  group is a pointer the body only reads through, never writing its pointee or handing its value on, as adding `const`
+  to it needs) and `asm_matches`. (Library releases before `group_differs` or `never_written_through` refuse a rule that
+  has them.)
 - `{"asm_matches": "..."}` takes a site only when the target's assembly agrees with it: a multi-line regular expression
   on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
   the text the site captured. `"^addiu (?P<r>\\$\\w+), \\$\\w+, %lo\\({sym}\\)\\naddiu \\$\\w+, (?P=r), {k}$"` asks for
