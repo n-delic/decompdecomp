@@ -151,6 +151,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   worse or no better, together 615 -> 0 (decomp-repair `texture_rect_member_fields`). Writing the whole display list from the
   SDK macros on a record parameter was exact at once: try that before tuning a searched best
   (docs/learnings/function/ido-o1-texture-rectangle-member-fields.md).
+- **IDO `-O1`, a call's 64-bit result (`$v0`/`$v1`) stored to the stack right after the `jal` where the target subtracts from it
+  directly, and the frame 8 or 16 bytes too large:** the value read after the call is a record member, not `*(s64 *)(p + K)`,
+  with the call inline and `+=` kept: `p->total += osGetTime() - p->start;` (996 -> 0; decomp-repair rule
+  `int64_call_difference_member`, docs/learnings/function/ido-o1-int64-call-difference-member.md).
 - **IDO `-O1`, an arm that calls and returns sits after the loop's `bne` where the target has it before the counter's step:** m2c's
   `goto` loop with the test inside one arm; write `do { ..; if (c) { .. } else { ..; return i; } i += 1; } while (T != K);`
   (755 -> 5). An `addu` with the scaled index before the base in a loop test that steps the counter: a subscript, `p[++i].flags`,
