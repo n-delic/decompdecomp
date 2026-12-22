@@ -27,10 +27,14 @@ Earlier attempts retyped `vol` (`s32`: 925) and the parameter (`s32 arg1`: 475).
 pinned library found no child. The library's `missing_call_argument_local` has this exact child but declines it on the
 target's listing: its register-setup scan treats every `s`-prefixed op as a store (so `sra $a2` is not a write) and resets
 at each `jal` in text order (so the `$a2` written before the branch over `stop`'s call is lost for `send`); repair
-request 1797899639-05b8.
+request 1797899639-05b8. A third gap shows on the full listing: the prologue parks `arg0` with `addu $a3, $a0, $zero`
+and reads it back as `sll $a1, $a3, 16` before `send`'s `jal`, so once the written registers are carried across the
+branch, the scan's highest written register makes `send` a four-argument call and slot 3 has no local; a register
+read into another argument register before the `jal` is a scratch, not an argument (repair request 1797900093-5c9f).
 
 What is controlled evidence and what is one function:
 
-One function (its twin with `* 0x2C` has the same shape). Reading an unmatched callee's prologue for the argument
+Two functions: the twin with `* 0x2C` and `0x23B` matched with the same edit alone (105 -> 0, app's judge), adapted
+from the first one's C; current decomp-repair main (0.6.1123, `propose --asm`) offered 44 children there, none better. Reading an unmatched callee's prologue for the argument
 registers it saves is the general check: `signatures.py` reported nothing here because both callees are unmatched and
 the header gave two parameters.
