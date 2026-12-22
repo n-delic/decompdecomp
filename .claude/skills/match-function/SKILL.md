@@ -251,7 +251,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   of a file built `-O3`, whose arguments sit where its callers' registers suit. Put it, `static`, in one source with every
   caller, `ido-5.3 -O3 -mips2` first even in a `-mips1` game (audio library: the published bodies, unchanged; 4858 -> 0), and
   send it with `suggest(function, compiler, flags, source)`. Stores above its frame are argument homes: `(offset - frame) / 4`
-  is the parameter's number from 0 (docs/learnings/function/ido-o3-static-decode-chunk-saved-register-arguments.md).
+  is the parameter's number from 0 (docs/learnings/function/ido-o3-static-decode-chunk-saved-register-arguments.md;
+  libultra's `%f`/`%g` layout helper, called once and saved at 32520, was 0 at the first compile from the file's three
+  bodies: docs/learnings/function/ido-o3-static-float-formatter-called-once.md).
 - **IDO `-O2`, only stack rows left: the frame too large and a passed matrix's `addiu $sN, $sp, K` too high:** scalars have frame homes
   at `-O2` too, in declaration order from the top, though they live in registers. Declare the array after every scalar, and
   size it as what it is (`[16]`, not what fills the frame); 3 -> 0 (decomp-repair `ido_local_array_declared_last`,
