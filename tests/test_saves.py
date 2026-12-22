@@ -502,3 +502,39 @@ def test_a_room_guest_takes_the_hosts_function_its_import_did_not_find(tmp_path,
     guest_slug = guest.import_rom(game, confirmed=True, log=lambda *_: None)
     guest.apply_remote_layout(guest_slug, functions, host.layout_symbols(pid))
     assert _functions(guest)["added"] == _functions(host)["added"]
+
+
+def test_join_saved_layout_skips_when_the_same_layout_lists_the_split_tail(tmp_path):
+    """#169: a stale parent entry whose extent covers a split tail that the same layout still lists must not try to
+    rejoin that tail across a gap or destroy a matched tail; removing the tail from the layout still refuses it."""
+    from pathlib import Path
+
+    from decompnet.rom import split
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    cfg = {"kind": "rom", "platform": "ps", "rom": {"sha1": "demo"}}
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,config) VALUES('game','Game',?,?)",
+                         (str(tmp_path / "game"), json.dumps(cfg))).lastrowid
+        db.execute("INSERT INTO context_versions(project_id,version,header,created_at,unit) VALUES(?,1,'',0,'')",
+                   (pid,))
+        for name, address, size, status, matched in (
+            ("ovl_b_func", 0x0FF0, 12, "open", None),
+            ("ovl_b_tail", 0x1000, 16, "matched", "int ovl_b_tail(void) { return 1; }"),
+        ):
+            fn = split.RomFunction(name, address, address - 0x0FF0, "", [
+                split.AsmLine(address - 0x0FF0, address, 0x24020001, "addiu", "$v0, $zero, 1")], Path("unused.s"))
+            db.execute("INSERT INTO functions(project_id,name,vram,size,n_insns,status,unit,asm,matched_source) "
+                       "VALUES(?,?,?,?,1,?,'ovl_b',?,?)",
+                       (pid, name, address, size, status, net._asm_source(fn), matched))
+    net.reader = lambda proj: lambda address, n: b"\0\0\0\1"
+    before = [dict(r) for r in net.store.all("SELECT name,vram,size,status FROM functions ORDER BY name")]
+    saves._join_saved_layout(net, net._project("game"), [
+        {"name": "ovl_b_func", "vram": 0x0FF0, "size": 32, "status": "open"},
+        {"name": "ovl_b_tail", "vram": 0x1000, "size": 16, "status": "open"},
+    ])
+    assert [dict(r) for r in net.store.all("SELECT name,vram,size,status FROM functions ORDER BY name")] == before
+    with pytest.raises(NetworkError, match="already matches"):
+        saves._join_saved_layout(net, net._project("game"), [
+            {"name": "ovl_b_func", "vram": 0x0FF0, "size": 32, "status": "open"},
+        ])

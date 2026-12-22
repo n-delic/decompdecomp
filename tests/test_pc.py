@@ -311,8 +311,11 @@ def test_visual_cpp_2017_files_build_through_wine_with_windows_paths(tmp_path, m
     project = ForkProject(root)
     # what Settings and try_compiler do
     scratch_pe.set_file_compiler(root, "TEST", "src/auto/new.cpp", "MSVC/14.16", "MSVC/6.0")
+    # with no wine to find, the build says how to get it (read when the file builds, not at configure)
+    monkeypatch.setattr(wine_py, "find", lambda: None)
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
-    assert not ok and "DECOMPNET_WINE_PREFIX" in output or "has no wine" in output, output  # (no pack: no wine yet)
+    assert not ok and "has no wine" in output, output
+    monkeypatch.setattr(wine_py, "find", lambda: str(fakes / "wine"))
     for tid in ("msvc2015", "winsdk-10.0.17763"):  # the pack is installed now
         (tmp_path / "toolchains" / tid).mkdir(parents=True)
         (tmp_path / "toolchains" / tid / toolchains.MANIFEST).write_text("{}")
@@ -2391,14 +2394,70 @@ def test_a_dll_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidr
     assert not (tmp_path / "project").exists()
 
 
-def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_refused():
+def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_builds_in_harness_mode(tmp_path, monkeypatch):
+    """A game built mostly with /GL isn't refused: it starts in harness mode, as an Xbox LTCG game does (its units'
+    drivers build with /GL and /LTCG). The user can say otherwise; a 64-bit game is still refused (the harness is
+    32-bit x86 only)."""
     mostly = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
     assert (mostly.whole_program, mostly.compiled) == (300, 400)
-    assert "300 of its 400 compiled files" in mostly.blockers()[0] and "/LTCG" in mostly.blockers()[0]
+    assert mostly.harness() and mostly.blockers() == []
+    harness_said = ("300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions "
+                    "match in harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them")
+    assert mostly.cannot_match() == [harness_said]
+    assert "300 of its 400 compiled files with whole-program optimisation" in mostly.summary()
+    assert mostly.blockers(False)[0] == (
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL and /LTCG): the linker made "
+        "their code for the whole program at once, inlining across files, so no file's code can be matched on its own")
+    assert mostly.cannot_match(False) == [
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
+    assert not scratch_pe.describe(_windows_program(machine=0x8664, rich=[(0x60, 3077, 100), (0x64, 3077, 300)])
+                                   ).harness()  # x64: the harness is 32-bit x86 only
+    # only some files: harness mode too, the rest builds as today
     some = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300), (0x64, 3077, 10)]))
-    assert some.blockers() == [] and some.cannot_match() == [
+    assert some.harness() and some.blockers() == []
+    assert some.cannot_match() == [
+        "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions match in "
+        "harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them"]
+    assert some.cannot_match(False) == [
         "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
     assert "10 of its 310 compiled files with whole-program optimisation" in some.summary()
+    # the user's choice ("on"/"off") overrides the Rich header's word
+    none = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert not none.harness() and none.blockers() == [] and none.cannot_match() == []
+    assert none.harness(True) and none.blockers(True) == [] and none.cannot_match(True) == []
+    assert not none.harness(False)
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    info = scratch_pe.game_info(game)
+    assert info["ltcg"] is True and info["cannot_match"] == [harness_said]
+    assert scratch_pe._whole_program_plan()(None, [])["manifest"] == {"ltcg": True}
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        scratch_pe.game_info(game, False)
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert scratch_pe.game_info(game)["ltcg"] is False
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    # the console asks the question and passes the answer on as True/False (auto: None)
+    pc = consoles.get("pc")
+    seen = {}
+    monkeypatch.setattr(scratch_pe, "create", lambda root, game, **kw: seen.update(kw) or {"platform": "pc"})
+    monkeypatch.setattr(scratch_pe, "tool_args", lambda *a, **k: [])  # (the choice passed on, whatever is installed)
+    for choice, want in (("auto", None), ("on", True), ("off", False), (None, None)):
+        pc.create_project(tmp_path / "x", game, ltcg=choice)
+        assert seen["ltcg"] is want
+
+
+def test_the_imports_ltcg_choice_refuses_a_mostly_gl_game_when_told_off(tmp_path):
+    from decompnet.app.engine import RomNetwork
+
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        net.import_rom(game, confirmed=True, log=lambda *_: None, options={"ltcg": "off"})
+    assert not list((tmp_path / "work").glob("game*"))
 
 
 def test_a_program_for_another_processor_is_the_pcs_and_told_why_it_cant_start(tmp_path):
@@ -6287,3 +6346,60 @@ def test_a_64_bit_game_reaches_the_users_own_x64_copy(tmp_path, monkeypatch):
     # can (installed is True because built.own is found). Before the fix, a 64-bit game got own=None here too.
     rows = scratch_pe.program_compilers(data)
     assert rows and all(installed for *_, installed in rows)
+
+
+# --------------------------------------------------- copies that share a build number (Visual C++ 2005 RTM and SP1)
+def test_builds_md_reads_a_copy_whose_id_names_its_revision():
+    """A copy registered under a build number another copy took is named by its whole file version
+    (own-14.0.50727.762): /MD is still decided by the product that version is, with and without -x64."""
+    dll = scratch_pe.read_pe(_importing(["KERNEL32.dll", "VCRUNTIME140.dll", "api-ms-win-crt-string-l1-1-0.dll"]))
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7")
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7-x64")
+    assert not scratch_pe.builds_md(dll, "own-15.0.30729.1")  # (2008: its msvcr90 isn't yet)
+
+
+def test_set_own_compiler_writes_a_whole_build_id_whole(tmp_path):
+    """A project switched to the copy whose id is its whole file version stores that id everywhere, as it does a
+    three-number one."""
+    root = _project(tmp_path, PROGRAM, ROWS)
+    manifest = {"created": "from scratch", "platform": "pc", "version": "game", "compiler": "MSVC/6.0"}
+    (root / ".decomp.wtf.json").write_text(json.dumps(manifest))
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    fp = ForkProject(root)
+    pc = consoles.get("pc")
+    sources = sorted(pc.file_ranges(fp))
+    pc.set_own_compiler(fp, "MSVC/own-14.0.50727.762", sources)
+    assert 'MSVC_VERSION = "own-14.0.50727.762"' in (root / "tools/configure.py").read_text()
+    assert json.loads((root / ".decomp.wtf.json").read_text())["compiler"] == "MSVC/own-14.0.50727.762"
+    assert pc.file_compiler(fp, "") == "MSVC/own-14.0.50727.762"
+
+
+def test_configure_builds_a_file_with_the_second_of_two_copies_of_one_build_number(tmp_path, monkeypatch):
+    """2005's RTM and SP1 are both 14.0.50727: the second copy's compiler is offered under its whole file version, and
+    a file that names it builds with that copy's cl.exe. A file that named the first copy's before the second was set
+    up builds with the first's still."""
+    root = tmp_path / "project"
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    (root / "src/auto").mkdir(parents=True)
+    (root / "src/auto/one.cpp").write_text("int f(void) { return 1; }\n")
+    (root / "src/auto/two.cpp").write_text("int g(void) { return 2; }\n")
+    config = root / "config/TEST/functions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"exe": "orig/test.exe", "units": {"one": {}, "two": {}}}))
+    (root / "include").mkdir()
+
+    def built_with(one: str, two: str) -> list[str]:
+        """The cl.exe build.ninja gives each file (its `cl =`: the --own arguments in it name every copy's)."""
+        config.with_name("file_compilers.json").write_text(json.dumps({"src/auto/one.cpp": one, "src/auto/two.cpp": two}))
+        own = [replace(c, runner="none") for c in kits.compilers(("visualcpp",))]
+        subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", *scratch_pe.own_compiler_args(own)],
+                       check=True, capture_output=True, timeout=30, cwd=root)
+        ninja = re.sub(r"\$\n\s*", "", (root / "build.ninja").read_text(encoding="utf-8"))  # (its long lines whole)
+        return re.findall(r"^  cl = (.*)$", ninja, re.M)
+
+    _own_copies(tmp_path, monkeypatch, "14.0.50727.42")
+    rtm = str(tmp_path.resolve() / "vc0/VC/bin/cl.exe")
+    assert built_with("own-14.0.50727", "own-14.0.50727") == [rtm, rtm]
+    sp1 = make_vc(tmp_path / "sp1", "14.0.50727.762").resolve() / "bin/cl.exe"
+    toolchains.install("visualcpp", folder=tmp_path / "sp1", accept_license=True, log=lambda *_: None)
+    assert built_with("own-14.0.50727", "own-14.0.50727.762") == [rtm, str(sp1)]
