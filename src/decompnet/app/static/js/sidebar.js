@@ -160,7 +160,16 @@ function renderNav() {
   markNav();
 }
 $("navFilter").addEventListener("input", renderNav);
-$("navSort").addEventListener("change", renderNav);
+/* The chosen sort order is remembered between launches. */
+const NAV_SORT_KEY = "decomp.navSort";
+try {
+  const saved = localStorage.getItem(NAV_SORT_KEY);
+  if (saved && [...$("navSort").options].some((o) => o.value === saved)) $("navSort").value = saved;
+} catch { /* storage off */ }
+$("navSort").addEventListener("change", () => {
+  try { localStorage.setItem(NAV_SORT_KEY, $("navSort").value); } catch { /* storage off */ }
+  renderNav();
+});
 /* The list every NAV_MS (not while the window is hidden), less often after errors or slow answers. */
 const NAV_MS = 5000, NAV_MAX_MS = 30000;
 let navDelay = NAV_MS;

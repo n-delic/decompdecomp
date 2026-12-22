@@ -1077,3 +1077,13 @@ def test_overview_next_step_counts_what_waits_for_the_user():
         pytest.skip("needs node to run the GUI's scripts")
     subprocess.run([NODE, str(Path(__file__).with_name('gui_overview_next.js'))], check=True,
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_the_sidebar_remembers_the_chosen_project_sort_order():
+    """The sort order of the project list reset to the first option on every launch: the choice is now stored and
+    restored (only when it still names an option) before the list first renders."""
+    from pathlib import Path
+    source = (Path(__file__).parents[1] / "src/decompnet/app/static/js/sidebar.js").read_text()
+    assert 'localStorage.getItem(NAV_SORT_KEY)' in source
+    assert 'localStorage.setItem(NAV_SORT_KEY, $("navSort").value)' in source
+    assert source.index("localStorage.getItem(NAV_SORT_KEY)") < source.index("async function navTick")
