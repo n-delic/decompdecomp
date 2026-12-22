@@ -257,6 +257,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   whole through the cursor, `ptr += sizeof(rec); ptr[0] = 0xFE;`, a `u8` parameter (libultra's serial packets; 4190 -> 0; decomp-repair
   `serial_packet_draft_record_copy`, `cleared_channels_cursor_loop`,
   docs/learnings/function/ido-o2-serial-packet-behind-cleared-channel-bytes.md).
+- **IDO, a frameless leaf that writes constant display-list commands (`move $a1, $a0`, then `addiu rN, rM, 0x8` a packet) and returns
+  the cursor, stuck in the thousands under `-O1`:** it is `-O2`: `{ Packet *g = gfx++; g->w0 = A; g->w1 = B; }` a command, one line each,
+  stepping the parameter itself (a local copy 13530, four lines 4900, this 0; decomp-repair `m2c_packet_run_param_cursor` from m2c's
+  draft, docs/learnings/function/ido-o2-draft-packet-run-through-parameter.md).
 - **IDO `-O2`, a loop written as the target shows it, unrolled twice (`if (n & 1) { i = 1; BODY } do { i += 2; BODY BODY } while (i != n);`):**
   one `for (i = 0; i < n; i++)`; its record pointer read again for each record and the reads written as members (`v->x += d->x`, not
   `v->x = *(f32 *)(o + 0xF0) + d->x`); then two registers exchanged in every row is the order of the two loads before the loop (list
