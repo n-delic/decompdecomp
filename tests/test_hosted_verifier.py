@@ -122,14 +122,14 @@ def test_the_judge_uses_this_computers_copy_only_when_it_is_the_same_game(tmp_pa
             return True, None, ""
         if "BROKEN" in source:
             return False, None, "error: expected ';'"
-        return False, SimpleNamespace(score=12), ""
+        return False, SimpleNamespace(score=12, percent=75.0), ""
     monkeypatch.setattr(net, "_judge_with", judge_with)
     good = {"name": "f1", "vram": 0x80001100, "target": bytes([1, 3, 0xE0, 8]).hex()}
     compiler = {"toolchain": "gcc-2.7.2-kmc", "flags": ["-O2"]}
     ask = lambda function, source, slug="game": hosted_judge.judge(  # noqa: E731
         net, {"slug": slug, "function": function, "compiler": compiler, "source": source})
-    assert ask(good, "MATCH") == {"score": 0, "detail": "byte-identical"}
-    assert ask(good, "close")["score"] == 12
+    assert ask(good, "MATCH") == {"score": 0, "detail": "byte-identical", "percent": 100.0}
+    assert ask(good, "close") == {"score": 12, "percent": 75.0, "detail": ""}
     assert ask(good, "BROKEN") == {"score": None, "detail": "error: expected ';'"}
     assert calls[0] == ("f1", "gcc-2.7.2-kmc", ["-O2"])
     assert "another build" in ask(good | {"target": "00000000"}, "MATCH")["error"]

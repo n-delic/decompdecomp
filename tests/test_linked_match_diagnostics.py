@@ -116,17 +116,21 @@ def test_proven_indexed_dispatch_checks_past_first_word():
     linker.elf = SimpleNamespace(get_section=lambda _:Section(sh_type='SHT_PROGBITS'))
     linker.extent = lambda *_:12
     linker.widths = {(1,0):4}
-    linker.significant = lambda _data,_addr,width:width
+    linker.data, linker.target_at = {}, {}  # no other datum of the candidate's to end this one at
     linker._relocs_in = lambda _: [(i,R_MIPS_32,None) for i in (0,4,8)]
     linker._pointee = lambda _,word:(word,None)
+    linker.symtab = SimpleNamespace(iter_symbols=lambda:[])  # no symbol names the table: a switch's
     linker.symbols = SimpleNamespace(label=lambda _:'jtbl')
     linker.problems, linker.data_mismatches = [], []
     linker.required_data_reads, linker.missing_data_reads = [], []
     linker.verify_data(1,0,addr,instructions_exact=True)
     assert linker.problems and len(linker.data_mismatches[0].target) == 12
-    # A table of pointers with no matching dispatch stays on the scalar comparison.
+    # #5648: a run of addresses is compared whole even when no dispatch in the code proves the table's length.
     linker.target.code = b'\0'*len(code)
     linker.problems, linker.data_mismatches = [], []
-    linker.required_data_reads, linker.missing_data_reads = [], []
+    linker.verify_data(1,0,addr,instructions_exact=True)
+    assert linker.problems and len(linker.data_mismatches[0].target) == 12
+    candidate = expected
+    linker.problems, linker.data_mismatches = [], []
     linker.verify_data(1,0,addr,instructions_exact=True)
     assert not linker.problems
