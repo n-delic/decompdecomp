@@ -182,9 +182,14 @@ def handle(net, state: dict, message: dict) -> bool:
         if proj is None:
             return False
         if kind == "match":
-            net.on_match(proj, message["fid"], None, after=message.get("after", True))
+            # Another task may still be building the shared metadata the match's follow-ups read (an error report
+            # logged ReadPending here as a failure): wait it out, the follow-ups are safe to run again.
+            from ..read_cache import patiently
+            patiently(lambda: net.on_match(proj, message["fid"], None, after=message.get("after", True)),
+                      what="the shared metadata a match's follow-ups read")
         elif kind == "improvement":
-            net.on_improvement(proj, message["fid"])
+            from ..read_cache import patiently
+            patiently(lambda: net.on_improvement(proj, message["fid"]), what="the shared metadata an improvement reads")
         else:
             from . import restore_effects
             restore_effects._queue(net, pid, {"slug": proj["slug"], "matched": set(message.get("matched") or ()),

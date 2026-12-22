@@ -1294,7 +1294,7 @@ class Twins:
         archived = self.net.match_library.reuse(self, proj, job) if hasattr(self.net, "match_library") else 0
         if fork:
             matched = archived
-            mine = self.prints(proj)
+            mine = patiently(lambda: self.prints(proj), what='the twin fingerprints')  # (an error report: ReadPending)
             wanted = defaultdict(list)
             for row in self.net.project_store(slug).all("SELECT id FROM functions WHERE project_id=? AND status='open'", proj["id"]):
                 target = mine.get(row["id"])
@@ -1317,7 +1317,7 @@ class Twins:
             return 0
         from .free_candidates import exhausted
         bounded = job is not None and hasattr(job, 'reuse_limit')
-        mine = self.prints(proj)
+        mine = patiently(lambda: self.prints(proj), what='the twin fingerprints')
         wanted: dict[str, list[int]] = defaultdict(list)
         for r in self.net.project_store(slug).all("SELECT id FROM functions WHERE project_id=? AND status='open'", proj["id"]):
             p = mine.get(r["id"])
@@ -1517,7 +1517,7 @@ class Twins:
             self._index_stamps[pid] = stamp
             return counts["n"]
         store = self.net.project_store(pid)
-        prints = self.prints(proj)
+        prints = patiently(lambda: self.prints(proj), what='the twin fingerprints')
         rows = store.all("SELECT id,name,vram,rom_offset,matched_at FROM main.functions WHERE project_id=? AND status='matched' "
                          "AND matched_source IS NOT NULL", proj["id"])
         desired = {

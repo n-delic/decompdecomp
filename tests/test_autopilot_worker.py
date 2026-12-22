@@ -270,3 +270,22 @@ def test_a_child_leaves_saved_folders_to_the_app(tmp_path):
         net._project("game")
     autopilot_worker.forward_effects(net, lambda message: None)
     assert net._project("game")["slug"] == "game"
+
+
+def test_a_match_waits_out_shared_metadata_another_task_is_building(monkeypatch):
+    """An error report: the follow-ups of a worker's match hit ReadPending and were logged as a failed message."""
+    from decompnet import read_cache
+
+    monkeypatch.setattr(read_cache, "PATIENT_PAUSE", 0)
+    net = _Net()
+    real, calls = net.on_match, []
+
+    def busy_once(proj, fid, agent=None, *, after=True):
+        calls.append(fid)
+        if len(calls) == 1:
+            raise read_cache.ReadPending("Shared metadata is still being prepared. Try again shortly.")
+        real(proj, fid, agent, after=after)
+
+    net.on_match = busy_once
+    assert autopilot_worker.handle(net, _state(), {"kind": "match", "pid": 7, "fid": 3}) is False
+    assert calls == [3, 3] and net.matches == [("game", 3, None, True)]

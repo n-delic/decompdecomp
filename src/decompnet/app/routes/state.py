@@ -426,7 +426,7 @@ def register(app: App) -> None:
             return JSONResponse({'url': mcp_url, 'transport': 'Streamable HTTP',
                                  'connections': manual_mcp.connections(settings),
                                  'tools': [t.model_dump(mode='json', by_alias=True) for t in definitions if t.name in keep]})
-        except (NetworkError, ValueError, KeyError) as e:
+        except (NetworkError, ValueError, KeyError, ReadPending) as e:  # ReadPending: 503, the page asks again
             return fail(e)
 
     @mcp.custom_route("/api/restore", methods=["POST"])
