@@ -42,6 +42,16 @@ the neighbours' spelling) on the plain saved best was 460 -> 0. On the saved bes
 (`__repair_literal` local, `do { } while (0)` fence) the read alone gives 420 -> 120, and decomprepair 0.6.716's
 `explicit_loop_backedge` then reaches 0 in one step. The read is the only step the library lacks (same repair request).
 
-Controlled evidence: two functions. A KMC menu handler whose target has an unused `lhu` of a hardware-shadow global right
+Third case (same game, same profile): a 230-instruction menu list cursor handler. The dead `lhu $v0, 0x0($v0)` of
+D_80134840 sits in the delay slot of the first `if`'s `bnez` (`lbu` of the table entry, `lui; addiu` of D_80134840,
+`bnez`, `lhu`), so it runs on both paths. The read is the third statement, after two byte stores and before the `if`:
+`D_800E217E = 0; D_800E217D = 0; *(volatile u16 *)&D_80134840; if (menuItemTable[..] == 0) ...`. Placed after the
+`if`'s opening line it scores 315; after the `if` block, 485. The header does not declare D_80134840, so the candidate
+also needs `extern u16 D_80134840;`. On the saved best (420) the read alone gave 0. The best's phantom `long long` was not
+needed, and of its double `do { } while (0)` fence around `padIndex * 0x30` one level was enough. With no fence the
+score was 205 (an extra `move $a1, $v1` copy in a delay slot), and decomprepair 0.6.716's `record_slot_table` reached 0
+from there in one step. The read is again the only step the library lacks (same repair request, third case).
+
+Controlled evidence: three functions. A KMC menu handler whose target has an unused `lhu` of a hardware-shadow global right
 after the pad read needs the discarded `*(volatile u16 *)&G;` statement. A constant left in `$a0` by a branch's delay
 slot before a `jal` whose own slot is a `nop` belongs to the join, not to the call.
