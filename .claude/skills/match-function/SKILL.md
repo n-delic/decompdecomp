@@ -349,6 +349,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   round and `neg.s` after a `mul.s` instead of before it:** write `a * b - d * c`, and `c * d + b * -a` for `-a * b + c * d`, in every arm
   at once (1850 -> 0; decomp-repair `float_product_pair_return_order`,
   docs/learnings/function/ido-o2-cofactor-product-pair-order.md).
+- **IDO, `lui; ori 0xA4600010; lw; andi 3; bnel`, then four handle bytes compared and stored to `0xA46000NN` in two arms:** the SDK's
+  raw cartridge read, write or DMA (`EPI_SYNC`) under `-O2 -mips2`. From m2c's draft decomp-repair `ido_epi_sync_domain_guard` gives
+  it in one child (5180 -> 0; a sibling with its arms as a `switch` also needs `one_case_default_switch_if_else`). By hand: no
+  address temporary left, the same casts on every register store, the handle's type byte `volatile` if it is a record's member
+  (docs/learnings/function/ido-o2-epi-sync-domain-guard-from-m2c-draft.md).
 - **IDO `-O2`, a constant two expressions share is in `$v1` where the target has `$t6` and a `move $at, $t6` after a division's
   overflow check:** m2c spread a product out, `(x * -0x100) + 0x1F400`; write `(500 - x) * 256` (165 -> 0; decomp-repair
   `scaled_difference_numerator_factored`). A target with `bnel`/`bgezl` is `-mips2`, whatever flags the brief's neighbours line
