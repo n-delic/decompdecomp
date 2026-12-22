@@ -369,6 +369,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **Wrong global types and stale offsets in a saved best** are real source errors: fix them, the score may rise first.
 - **A twin matched already:** adapt its C, then re-read every constant and callee in yours.
 - **Known library code (zlib, libultra, libmus, libgcc):** write it from its reference source, then adjust.
+- **A decompressor stuck in the thousands (m2c: "Flowgraph is not reducible"):** name the format from its constants and write it from
+  the public source. LZO1X: first byte against 0x12, tokens split at 0x40/0x20/0x10, 0xFF a zero byte, distances from 0x801 and
+  0x4000 (6751 after 100 attempts -> 0 at the first compile; docs/learnings/function/ido-o1-lzo1x-decompressor-from-source.md).
 
 ## Claims, submissions and notes
 
