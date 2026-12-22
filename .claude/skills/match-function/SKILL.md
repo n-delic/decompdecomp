@@ -136,6 +136,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   the wrong way round and won't exchange: `(1 << i) & *G` reads a record's first member (155 -> 0; decomp-repair
   `nested_ne_expression_switch`, `bit_test_first_member`,
   docs/learnings/function/ido-o1-switch-on-masked-field-and-first-member-bit-test.md).
+- **IDO `-O1`, a packed word's fields load both halfwords before the bytes where the target loads `lh x; lbu w; lh y; lbu h`:**
+  the reads are record members, not `*(s16 *) (p + 2)` and `p[0x15]`, in the SDK macro's order (`op | x << 12 | y`); each alone
+  worse or no better, together 615 -> 0 (decomp-repair `texture_rect_member_fields`). Writing the whole display list from the
+  SDK macros on a record parameter was exact at once: try that before tuning a searched best
+  (docs/learnings/function/ido-o1-texture-rectangle-member-fields.md).
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
   the object; put the function's matched contiguous predecessors' C in front, back to the nearest one at 0 mod 32 (up
   to seven: a thread entry's was six back), prototypes and data types reconciled; the judge accepts the unit
