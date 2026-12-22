@@ -916,3 +916,20 @@ def test_a_moved_functions_compiler_follows_it_to_the_corrected_address():
     assert cfg['function_compilers'] == {
         f'64:{0x80001000}': stays, f'4:{0x80402000}': {**own, 'vram': 0x80402000},
         f'8:{0x80402100}': {'function': 'ranged', 'vram': 0x80402100, 'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O3']}}
+
+
+def test_reimport_rechecks_a_revoked_connections_saved_c(tmp_path):
+    """A stopped manual connection's saved matches are rechecked as the user, not refused and lost."""
+    net = RomNetwork(tmp_path/'app.db', tmp_path)
+    with net.store.tx() as db:
+        pid = db.execute('INSERT INTO projects(slug,name,root,arch,config) VALUES(?,?,?,?,?)',
+                         ('game', 'Game', str(tmp_path), 'mips', '{}')).lastrowid
+        db.execute('INSERT INTO functions(project_id,name,size,n_insns,target,relocs,status,vram) '
+                   'VALUES(?,?,?,?,?,?,?,?)', (pid, 'work', 4, 1, b'\0'*4, '[]', 'open', 0x80000000))
+    stopped = net.attribution_agent('manual-stopped')
+    net.__dict__.setdefault('_revoked_manual_agents', set()).add(stopped.id)
+    seen = []
+    net.attempt = lambda who, name, source, slug: seen.append(who.name) or {'matched': True}
+    messages = []
+    net._judge_kept_matches('game', [('work', 'int x;', stopped.id)], messages.append)
+    assert seen == ['you'] and not any('revoked' in m for m in messages)

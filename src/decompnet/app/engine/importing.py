@@ -972,6 +972,10 @@ class ImportMixin:
             check_cancel()
             row = self.store.one("SELECT name FROM agents WHERE id=?", agent_id) if agent_id else None
             agent = self.attribution_agent(row["name"] if row else "you")
+            if agent.id in getattr(self, '_revoked_manual_agents', ()):
+                # A stopped manual connection can't submit any more, but the app's own recheck of its saved C is
+                # not that connection submitting: refused, the match was lost (three after one reimport).
+                agent = self.attribution_agent("you")
             try:
                 with _queued_reimport_claim(self, slug, name, agent, log, check_cancel):
                     current = self.project_store(pid).one(
