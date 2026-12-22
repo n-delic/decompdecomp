@@ -179,6 +179,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   return i; } i -= 1; } while (i >= 0);` and one `return e;` (580 -> 20). `addu` with the product first for `((char *) (&p[i * K])) + off`
   on a byte pointer: a record element or `(&p[0])[i * K]` (20 -> 0; decomp-repair `goto_loop_else_return_do_while`,
   `char_cast_row_subscript_base_first`, docs/learnings/function/ido-o1-goto-loop-exit-return-and-cast-row-base.md).
+- **A compressor or decompressor (byte hash, `andi 0x3FFF`, distances against `0x801`/`0x4001`/`0xC000`, `-0xFF` steps) whose saved best is in
+  the thousands:** name the library first and write its published structure (LZO's LZ1X-1: 13539 -> 0 at the first compile), locals in the
+  published order, which is the order of the stack homes. IDO `-O1`, `xor; sltu $t4, $zero, $t4; bnez` in registers and then stored at the
+  frame's bottom: not flags but `if (m[3] != *p++ || m[4] != *p++ || ...)` (decomp-repair `postinc_verify_ladder_or_chain`,
+  docs/learnings/function/ido-o1-lz1x-compressor-published-shape.md).
 - **IDO `-O1`, the target saves `$s0` and only a copy loop uses it (`move $s0, $t7; addiu $t3, $t7, -1; beqz $s0; sw $t3`):** no value lives
   across the calls; the loop is `while (n--) { *d++ = *s++; }` (`while (n-- != 0)` gives `sltu $s0`). A pad in the saved best then stands
   in for the `$s0` save: drop it, and count with the `for` loops' own local when both have one home (1645 -> 0; decomp-repair
