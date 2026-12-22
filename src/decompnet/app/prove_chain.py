@@ -4,7 +4,7 @@ Hand sessions with the match-function skill answer that with `prove_chain.py`: a
 proposal code (`draft_repairs.variants`, the path drafts and the permuter's beam use) for every child of the current
 source, keeps those of the chosen families, judges them with the exact judge and keeps the best child that beats the
 current score, until 0, no improvement, or the step cap. Each step judges the first few children of every family
-before it takes one (`survey`). A whole-path audit matched 11 of 42 stalled functions with
+before it takes one (`survey`), and its first round, one child of every family, whatever the cap has left. A whole-path audit matched 11 of 42 stalled functions with
 the library alone that way; app helpers could only try one family at a time (try_local_repairs), each try a compile.
 
 This is the same chain inside the app: judged by a small judge_pool (the app's judge, attach-only, recording
@@ -15,6 +15,7 @@ spends no move-on count, and one that improves resets it like any better compile
 
 Project mode (a public decomp's own build, judged by objdiff per unit) has no standalone judge worker yet, so the
 tool says so there (ROADMAP.md)."""
+import re
 import time
 
 from ..network import NetworkError
@@ -41,8 +42,8 @@ def survey(options, left):
     A step used to take the best of its first improving batch, so a family whose children all came later was never
     judged (a near-miss at 1030 took small steps while another family reached 330 in one). Up to FEW children of every
     family now come first, one family after another, then the rest in the order given. In a capped run the survey takes
-    at most half of the `left` variants, so later steps still have some, but never fewer than one per family while
-    `left` allows it. `options` is [(family, child)]; `left` is infinite (or sys.maxsize) without a cap."""
+    at most half of the `left` variants, so later steps still have some, but never fewer than one per family, even past
+    the cap (`first_round`). `options` is [(family, child)]; `left` is infinite (or sys.maxsize) without a cap."""
     seen, ranks = {}, []
     for family, _ in options:
         ranks.append(seen.get(family, 0))
@@ -50,8 +51,24 @@ def survey(options, left):
     order = sorted(range(len(options)), key=lambda i: min(ranks[i], FEW))  # stable: rounds, then the given order
     count = sum(rank < FEW for rank in ranks)
     if left != float('inf'):
-        count = int(min(count, max(len(seen), left // 2), left))
+        count = int(min(count, max(len(seen), left // 2)))
     return [options[i] for i in order], count
+
+
+def first_round(options):
+    """How many of a step's surveyed options are its first round, one child of every family: what the cap never cuts.
+
+    Three matchers on one IDO -O1 game saw `--families all` stop at the cap without judging the family that closed the
+    function, while naming it found the step at once: an earlier step had spent the cap judging its own later children
+    (one stalled until child 388 of 400, so the next step's 130 families got none). The first round is now judged
+    whatever the cap has left; the cap bounds everything after it, and no step starts once a first round went past it,
+    so a call judges at most one round (a family count) more than the cap."""
+    return len({family for family, _ in options})
+
+
+def room(left, offset, first_round_size):
+    """How many more children a step may judge: what the cap has left, or the rest of its first round if that is more."""
+    return max(left, first_round_size - offset)
 
 
 def chain(source, generate, score, families=None, steps=STEPS, children=CHILDREN, check=lambda: None,
@@ -69,6 +86,9 @@ def chain(source, generate, score, families=None, steps=STEPS, children=CHILDREN
     for step in range(1, steps + 1):
         if best == 0:
             break
+        if left < 0:  # an earlier step's first round went past the cap: once is all it may
+            notes.append(f"step {step}: not started: the cap of {max_judged} judged variants (max_judged) is spent")
+            break
         try:
             check()
         except TimeoutError:
@@ -80,6 +100,7 @@ def chain(source, generate, score, families=None, steps=STEPS, children=CHILDREN
                 seen.add(child)
                 options.append((family, child))
         options, first = survey(options, left)
+        round_one = first_round(options)
         scores = []
         offset = 0
         out_of_time = False
@@ -89,9 +110,9 @@ def chain(source, generate, score, families=None, steps=STEPS, children=CHILDREN
             # children=40, the 488 others never judged: the cap's order is one child per family, so a family's later
             # children come only after every family's earlier ones). Further batches are judged until one improves,
             # the children run out or the time does.
-            while offset < len(options) and left > 0:
+            while offset < len(options) and room(left, offset, round_one) > 0:
                 check()
-                batch = options[offset:offset + int(min(children, left))]
+                batch = options[offset:offset + int(min(children, room(left, offset, round_one)))]
                 left -= len(batch)
                 scores += score([child for _, child in batch])
                 offset += len(batch)
@@ -126,14 +147,28 @@ def chain(source, generate, score, families=None, steps=STEPS, children=CHILDREN
     return current, best, taken, notes
 
 
-def _rename(source, name, vram):
-    """A source saved before a rename defines `func_<VRAM>`, and the families look the function up by its name: they
-    propose nothing (13 of 34 stalls in the whole-path audit)."""
+def old_names(name, vram, asm='', meta=None):
+    """The names a source saved before a rename may define the function by: `func_<VRAM>`, the name the target's listing
+    still gives it (`glabel func_8012ED90_code_80126EA0`: an overlay's functions carry their segment), and the names the
+    function's `meta` recorded (function_names.canonical_source)."""
+    found = [f"func_{vram:08X}"] if isinstance(vram, int) else []
+    found += re.findall(r'^[ \t]*glabel[ \t]+([A-Za-z_]\w*)', asm or '', re.M)
+    naming = (meta or {}).get('naming') or {}
+    found += [naming.get('original_name'), naming.get('previous_name')]
+    return [old for old in dict.fromkeys(found) if old and old != name]
+
+
+def current_name(source, name, vram, asm='', meta=None):
+    """A source saved before a rename defines the function by an old name, and the families look it up by its name: they
+    propose nothing (13 of 34 stalls in the whole-path audit; 9 of 20 near-misses of one IDO game, whose overlay functions
+    were saved as `func_<VRAM>_code_<SEGMENT>`, offered no child at all)."""
     from ..forks.csource import find
     from .function_names import rename_identifiers
-    old = f"func_{vram:08X}" if isinstance(vram, int) else None
-    if old and old != name and find(source, name) is None and find(source, old) is not None:
-        return rename_identifiers(source, {old: name})
+    if find(source, name) is not None:
+        return source
+    for old in old_names(name, vram, asm, meta):
+        if find(source, old) is not None:
+            return rename_identifiers(source, {old: name})
     return source
 
 
@@ -146,7 +181,7 @@ def generator(net, proj, fn, flags):
     scope = draft_repairs.promoted_entry_repairs.scope(net, proj, fn)
 
     def generate(source):
-        source = _rename(source, fn['name'], fn['vram'])
+        source = current_name(source, fn['name'], fn['vram'], fn['asm'] or '', _meta(fn))
         labels = draft_repairs.Labels()
         texts = draft_repairs.variants(source, fn['name'], proj['arch'],
                                        repair_asm.current(net, proj, fn['asm'] or '', source), flags, labels, limit=None,
@@ -155,6 +190,15 @@ def generator(net, proj, fn, flags):
                                        entry_scope=scope, words=words)
         return draft_repairs.pairs(texts, labels)  # every family of a source: `families` may name any of them
     return generate
+
+
+def _meta(fn):
+    import json
+    try:
+        meta = dict(fn).get('meta')
+        return json.loads(meta) if isinstance(meta, str) else meta or {}
+    except ValueError:
+        return {}
 
 
 def _families(families):

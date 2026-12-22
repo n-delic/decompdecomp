@@ -130,7 +130,10 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
   the text the site captured. `"^addiu (?P<r>\\$\\w+), \\$\\w+, %lo\\({sym}\\)\\naddiu \\$\\w+, (?P=r), {k}$"` asks for
   the captured symbol's address with the captured constant added separately. (Library releases before this guard refuse
-  a rule that has it.)
+  a rule that has it.) The code is the target's listing as `get_assembly` gives it, not the diff view: shift amounts in
+  decimal (`sll $t6, $t3, 16`, where the diff shows `0x10`), offsets in hex, float registers by name (`$ft3`, `$fv0`).
+  A guard written in the diff's spelling never takes a site. Checking a rule with the library's binary, pass the listing
+  (`run rule:<id> FILE.c --function F --asm FILE.s`): without it an assembly guard takes no site either.
 - `children.all` is one child with every site rewritten; `children.each` adds one child per site.
 - Escape every backslash in the JSON string (`\\s`, `\\t`, `\\(`). A pattern that repeats a repeated group, like `(a+)+`,
   is refused, and so is one over 2,000 characters.

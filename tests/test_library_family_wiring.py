@@ -9,12 +9,22 @@ import inspect
 import pathlib
 import re
 
+import pytest
+
 import decomprepair
 from decompnet.app import deep_permuter, draft_repairs, library_registry
 from decomprepair import identical_arm_collapse_repairs, registry
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / 'src' / 'decompnet'
 SOURCE = 'void f(int *p, int a)\n{\n    p[0] = a;\n}\n'
+
+
+@pytest.fixture(autouse=True)
+def _package_registry_only(monkeypatch, request):
+    """These tests are about the package's registry: the pinned Rust library's own rules (library_rules), on a machine that
+    has it built, are left out unless a test asks for them."""
+    if 'library_rules' not in request.node.name:
+        monkeypatch.setattr(library_registry, 'library_rules', lambda: [])
 
 
 def test_every_library_variants_module_is_reached():
@@ -623,3 +633,41 @@ void f(u16 *base, u16 n, s32 flag)
     draft_repairs.variants(source, 'f', 'mips', labels=labels, limit=None)
     assert {'zero_guard_while', 'zero_guard_while_unguarded'} <= set(labels.values())
     assert {'zero_guard_while', 'zero_guard_while_unguarded'} <= set(draft_repairs.AGENT_FAMILIES)
+
+
+def test_library_rules_the_package_does_not_list_run_in_every_lane(monkeypatch):
+    """The installed package's rule engine lists only its own few rules; the pinned Rust library ships the rest (177 by
+    0.6.1119) and runs them. They were offered by no lane: prove_chain on an IDO game never saw the rules that closed two
+    of its functions, and an `asm_matches` rule never fired."""
+    from decompnet.app import generation_calls, repair_rules
+    from decompnet.repairs import _registry as rust
+    asked = []
+
+    def run_json(module, context):
+        asked.append((module, context))
+        return [('probe_rule', context['source'].replace('p[0] = a;', 'p[0] = a + 0;'))]
+    rule = rust.Repair('rule:probe_rule', ('probe_rule',), rust._runner('rule:probe_rule'), ('source', 'name', 'asm'), 97,
+                       ('draft', 'beam', 'local'), ('mips',), rule=True)
+    shipped = registry.Repair('rule:abs_idiom', ('abs_idiom',), lambda **_: [], ('source', 'name'), 90,
+                              ('draft', 'local'), ())
+    monkeypatch.setattr(rust, 'declared', lambda: [rule, rust.Repair('rule:abs_idiom', ('abs_idiom',), None,
+                                                                    ('source', 'name'), 90, ('draft',), (), rule=True)])
+    monkeypatch.setattr(rust, 'run_json', run_json)
+    monkeypatch.setattr(registry, 'all', lambda: [shipped])
+    monkeypatch.setattr(library_registry, '_RULES', [None, []])
+    assert library_registry.library_rules() == [rule]  # a rule the package lists stays the package's
+    assert library_registry.runnable('draft', 'mips') == [shipped, rule]
+    assert library_registry.runnable('draft', 'ppc') == [shipped]
+    assert 'probe_rule' in library_registry.families()
+    labels = {}
+    out = draft_repairs.variants(SOURCE, 'f', 'mips', asm='nop', labels=labels, limit=None)
+    assert [item for item in out if labels.get(item) == 'probe_rule'] == [SOURCE.replace('p[0] = a;', 'p[0] = a + 0;')]
+    assert asked[0] == ('rule:probe_rule', {'source': SOURCE, 'name': 'f', 'asm': 'nop'})  # the target's assembly
+    local = library_registry.local_calls(library_registry.draft_context(SOURCE, 'f', '', 'mips', 'nop', ()))
+    assert local[-1] == (library_registry.RULE_CALL, ('rule:probe_rule',), {'source': SOURCE, 'name': 'f', 'asm': 'nop'})
+    module, function = generation_calls._target(library_registry.RULE_CALL)  # the local lane's subprocess may call it
+    assert getattr(__import__(module, fromlist=[function]), function)('rule:probe_rule', source=SOURCE, name='f', asm='')
+    # a rule file the package's engine refuses but the library runs is offered after all: no "not offered" note for it
+    monkeypatch.setattr(repair_rules.rules, 'skipped', lambda: {'/rules/probe_rule.json': 'unknown guard',
+                                                               '/rules/other.json': 'unknown guard'})
+    assert [note.split()[2] for note in repair_rules.skipped_notes()] == ['other.json']

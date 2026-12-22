@@ -6,7 +6,15 @@ lane iterate `registry.all()` instead of one hand-written call per module, so a 
 the pin bump, and nothing in the app (tests/test_library_family_wiring.py checks that every declaration can run).
 Modules wired by hand before the registry (about 700, listed in the library's tests/registry_legacy.txt) keep their calls
 in `draft_repairs` and `deep_permuter`; `EXPLICIT` lists any declared module that is still wired by hand so the registry
-skips it (a module is never run twice)."""
+skips it (a module is never run twice).
+
+The JSON rules are the exception to "a library release and the pin bump": the installed Python package lists only the
+rules its own (older) rule engine reads, while the pinned Rust library (repair_library.toml) ships its own `rules/` and
+runs them. `library_rules` adds the Rust library's rules the package does not list, so a rule shipped since the package's
+tag is offered by every lane too (none of the 177 shipped since was: prove_chain on an IDO game never saw the rules that
+closed two of its functions)."""
+import os
+
 from decomprepair import registry
 
 from . import rules_signature  # noqa: F401  (installs the cheaper rules.signature)
@@ -14,12 +22,44 @@ from . import rules_signature  # noqa: F401  (installs the cheaper rules.signatu
 EXPLICIT = frozenset()   # declared modules that stay wired by hand because the order of their call matters
 
 
+RULE_CALL = 'library_registry.run_rule'  # generation_calls.CALLS: how the local lane's subprocess runs a library rule
+_RULES = [None, []]  # (what the rule folders were, the rules the Rust library listed then)
+
+
+def library_rules():
+    """The pinned Rust library's JSON rules that the installed package's registry does not list (`decompnet.repairs._registry`
+    repairs, whose `variants` asks the library), or [] without a built library. Read again when a rule file changes."""
+    from decomprepair import rules
+    key = (rules.signature(), os.environ.get('DECOMP_REPAIR_SHIPPED_RULES'), os.environ.get(rules.ENVIRONMENT))
+    if _RULES[0] != key:
+        try:
+            from ..repairs import _registry as rust
+            listed = [repair for repair in rust.declared() if repair.rule]
+        except Exception:  # noqa: BLE001 - no built library (CI, a fresh install): the package's rules only, as before
+            listed = []
+        known = {repair.module for repair in registry.all()}
+        _RULES[:] = [key, [repair for repair in listed if repair.module not in known]]
+    return _RULES[1]
+
+
+def everything():
+    """The package's declared repairs and the library's rules it lacks (`library_rules`), lowest `order` first."""
+    declared, extra = list(registry.all()), library_rules()
+    return sorted([*declared, *extra], key=lambda repair: getattr(repair, 'order', 1000)) if extra else declared
+
+
+def run_rule(module, **context):
+    """[(family, source)] of a library rule (`library_rules`), for the local lane's subprocess (RULE_CALL)."""
+    from ..repairs import _registry as rust
+    return rust.run_json(module, context)
+
+
 def runnable(lane, arch=None, unlimited=False, directives=False):
     """The declared repairs for `lane` ('draft' or 'local'), in registry order. A draft pass with no limit is the beam's.
     `directives`: only the repairs that read the function's own `#` lines (the registry's `directives` flag, a library newer
     than the one that added it has it), which the draft pass runs on a function it otherwise masks."""
     lanes = (lane, 'beam') if lane == 'draft' and unlimited else (lane,)
-    return [repair for repair in registry.all()
+    return [repair for repair in everything()
             if repair.module not in EXPLICIT and any(repair.runs_in(item, arch) for item in lanes)
             and (not directives or getattr(repair, 'directives', False))]
 
@@ -34,7 +74,7 @@ def wanted(repair):
 
 def families():
     """Every family name the declared repairs label children with: what the agents are told they may ask for."""
-    return tuple(family for repair in registry.all() for family in repair.families)
+    return tuple(family for repair in everything() for family in repair.families)
 
 
 def draft_context(source, name, header, arch, asm, flags, words=None, callees='', tables=None, rows=None):
@@ -55,6 +95,7 @@ def local_calls(context):
     """The Deep Permuter's local lane calls (name, args, kwargs) for the declared repairs: the subprocess runs
     `registry.run`, which labels what each returns. `context` holds what the lane has (see `draft_context`)."""
     arch = context.get('arch')
-    return [('decomprepair.registry.run', (repair.module,), {key: list(value) if isinstance(value, tuple) else value
-                                                              for key, value in repair.arguments(context).items()})
+    library = {repair.module for repair in library_rules()}
+    return [(RULE_CALL if repair.module in library else 'decomprepair.registry.run', (repair.module,),
+             {key: list(value) if isinstance(value, tuple) else value for key, value in repair.arguments(context).items()})
             for repair in runnable('local', arch)]

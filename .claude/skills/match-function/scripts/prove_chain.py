@@ -10,8 +10,11 @@ child that beats the current score. It stops at 0, when no child improves, after
 and lookahead child counts), one judge worker, nothing parallel. --children (default 80) is only the size of a batch: a
 batch with no improving child is followed by the next one. Before a step takes an improving child it judges the first
 few children of every family (decompnet.app.prove_chain.survey: at most half of what the cap leaves, one per family at
-least), so a much larger step from a late family is not missed. A run stopped by the cap says so and how many it left
-unjudged; raise it with --max-judged N, or remove it with --max-judged 0.
+least), so a much larger step from a late family is not missed. That first round, one child of every family, is judged
+even when the cap has less left (so a run can judge one round past --max-judged), and no step starts after a first
+round went past it. A run stopped by the cap says so and how many it left unjudged; raise it with --max-judged N, or
+remove it with --max-judged 0. The families are the app's: the pinned library's JSON rules and the home's own
+(add_repair_rule, `<home>/.decomp/repair-rules`) included, with the target's assembly for their `asm_matches` guards.
 
 With --combine K (default 0: off), a step where no single child improves tries combinations before stopping: children
 of that step merged two at a time, then three at a time, each merge only when the children's edits touch different
@@ -37,6 +40,7 @@ Run it with the python of a setup.py session (it imports decompnet): `$UV_PROJEC
 """
 import argparse
 import itertools
+import os
 import sys
 from pathlib import Path
 
@@ -45,7 +49,8 @@ import claimlost  # noqa: E402
 import fast_judge  # noqa: E402
 
 from decompnet.app import row_coverage  # noqa: E402
-from decompnet.app.prove_chain import survey  # noqa: E402
+from decompnet.app.prove_chain import current_name as _current_name  # noqa: E402
+from decompnet.app.prove_chain import first_round, room, survey  # noqa: E402
 from decomprepair import compose  # noqa: E402
 
 DEFAULT_STEPS = 8
@@ -117,6 +122,10 @@ class Budget:
     def left(self):
         return max(self.cap - self.judged, 0) if self.cap else sys.maxsize
 
+    def overrun(self):
+        """A step's first round went past the cap: no further step starts (prove_chain.first_round)."""
+        return bool(self.cap) and self.judged > self.cap
+
     def stopped(self, step, unjudged, log):
         log(f"step {step}  stopped at the cap of {self.cap} judged variants: {unjudged} left unjudged "
             "(raise with --max-judged N, 0: no cap)")
@@ -154,6 +163,10 @@ def prove(source, generate, score, families, steps=DEFAULT_STEPS, children=DEFAU
     for step in range(1, steps + 1):
         if best == 0:
             break
+        if budget.overrun():
+            log(f"step {step}  not started: the cap of {budget.cap} judged variants is spent "
+                "(raise with --max-judged N, 0: no cap)")
+            break
         options, seen = [], {current}
         for family, child in generate(current):
             if (families is None or family in families) and child not in seen:
@@ -163,12 +176,13 @@ def prove(source, generate, score, families, steps=DEFAULT_STEPS, children=DEFAU
         parent_rows = rows(current)[1] if rows and combine else None
         parent_bad = row_coverage.bad(parent_rows) if parent_rows else None
         options, first = survey(options, budget.left())
+        round_one = first_round(options)  # one child of every family: judged whatever the cap has left
         offset = 0
         # --children is the size of a batch: a batch with no improving child is not a stall while children are left
         # out (func_8005502C: 528 children, the improving one number 131, stalled at 215 under --children 40 because the
         # cap's order is one child per family, so a family's later children come after every family's earlier ones).
-        while offset < len(options) and budget.left():
-            batch = options[offset:offset + min(children, budget.left())]
+        while offset < len(options) and room(budget.left(), offset, round_one):
+            batch = options[offset:offset + min(children, room(budget.left(), offset, round_one))]
             budget.judged += len(batch)
             for family, child in batch:
                 if rows and combine:
@@ -345,15 +359,11 @@ def dead_end_signal(judge):
     return signal
 
 
-def current_name(source, name, vram):
-    """A source saved before a rename defines `func_<VRAM>`, and the families look the function up by `name`: they
-    propose nothing (13 of 34 stalls in the whole-path audit). Rename it, as the app's canonical_source does."""
-    from decompnet.app.function_names import rename_identifiers
-    from decompnet.forks.csource import find
-    old = f"func_{vram:08X}" if isinstance(vram, int) else None
-    if old and old != name and find(source, name) is None and find(source, old) is not None:
-        return rename_identifiers(source, {old: name})
-    return source
+def current_name(source, name, vram, asm=""):
+    """A source saved before a rename defines the function by an old name (`func_<VRAM>`, or the overlay's
+    `func_<VRAM>_code_<SEGMENT>` the target's listing still gives), and the families look the function up by `name`:
+    they propose nothing (13 of 34 stalls in the whole-path audit). Rename it, as the app's canonical_source does."""
+    return _current_name(source, name, vram, asm)
 
 
 def generator(judge, name, families=None):
@@ -366,12 +376,13 @@ def generator(judge, name, families=None):
         if families is None:
             return _generate(source)
         import types
+
         from decompnet.app import repair_generation
         with repair_generation.session(types.SimpleNamespace(), ("prove_chain", name), None, families):
             return _generate(source)
 
     def _generate(source):
-        source = current_name(source, name, vram)
+        source = current_name(source, name, vram, getattr(judge, "asm", "") or "")
         labels = draft_repairs.Labels()
         # as the app gives it to the families: callees and data under the names this source spells
         asm = repair_asm.apply(judge.asm, getattr(judge, "asm_names", {}), source)
@@ -451,6 +462,8 @@ def main(argv=None):
     if a.max_judged < 0:
         ap.error("--max-judged takes a number of variants, or 0 for no cap")
     from decompnet.app import repair_rules
+    # the home's own rules (add_repair_rule) are the app's too: without DECOMP_REPAIR_RULES this process ran none of them
+    repair_rules.configure(a.home or os.environ.get("DECOMP_HOME") or os.path.expanduser(fast_judge.DEFAULT_HOME))
     for note in repair_rules.skipped_notes():  # a rule the pinned library refuses offers no children: say so
         print(f"note: {note}", file=sys.stderr)
     claimlost.warn()  # a lost claim is said first, before minutes of scoring

@@ -84,9 +84,11 @@ def test_the_cap_ends_the_call_and_says_how_many_children_were_left():
     children = {'a': [('x', 'b'), ('x', 'c'), ('x', 'd')], 'b': [('x', 'e'), ('x', 'f')]}
     _, best, taken, notes = prove_chain.chain('a', children.get, lambda ss: judged.extend(ss) or
                                               [scores.get(s, 40) for s in ss], children=2, max_judged=2)
-    assert best == 20 and len(taken) == 1 and judged == ['a', 'b', 'c']
+    assert best == 20 and len(taken) == 1
+    # step 2 starts with the cap spent: its first round (one child of each family) is judged past it, then nothing more
+    assert judged == ['a', 'b', 'c', 'e']
     assert notes == ['step 1: stopped at the cap of 2 judged variants (max_judged): 1 of 3 children left unjudged',
-                     'step 2: stopped at the cap of 2 judged variants (max_judged): 2 of 2 children left unjudged']
+                     'step 2: stopped at the cap of 2 judged variants (max_judged): 1 of 2 children left unjudged']
     # a step that ends exactly at the cap has left nothing out
     judged, many, score = _flat(4)
     _, _, _, notes = prove_chain.chain('a', lambda s: many, score, max_judged=4)
@@ -177,11 +179,51 @@ def test_a_step_judges_a_few_children_of_every_family_before_it_takes_one():
     assert (final, best, taken[0][0]) == ('big', 330, 'b') and len(judged) <= 1 + 10
 
 
-def test_the_survey_puts_each_familys_first_few_first_and_stays_within_the_cap():
+def test_the_survey_puts_each_familys_first_few_first_and_never_cuts_its_first_round():
     options = [('a', f'a{i}') for i in range(6)] + [('b', 'b0'), ('c', 'c0')]
     ordered, count = prove_chain.survey(options, float('inf'))
     assert [c for _, c in ordered[:count]] == ['a0', 'b0', 'c0', 'a1', 'a2'] and sorted(ordered) == sorted(options)
+    assert prove_chain.first_round(ordered) == 3
     assert prove_chain.survey(options, 400)[1] == 5
     assert prove_chain.survey(options, 8)[1] == 4  # half of what is left
-    assert prove_chain.survey(options, 4)[1] == 3  # never under one per family while the cap allows
-    assert prove_chain.survey(options, 2)[1] == 2
+    assert prove_chain.survey(options, 4)[1] == 3  # never under one per family
+    assert prove_chain.survey(options, 2)[1] == 3  # not even past the cap: the first round is what the cap never cuts
+    assert prove_chain.survey(options, 0)[1] == 3
+
+
+def test_a_step_after_one_that_spent_the_cap_still_judges_one_child_of_every_family():
+    # Three matchers on one IDO -O1 game: `--families all` stopped at the cap without judging the family that closed
+    # the function. Step 1 stalls until its last child (the cap's last variant); step 2's closing family comes last.
+    first = [('a', f'a{i}') for i in range(10)]
+    second = [(f'f{i}', f'f{i}') for i in range(5)] + [('closing', 'done')]
+    scores = {'start': 60, 'a9': 50, 'done': 0} | {f'a{i}': 70 for i in range(9)} | {f'f{i}': 55 for i in range(5)}
+    judged = []
+
+    def score(sources):
+        judged.extend(sources)
+        return [scores.get(s) for s in sources]
+    final, best, taken, notes = prove_chain.chain('start', lambda s: {'start': first, 'a9': second}.get(s, []), score,
+                                                  children=3, max_judged=10)
+    assert (final, best) == ('done', 0) and [t[0] for t in taken] == ['a', 'closing']
+    assert len(judged) == 1 + 10 + 6  # one round (six families) past the cap, no more
+    # a further step does not start once a first round went past the cap
+    third = {'start': first, 'a9': second[:-1] + [('closing', 'half')], 'half': [('x', 'done')]}
+    scores['half'] = 20
+    judged.clear()
+    _, best, taken, notes = prove_chain.chain('start', lambda s: third.get(s, []), score, children=3, max_judged=10)
+    assert best == 20 and len(taken) == 2 and notes[-1].startswith('step 3: not started: the cap of 10')
+
+
+def test_a_source_saved_under_an_older_name_is_proposed_under_the_current_one():
+    """The overlay functions of a ROM are `func_<VRAM>_code_<SEGMENT>`, which only `func_<VRAM>` was checked against: 9 of
+    20 near-misses of one IDO game offered no child at all. The listing's glabel and the function's recorded names count."""
+    asm = 'glabel func_80001000_code_80000F00\n/* 0 80001000 00851021 */  addu       $v0, $a0, $a1\n'
+    meta = {'naming': {'original_name': 'old_name', 'previous_name': 'storePair'}}
+    assert prove_chain.old_names('storePair', 0x80001000, asm, meta) == ['func_80001000', 'func_80001000_code_80000F00',
+                                                                         'old_name']
+    source = 'void func_80001000_code_80000F00(int a) { g(a); }\n'
+    assert prove_chain.current_name(source, 'storePair', 0x80001000, asm) == 'void storePair(int a) { g(a); }\n'
+    assert prove_chain.current_name('void old_name(int a) { }\n', 'storePair', 0x80001000, '', meta) == \
+        'void storePair(int a) { }\n'
+    assert prove_chain.current_name(source, 'storePair', 0x80001000) == source  # nothing says it is the same function
+    assert prove_chain._meta({'meta': '{"naming": {"original_name": "x"}}'}) == {'naming': {'original_name': 'x'}}

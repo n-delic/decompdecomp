@@ -1133,7 +1133,8 @@ For each manual step that moved the score, answer: **could the permuter have don
   ```
   **Pass the target's assembly (`--asm`) when the rule reads it** (`gate.asm_has`, `asm_matches`): without it `run`, and
   `propose FILE.c --function F --asm TARGET.s --arch mips --only rule:<id>` alike, find no instructions, print no
-  children and exit 0, which looks like a rule that does not fit.
+  children and exit 0, which looks like a rule that does not fit. The listing writes shift amounts in decimal and float
+  registers by name (`sll $t6, $t3, 16`, `$ft3`), not as the diff view does (`0x10`): write the guard in its spelling.
   **A changed copy of a rule the binary already ships is not what runs**: the compiled-in rule keeps the id, and your
   file is skipped (`rules check` still says ok; `rules list` says "already used by builtin:..."). When you extend a
   rule, try it from a copy outside `rules/` with a scratch `id` (`<id>_scratch.json`, in a folder of its own named by

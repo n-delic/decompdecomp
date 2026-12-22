@@ -59,7 +59,8 @@ def test_only_the_named_families_are_applied_and_the_chain_stops_when_nothing_im
 
 def test_the_steps_and_children_bounds_hold():
     calls = []
-    prove_chain.prove("xyz", generate, lambda t: calls.append(t) or score(t), None, steps=1, max_judged=1, log=lambda _: None)
+    prove_chain.prove("xyz", one_family, lambda t: calls.append(t) or score(t), None, steps=1, max_judged=1,
+                      log=lambda _: None)
     assert len(calls) == 2  # the start, and one child at the cap
     with pytest.raises(SystemExit, match="doesn't compile"):
         prove_chain.prove("BROKEN", generate, score, None, log=lambda _: None)
@@ -99,6 +100,57 @@ def test_a_source_saved_before_a_rename_is_proposed_under_the_current_name():
     children = prove_chain.generator(judge, "storePair")(source)
     assert children and all("void storePair(" in child for _, child in children)
     assert prove_chain.current_name("void f(void) {}", "f", 0x80001000) == "void f(void) {}"
+
+
+def test_an_overlay_function_saved_under_its_segment_name_is_proposed_under_the_current_name():
+    """A ROM's overlay functions are `func_<VRAM>_code_<SEGMENT>`: a source saved before a rename got no child at all (9
+    of 20 near-misses of one IDO game). The target's listing still names it, so the old name comes from there."""
+    from types import SimpleNamespace
+
+    source = ("void func_80001000_code_80000F00(int *p, int a, int b)\n{\n  int x;\n  x = a + b;\n"
+              "  if (a) { p[0] = x; } else { p[0] = x; }\n}\n")
+    asm = "glabel func_80001000_code_80000F00\n/* 0 80001000 00851021 */  addu       $v0, $a0, $a1\n"
+    assert prove_chain.current_name(source, "storePair", 0x80001000, asm).startswith("void storePair(")
+    judge = SimpleNamespace(arch="mips", asm=asm, compiler={"flags": ["-O2"]}, header="",
+                            request={"function": {"vram": 0x80001000}})
+    children = prove_chain.generator(judge, "storePair")(source)
+    assert children and all("void storePair(" in child for _, child in children)
+
+
+def test_the_run_reads_the_homes_own_rules(monkeypatch, tmp_path):
+    """add_repair_rule keeps an agent's rules in `<home>/.decomp/repair-rules`; the app reads them through
+    DECOMP_REPAIR_RULES, which this script never set, so they offered no child here."""
+    from types import SimpleNamespace
+
+    from decompnet.app import repair_rules
+    folder = repair_rules.folder(tmp_path)
+    folder.mkdir(parents=True)
+    (folder / "toy_shift_scale.json").write_text(
+        '{"schema": 1, "id": "toy_shift_scale", "description": "a test rule", "families": ["toy_shift_scale"], '
+        '"archs": ["mips"], "order": 97, "sites": [{"match": "(?P<v>@IDENT@) << (?P<k>\\\\d+)", '
+        '"replace": "{v} * (1 << {k})"}], "children": {"all": "toy_shift_scale"}}')
+    monkeypatch.setenv("DECOMP_REPAIR_RULES", "")
+    monkeypatch.setattr(repair_rules, "_configured", "")
+    source = "int f(int a)\n{\n    return a << 4;\n}\n"
+    (tmp_path / "f.c").write_text(source)
+    offered = []
+
+    class Judge:
+        asm, arch, header, compiler, request = "", "mips", "", {"flags": ["-O2"], "toolchain": "t"}, {}
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            pass
+    monkeypatch.setattr(prove_chain.fast_judge, "Judge", Judge)
+    monkeypatch.setattr(prove_chain.claimlost, "warn", lambda: None)
+    real = prove_chain.generator
+    monkeypatch.setattr(prove_chain, "generator", lambda judge, name, families=None: lambda text: offered.extend(
+        real(SimpleNamespace(**{k: getattr(Judge, k) for k in ("asm", "arch", "header", "compiler", "request")}),
+             name)(text)) or offered)
+    prove_chain.main([str(tmp_path / "f.c"), "--slug", "s", "--function", "f", "--home", str(tmp_path), "--list"])
+    assert ("toy_shift_scale", "int f(int a)\n{\n    return a * (1 << 4);\n}\n") in offered
 
 
 def test_the_generator_passes_the_functions_jump_tables_and_context_to_the_repair_families(monkeypatch):
@@ -264,11 +316,32 @@ def test_the_cap_covers_all_steps_and_keeps_the_improvement_it_already_found():
     lines = []
     # each step: an improving fix first. Batch size 1 and one family, so one variant judged per step.
     final, best, chain = prove_chain.prove("xyz", one_family, score, None, children=1, max_judged=2, log=lines.append)
-    assert (final, best) == ("abz", 1) and len(chain) == 2
-    assert any(line.startswith("step 3") and "cap of 2" in line and "2 of 2 children" in line for line in lines)
+    assert (final, best) == ("abc", 0) and len(chain) == 3  # step 3 starts at the cap and judges its first round
     lines.clear()
-    final, best, _ = prove_chain.prove("xyz", generate, score, None, max_judged=1, steps=1, log=lines.append)
-    assert best == 2 and any("3 of 4 children left unjudged" in line for line in lines)
+    final, best, chain = prove_chain.prove("xyz", one_family, score, None, children=1, max_judged=1, log=lines.append)
+    assert (final, best) == ("abz", 1) and len(chain) == 2
+    assert any(line.startswith("step 3  not started") and "cap of 1" in line for line in lines)
+    lines.clear()
+    # one child of each of the four families is judged though the cap is 1, and nothing more
+    judged = []
+    final, best, _ = prove_chain.prove("xyz", generate, lambda t: judged.append(t) or score(t), None, max_judged=1,
+                                       steps=1, log=lines.append)
+    assert best == 2 and len(judged) == 1 + 4 and not any("left unjudged" in line for line in lines)
+
+
+def test_a_step_after_one_that_spent_the_cap_still_judges_one_child_of_every_family():
+    """Three matchers on one IDO -O1 game: `--families all` stopped at the cap without judging the family that closed the
+    function, which naming it found at once. Here step 1 stalls until its last child, the cap's last variant."""
+    def generate(text):
+        if text == "start":
+            return [("a", f"a{i}") for i in range(10)]
+        return [(f"f{i}", f"f{i}") for i in range(5)] + [("closing", "done")] if text == "a9" else []
+    scores = {"start": 60, "a9": 50, "done": 0} | {f"a{i}": 70 for i in range(9)} | {f"f{i}": 55 for i in range(5)}
+    judged = []
+    final, best, chain = prove_chain.prove("start", generate, lambda t: judged.append(t) or scores[t], None, children=3,
+                                           max_judged=10, log=lambda _: None)
+    assert (final, best) == ("done", 0) and [family for family, _ in chain] == ["a", "closing"]
+    assert len(judged) == 1 + 10 + 6
 
 
 def test_merges_and_lookahead_children_count_against_the_cap():

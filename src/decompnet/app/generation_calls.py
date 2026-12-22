@@ -22,6 +22,7 @@ CALLS = {
     'repair_cleanup.variants': ('decompnet.app.repair_cleanup', 'variants'),
     'frame_plateau.proposals': ('decompnet.app.frame_plateau', 'proposals'),
     'combined_store_repairs.variants': ('decomprepair.combined_store_repairs', 'variants'),
+    'library_registry.run_rule': ('decompnet.app.library_registry', 'run_rule'),  # a rule of the Rust library
     'probe.callbacks': ('decompnet.app.generation_calls', '_probe'),  # what the app answers, for the tests
 }
 

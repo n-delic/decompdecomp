@@ -58,8 +58,18 @@ def skipped_notes():
     (two shipped rules looked dead in prove_chain)."""
     if rules is None:
         return []
+    from . import library_registry
+    run = {repair.module for repair in library_registry.library_rules()}  # the Rust library reads it: offered after all
     return [f'rule file {Path(path).name} is skipped by this app\'s repair library ({reason}); it needs a newer library '
-            f'pin, so its children are not offered here' for path, reason in sorted(rules.skipped().items())]
+            f'pin, so its children are not offered here' for path, reason in sorted(rules.skipped().items())
+            if f'{rules.PREFIX}{_rule_id(path)}' not in run]
+
+
+def _rule_id(path):
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8')).get('id') or Path(path).stem
+    except (OSError, ValueError, AttributeError):
+        return Path(path).stem
 
 
 def _parse(rule):
