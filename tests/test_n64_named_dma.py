@@ -25,7 +25,7 @@ def test_named_dma_requires_the_loader_and_directory(monkeypatch):
 def test_raw_slot_supplies_a_declared_switch_table_mapping(monkeypatch):
     slot = raw_slots.Slot(0x400, 0x800, 0x80100000)
 
-    def recover(image, segments, banks, resident, log, *, table_ranges, entries):
+    def recover(image, segments, banks, resident, log, *, table_ranges, entries, shared_slot):
         assert table_ranges == [{'rom_start': slot.start, 'rom_end': slot.end, 'vram': slot.vram}]
         assert entries == (slot.vram,)
         return []

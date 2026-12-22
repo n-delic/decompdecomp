@@ -1391,6 +1391,8 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
     found = complete_gaps(rom, taken, [], declared, runtime_entries(config.parent), log=log)
     cfg = yaml.safe_load(initial_text)
     inside = _bodies_inside_code(cfg, rom, taken, known_functions, log) if known_functions else []
+    if known_functions:
+        found += _slot_bank_bodies(rom, known, known_functions, log)
     # Existing projects can predate the runtime import scan. Observed ranges still need
     # function-boundary analysis and staged verification before they can be added.
     from . import emulator, loaded_code, runtime_data, runtime_indirect, runtime_scoped
@@ -1881,6 +1883,18 @@ def _bodies_inside_code(cfg, rom, taken, known, log):
     found += sdk
     found += _called_scoped_bin_bodies(cfg, rom, spans, log)
     return sorted(set(found) - set(spans))
+
+
+def _slot_bank_bodies(rom, known, known_functions, log):
+    """Bodies of the game's overlay-directory banks that no project function covers. A project imported before its
+    banks were read this way has mapped only the code the scan happened to reach in each one."""
+    from . import level_overlay_table, raw_slots
+
+    resident = [(s.rom_start, s.rom_end, s.vram) for s in known if not s.exclusive_ram_id]
+    if not resident or not (records := level_overlay_table.read(rom, resident, segments=resident)):
+        return []
+    found = raw_slots.recover_registered(rom, records, resident, log)
+    return [body for body in found if not any(a < body[1] and body[0] < b for a, b, _ in known_functions)]
 
 
 def _sdk_between_functions(rom, spans, banks, check=lambda: None):

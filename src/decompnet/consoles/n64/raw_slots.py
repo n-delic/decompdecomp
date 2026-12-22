@@ -139,7 +139,8 @@ def recover_gaps(image, records, found, resident, log):
         scope = (record.start, record.end, record.vram)
         table = dict(rom_start=record.start, rom_end=record.end, vram=record.vram)
         inside = [f for f in result if record.start <= f[0] and f[1] <= record.end]
-        grown = complete(image, inside, [scope], resident, Quiet(), table_ranges=[table], entries=(record.vram,))
+        grown = complete(image, inside, [scope], resident, Quiet(), table_ranges=[table], entries=(record.vram,),
+                         shared_slot=True)
         result = [f for f in result if f not in inside] + list(grown)
     gained = len(result) - len(found)
     if gained > 0:
@@ -226,7 +227,8 @@ def recover_registered(image, records, resident, log):
     for record in records:
         scope = (record.start, record.end, record.vram)
         table = dict(rom_start=record.start, rom_end=record.end, vram=record.vram)
-        bodies = complete(image, [], [scope], resident, Quiet(), table_ranges=[table], entries=(record.vram,))
+        bodies = complete(image, [], [scope], resident, Quiet(), table_ranges=[table], entries=(record.vram,),
+                          shared_slot=True)
         for start, end, vram in bodies:
             if (found and record.start <= found[-1][0] and start-found[-1][1] <= 16
                     and not any(image[found[-1][1]:start])):

@@ -53,9 +53,11 @@ def _called_trapping_frame(image, start, end, vram, table_ranges):
     return called_extent(bytes(body), 0, size, vram, asm_check=lambda _: None)
 
 
-def complete(image, segments, banks, taken=(), log=print, *, table_ranges=(), what='full verified loader ranges', entries=()):
+def complete(image, segments, banks, taken=(), log=print, *, table_ranges=(), what='full verified loader ranges', entries=(),
+             shared_slot=False):
     """Scan every unowned bank interval, then follow newly exposed calls to a fixed point. `table_ranges`: where
-    the game's data is mapped, so a switch's own jump table can close its body (mips_code_recovery)."""
+    the game's data is mapped, so a switch's own jump table can close its body (mips_code_recovery).
+    `shared_slot`: the bank shares its RAM address with others, so a call from outside it may mean any of them."""
     banks=sorted(banks)
     spans=sorted(list(segments)+list(taken))
     covered=sorted((a,b) for a,b,_ in spans)
@@ -81,7 +83,11 @@ def complete(image, segments, banks, taken=(), log=print, *, table_ranges=(), wh
         read_calls(a,b,v)
     sdk_fingerprints = None
     def independent(a,b,v):
-        return any(v<t<v+b-a and any(not a<=at<b for at in sites) for t,sites in incoming.items())
+        def rejects(at):
+            if a<=at<b:return False
+            # An address another bank of the same RAM slot also covers says nothing about this one's bodies.
+            return not shared_slot or any(lo<=at<hi for lo,hi,_ in banks)
+        return any(v<t<v+b-a and any(rejects(at) for at in sites) for t,sites in incoming.items())
     # Validate all frames, not just the first N hits or most common mappings.
     bodies={}
     for lo,hi,vram in gaps:

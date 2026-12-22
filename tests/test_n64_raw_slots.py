@@ -168,3 +168,35 @@ def test_bolt_audio_payload_is_not_pointer_evidence():
     assert len(audio_payloads(image, [code])) == 2
     other_kind = header+root+bolt.ENTRY.pack(8, 0, 0, 18, len(bank), 48, 1)+bank
     assert not audio_payloads(other_kind, [])
+
+
+def test_a_resident_call_to_a_shared_ram_address_does_not_reject_one_banks_body():
+    """Banks sharing one RAM slot: resident code calling an address inside this bank's body may mean another bank
+    (a level-overlay platformer lost whole functions, the first of each bank among them)."""
+    from decompnet.consoles.n64.loader_code import complete
+
+    image = bytearray(0x400)
+    # Resident code calls 0x80100008, which is inside the bank's first function.
+    struct.pack_into('>3I', image, 0x10, 0x0c040002, 0, 0x03e00008)
+    struct.pack_into('>6I', image, 0x200, 0x27bdffe8, 0xafbf0014, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    resident = [(0, 0x100, 0x80000000)]
+    bank = (0x200, 0x300, 0x80100000)
+    rejected = complete(bytes(image), [], [bank], resident, lambda *_: None, entries=(bank[2],))
+    accepted = complete(bytes(image), [], [bank], resident, lambda *_: None, entries=(bank[2],), shared_slot=True)
+    assert not rejected
+    assert accepted == [(0x200, 0x218, 0x80100000)]
+
+
+def test_find_missed_functions_offers_only_bank_bodies_no_function_covers(monkeypatch):
+    from types import SimpleNamespace
+
+    from decompnet.consoles.n64 import code, level_overlay_table
+
+    slot = raw_slots.Slot(0x400, 0x800, 0x80100000)
+    monkeypatch.setattr(level_overlay_table, 'read', lambda *_, **__: [slot])
+    monkeypatch.setattr(raw_slots, 'recover_registered', lambda *_: [(0x400, 0x440, 0x80100000),
+                                                                     (0x440, 0x480, 0x80100040)])
+    resident = SimpleNamespace(rom_start=0, rom_end=0x100, vram=0x80000000, exclusive_ram_id=None)
+    known = [(0x400, 0x440, 0x80100000)]
+    assert code._slot_bank_bodies(b'', [resident], known, print) == [(0x440, 0x480, 0x80100040)]
+    assert code._slot_bank_bodies(b'', [], known, print) == []
