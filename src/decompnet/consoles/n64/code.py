@@ -39,6 +39,9 @@ REGIONS = ((0x80000000, 0x81000000), (0x70000000, 0x80000000))
 KSEG0 = REGIONS[0][0]  # where the known code (the main segment) runs
 
 
+MIN_CALLED_FRAMES = 6
+
+
 def _code_like(words: tuple[int, ...]) -> bool:
     """A return or a stack frame: either is rare in anything but code (a large function can go a while without the
     other)."""
@@ -317,6 +320,7 @@ def complete_gaps(rom, taken, found, declared=(), entries=(), log=print):
         examples = ', '.join(f'ROM {lo:#x}–{hi:#x}' for lo, hi in deferred[:3])
         log(f'Left {len(deferred)} gap{"s" if len(deferred) != 1 else ""} with ambiguous alignment for review ({examples}): '
             'calls also fit another offset or an existing bank.')
+    slack+=called_gaps(rom,spans,banks+slack,check=check)
     banks+=slack
     table=mapped_data(spans,declared,len(rom))+[dict(rom_start=a,rom_end=b,vram=v) for a,b,v in slack]
     return loaded_code(rom,list(found),sorted(banks),taken,log,table_ranges=table,
@@ -363,6 +367,40 @@ def aligned_gaps(rom,spans,reach=0x100,*,check=lambda:None,on_deferred=lambda *_
             out.append((lo,hi,vram+offsets[0]))
         elif offsets:
             on_deferred(lo,hi)
+    return out
+
+
+def called_gaps(rom,spans,placed=(),*,check=lambda:None):
+    """(rom_start, rom_end, vram) of each gap whose code sits at an address neither neighbour's mapping gives: a third
+    overlay between two others. Its address is the one offset from the cartridge under which the most calls no
+    mapped bank explains land on a frame in the gap. A toy-car racer's 18 KB of menu code, called nine times from
+    its main program and left as text and data, needs this. Counted only when at least MIN_CALLED_FRAMES different
+    targets agree, and twice as many as under any other offset."""
+    from collections import Counter
+
+    from ...arch.mips_references import references
+
+    taken={lo for lo,_,_ in placed}
+    gaps=[(e0,s1) for (s0,e0,v0),(s1,_,v1) in zip(spans,spans[1:])
+          if e0<s1 and v0-s0!=v1-s1 and s1-e0<=0x20000 and e0 not in taken]
+    if not gaps:return []
+    targets=set()
+    for a,b,v in spans:
+        check()
+        targets.update(t for t,_,kind in references(rom,a,b,v) if kind=='call')
+    mapped=[(v,v+b-a) for a,b,v in spans]
+    unowned=sorted(t for t in targets if not any(lo<=t<hi for lo,hi in mapped))
+    if len(unowned)<MIN_CALLED_FRAMES:return []
+    out=[]
+    for lo,hi in gaps:
+        check()
+        frames=[at for at in range((lo+3)&~3,hi-3,4) if is_frame(int.from_bytes(rom[at:at+4],'big'))]
+        votes=Counter(target-at for at in frames for target in unowned if (target-at)%4==0)
+        best=votes.most_common(2)+[(0,0),(0,0)]
+        (delta,hits),(_,second)=best[0],best[1]
+        vram=lo+delta
+        if hits>=MIN_CALLED_FRAMES and hits>=2*second and 0x80000000<=vram and vram+hi-lo<=0x80800000:
+            out.append((lo,hi,vram))
     return out
 
 
@@ -1204,7 +1242,8 @@ def insert_segments(config: Path, cfg: dict, found, size: int, *, scopes=None, r
                                        for sub in raw.get("subsegments", [])):
             bss_ends[seg.rom_start] = seg.vram + seg.rom_end - seg.rom_start + raw["bss_size"]
 
-    scopes = scopes or {}
+    scopes = dict(scopes or {})
+    scopes.update(_slots_past_overlays(parents, [body for body in found if body[0] not in scopes]))
     starts = {st for st, _, _ in found}
     names = {s.get('name') for s in cfg['segments'] if isinstance(s, dict) and s.get('name')}
     # A discovered code span can straddle an old bin marker created by splat.
@@ -1236,6 +1275,27 @@ def insert_segments(config: Path, cfg: dict, found, size: int, *, scopes=None, r
             seg["bss_size"] = bss_ends[start] - seg["vram"] - (end - start)
     cfg["segments"] = segs
     config.write_text(yaml.safe_dump(cfg, sort_keys=False, default_flow_style=None), encoding="utf-8")
+
+
+def _slots_past_overlays(parents, found):
+    """A RAM slot of their own for the new bodies that would stretch splat's global address range over an
+    existing overlay, which it refuses: an overlay loaded above the program's last overlay slot. One slot for
+    each ROM-to-RAM mapping."""
+    spans = [(s.vram, s.vram+s.rom_end-s.rom_start, s.exclusive_ram_id) for s in parents]
+    main = [(a, b) for a, b, scope in spans if not scope]
+    slots = [(a, b) for a, b, scope in spans if scope]
+    if not main or not slots:
+        return {}
+    low, high = min(a for a, _ in main), max(b for _, b in main)
+
+    def covers(a, b):
+        return any(x < b and a < y for x, y in slots)
+
+    names, out = {}, {}
+    for st, en, vram in sorted(found):
+        if not covers(low, high) and covers(min(low, vram), max(high, vram+en-st)):
+            out[st] = names.setdefault(vram-st, f'inferred_slot_{st:X}')
+    return out
 
 
 def _observed_overlap_scopes(banks, overlaps, known, config):
