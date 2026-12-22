@@ -127,6 +127,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   N);`) and the target reloading the counter first:** the steps go in written order, counter first: `for (i = 0; i < N; i++,
   p++) { ...; *p = v; }` (or `} while (++i, p++, i < N);`), 185 -> 0; decomp-repair `do_while_post_step_for`
   (docs/learnings/function/ido-o1-counted-do-while-pointer-step-for.md).
+- **IDO `-O1`, one `lui $at` then two constants then two stores to adjacent globals, where ours has a `lui $at` each:** a
+  record defined in the unit (no `extern`), stored directly, the `lui`'s own symbol's member first (`BytePair G; G.b = 0xFE;
+  G.a = 0xFF;`); the order alone is worse (515 -> 190 -> 0; decomp-repair `tentative_global_pair_direct` then
+  `allocation_lever`, docs/learnings/function/ido-o1-defined-byte-pair-second-member-first.md).
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
   the object; put the function's matched contiguous predecessors' C in front, back to the nearest one at 0 mod 32 (up
   to seven: a thread entry's was six back), prototypes and data types reconciled; the judge accepts the unit

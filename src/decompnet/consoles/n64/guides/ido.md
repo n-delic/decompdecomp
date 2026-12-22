@@ -128,6 +128,10 @@ Runtime and static-call evidence
 Original object definitions
 - If a diff has repeated extra LUI address loads around global-field stores, compare the original translation unit's definitions with the candidate's extern declarations. Source-local definition/layout knowledge can affect code generation; the mechanism is not uniquely established.
 - Select only authorized original objects in Local source preparation, using `reference_symbol @ relative/file.c`. The app tries the preserved definitions before the version without them. Do not invent initializers, alignment or addresses to force a match; normal data-placement/export and complete-image checks remain necessary.
+- One `lui $at` for two stores to adjacent globals (`lui $at, %hi(G1); li; li; sb %lo(G1)($at); sb %lo(G)($at)`), where
+  yours has a `lui $at` each: at `-O1` they are members of one record defined in the unit, not `extern`, stored directly:
+  `typedef struct { u8 a; u8 b; } S; S G;`, then `G.b = 0xFE; G.a = 0xFF;`, the `lui`'s own symbol first. Do both
+  edits: the order alone scores worse, and `extern` records, arrays, pointers and locals for the constants don't share it.
 - Numeric branch selection preserves source line numbers before function extraction. For unsupported preprocessing or unknown compiler-specific macros, supply explicit numeric overrides or a prepared subset.
 
 If only unresolved runtime-helper call operands differ, confirm the helper ABI at the target call sites before
