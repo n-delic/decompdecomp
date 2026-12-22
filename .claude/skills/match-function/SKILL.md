@@ -336,6 +336,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   9469), `u32` words, the colour word's last channel `((u32) a & 0xFF)`; a target with `bnel` and no 64-bit instruction under a `-mips3` profile is
   `-mips2` (11080 -> 0). From m2c's draft 22268 -> 0 (decomp-repair #4407's rules,
   docs/learnings/function/ido-o2-tiled-background-composite-macros-one-line.md).
+- **IDO `-O2`, a call passing float zero twice, `addiu $a1, $zero, 0` and `mtc1 $zero; swc1` in the target, ours one `mtc1 $zero, $f0; mfc1 $a1, $f0`:** the
+  two zeros are spelled differently in the source, `f(m, 0, w, h, 0.0f, ..)`, with an `f32` prototype; alike they are one constant (610 -> 0). A tile drawer over a
+  vertex grid whose cursor is the second parameter goes from m2c's draft 27262 -> 0 by rules alone (decomp-repair #4582's `m2c_vertex_tile_grid_loops`,
+  `m2c_packet_run_second_param_cursor`; docs/learnings/function/ido-o2-vertex-grid-backdrop-second-parameter-cursor.md).
 - **IDO `-O2`, a pointer read twice in one block sits in `$v0` where the target has `$a2`, and every register after it is one too low:** its
   local is also set in an earlier loop: `w = p->tab; p->cur = w; v = w;` there, a copy that leaves no instruction (425 -> 0; 40 spellings
   of the later block did nothing). Four `andi 1; beqz` tests with a `sra 1` between them are one unrolled `for`, and m2c's `var_tN` and
