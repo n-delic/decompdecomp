@@ -224,6 +224,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **IDO, a store's address built `lui $v0; addiu $v0` (uopt's `$v0`/`$v1`) in an `-O1` function, each value stored
   twice:** the function is `-O2` and the stores are chained, `G2 = G1 = arg0;` (each alone worse; one trial: 90 -> 0;
   decomp-repair `same_value_store_chain`, docs/learnings/function/ido-o2-chained-store-setter.md).
+- **IDO `-O2`, a display-list builder that returns its cursor, order rows around each `jal` (the target steps the cursor in the delay
+  slot):** each packet is one macro on ONE source line, `Gfx *g = gfx++; g->w0 = A; g->w1 = f(x);`, on the parameter itself, and a
+  list pointer steps in the `for` header after the counter (`count--, s++`). The same statements on separate lines gave 360, on one
+  line 0 (from the saved near-match 380 -> 100 -> 20 -> 0; decomp-repair `packet_statements_line_join`,
+  `counted_for_cursor_step_to_header`, `parameter_copy_drop`, docs/learnings/function/ido-o2-returned-cursor-packets-one-line.md).
 - **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
