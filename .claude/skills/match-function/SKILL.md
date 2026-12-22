@@ -429,6 +429,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `M2C_MEMCPY_ALIGNED(arg, &sp2C, 0x3C)`):** one record assigned whole, `*arg1 = mtx;`; a slot loaded, stored and read back is
   a local stepped from itself; the locals kept in registers are declared above the first `spXX` (11983 -> 0 from the draft;
   decomp-repair #4410's rules, docs/learnings/function/ido-o2-look-at-matrix-copied-frame-record-from-draft.md).
+- **IDO `-O2`, a node or model updater (matrices in the frame, block copies, a callee m2c calls with one argument while `$a1` holds a frame
+  address):** the callee fills that buffer, `f(p, &m)`; two float-looking integers in front of a call's `&m` are `$f12`/`$f14` leftovers; a
+  record's pointer is read again at every use (`p->data->m30 *= K;`, a local for it 3486 against 1032); two loops share one counter (520).
+  Exact at the first compile from typed records; from m2c's draft 14898 -> 0 by the library (decomp-repair #4592's rules,
+  docs/learnings/function/ido-o2-model-updater-matrices-from-m2c-draft.md).
 - **IDO `-O2`, a float element loaded, stored to the frame and loaded straight back (`lwc1 $ft0, 0($a0); swc1 $ft0, 0x20($sp); lwc1 $ft3,
   0x20($sp)`), homes going down in the order of the reads:** no locals: those words are common subexpressions uopt had no register for. Read and
   write the elements in place as named members of a record (`a->m00 *= s1;`; `a[0]` 1290), one local a row for the sum and then its
