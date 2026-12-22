@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from decompnet import __version__
-from decompnet.app import updates
+from decompnet.app import build_info, updates
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +20,7 @@ def data_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))
     monkeypatch.setattr(updates, "info_file", lambda: tmp_path / "data" / "install.json")
+    monkeypatch.setattr(build_info, "commit", lambda: "")  # not this checkout's HEAD
     return tmp_path / "data"
 
 
@@ -431,6 +432,22 @@ def test_dated_release_update(monkeypatch):
     # a version release as the newest falls back to install.sh's version
     answers["releases/latest"] = {"tag_name": f"v{__version__}"}
     monkeypatch.setattr(updates, "_get", lambda url, timeout=15: f'VERSION="{__version__}"\n'.encode())
+    assert not updates.check()["available"]
+
+
+def test_a_build_past_the_dated_release_is_not_offered_it(monkeypatch):
+    """A packaged build of main records no install commit: its own stamp says it is already past the release."""
+    head, running = "3" * 40, "4" * 40
+    answers = {"releases/latest": {"tag_name": "v2026-Dec-6th"},
+               "commits/v2026-Dec-6th": {"sha": head, "commit": {"message": "Snapshot"}},
+               f"compare/{running}...{head}": {"status": "behind"}}
+    monkeypatch.setattr(updates, "_json", lambda url: next(v for k, v in answers.items() if url.endswith(k)))
+    monkeypatch.setattr(build_info, "commit", lambda: running)
+    assert not updates.check()["available"]
+
+    # an update in place that left the old stamp behind: what it recorded still counts as installed
+    updates.info_file().parent.mkdir(parents=True, exist_ok=True)
+    updates.info_file().write_text(json.dumps({"channel": "release", "commit": head}), encoding="utf-8")
     assert not updates.check()["available"]
 
 

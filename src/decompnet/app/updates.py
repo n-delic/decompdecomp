@@ -28,7 +28,7 @@ from decompnet.hostenv import NO_WINDOW, find_uv
 
 from .. import __version__, toolchains
 from ..network import NetworkError
-from . import edition, source_checkout, window
+from . import build_info, edition, source_checkout, window
 
 REPO = "RetroReversing/decompdecomp"
 RECHECK = {"release": 3 * 3600, "branch": 15 * 60}  # GitHub allows 60 unauthenticated API calls an hour
@@ -138,9 +138,18 @@ def _first_line(message: str) -> str:
 DATED_TAG = re.compile(r"v\d{4}-[A-Za-z]{3}-\d{1,2}(?:st|nd|rd|th)?")
 
 
+def _have(cur: dict) -> tuple[str, set[str]]:
+    """The commit to compare GitHub's with, and every commit known to be installed. The running code's own (a
+    packaged build's stamp, a checkout's HEAD) comes first: a release install records none, so a build of main a
+    thousand commits past a dated release was offered that release as an update. The one an update recorded still
+    counts as installed: on Windows an update in place can leave the previous build's stamp behind."""
+    running, recorded = build_info.commit(), cur.get("commit") or ""
+    return running or recorded, {running, recorded} - {""}
+
+
 def _dated_release(cur: dict) -> dict | None:
     """The newest release when it is a dated snapshot of main (v2026-Dec-6th), which carries no new version number:
-    it is an update when its commit is ahead of what is installed (the commit an earlier update recorded, else this
+    it is an update when its commit is ahead of what is installed (_have, else this
     version's tag). None when the newest release is a version release, or GitHub can't say."""
     repo = cur["repo"]
     try:
@@ -149,8 +158,9 @@ def _dated_release(cur: dict) -> dict | None:
             return None
         head = _json(f"https://api.github.com/repos/{repo}/commits/{tag}")
         sha = head["sha"]
-        base = cur.get("commit") or f"v{cur['version']}"
-        newer = sha != cur.get("commit") and _json(
+        have, known = _have(cur)
+        base = have or f"v{cur['version']}"
+        newer = sha not in known and _json(
             f"https://api.github.com/repos/{repo}/compare/{base}...{sha}").get("status") == "ahead"
     except (OSError, ValueError, KeyError, AttributeError):
         return None
@@ -186,11 +196,12 @@ def _branch_version(repo: str, sha: str) -> str:
 
 
 def _check_branch(cur: dict) -> dict:
-    repo, branch, have = cur["repo"], cur.get("branch") or "main", cur.get("commit") or ""
+    repo, branch = cur["repo"], cur.get("branch") or "main"
+    have, known = _have(cur)
     head = _json(f"https://api.github.com/repos/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
     sha = head["sha"]
     notes: list[str] = []
-    available = bool(sha) and sha != have
+    available = bool(sha) and sha not in known
     if available and have:
         try:  # what changed, and whether the branch is really ahead of what's installed (not behind it)
             cmp = _json(f"https://api.github.com/repos/{repo}/compare/{have}...{sha}")
