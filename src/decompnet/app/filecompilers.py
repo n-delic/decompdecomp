@@ -31,7 +31,7 @@ from collections import Counter
 from .. import compilermap, consoles
 from ..network import NetworkError
 from .engine.common import parse_ranges
-from .rangecheck import MAX_TASK_INSNS, MAX_TASKS, PROCESS_STARTED, REACH, Step, evaluate
+from .rangecheck import MAX_TASKS, PROCESS_STARTED, REACH, Step, evaluate, fits_task
 
 log = logging.getLogger("decompdecomp")
 SURVEY_FILES = 60  # files a survey run builds (each once per compiler it tries)
@@ -542,19 +542,20 @@ class FileCompilers:
 
             def pick(step: Step):
                 open_in = [f for f in by_file.get(source_of[step.vram], ()) if f["status"] == "open"]
-                fit = [f for f in open_in if (f["n_insns"] or 0) <= MAX_TASK_INSNS]
-                return open_in, (min(fit, key=lambda f: (f["n_insns"] or 0, f["id"])) if fit else None)
+                fit = [f for f in open_in if fits_task(f)]
+                return open_in, (min(fit, key=lambda f: (f["n_insns"], f["id"])) if fit else None)
 
             open_in, fn = pick(nxt)
             if fn is None and nxt.vram not in c["tasks"]:
-                choices = [
-                    (i, n, step, cand)
-                    for n, side in enumerate((left, right))
-                    for i, step in enumerate(side)
-                    if step.verdict == "unknown" and (cand := pick(step)[1]) is not None
-                ]
+                choices = []
+                for n, side in enumerate((left, right)):
+                    for i, step in enumerate(side):
+                        if step.verdict == "unknown":
+                            cand_open, cand = pick(step)
+                            if cand is not None:
+                                choices.append((i, n, step, cand_open, cand))
                 if choices:
-                    _, _, nxt, fn = min(choices, key=lambda x: (x[0], x[3]["n_insns"] or 0, x[1]))
+                    _, _, nxt, open_in, fn = min(choices, key=lambda x: (x[0], x[4]["n_insns"], x[1]))
             source = source_of[nxt.vram]
             if nxt.vram in c["tasks"]:
                 said = (f"waiting: {fn['name']} in {source} is next (first in line for an agent)" if fn is not None else
@@ -567,8 +568,8 @@ class FileCompilers:
                                   fn["name"])
                 return self._wait(slug, c, f"waiting: {fn['name']} in {source} is next (first in line for an agent)")
             if open_in and fn is None:
-                return self._wait(slug, c, f"waiting: {source}'s open functions are too large to star for a check; "
-                                           "the user decides, or an agent's try_compiler does")
+                return self._wait(slug, c, f"waiting: {source}'s open functions are too large or unsized to star for a "
+                                           "check; the user decides, or an agent's try_compiler does")
         c["status"] = "waiting"
         self._save(slug, c, "waiting: no neighbouring file settled it yet; the user decides, or an agent's "
                             "try_compiler does")

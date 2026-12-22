@@ -5,7 +5,7 @@ import contextlib
 import json
 import struct
 
-from decompnet.app.rangecheck import RangeChecks, Step, evaluate
+from decompnet.app.rangecheck import MAX_TASK_INSNS, RangeChecks, Step, evaluate, fits_task
 
 GCC = ("ee-gcc-2.95.3", ["-O2", "-G8"])
 CW = ("mwcps2-3.0.1", ["-O3", "-sdatathreshold", "8"])
@@ -241,6 +241,37 @@ def test_range_check_waits_without_starring_when_both_neighbours_are_too_large()
     net = FakeNet(rows, {"f4": {CW[0]}})
     _, check = start(net)
     assert check["status"] == "waiting" and net.priority == [] and "too large" in check["said"]
+
+
+def test_range_check_does_not_star_neighbour_with_null_n_insns():
+    """An unknown instruction count (NULL) must not read as 0 and slip past MAX_TASK_INSNS."""
+    assert not fits_task({"n_insns": None})
+    assert fits_task({"n_insns": MAX_TASK_INSNS})
+    assert not fits_task({"n_insns": MAX_TASK_INSNS + 1})
+    rows = functions(9)
+    rows[3]["n_insns"] = None
+    rows[5]["n_insns"] = None
+    rows[2]["n_insns"] = 1200
+    rows[6]["n_insns"] = 1200
+    net = FakeNet(rows, {"f4": {CW[0]}})
+    _, check = start(net)
+    assert check["status"] == "waiting" and net.priority == [] and "too large" in check["said"]
+
+
+def test_audit_check_reports_unsettled_instead_of_too_large_for_huge_neighbours():
+    """Audits never star functions, so huge neighbours must not trigger the starring size-cap message."""
+    rows = functions(9)
+    rows[3]["n_insns"] = 1200
+    rows[5]["n_insns"] = 900
+    net = FakeNet(rows, {})
+    fn = net._function("f4", "game")
+    net._update_cfg("game", lambda cfg: cfg.__setitem__("compiler_ranges", [
+        {"start": fn["vram"], "end": fn["vram"] + fn["size"], "toolchain": CW[0], "flags": CW[1]}]))
+    assert net.rangechecks.audit(net.proj) == 1
+    net.rangechecks.recheck("game", background=False)
+    check = net.cfg(net.proj)["range_checks"][0]
+    assert check["status"] == "waiting" and net.priority == []
+    assert check["said"] == "unsettled: no neighbour confirms or refutes it yet"
 
 
 def test_a_rom_check_waiting_for_an_agent_answers_not_checking(tmp_path):

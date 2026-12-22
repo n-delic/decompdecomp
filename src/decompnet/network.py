@@ -166,8 +166,8 @@ WAITING = ("SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_i
 READY = "SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_id WHERE n.status = 'matched'"
 WANTED = "SELECT w.needs_id FROM waits w JOIN functions b ON b.id=w.function_id WHERE b.status = 'open'"
 # (a failing part waits even for its twins: they'd fail the same way)
-_EASIEST = (f"{_FAILING}, " + _TWINS + f"f.abandons > 0, (f.n_insns + {SIZE_STEP - 1}) / {SIZE_STEP} ASC, "
-            f"{_SHARE} DESC, f.n_insns ASC")
+_EASIEST = (f"{_FAILING}, " + _TWINS + f"f.abandons > 0, f.n_insns IS NULL, "
+            f"(f.n_insns + {SIZE_STEP - 1}) / {SIZE_STEP} ASC, {_SHARE} DESC, f.n_insns ASC")
 # When the project's owner explicitly picks "Smallest first" (claim_order="easiest"), honor size strictly instead of
 # letting failing regions, twins, abandons, size buckets or strong-model escalation pull huge functions ahead (#418).
 _SMALLEST = f"f.n_insns IS NULL, f.n_insns ASC, f.abandons ASC, {_SHARE} DESC, f.vram ASC, f.id ASC"
@@ -839,7 +839,8 @@ class Network:
                 db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], agent.id, now, now + self.claim_ttl))
                 self._event(db, fn["project_id"], agent.id, "claim", fn["name"])
             else:
-                route = self._route(db, proj["id"], agent, now)
+                # An explicit owner claim_order disables model routing (both weak filtering and strong escalation).
+                route = None if owner_order else self._route(db, proj["id"], agent, now)
                 family = model_family(agent.name)
                 kin = [r["id"] for r in db.execute("SELECT id, name FROM agents") if model_family(r["name"]) == family]
                 tried = db.execute("SELECT SUM(status = 'matched') AS won, SUM(status = 'matched' OR attempts > 0) "
@@ -873,7 +874,7 @@ class Network:
                 args = {"pid": proj["id"], "agent": agent.id, "name": agent.name, "kin": json.dumps(kin),
                         "cooled": now - RELEASE_COOLDOWN,
                         "overall": overall, "escalate": escalate, "weak": route == "weak",
-                        "strong": route == "strong" and not owner_order,
+                        "strong": route == "strong",
                         "mine": self._own_release_cutoff(db, agent.id, now)}
                 fn = db.execute(query, args).fetchone()
                 if fn is None and route == "weak":  # only what stronger models are for is left: better tried than idle

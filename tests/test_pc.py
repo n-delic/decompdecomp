@@ -4818,6 +4818,14 @@ def test_file_range_check_picks_smallest_function_and_skips_huge_ones(tmp_path, 
     assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == []
     assert "too large" in check["said"]
 
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=NULL WHERE name IN ('_func_00401010', '_func_00401030')")
+    net._update_cfg("p", lambda cfg: cfg.update(file_checks=[], suggestions=[]))
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == []
+    assert "too large" in check["said"]
+
 
 def test_a_file_check_left_checking_does_not_spin_after_a_restart(tmp_path, monkeypatch):
     """#260: a PC project's check saved as "checking" by an older version kept the Settings panel saying "checking…"
