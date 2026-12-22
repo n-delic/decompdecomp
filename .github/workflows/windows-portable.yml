@@ -7,7 +7,7 @@ permissions:
 jobs:
   portable:
     runs-on: blacksmith-4vcpu-windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 75  # its first step alone has taken 34 minutes
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.0
