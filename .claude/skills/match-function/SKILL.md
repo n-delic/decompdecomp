@@ -183,6 +183,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   return i; } i -= 1; } while (i >= 0);` and one `return e;` (580 -> 20). `addu` with the product first for `((char *) (&p[i * K])) + off`
   on a byte pointer: a record element or `(&p[0])[i * K]` (20 -> 0; decomp-repair `goto_loop_else_return_do_while`,
   `char_cast_row_subscript_base_first`, docs/learnings/function/ido-o1-goto-loop-exit-return-and-cast-row-base.md).
+- **IDO `-O1`, a draft with `unset_tN` and a bare call `f((f32) x);` where the target has `cfc1; ctc1; cvt.w.s; ... andi 0x78; andi 0xFFFF; sh`:**
+  m2c lost `p->v = (u16) (f((f32) x) * (f32) q->m / 16.0f);` (`q->m` a record member: a cast read keeps the result in `$f20`); put it back
+  first, the other edits only pay off after it (19718 -> 7864 -> 0, or 1130 at the first typed compile, then `lo + (hi << 8)`; decomp-repair
+  #4642's rules, docs/learnings/function/ido-o1-voice-handler-lost-conversions-and-sum-order.md).
 - **A compressor or decompressor (byte hash, `andi 0x3FFF`, distances against `0x801`/`0x4001`/`0xC000`, `-0xFF` steps) whose saved best is in
   the thousands:** name the library first and write its published structure (LZO's LZ1X-1: 13539 -> 0 at the first compile), locals in the
   published order, which is the order of the stack homes. IDO `-O1`, `xor; sltu $t4, $zero, $t4; bnez` in registers and then stored at the
