@@ -880,3 +880,30 @@ def test_setup_downloads_no_compiler_source_for_compilers_it_does_not_install(tc
     monkeypatch.setattr(toolchains, "_download", lambda *a, **k: pytest.fail("downloaded"))
     assert toolchains.fetch_missing_sources(log=lambda *_: None) == []
     assert toolchains.fetch_source("fakecc", log=lambda *_: None) is None
+
+
+def test_linux_arm_builds_kmc_and_ido_natively():
+    """A Linux Arm computer (an Arm cloud VM) takes the source builds that Apple Silicon uses for KMC, and builds IDO's
+    recompiled C at the release's tag: no release has Linux Arm programs."""
+    kmc = toolchains.get("gcc-2.7.2-kmc").parts_for("linux-aarch64")
+    assert [p["build"] for p in kmc] == ["gcc-2.7.2-kmc", "binutils-2.6-kmc"]
+    for version in ("7.1", "5.3"):
+        parts = toolchains.get(f"ido-{version}").parts_for("linux-aarch64")
+        assert [(p["build"], p["version"]) for p in parts] == [("ido-recomp", version)]
+        assert toolchains.get(f"ido-{version}").parts_for("linux-x86_64")[0]["url"].endswith("-linux.tar.gz")
+
+
+@pytest.mark.skipif(not all(shutil.which(t) for t in ("make", "gcc", "g++")), reason="needs make, gcc and g++")
+def test_ido_recomp_build_copies_the_flat_folder_of_programs(tmp_path):
+    source = tmp_path / "ido-static-recomp-1.2"
+    source.mkdir()
+    (source / "Makefile").write_text("setup:\n\ttrue\nall:\n\tmkdir -p build/$(VERSION)/out\n"
+                                     "\tprintf x > build/$(VERSION)/out/cc\n\tprintf y > build/$(VERSION)/out/uopt\n"
+                                     ".DEFAULT_GOAL := all\n")
+    archive = tmp_path / "src.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname=source.name)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    toolchains._build_ido_recomp(archive, dest, {"subdir": source.name, "version": "7.1"}, lambda _: None)
+    assert sorted(p.name for p in dest.iterdir()) == ["cc", "uopt"]

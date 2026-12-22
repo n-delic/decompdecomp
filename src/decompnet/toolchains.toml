@@ -67,7 +67,7 @@ url = "https://github.com/decompals/mips-binutils-2.6/releases/download/v0.3/bin
 sha256 = "ab21ad5908fb7776a4b0c596cc82f216876e3b5d108c7c7c1f33543b3f3fce4c"
 platforms = ["macos-x86_64"]
 rosetta = true
-# Apple Silicon builds the commits those Mac releases were built from (v0.1, v0.3) natively
+# Apple Silicon and Linux Arm build the commits those Mac releases were built from (v0.1, v0.3) natively
 # (toolchains._build_gcc_kmc, _build_binutils_kmc): the same assembly and objects as the Intel build under Rosetta.
 [["gcc-2.7.2-kmc".parts]]
 url = "https://codeload.github.com/decompals/mips-gcc-2.7.2/tar.gz/e6271f14b095d7d8b2638c2b5e07d0d5cd05bc14"
@@ -77,14 +77,14 @@ subdir = "mips-gcc-2.7.2-e6271f14b095d7d8b2638c2b5e07d0d5cd05bc14"
 build = "gcc-2.7.2-kmc"
 # 2: CONST_DOUBLE copies as the 32-bit release lays them out (pooled doubles): installs built before are rebuilt
 recipe = 2
-platforms = ["macos-arm64"]
+platforms = ["macos-arm64", "linux-aarch64"]
 [["gcc-2.7.2-kmc".parts]]
 url = "https://codeload.github.com/decompals/mips-binutils-2.6/tar.gz/54514ded39ceb32165a125ddba04ca5b551773a2"
 sha256 = "edefc8c1d77c45f28b1220fa12cdba0fb396c4c5a255f09887e6042f928c53c3"
 file = "mips-binutils-2.6-54514ded39ceb32165a125ddba04ca5b551773a2.tar.gz"
 subdir = "mips-binutils-2.6-54514ded39ceb32165a125ddba04ca5b551773a2"
 build = "binutils-2.6-kmc"
-platforms = ["macos-arm64"]
+platforms = ["macos-arm64", "linux-aarch64"]
 
 ["gcc-2.6.3-psx"]
 compiler_source = "gcc-2.6.3-source"
@@ -728,6 +728,15 @@ url = "https://github.com/decompals/ido-static-recomp/releases/download/v1.2/ido
 sha256 = "28487a90a47d2565d8c38235750500f6fbd3479b758e966b529166825804c926"
 platforms = ["windows-x86_64"]
 [["ido-7.1".parts]]
+# Linux Arm: the release has no build for it, so the same tag is built from source (toolchains._build_ido_recomp)
+url = "https://codeload.github.com/decompals/ido-static-recomp/tar.gz/refs/tags/v1.2"
+sha256 = "6af03385e83810a8a8ef93b68c3262d150cc6f1f147e2c5dbd8819f583dbc3cc"
+file = "ido-static-recomp-1.2.tar.gz"
+subdir = "ido-static-recomp-1.2"
+build = "ido-recomp"
+version = "7.1"
+platforms = ["linux-aarch64"]
+[["ido-7.1".parts]]
 # #130: the Windows build is an MSYS2 program: every .exe imports msys-2.0.dll, which its release archive doesn't ship.
 # The runtime comes from MSYS2's own package repository (GPL-3.0-or-later, with the Cygwin linking exception) and
 # goes beside cc.exe, where Windows looks for it. Its /tmp and /var/tmp are folders under that root.
@@ -758,6 +767,15 @@ platforms = ["macos-x86_64", "macos-arm64"]
 url = "https://github.com/decompals/ido-static-recomp/releases/download/v1.2/ido-5.3-recomp-windows.tar.gz"
 sha256 = "2268f64cab973750e78bdf7aa2ff3cccf78ad1d181507da6faeb61f3d22c2e1e"
 platforms = ["windows-x86_64"]
+[["ido-5.3".parts]]
+# Linux Arm: the release has no build for it, so the same tag is built from source (toolchains._build_ido_recomp)
+url = "https://codeload.github.com/decompals/ido-static-recomp/tar.gz/refs/tags/v1.2"
+sha256 = "6af03385e83810a8a8ef93b68c3262d150cc6f1f147e2c5dbd8819f583dbc3cc"
+file = "ido-static-recomp-1.2.tar.gz"
+subdir = "ido-static-recomp-1.2"
+build = "ido-recomp"
+version = "5.3"
+platforms = ["linux-aarch64"]
 [["ido-5.3".parts]]
 # #130: the Windows build is an MSYS2 program: every .exe imports msys-2.0.dll, which its release archive doesn't ship.
 # The runtime comes from MSYS2's own package repository (GPL-3.0-or-later, with the Cygwin linking exception) and

@@ -856,6 +856,8 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
                 _build_gcc_kmc(archive, dest, part.get("subdir"), log)
             elif part.get("build") == "binutils-2.6-kmc":
                 _build_binutils_kmc(archive, dest, part.get("subdir"), log)
+            elif part.get("build") == "ido-recomp":
+                _build_ido_recomp(archive, dest, part, log)
             elif part.get("build") in ("psx-gcc-2.6.3", "psx-gcc"):
                 _build_psx_gcc(archive, dest, part, log)
                 for url_key, hash_key, _ in (
@@ -1654,6 +1656,24 @@ _GCC_KMC_EDITS = {
     "cp/init.c": (("multiple inheritance lattice\");\n", "multiple inheritance lattice\", (char *) 0);\n"),),
 }
 # What upstream's CI passed (no -O: GCC itself unoptimised), plus what a newer clang turned into errors.
+# The native builds run on Apple Silicon and on Linux Arm (an Arm cloud VM): the same recipe, with the system's clang.
+# Linux Arm's objects were compared with the 32-bit Linux release's: identical (docs/learnings/finding/
+# kmc-ido-native-linux-arm.md).
+_NATIVE_HOST = "Apple Silicon" if sys.platform == "darwin" else "this Arm computer"
+_BUILD_TOOLS_HINT = ("Check Xcode Command Line Tools and try again." if sys.platform == "darwin"
+                     else "Install clang and make (apt install clang make) and try again.")
+
+
+def _need_build_tools(what: str) -> None:
+    if shutil.which("/usr/bin/clang") and shutil.which("/usr/bin/make"):
+        return
+    if sys.platform == "darwin":
+        raise ToolchainError(f"Building {what} needs Xcode Command Line Tools: run `xcode-select --install`, "
+                             "then try again.")
+    raise ToolchainError(f"Building {what} needs clang and make in /usr/bin: install them (apt install clang make), "
+                         "then try again.")
+
+
 _OLD_GNU_QUIET = ("-DDARWIN -Wno-return-type -Wno-error -Wno-implicit-function-declaration -Wno-implicit-int "
                   "-Wno-int-conversion -Wno-incompatible-pointer-types -Wno-deprecated-non-prototype")
 
@@ -1665,15 +1685,15 @@ def _old_gnu_build(source: Path, commands: list[list[str]], quiet: str, what: st
     env = {k: v for k, v in os.environ.items() if k not in ("CC", "CXX", "CFLAGS", "CPPFLAGS", "LDFLAGS")}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", CC="/usr/bin/clang", CFLAGS=quiet)
     for argv in commands:
-        log(f"  building native {what} for Apple Silicon (first install only): {Path(argv[0]).name} "
+        log(f"  building native {what} for {_NATIVE_HOST} (first install only): {Path(argv[0]).name} "
             + " ".join(a for a in argv[1:] if not a.startswith("-") and "=" not in a))
         try:
             res = subprocess.run(limits.capped(argv), cwd=source, capture_output=True, text=True,
                                  errors="replace", timeout=900, env=env)
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise ToolchainError(f"Couldn't build {what}: {error}. Check Xcode Command Line Tools and try again.") from error
+            raise ToolchainError(f"Couldn't build {what}: {error}. {_BUILD_TOOLS_HINT}") from error
         if res.returncode:
-            raise ToolchainError(f"Couldn't build {what}. Check Xcode Command Line Tools and try again.\n"
+            raise ToolchainError(f"Couldn't build {what}. {_BUILD_TOOLS_HINT}\n"
                                  + (res.stdout + res.stderr)[-4000:])
 
 
@@ -1807,9 +1827,7 @@ def _build_gcc_kmc(archive: Path, dest: Path, subdir: str | None, log) -> None:
     edits above; wherever the Intel build compiles, the output is the same (docs/COMPILER_MATCHING_LEARNINGS.md
     has the comparison, and the variable-length arrays only the Intel build crashes on)."""
     what = "GCC 2.7.2 (KMC)"
-    if not shutil.which("/usr/bin/clang") or not shutil.which("/usr/bin/make"):
-        raise ToolchainError(f"Building {what} needs Xcode Command Line Tools: run `xcode-select --install`, "
-                             "then try again.")
+    _need_build_tools(what)
     with tempfile.TemporaryDirectory(prefix="decomp-gcc-kmc-") as tmp:
         source = Path(tmp) / "source"
         source.mkdir()
@@ -1843,9 +1861,7 @@ def _build_binutils_kmc(archive: Path, dest: Path, subdir: str | None, log) -> N
     """Build the checksum-pinned decompals binutils 2.6 (the KMC compiler's assembler and tools) natively for Apple
     Silicon, the programs upstream's release holds, from the same source and options."""
     what = "binutils 2.6 (KMC)"
-    if not shutil.which("/usr/bin/clang") or not shutil.which("/usr/bin/make"):
-        raise ToolchainError(f"Building {what} needs Xcode Command Line Tools: run `xcode-select --install`, "
-                             "then try again.")
+    _need_build_tools(what)
     with tempfile.TemporaryDirectory(prefix="decomp-binutils-kmc-") as tmp:
         source = Path(tmp) / "source"
         source.mkdir()
@@ -1865,6 +1881,38 @@ def _build_binutils_kmc(archive: Path, dest: Path, subdir: str | None, log) -> N
                 raise ToolchainError(f"The {what} build did not produce {name} ({binary}).")
             shutil.copy2(source / binary, dest / name)
             (dest / name).chmod(0o755)
+
+
+def _build_ido_recomp(archive: Path, dest: Path, part: dict, log) -> None:
+    """Build decompals/ido-static-recomp at its release's tag where the release has no build for this computer (Linux
+    Arm): the recompiled C of the same IRIX programs, compiled natively. Its objects are the Linux release's, byte for
+    byte (docs/learnings/finding/kmc-ido-native-linux-arm.md). The release's flat folder of programs is what it makes."""
+    version = str(part["version"])
+    what = f"IDO {version}"
+    if not shutil.which("gcc") or not shutil.which("g++") or not shutil.which("make"):
+        raise ToolchainError(f"Building {what} needs gcc, g++ and make: install them (apt install g++ make), "
+                             "then try again.")
+    with tempfile.TemporaryDirectory(prefix="decomp-ido-") as tmp:
+        source = Path(tmp) / "source"
+        source.mkdir()
+        _extract(archive, source, part.get("subdir"))
+        # two jobs: one recompiled program's C is large enough that four at once ran a 4 GB machine out of memory
+        jobs = "-j" + str(max(1, min(2, os.cpu_count() or 1)))
+        for argv in (["make", "setup", jobs], ["make", f"VERSION={version}", "RELEASE=1", jobs]):
+            log(f"  building native {what} for this computer (first install only, a few minutes): {' '.join(argv[1:])}")
+            try:
+                res = subprocess.run(limits.capped(argv), cwd=source, capture_output=True, text=True,
+                                     errors="replace", timeout=3600)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise ToolchainError(f"Couldn't build {what}: {error}.") from error
+            if res.returncode:
+                raise ToolchainError(f"Couldn't build {what}.\n" + (res.stdout + res.stderr)[-4000:])
+        out = source / "build" / version / "out"
+        if not (out / "cc").is_file():
+            raise ToolchainError(f"The {what} build did not produce cc.")
+        for file in out.iterdir():
+            if file.is_file():
+                shutil.copy2(file, dest / file.name)
 
 
 def _check_kmc_as(assembler: Path, tmp: Path) -> None:
