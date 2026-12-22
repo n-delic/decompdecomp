@@ -202,6 +202,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `subroutine_argN` locals; a record local only gives a frame too large, with the copy at `$sp + 0x20`. A function exact but for nops before its dead epilogue waits on an open predecessor: match that
   one next; the file starts at the epilogue's address mod 32
   (docs/learnings/function/ido-o1-record-argument-by-value-and-epilogue-start.md).
+- **IDO `-O1`, the frame 8 bytes too large and a word stored in the slot of a `bnez` (`bnez $t5; sw $t5, 0x40($sp)`) below every
+  local:** an `||` value, `G = A || B;`, not m2c's `w = A; if (w == 0) { w = B; } G = w;` (its slot lies below the locals), with a
+  `register s32` that takes `(A < B) & 0xFF` as `register u8`; each alone worse, together 5 -> 0. A `$t6`/`$t7` exchange from the first
+  comparison on is its operand order, `v = x > D[2];` (170 -> 0). A tail `L: S` with a `goto L` and an `else { S }` is S once after
+  the `if` (2214 -> 849). decomp-repair #4174's rules (docs/learnings/function/ido-o1-shared-tail-short-circuit-slot-and-second-pointer.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
