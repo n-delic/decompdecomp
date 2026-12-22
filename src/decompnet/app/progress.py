@@ -182,12 +182,21 @@ def _config_key(proj, cfg: dict) -> str:
     """A digest of only the settings a progress folder's manifest is rendered from.
 
     Spending, check marks and the stored revision change constantly and must not look like a manifest edit; a title,
-    compiler, instructions, claim order, priority, layout source or fingerprint does."""
+    compiler, instructions, claim order, priority, layout source or fingerprint does.
+
+    Two digests, "settings:profiles": the second is of the one-function compiler profiles alone, which a tool call may
+    leave for the next publication like the match they belong to (_blocking_settings)."""
     rom = cfg.get("rom") or {}
     settings = [proj["name"], cfg.get("platform"), rom.get("sha1"), rom.get("file"), cfg.get("compiler"),
-                cfg.get("compiler_ranges") or [], cfg.get('function_compilers') or {}, cfg.get("instructions") or "", cfg.get("claim_order") or "", cfg.get("priority") or [],
+                cfg.get("compiler_ranges") or [], cfg.get("instructions") or "", cfg.get("claim_order") or "", cfg.get("priority") or [],
                 cfg.get("auto_compiler"), bool(cfg.get("knowledge_auto"))]
-    return hashlib.sha1(json.dumps(settings, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    digest = lambda value: hashlib.sha1(json.dumps(value, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    return f"{digest(settings)}:{digest(cfg.get('function_compilers') or {})}"
+
+
+def _blocking_settings(config_key: str | None) -> str | None:
+    """The part of a config key whose change a tool call publishes at once (not the one-function profiles)."""
+    return None if config_key is None else config_key.partition(":")[0]
 
 
 @dataclass
@@ -2579,7 +2588,10 @@ class Progress:
                             verified_signature = cached_signature = signature
                             if logger is not None:getattr(logger, "check_cancel", lambda: None)()
                             self._check_paused(slug)
-                            config_changed = state is not None and (state.config_key is None or config_key != state.config_key)
+                            # A match saved with its own compiler profile changes only function_compilers: it
+                            # waits with the match. Publishing it at once cost every such save seconds (a 5,600
+                            # function game rewrites a 22 MB manifest under the project lock).
+                            config_changed = _blocking_settings(config_key) != _blocking_settings(state.config_key)
                             if changed_db and self._defer_publish(slug, config_changed):
                                 result = False  # (the next check after DEFER_SECONDS publishes it: Progress.deferring)
                             else:
@@ -2977,8 +2989,12 @@ class Progress:
                 if text is None:
                     if os.path.lexists(folder / name):
                         return
-                elif saves.read_saved(folder, name) != text:
-                    return
+                else:
+                    # The manifest as the files it was written as: joining them again only to compare parsed
+                    # and re-encoded 22 MB of a 5,600 function game, seconds of every publish.
+                    parts = saves.split_files({name: text})
+                    if any((folder / part).read_text(encoding="utf-8") != body for part, body in parts.items()):
+                        return
             if self._judge_signature(folder) != before:
                 return
         except (OSError, UnicodeError, NetworkError):

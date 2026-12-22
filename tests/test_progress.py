@@ -4688,10 +4688,43 @@ def test_an_edit_made_meanwhile_is_not_vouched_for_with_the_publish(project):
     worker._acknowledge_judge_inputs("game", folder, {saves.MANIFEST: text})
     assert worker.judge_acks.get("game")  # (the manifest as it stands is what was written)
     worker.judge_acks.clear()
-    worker._acknowledge_judge_inputs("game", folder, {saves.MANIFEST: text + " "})  # (not what the file holds)
+    worker._acknowledge_judge_inputs("game", folder, {saves.MANIFEST: text.replace("{", '{\n "other": 1,', 1)})  # (not what the file holds)
     assert not worker.judge_acks
     (folder / "include").mkdir(exist_ok=True)
     (folder / "include" / "other.h").write_text("int y;\n")  # (an edit nobody here wrote)
     worker._acknowledge_judge_inputs("game", folder, {saves.MANIFEST: text})
     assert not worker.judge_acks
 
+
+
+def test_a_tool_call_defers_a_one_function_compiler_profile_with_its_match(project, monkeypatch):
+    """A match saved with its own compiler profile changes function_compilers, and publishing that at once rewrote a
+    5,600 function game's 22 MB manifest on every save: 2 s each, under the project lock. It waits like the match;
+    any other compiler setting is still published at once."""
+    net, folder, _ = project
+    path = folder / saves.MANIFEST
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    with net.progress.deferring():
+        net.progress.sync("game", force=True)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f;',best_score=5 WHERE name='f'")
+    with net.progress.deferring():
+        net.progress.sync("game", force=True)  # (starts the DEFER_SECONDS wait)
+    profile = {"function": "f", "vram": 0x80000400, "toolchain": "ido-5.3", "flags": ["-O1"]}
+    net._update_cfg("game", lambda cfg: cfg.__setitem__("function_compilers", {"1:2147484672": profile}),
+                    synchronize=False)
+    before = path.read_text()
+    clock[0] += 1
+    with net.progress.deferring():
+        assert not net.progress.sync("game", force=True)
+    assert path.read_text() == before
+    clock[0] += 10
+    with net.progress.deferring():
+        assert net.progress.sync("game", force=True)
+    assert saves.read_manifest(folder)["function_compilers"] == {"1:2147484672": profile}
+    net._update_cfg("game", lambda cfg: cfg.__setitem__("instructions", "keep names"), synchronize=False)
+    clock[0] += 1
+    with net.progress.deferring():
+        assert net.progress.sync("game", force=True)
+    assert saves.read_manifest(folder)["instructions"] == "keep names"

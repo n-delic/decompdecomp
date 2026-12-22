@@ -75,6 +75,18 @@ def test_explicit_suggestion_saves_its_source_and_profile_only_for_origin(monkey
     assert not net.store.one('SELECT 1 FROM claims WHERE function_id=1')
 
 
+def test_saving_a_function_bundle_forces_no_saved_folder_check(monkeypatch):
+    """Both of suggest's config writes forced a publish of the whole saved folder, seconds of every save."""
+    net,agent=fixture(monkeypatch)
+    update=net._update_cfg
+    asked=[]
+    def change(slug,fn,**kw):
+        asked.append(kw);update(slug,fn)
+    net._update_cfg=change
+    said=net.suggest(agent,'game','exact flags',compiler='gcc',flags='-O2 -ffast-math',function='f',source='chosen source')
+    assert said.startswith('MATCH') and asked==[{'synchronize':False}]*2
+
+
 def test_single_function_apply_leaves_saved_folder_to_autosave(monkeypatch):
     from contextlib import contextmanager
     net,_=fixture(monkeypatch,auto=False)

@@ -889,7 +889,9 @@ class CompilerMixin:
                 same["check"] = check
             found.append(same)
         found: list[dict] = []
-        self._update_cfg(slug, change)
+        # One function's bundle changes nothing another function builds with: its publication can wait for the next
+        # sync (Progress.deferring), like the match itself. A forced one here cost every save seconds.
+        self._update_cfg(slug, change, synchronize=not bundle)
         s = found[0]
         note = f" ({check})" if check else ""
         if bundle:
@@ -899,7 +901,8 @@ class CompilerMixin:
                 return f"Suggested function-only compiler bundle for {function}; automatic compiler changes are off. Apply it to recheck and save the source/header/profile together.{note}"
             try:
                 function_profile_suggestions.apply(self, agent, self._project(slug), bundle, tc, flag_list)
-                self._update_cfg(slug, lambda cfg: next(item for item in cfg['suggestions'] if item['id']==s['id']).__setitem__('status','applied'))
+                self._update_cfg(slug, lambda cfg: next(item for item in cfg['suggestions'] if item['id']==s['id']).__setitem__('status','applied'),
+                                 synchronize=False)
             except NetworkError as error:
                 return f"Suggested function-only bundle, not applied: {error}. No broader compiler range was changed.{note}"
             return f"MATCH: {function}'s exact source, header and compiler flags were saved together for this function only. Neighbouring settings are unchanged."
