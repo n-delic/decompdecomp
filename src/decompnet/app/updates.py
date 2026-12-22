@@ -11,6 +11,7 @@ running app becomes the new version with exec (the process and its port stay the
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -117,8 +118,13 @@ def _get(url: str, timeout: float = 15) -> bytes:
                                                "Accept": "application/vnd.github+json"})
     from ..https import ssl_context
 
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
-        return r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
+            return r.read()
+    except http.client.HTTPException as error:
+        # A connection cut mid-answer (IncompleteRead) is not an OSError, so it ended the update-watch thread for good
+        # (an error report): it is a failed check like any other network trouble.
+        raise OSError(f"GitHub's answer was cut off ({type(error).__name__}). Try the update check again.") from error
 
 
 def _json(url: str) -> dict:

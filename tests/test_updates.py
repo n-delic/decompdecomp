@@ -432,3 +432,17 @@ def test_dated_release_update(monkeypatch):
     answers["releases/latest"] = {"tag_name": f"v{__version__}"}
     monkeypatch.setattr(updates, "_get", lambda url, timeout=15: f'VERSION="{__version__}"\n'.encode())
     assert not updates.check()["available"]
+
+
+def test_a_cut_off_answer_is_a_failed_check_not_a_dead_watcher(monkeypatch):
+    """An error report: http.client.IncompleteRead is no OSError, so it escaped watch_updates and ended its thread."""
+    import http.client
+
+    from decompnet.app import updates
+
+    def cut(*_a, **_k):
+        raise http.client.IncompleteRead(b"x" * 10, 5)
+
+    monkeypatch.setattr(updates.urllib.request, "urlopen", cut)
+    with pytest.raises(OSError):
+        updates._get("https://api.github.com/x")
