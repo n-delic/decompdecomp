@@ -1282,6 +1282,7 @@ For each manual step that moved the score, answer: **could the permuter have don
   light clone of decomp-repair (`git clone --filter=blob:none`; a `--depth 1` clone
   conflicts when you rebase onto a main that moved) for the branch and the PR:
   ```bash
+  # scripts/ is this skill's own folder (the copy you extracted), not the clone or the session worktree
   tool=$(scripts/warm_repair.sh tool)                 # a built binary; a note names any rule of main it is too old for
   "$tool" rules check rules/<id>.json                 # its problems, or ok
   DECOMP_REPAIR_RULES=rules "$tool" run rule:<id> FILE.c --function F --asm TARGET.s   # its children, from the C before your fix
