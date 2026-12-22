@@ -39,3 +39,14 @@ gone and the rest is unchanged. One function was matched this way in the app. Th
 offers predecessor units only for IDO's dead-epilogue padding and only from matched predecessors, so it did not find
 this; repair request 1797929600-bd31 asks for the second trigger. Other float leaves that begin with `mul.s`/`mul.d`
 under KMC (the predecessor here too) have the same row.
+
+The predecessor itself, the 3D length (20 instructions, `f32 f(f32 x, f32 y, f32 z) { return sqrtf(x * x + y * y + z * z); }`),
+was matched next the same way: 1721 -> 100 alone, 0 with its own real predecessor (a matched leaf that starts with
+`lwc1`) in front; the app accepted it through `predecessor_context.verified`.
+
+The unit's first function is at the head of the object, so it gets the leading `nop` too when it starts with a
+multiply. Measured: in the 2D length's saved unit (3D length + 2D length) the 2D body is exact but the 3D body judges
+100 at its own slot, so `predecessor_context.verified` refuses that unit even with both functions matched; the
+three-body unit (the `lwc1` leaf, the 3D length, the 2D length) is exact for all three bodies. Write predecessors back
+until the first one does not itself begin with a multiply. Export extracts the entry from a multi-body object either
+way (`rom/export.py`, `_needs_entry_only`). Repair request 1797929921-e191 asks the lane to walk back that far.
