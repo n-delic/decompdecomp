@@ -1221,6 +1221,8 @@ For each manual step that moved the score, answer: **could the permuter have don
   The library's CI runs the whole suite: the PR's `check` when that workflow is enabled (then `gh pr checks --watch`
   and merge only once it passes; "no checks reported" means it is off, so merge), and always the `release` workflow
   after the merge, which tests everything before it tags. A release run that fails on your merge is yours to fix.
+  **`propose` without `--only` runs no JSON rules**, so it can make an existing rule look missing: look for one with
+  `decomprepair rules list` and try it with `--only rule:<id>`.
   A rule is registered as `rule:<id>` and its families are ordinary
   families: `prove_chain.py --families <family>` and `decomprepair propose ... --only <family>` run it like a
   module's. A change that alters an answer the golden corpus records is deliberate: regenerate those lines as
