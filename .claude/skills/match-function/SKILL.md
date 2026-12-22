@@ -357,7 +357,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   raw cartridge read, write or DMA (`EPI_SYNC`) under `-O2 -mips2`. From m2c's draft decomp-repair `ido_epi_sync_domain_guard` gives
   it in one child (5180 -> 0; a sibling with its arms as a `switch` also needs `one_case_default_switch_if_else`). By hand: no
   address temporary left, the same casts on every register store, the handle's type byte `volatile` if it is a record's member
-  (docs/learnings/function/ido-o2-epi-sync-domain-guard-from-m2c-draft.md).
+  (docs/learnings/function/ido-o2-epi-sync-domain-guard-from-m2c-draft.md). Once one of the three is matched, write the others from its
+  C (the DMA 0 at once); a draft that already reads a record type needs `ido_epi_sync_domain_guard_member` (5290 -> 0;
+  docs/learnings/function/ido-o2-epi-sync-dma-from-record-draft.md).
 - **IDO `-O2`, a constant two expressions share is in `$v1` where the target has `$t6` and a `move $at, $t6` after a division's
   overflow check:** m2c spread a product out, `(x * -0x100) + 0x1F400`; write `(500 - x) * 256` (165 -> 0; decomp-repair
   `scaled_difference_numerator_factored`). A target with `bnel`/`bgezl` is `-mips2`, whatever flags the brief's neighbours line
@@ -1352,7 +1354,8 @@ For each manual step that moved the score, answer: **could the permuter have don
   ```
   **Pass the target's assembly (`--asm`) when the rule reads it** (`gate.asm_has`, `asm_matches`): without it `run`, and
   `propose FILE.c --function F --asm TARGET.s --arch mips --only rule:<id>` alike, find no instructions, print no
-  children and exit 0, which looks like a rule that does not fit. The listing writes shift amounts in decimal and float
+  children and exit 0, which looks like a rule that does not fit. Pass the whole `asm/nonmatchings/**/FUNC.s`, never
+  `get_assembly`'s answer: that is one page, and sites guarded by the rest are skipped without a word. The listing writes shift amounts in decimal and float
   registers by name (`sll $t6, $t3, 16`, `$ft3`), not as the diff view does (`0x10`): write the guard in its spelling.
   **A changed copy of a rule the binary already ships is not what runs**: the compiled-in rule keeps the id, and your
   file is skipped (`rules check` still says ok; `rules list` says "already used by builtin:..."). When you extend a
