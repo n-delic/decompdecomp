@@ -257,8 +257,6 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         log.check_cancel()
     from ..repair_archive import migrate as migrate_repairs
     startup.add('Move repair evidence',lambda log:migrate_repairs(net,log),with_log=True)
-    from . import cloud_offload
-    startup.add('Go on with interrupted cloud runs',lambda log:cloud_offload.resume(net,jobs,log),with_log=True)
     def restore_lost_profiles(slug, log):
         from . import lost_profiles
         lost_profiles.restore(net, slug, log)
@@ -316,6 +314,14 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         # Project synchronization can rejudge thousands of saved functions. It must not block the HTTP server
         # and window from starting, while the existing project locks still protect the restored work.
         from .. import thread_status
+        try:
+            # first: a paid spot VM waits on it and powers itself off after 15 idle minutes, so it doesn't queue
+            # behind the startup maintenance, which waits for a quiet window and runs one task at a time
+            from . import cloud_offload
+            with thread_status.step("Going on with interrupted cloud runs"):
+                cloud_offload.resume(net, jobs, jobs.logger.info)
+        except Exception:
+            jobs.logger.exception("Could not go on with interrupted cloud runs")
         try:
             with thread_status.step("Resuming local source recovery"):
                 net.source_queue.resume()

@@ -561,3 +561,12 @@ def test_resume_starts_each_recorded_run_and_drops_expired_ones(tmp_path, monkey
 def test_spot_runs_fill_the_vm():
     from decompnet.app import cloud_offload
     assert cloud_offload.SPOT_PARALLEL >= 8
+
+
+def test_interrupted_cloud_runs_go_on_before_startup_maintenance():
+    """A spot VM bills while it waits: the resume runs in the resume-work thread, not the quiet-gated startup queue."""
+    from pathlib import Path
+    source = (Path(__file__).parents[1] / "src/decompnet/app/server.py").read_text()
+    assert "Go on with interrupted cloud runs" not in source
+    body = source[source.index("def resume_work"):]
+    assert body.index("cloud_offload.resume(") < body.index("net.source_queue.resume()")
