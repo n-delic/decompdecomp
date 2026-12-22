@@ -272,31 +272,31 @@ records the folder, and reads it there. Nothing of it is copied, downloaded or p
 2. **Its parts**, each optional: `locate(folder)` (the copy a folder is or holds, when its layouts are more than
    `files` inside `places`: `kits/visualcpp.py` knows VC98, VC and `VC/Tools/MSVC/<version>`), `build(folder)` (which
    build the copy is, read from its files: the XDK's from its libraries, Visual C++'s from c2.dll's version
-   resource, `kits.file_version`), `compilers(folder)` (`OwnCompiler`: a version name, the compiler, its headers,
-   what runs it: wibo, wine or nothing, and its exact `build`) and `known_files` + `known` (the SHA-256 of a file
-   each build has, so Setup says "verified": a kit isn't pinned, this is how users know their copy is the one the
-   games were built with). Hashes are facts and may be shipped; the files never.
-   **Several copies.** Setup records any number of copies of a kit (a manifest's `folders`; `Remove` forgets one, the
+   resource, `kits.file_version`), `compilers(folder, taken)` (`OwnCompiler`: a version name, the compiler, its
+   headers, what runs it: wibo, wine or nothing, and its exact `build`) and `known_files` + `known` (the SHA-256 of a
+   file each build has, so Setup says "verified": a kit isn't pinned, this is how users know their copy is the one
+   the games were built with). Hashes are facts and may be shipped; the files never.
+3. **Several copies.** Setup records any number of copies of a kit (a manifest's `folders`; `Remove` forgets one, the
    files stay), each checked when added, so a user with two XDKs or a Visual C++ 6.0 and a 2008 has both. Nothing
-   in a part may assume one copy: `compilers(folder)` reads that copy only, and its `version` name must be unique
-   per copy (`xdk-3911`, `own-15.0.30729`: configure.py `--own` takes any name, and a project stores
-   `MSVC/<name>`). The connector also passes the ids the copies before it gave, `compilers(folder, taken)`, as
-   `{id: build}`: a kit whose id is only a build number uses them so that a copy doesn't take the id of an earlier
-   one that is set up (`kits/visualcpp.py`: 2005's RTM and SP1 are both 14.0.50727, so an SP1 added after an RTM is
-   `own-14.0.50727.762`; with the RTM removed, it is `own-14.0.50727`).
-   `kits.folders(id)` lists the copies, `kits.compilers(ids)` the compilers of all of them.
-3. **Register it** in `_registry` at the end of `kits/__init__.py`. It shows in Setup as a toolchain of kind
+   in a part may assume one copy: `compilers(folder, taken)` reads that copy only, and its `version` name must be
+   unique per copy (`xdk-3911`, `own-15.0.30729`: configure.py `--own` takes any name, and a project stores
+   `MSVC/<name>`). The connector also passes the ids the copies before it gave, `taken`, as `{id: build}`: a kit
+   whose id is only a build number uses them so that a copy doesn't take the id of an earlier one that is set up
+   (`kits/visualcpp.py`: 2005's RTM and SP1 are both 14.0.50727, so an SP1 added after an RTM is `own-14.0.50727.762`;
+   with the RTM removed, it is `own-14.0.50727`). `kits.folders(id)` lists the copies, `kits.compilers(ids)` the
+   compilers of all of them.
+4. **Register it** in `_registry` at the end of `kits/__init__.py`. It shows in Setup as a toolchain of kind
    "local" (`toolchains.registry` adds it); it needs no entry in `toolchains.toml`.
-4. **The console takes it**: its `kits` names it, and the console asks the connector for it (`kits.folders`,
+5. **The console takes it**: its `kits` names it, and the console asks the connector for it (`kits.folders`,
    `kits.compilers`) where it's needed. A console that takes kits gets their compilers in `Console.compilers` (it
    lists its own as `compilers`; the connector adds `kit_compilers()`, as `MSVC/<version>`), so a project can be
    switched to one like any other. The PC's `tool_args` passes them to the build (`own_compiler_args`:
-   configure.py's `--own VERSION=RUNNER,CL,INCLUDE`). **Match by build, not by kit**: the console picks the copy
-   whose build is the game's (the Xbox's `game_info`: the XDK copy whose build equals the game's XDK build; the
-   PC's `own_copy`: the Rich header's version and build number against each copy's `build`, else the nearest build
-   of the same version, and it says so), and only when its packs don't have that build. A project template other
-   than PC's takes `--own` the same way.
-   **ROM mode runs a kit's compiler too.** A ROM project's compiler id may name an `OwnCompiler` (its `version`,
+   configure.py's `--own VERSION=RUNNER,CL,INCLUDE`).
+6. **Match by build, not by kit**: the console picks the copy whose build is the game's (the Xbox's `game_info`:
+   the XDK copy whose build equals the game's XDK build; the PC's `own_copy`: the Rich header's version and build
+   number against each copy's `build`, else the nearest build of the same version, and it says so), and only when
+   its packs don't have that build. A project template other than PC's takes `--own` the same way.
+7. **ROM mode runs a kit's compiler too.** A ROM project's compiler id may name an `OwnCompiler` (its `version`,
    `ps3sdk-270`): `Console.kit_compilers` lists it with the console's own, `kits.own_compiler(id)` finds it, and
    `project.compiler_config` runs its exe from the user's copy (through wibo off Windows when `runner` says, its
    folder `root` and headers mounted read-only in the sandbox, nothing copied) with `args` and the console's flags,
@@ -305,9 +305,9 @@ records the folder, and reads it there. Nothing of it is copied, downloaded or p
    (the folder the compiler reads beside `bin/`), `args` and `flags` when you add one, and let the console's
    `default_compiler` pick the copy by build, as the PS3's does by the `.comment` stamp. A copy of a compiler a
    pack already has (another build of it) sets `like` to that pack instead: it then runs through the pack's own
-   command with its folder as `root` (`kits/owncompiler.py`, the ROM consoles' "Your own PS2 compiler" and the rest), and its
-   id starts with the pack's so a console's `startswith` flag rules apply to it.
-5. **Pass the tests**: `uv run pytest tests/test_kits.py -q`. It checks the facts, that it's a local toolchain
+   command with its folder as `root` (`kits/owncompiler.py`, the ROM consoles' "Your own PS2 compiler" and the rest),
+   and its id starts with the pack's so a console's `startswith` flag rules apply to it.
+8. **Pass the tests**: `uv run pytest tests/test_kits.py -q`. It checks the facts, that it's a local toolchain
    nothing downloads, that a console takes it, and that no code outside `kits/` and that console names it. Test
    it with a homemade folder (empty stand-ins, never a file of the real kit).
 

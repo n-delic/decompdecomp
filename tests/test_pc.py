@@ -2460,6 +2460,35 @@ def test_the_imports_ltcg_choice_refuses_a_mostly_gl_game_when_told_off(tmp_path
     assert not list((tmp_path / "work").glob("game*"))
 
 
+@pytest.mark.parametrize("harness", [False, True])
+def test_a_gl_dll_is_told_harness_mode_matches_it_only_in_a_harness_project(tmp_path, monkeypatch, harness):
+    """A game with no /GL files of its own doesn't start in harness mode, and the import still said a DLL's /GL
+    functions match in it, as nobody had answered its question (review of #413)."""
+    from decompnet.forks import ghidra
+
+    code = PUSH_FRAME + bytes.fromhex("5dc3")
+    game, args = _own_copy_import(tmp_path, monkeypatch, {"game.exe": _tiny_exe(code), "engine.dll": _tiny_exe(code)},
+                                  ("15.0.30411.1", "VC/bin"))
+    built = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300), (0x64, 3077, 10)]))
+    dll = scratch_pe.read_pe((tmp_path / "engine.dll").read_bytes())
+    monkeypatch.setattr(scratch_pe, "find_modules", lambda *_: (
+        [scratch_pe.Module(tmp_path / "engine.dll", "engine.dll", "engine", dll, built, dll.image_base)], []))
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    monkeypatch.setattr(ghidra, "functions", lambda path: [_row(TEXT, TEXT + len(code))])
+    said = []
+
+    def log(line):
+        said.append(line)
+        if line.startswith("engine.dll: 1 functions"):
+            raise ForkError("the DLL is read")  # (before the project is written)
+
+    info = {**scratch_pe.game_info(game), "compiler": "own-15.0.30411", "ltcg": harness}
+    with pytest.raises(ForkError, match="the DLL is read"):
+        scratch_pe.create(tmp_path / "project", game, log=log, args=args, info=info)
+    (why,) = [line for line in said if line.startswith("what can't match in engine.dll: ")]
+    assert ("match in harness mode" in why) is harness and ("can't match" in why.split(": ", 1)[1]) is not harness
+
+
 def test_a_program_for_another_processor_is_the_pcs_and_told_why_it_cant_start(tmp_path):
     """The drop refused every 64-bit .exe with "decompdecomp starts PC games from their 32-bit x86 .exe". x64 games
     start now; a program for another processor (64-bit ARM) is told why it can't."""

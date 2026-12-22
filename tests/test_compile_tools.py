@@ -688,3 +688,33 @@ def test_a_batch_leaves_a_hold_that_is_long_enough_as_it_is(rig):
     compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
     held = rig.net.store.one('SELECT expires_at FROM claims WHERE function_id=1')['expires_at']
     assert held > time.time() + rig.net.claim_ttl - 60
+
+
+def _batch(rig):
+    compile_tools._hold(rig.net, rig.agent, rig.net.forks._fn('test', 'work'), 'work', 'test')
+
+
+def _try(rig):
+    rig.net.forks._attempt(rig.agent, 'test', 'work', SOURCE, keep=False, quiet=0)
+
+
+@pytest.mark.parametrize('hold', [_batch, _try])
+def test_a_hold_is_written_again_only_under_half_its_time(rig, monkeypatch, hold):
+    """A batch's and a project try's claim, at the edges (review of #433): exactly half the time left isn't written,
+    less is, a hold with no end gets one, one that ran out is claimed again, and another helper's is refused."""
+    now, ttl = 1_000_000.0, rig.net.claim_ttl
+    monkeypatch.setattr(time, 'time', lambda: now)
+
+    def after(agent_id, expires):
+        with rig.net.store.tx() as db:
+            db.execute('INSERT OR REPLACE INTO claims VALUES(1,?,?,?)', (agent_id, now - 100, expires))
+        hold(rig)
+        claim = rig.net.store.one('SELECT * FROM claims WHERE function_id=1')
+        return claim['agent_id'], claim['claimed_at'], claim['expires_at']
+
+    assert after(7, now + ttl / 2) == (7, now - 100, now + ttl / 2)
+    assert after(7, now + ttl / 2 - 1) == (7, now - 100, now + ttl)
+    assert after(7, None) == (7, now - 100, now + ttl)
+    assert after(8, now - 1) == (7, now, now + ttl)  # (whoever held it: it ran out)
+    with pytest.raises(NetworkError, match='claimed by'):
+        after(8, now + 60)
