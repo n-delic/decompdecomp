@@ -252,6 +252,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `v->x = *(f32 *)(o + 0xF0) + d->x`); then two registers exchanged in every row is the order of the two loads before the loop (list
   pointer before the count). 2965 -> 325 -> 0 (decomp-repair `unrolled_pair_loop_for`, `repeated_block_order_swap`,
   docs/learnings/function/ido-o2-unrolled-pair-loop-member-updates-and-setup-load-order.md).
+- **IDO `-O2`, only `$tN` rows from a colour word's `lbu`/`sll 24`/`sll 16`/`sll 8` on, the target's numbers skipping:** the word is the SDK
+  macro's, each channel masked, `((r & 0xFF) << 24) | ... | (a & 0xFF)`: a byte's mask leaves no `andi` but takes a temporary. With
+  it, a pointer per packet and no local for a command word (375 with these two, the masks 0; decomp-repair rule `gbi_packet_macro_words`,
+  docs/learnings/function/ido-o2-packet-words-shiftl-masks-number-temporaries.md).
 - **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
