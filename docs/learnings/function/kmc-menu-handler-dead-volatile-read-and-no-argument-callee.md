@@ -34,6 +34,14 @@ is unused. Both are on the repair list. From the saved best no single child impr
 Failed experiments: the m2c order in both arms (750); `code = 8` before and inside the `if` (527); `target_call_arity`'s
 child drops playMenuSound's last argument, not its first (no better).
 
-Controlled evidence: one function. A KMC menu handler whose target has an unused `lhu` of a hardware-shadow global right
+Second case (same game, same profile): a 121-instruction menu-state dispatcher (a guard that calls one function, then
+a 23-entry `switch` of calls). The target has the same dead `lui; addiu; lhu $v0, 0x0($v0)` of D_80134840 between the
+first global's load and its compare, with the prologue's `sw $ra` scheduled inside it. The read is the body's first
+statement, ahead of the `if`, not after an assignment: `(void)*(vu16 *)D_80134840;` (with `extern u8 D_80134840[];`,
+the neighbours' spelling) on the plain saved best was 460 -> 0. On the saved best with its search scaffolding
+(`__repair_literal` local, `do { } while (0)` fence) the read alone gives 420 -> 120, and decomprepair 0.6.716's
+`explicit_loop_backedge` then reaches 0 in one step. The read is the only step the library lacks (same repair request).
+
+Controlled evidence: two functions. A KMC menu handler whose target has an unused `lhu` of a hardware-shadow global right
 after the pad read needs the discarded `*(volatile u16 *)&G;` statement. A constant left in `$a0` by a branch's delay
 slot before a `jal` whose own slot is a `nop` belongs to the join, not to the call.
