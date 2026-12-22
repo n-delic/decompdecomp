@@ -12,6 +12,10 @@ optimiser on, unlike `-g`, and changes only the assembler's scheduling (docs/lea
 `ldc1` or `trunc.w` means `-mips2`. Judge the C with that flag swapped, `-g3` too, before any respelling. A `nop` after
 `mtc1`/`mfc1` says nothing (docs/learnings/finding/ido-load-delay-nop-tells-mips1-from-mips2.md).
 
+**A halfword built through `$at`** (`lb $at, 0(p); lbu $v0, 1(p); sll $at, $at, 8; or $v0, $v0, $at`) is the assembler's
+unaligned load: write `*(__unaligned s16 *) p` (`u16` for `lbu $at`), not two byte reads, which never use `$at`
+(docs/learnings/function/ido53-unaligned-halfword-read-is-ulh.md).
+
 **A four-entry jump table** (`sltiu $at, $t6, 4` then `jr` through a table): no released IDO tables fewer than five
 cases, so no C spelling makes it. Write the plain four-case `switch` (no extra labels) and ask for the per-function
 profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/finding/ido-four-case-switch-never-a-jump-table.md).
