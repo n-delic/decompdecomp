@@ -16,6 +16,10 @@ optimiser on, unlike `-g`, and changes only the assembler's scheduling (docs/lea
 unaligned load: write `*(__unaligned s16 *) p` (`u16` for `lbu $at`), not two byte reads, which never use `$at`
 (docs/learnings/function/ido53-unaligned-halfword-read-is-ulh.md).
 
+**A float stored by `mfc1 $t; swl $t, K(p); swr $t, K+3(p)`** goes through an unaligned float pointer: write
+`*(__unaligned f32 *) (p + K) = x;`. `__unaligned` on a struct member does nothing, and a char-record copy has no `mfc1`
+(docs/learnings/function/ido-o2-unaligned-float-stores.md).
+
 **A four-entry jump table** (`sltiu $at, $t6, 4` then `jr` through a table): no released IDO tables fewer than five
 cases, so no C spelling makes it. Write the plain four-case `switch` (no extra labels) and ask for the per-function
 profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/finding/ido-four-case-switch-never-a-jump-table.md).
