@@ -182,3 +182,86 @@ def test_reimport_pairs_the_two_functions_an_overlay_puts_at_one_address():
     assert paired["func_00200000"]["id"] == 3  # renamed since: still paired by its address
     assert "func_00300000" not in paired  # new in this split
     assert len({o["id"] for o in paired.values()}) == len(paired)  # each old function pairs once
+
+
+def test_reimport_keeps_set_aside_reasons_and_reports_set_aside_count(tmp_path, monkeypatch):
+    """Unchanged status='asm' rows stay set aside across reimport: keep their meta reasons (not_c, asm_code,
+    asm_twin) and report how many are set aside in the completion log."""
+    root = tmp_path / "game"
+    root.mkdir()
+    (root / "old.z64").write_bytes(b"old")
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    cfg = {
+        "kind": "rom", "platform": "n64", "big_endian": True, "gp": 0,
+        "rom": {"file": "old.z64", "program": "old.z64", "sha1": "old"},
+        "segments": [], "compiler": {"toolchain": "chosen-toolchain", "flags": ["-G0"], "timeout": 30},
+    }
+    not_c = {"model-a": {"model": "model-a", "why": "inline asm", "t": 1}}
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES(?,?,?,?,?)",
+                         ("game", "old game", str(root), "mips", json.dumps(cfg))).lastrowid
+        asm_id = db.execute(
+            "INSERT INTO functions(project_id,name,size,n_insns,target,relocs,status,meta,vram) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, "func_80000000", 4, 1, bytes.fromhex("24020001"), "[]", "asm",
+             json.dumps({"not_c": not_c, "asm_code": "hand-written"}), 0x80000000),
+        ).lastrowid
+        db.execute(
+            "INSERT INTO functions(project_id,name,size,n_insns,target,relocs,status,matched_source,vram) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, "func_80000004", 4, 1, bytes.fromhex("24020002"), "[]", "matched",
+             "void func_80000004(void) {}", 0x80000004),
+        )
+        db.execute("INSERT INTO context_versions(project_id,version,header,message,created_at,unit) "
+                   "VALUES(?,?,?,?,?,?)", (pid, 1, "user header", "custom", 1, ""))
+
+    game = tmp_path / "selected.z64"
+    game.write_bytes(b"new rom")
+
+    class TestConsole(Console):
+        id = "n64"
+        name = "Nintendo 64"
+        arch = "mips"
+
+        def read_game(self, file, name):
+            return Picked("n64", b"new rom", "new.z64", {
+                "title": "new game", "size": 7, "game_code": "ABCD", "region": "US",
+                "compiler_guess": "KMC", "sha1": "new",
+            }, True)
+
+        def debug_info(self, program, known):
+            return None
+
+        def default_compiler(self, info, guess):
+            return "detected-toolchain"
+
+        def default_flags(self, toolchain, gp):
+            return []
+
+        def after_import(self, net, slug, chosen, log):
+            pass
+
+    console = TestConsole()
+    monkeypatch.setattr("decompnet.app.engine.importing.consoles.identify", lambda _: console)
+    net.console = lambda _: console
+    functions = [
+        split.RomFunction("func_80000000", 0x80000000, 4, "code",
+                          [split.AsmLine(0, 0x80000000, 0x24020001, "addiu", "v0, zero, 1")], root / "a.s"),
+        split.RomFunction("func_80000004", 0x80000004, 4, "code",
+                          [split.AsmLine(4, 0x80000004, 0x24020002, "addiu", "v0, zero, 2")], root / "b.s"),
+    ]
+    monkeypatch.setattr("decompnet.app.engine.importing.split.split_rom",
+                        lambda workdir, *a, **kw: split.SplitResult(
+                            functions, [], [split.Segment("code", 0, 8, 0x80000000)], {}, None, "", ""))
+
+    messages = []
+    result = net.reimport_rom("game", game, confirmed=True, log=messages.append)
+    assert result == {"slug": "game", "functions": 2, "matched": 1}
+    assert messages[-1] == "Reimport complete: 2 functions (1 set aside); 1 still match."
+    row = net.store.one("SELECT status, meta FROM functions WHERE id=?", asm_id)
+    assert row["status"] == "asm"
+    assert json.loads(row["meta"]) == {"not_c": not_c, "asm_code": "hand-written"}
+    ov = net.overview("game")
+    assert ov["functions"] == 2 and ov["set_aside"] == 1 and ov["matched"] == 1
+    fmap = net.function_map("game")
+    assert len(fmap) == 2 and next(f for f in fmap if f["name"] == "func_80000000")["not_c"] is True
