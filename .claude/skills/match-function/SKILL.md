@@ -221,6 +221,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **One missing `lw` of a spilled value just after a store to it (ours reuses the spill register):** reload inherits a
   stored spill until a label; write the `if` before the reload as an `if`/`else` whose `else` starts the use
   (`default_expression_into_then`; docs/learnings/function/spilled-limit-reload-after-else-label.md).
+- **IDO, a float leaf that spills loaded fields to unnamed slots and multiplies right after the `lwc1` (a determinant, a long sum of
+  products), stuck in the thousands under `-O1`:** it is `-O2 -mips2`, and the sum is one statement per term started from zero,
+  `det = 0.0f; det += a * e * i; det -= ...;` (the single `return` 1997, without the zero 42, with it 0; decomp-repair
+  `float_sum_return_accumulated`, docs/learnings/function/ido-o2-determinant-zero-started-accumulator.md).
 - **IDO, a store's address built `lui $v0; addiu $v0` (uopt's `$v0`/`$v1`) in an `-O1` function, each value stored
   twice:** the function is `-O2` and the stores are chained, `G2 = G1 = arg0;` (each alone worse; one trial: 90 -> 0;
   decomp-repair `same_value_store_chain`, docs/learnings/function/ido-o2-chained-store-setter.md).
