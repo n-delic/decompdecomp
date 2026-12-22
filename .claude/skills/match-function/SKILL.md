@@ -160,6 +160,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   (755 -> 5). An `addu` with the scaled index before the base in a loop test that steps the counter: a subscript, `p[++i].flags`,
   not a byte sum (5 -> 0; decomp-repair `goto_loop_else_return_do_while`, `preincrement_offset_record_index`,
   docs/learnings/function/ido-o1-goto-loop-returning-else-and-preincrement-element.md).
+- **IDO `-O1`, register rows at an inner loop's tail where a pointer steps, or `beq` operands that no swap of `v != p[1]` turns round:**
+  the step belongs in the `for` header after the counter's (`x++, p += 3`; the other order changes nothing), and the compare reads a
+  record's named member (30 -> 5 -> 0; decomp-repair `counted_for_cursor_step_to_header`, `byte_compare_member_read`,
+  docs/learnings/function/ido-o1-window-scan-cursor-step-and-member-compare.md).
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
   the object; put the function's matched contiguous predecessors' C in front, back to the nearest one at 0 mod 32 (up
   to seven: a thread entry's was six back), prototypes and data types reconciled; the judge accepts the unit
