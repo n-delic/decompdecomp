@@ -141,6 +141,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   the wrong way round and won't exchange: `(1 << i) & *G` reads a record's first member (155 -> 0; decomp-repair
   `nested_ne_expression_switch`, `bit_test_first_member`,
   docs/learnings/function/ido-o1-switch-on-masked-field-and-first-member-bit-test.md).
+- **IDO `-O1`, register rows nearly everywhere with every opcode right, and `(A == p[0]) && (B == (s8)p[1]) && (C == p[2])` on a
+  byte pointer whose loads come out the other way round:** the pointer is a record's; read named members (`p->y`; an array
+  member or `*(s8 *)(p + 1)` changes nothing), and take a counted list's row as an element (`&list->e[list->n]`), not
+  `(*a * 4) + (u8 *)a`. Alone each is worse, together 755 -> 385 -> 0 (decomp-repair `byte_conjunct_member_reads`,
+  `counted_row_base_first`; docs/learnings/function/ido-o1-path-search-record-member-reads.md).
 - **IDO `-O1`, a packed word's fields load both halfwords before the bytes where the target loads `lh x; lbu w; lh y; lbu h`:**
   the reads are record members, not `*(s16 *) (p + 2)` and `p[0x15]`, in the SDK macro's order (`op | x << 12 | y`); each alone
   worse or no better, together 615 -> 0 (decomp-repair `texture_rect_member_fields`). Writing the whole display list from the
