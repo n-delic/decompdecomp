@@ -7,7 +7,9 @@ no fixed distance. The shape alone is strong (as many bytes in the ROM as in RAM
 the overlays' own calls agree with it: at the address a record gives, they land on the overlay's function starts.
 The same table can hold records with both ends zero, {ROM start, ROM end, load address, 0, 0}, for its textures as for
 a small overlay. Nothing in that shape checks itself, so each one counts only by its own calls.
-One field order only: with several, the same words could be read as two different records.
+Another loader keeps six words, {ROM start, ROM end, load address, end of its .bss, end of the loaded bytes, end of
+its .bss}: the repeated end makes it check itself, so it is read beside the five-word form.
+No other field order: with several, the same words could be read as two different records.
 """
 from __future__ import annotations
 
@@ -49,6 +51,9 @@ def shaped(image: bytes, resident) -> tuple[list[Record], list[Record]]:
                 continue
             if loaded-vram == end-start and loaded <= bss <= 0x80800000:
                 sized.add(Record(start, end, vram, bss))
+            elif (i+5 < len(words) and words[i+3] == words[i+5] and bss-vram == end-start
+                    and bss <= words[i+3] <= 0x80800000):
+                sized.add(Record(start, end, vram, words[i+3]))
             elif not loaded and not bss:
                 bare.add(Record(start, end, vram, vram+end-start))
 
@@ -86,9 +91,12 @@ def read(image: bytes, resident) -> list[Record]:
     if len(rows) < 2:
         return []
     counts = [calls(image, row) for row in rows]
-    if any(inside >= _MIN_RECORD and 4*landed < 3*inside for inside, landed in counts):
-        return []
     proven = [landed for _, landed in counts if landed >= _MIN_RECORD]
+    # A few words of data read as calls don't discredit a table the other overlays prove many times over.
+    outweighed = sum(proven) >= 4*_MIN_CALLS
+    if any(inside >= (_MIN_CALLS if outweighed else _MIN_RECORD) and 4*landed < 3*inside
+           for inside, landed in counts):
+        return []
     if len(proven) < 2 or sum(proven) < _MIN_CALLS:
         return []
     extra = [row for row in bare for inside, landed in (calls(image, row),)
@@ -107,6 +115,48 @@ def resident(segments) -> list[tuple[int, int, int]]:
             break
         rows.append((seg['rom_start'], seg['rom_end'], seg['vram']))
     return rows
+
+
+def bodies(image, records, found, taken, log=print) -> list[tuple[int, int, int]]:
+    """The functions of the recorded overlays that no other search owns: each overlay scanned as a loader bank at
+    the address its record gives. The table only moved what something else had found, so a fighting game's
+    per-character overlays, reached through pointers alone, stayed raw bytes (31 records, 3 of them mapped)."""
+    from .loader_code import complete
+
+    check = getattr(log, 'check_cancel', lambda: None)
+    owned = sorted([*found, *taken])
+    added = []
+    for row in records:
+        check()
+        inside = [body for body in owned if body[0] < row.end and row.start < body[1]]
+        scanned = complete(image, inside, [(row.start, row.end, row.vram)], taken, log, shared_slot=True,
+                           what='recorded overlays')
+        new = [body for body in scanned if row.start <= body[0] < row.end and body not in owned]
+        added += new
+        owned = sorted(owned + new)
+    return added
+
+
+def scopes(records, segments) -> dict[tuple[int, int, int], str]:
+    """The RAM scope of each record that shares its addresses with another: records whose RAM ranges chain together
+    share one, named as an existing segment there already names it."""
+    groups = []
+    for row in sorted(records, key=lambda row: (row.vram, row.vram_end)):
+        if groups and row.vram < groups[-1][0]:
+            groups[-1][0] = max(groups[-1][0], row.vram_end)
+            groups[-1][1].append(row)
+        else:
+            groups.append([row.vram_end, [row]])
+    result = {}
+    for end, rows in groups:
+        if len(rows) < 2:
+            continue
+        low = rows[0].vram
+        name = next((s.exclusive_ram_id for s in segments
+                     if s.exclusive_ram_id and s.vram < end and low < s.vram + s.rom_end - s.rom_start),
+                    f'table_slot_{low:X}')
+        result.update({(row.start, row.end, row.vram): name for row in rows})
+    return result
 
 
 def rebase(found, records) -> tuple[list[tuple[int, int, int]], set[int]]:

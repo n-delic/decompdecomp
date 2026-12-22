@@ -925,6 +925,9 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
 
         # The game's own table outranks every address worked out from the code.
         records = overlay_records.read(rom, [(s.rom_start, s.rom_end, s.vram) for s in known])
+        if recorded := overlay_records.bodies(rom, records, found, taken, log):
+            found = sorted(found + recorded)
+            log(f"Recovered {len(recorded)} functions in the overlays of the game's own table.")
         placed = {start: vram for start, _, vram in found}
         found, tabled = overlay_records.rebase(found, records)
         if tabled:
@@ -1411,6 +1414,12 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
     known = split.segments_from_config(config)
     declared = tuple((s.rom_start, s.rom_end, s.vram) for s in known)
     found = complete_gaps(rom, taken, [], declared, runtime_entries(config.parent), log=log, loader_copies=True)
+    from . import overlay_records
+
+    records = overlay_records.read(rom, overlay_records.resident([
+        dict(rom_start=s.rom_start, rom_end=s.rom_end, vram=s.vram, exclusive_ram_id=s.exclusive_ram_id)
+        for s in known]))
+    found += overlay_records.bodies(rom, records, found, taken, log)
     cfg = yaml.safe_load(initial_text)
     inside = _bodies_inside_code(cfg, rom, taken, known_functions, log) if known_functions else []
     if known_functions:
@@ -1531,6 +1540,8 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
     inside = sorted(set(inside + cuttable))
     new = sorted({body for body in new if body not in children} | moved_data)
     bank_scopes, existing_scopes = _observed_overlap_scopes(runtime_banks, overlap_banks, known, cfg)
+    for bank, scope in overlay_records.scopes(records, known).items():
+        bank_scopes.setdefault(bank, scope)
     plans = {}
     for bank in sorted(captured_banks):
         plan = runtime_indirect.scope_plan(bank, known, cfg)

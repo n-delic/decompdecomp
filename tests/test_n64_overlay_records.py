@@ -175,3 +175,21 @@ def test_a_move_splat_could_not_scope_is_left_out():
     assert inferred_overlays.safe_scopes([(0, 0x1000, 0x80100000)], {0}, resident) is None
     assert inferred_overlays.recover(bytes(image), found, resident) == (found, set())
 
+
+
+def test_a_recorded_overlay_is_scanned_for_the_functions_nothing_else_found():
+    image, records = game()
+    rows = overlay_records.read(bytes(image), RESIDENT)
+    found = overlay_records.bodies(bytes(image), rows, [], [], lambda *_: None)
+    assert found and all(any(row.start <= a < b <= row.end and v == row.vram + a - row.start for row in rows)
+                         for a, b, v in found)
+    assert overlay_records.bodies(bytes(image), rows, found, [], lambda *_: None) == []
+
+
+def test_records_that_share_ram_share_a_scope():
+    Record = overlay_records.Record
+    rows = [Record(0x2000, 0x3000, 0x80100000, 0x80101000), Record(0x3000, 0x3800, 0x80100000, 0x80100800),
+            Record(0x4000, 0x5000, 0x80200000, 0x80201000)]
+    scopes = overlay_records.scopes(rows, [])
+    assert scopes == {(0x2000, 0x3000, 0x80100000): 'table_slot_80100000',
+                      (0x3000, 0x3800, 0x80100000): 'table_slot_80100000'}
