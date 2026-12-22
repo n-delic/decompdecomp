@@ -291,6 +291,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   the cursor, stuck in the thousands under `-O1`:** it is `-O2`: `{ Packet *g = gfx++; g->w0 = A; g->w1 = B; }` a command, one line each,
   stepping the parameter itself (a local copy 13530, four lines 4900, this 0; decomp-repair `m2c_packet_run_param_cursor` from m2c's
   draft, docs/learnings/function/ido-o2-draft-packet-run-through-parameter.md).
+- **IDO `-O2`, a loop with two literal counters and two copies of its body (`j = -16, k = -14; k != 18; j += 4, k += 4`):** one loop with a
+  counter by one and its scaled value, `for (j = 0; j < 16; j++, p++) { .. (f32)(j * 2 - 16) .. }`, the cursor stepped in the header.
+  `j += 2` is not enough (2005; 0 with the unit counter). A `div.s` by a power of two is `/ (f32)16`: `/ 16.0f` becomes a product, and a local
+  for it swaps `$f0`/`$f2` (docs/learnings/finding/ido-o2-unit-counter-second-induction-variable.md).
 - **IDO `-O2`, a loop written as the target shows it, unrolled twice (`if (n & 1) { i = 1; BODY } do { i += 2; BODY BODY } while (i != n);`):**
   one `for (i = 0; i < n; i++)`; its record pointer read again for each record and the reads written as members (`v->x += d->x`, not
   `v->x = *(f32 *)(o + 0xF0) + d->x`); then two registers exchanged in every row is the order of the two loads before the loop (list
