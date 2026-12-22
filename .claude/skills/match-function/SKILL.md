@@ -283,6 +283,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   packets; 3545 -> 0; decomp-repair `unrolled_clear_cursor_record_copy`, `stack_bytes_record_local`,
   `cursor_fill_do_while_indexed_for`, `global_cursor_set_first`,
   docs/learnings/function/ido-o2-eeprom-packet-unrolled-clear-cursor.md).
+- **IDO `-O2`, a stack buffer filled through a cursor (`addiu $v0, 1; sltu; bnez; sb -1($v0)`) and again four bytes a pass, and
+  `osSetTimer` with `lui $a3` but nothing in `$a1`:** two `for (i = 0; i < 32; i++) { temp[i] = K; }` with one `i`, body on the `for`
+  line, buffer declared last; two `u64` arguments; the tail's stores in the order of their `$tN` numbers, not the listing's (3226 -> 0;
+  decomp-repair `byte_buffer_fill_cursors_to_index`, `timer_wide_arguments`, `saved_argument_store_first`,
+  docs/learnings/function/ido-o2-buffer-filled-twice-and-u64-timer-arguments.md).
 - **IDO `-O2`, a loop's global stored `lui $at; sh $v1, %lo(G)($at)` each time where ours has its address in a saved register:** a
   `static` declared inside the function (at file scope it changes nothing). Then hoisted addresses right but in the wrong
   `$s1`..`$s3`: the source had a never-taken arm that used the first one (libultra's `if (first)` clock arm), whose flag is set
