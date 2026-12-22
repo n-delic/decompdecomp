@@ -317,6 +317,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   macro's, each channel masked, `((r & 0xFF) << 24) | ... | (a & 0xFF)`: a byte's mask leaves no `andi` but takes a temporary. With
   it, a pointer per packet and no local for a command word (375 with these two, the masks 0; decomp-repair rule `gbi_packet_macro_words`,
   docs/learnings/function/ido-o2-packet-words-shiftl-masks-number-temporaries.md).
+- **IDO `-O2`, a colour word of four `cfc1; ctc1; cvt.w.d; andi 0x78` conversions (m2c: `(((s32) ((f64) x * temp_fs2) & 0xFF) << 0x18) | ..`):** `u8 r, g, b;`
+  set from `x * 255.0` before the first packet, the alpha `(u8) (a * 255.0)` in the word (7982 -> 30). Two saved registers exchanged through the whole
+  function may be a call's output read as `sp[0]`: read a record's members (5003 -> 33). m2c's draft 34782 -> 0 (decomp-repair #4559's rules,
+  docs/learnings/function/ido-o2-billboard-drawer-loaded-matrix-and-scaled-colour-bytes.md).
 - **IDO `-O2`, a display list written packet by packet with every instruction right but stores, cursor steps and masks in another order:** a
   composite macro is ONE source line: `gDPLoadTextureTile`'s seven packets, `gSPTextureRectangle`'s three (1225 -> 0). With it: corners as `x << 2` (`x * 4`
   9469), `u32` words, the colour word's last channel `((u32) a & 0xFF)`; a target with `bnel` and no 64-bit instruction under a `-mips3` profile is
