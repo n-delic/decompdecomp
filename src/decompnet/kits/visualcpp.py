@@ -192,11 +192,15 @@ class VisualCpp(Kit):
                     return found
         return []
 
-    def compilers(self, folder: Path) -> list[OwnCompiler]:
+    def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:
         """Read each target separately: a host's width is not the width of the code it generates.
         Keep the existing x86 ids; x64 copies get the same -x64 suffix as the downloadable compilers. A copy's name
         says its product (product_of); a name may change, the id may not, as projects' manifests and
-        tools/configure.py --own store it."""
+        tools/configure.py --own store it. An id is the build's first three numbers ("own-14.0.50727"); when an
+        earlier copy of another build took it (2005's RTM and SP1 are both 14.0.50727), this copy's is the whole file
+        version ("own-14.0.50727.762"), so both are offered. The ids follow the copies set up now: with the earlier
+        copy gone, this one has the three-number id."""
+        taken = taken or {}
         out = []
         for target, bin_ in (("x86", _bin(folder)), ("x64", _x64_bin(folder))):
             build = _build(bin_)
@@ -210,8 +214,11 @@ class VisualCpp(Kit):
             runner = "wibo" if not _host_is_64bit(bin_) and int(build.split(".")[0]) < WINE_FROM else "wine"
             short = ".".join(build.split(".")[:3])
             suffix = "-x64" if target == "x64" else ""
+            cid = f"own-{short}{suffix}"
+            if taken.get(cid) not in (None, build):  # (an earlier copy of another build took this id)
+                cid = f"own-{build}{suffix}"
             name = f"your {product_of(build)} ({build}{', 64-bit' if suffix else ''})"
-            out.append(OwnCompiler(f"own-{short}{suffix}", name, find(bin_, "cl.exe"),
+            out.append(OwnCompiler(cid, name, find(bin_, "cl.exe"),
                                    tuple(p for p in (include, old_sdk, *self.sdk(folder, build)) if p is not None),
                                    runner=runner, build=build))
         return out

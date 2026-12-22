@@ -766,7 +766,7 @@ def test_kits_compilers_skips_an_unreadable_copy_and_keeps_the_rest(tmp_path, mo
     good = make_vc(tmp_path / "vc", "15.0.30729.1", "VC/bin/amd64")
 
     class Unreadable:
-        def compilers(self, at):
+        def compilers(self, at, taken=None):
             raise PermissionError(13, "Permission denied", "lib/xapilib.lib")
 
     real_get = kits.get
@@ -804,3 +804,76 @@ def test_build_env_keeps_wine_for_a_readable_copy_despite_an_unreadable_sibling(
     finally:
         unreadable.chmod(0o644)
     assert env.get("DECOMPNET_WINE") == "/opt/wine/bin/wine"  # the good copy's wine survived the unreadable sibling
+
+
+# ---------------------------------------------------------- copies that share a build number (Visual C++ 2005 RTM/SP1)
+def _vc_copy(top: Path, build: str) -> Path:
+    """A copy with an x86 and an x64 compiler, both of `build`."""
+    copy = make_vc(top, build, "VC/bin")
+    make_vc(top, build, "VC/bin/x86_amd64")
+    return copy
+
+
+def _install_visualcpp(*folders) -> None:
+    for folder in folders:
+        toolchains.install("visualcpp", folder=folder, accept_license=True, log=lambda *_: None)
+
+
+def test_two_2005_copies_that_share_a_build_number_are_both_offered(tmp_path, monkeypatch):
+    """2005's RTM and SP1 are both 14.0.50727: the id names the whole file version for the second copy, so both are
+    listed, each with its own cl.exe, and the first copy keeps today's id."""
+    _setup(monkeypatch, tmp_path)
+    rtm = _vc_copy(tmp_path / "rtm", "14.0.50727.42")
+    sp1 = _vc_copy(tmp_path / "sp1", "14.0.50727.762")
+    _install_visualcpp(rtm, sp1)
+    own = {c.version: c for c in kits.compilers(("visualcpp",))}
+    assert set(own) == {"own-14.0.50727", "own-14.0.50727-x64", "own-14.0.50727.762", "own-14.0.50727.762-x64"}
+    assert own["own-14.0.50727"].exe == rtm / "bin/cl.exe"
+    assert own["own-14.0.50727.762"].exe == sp1 / "bin/cl.exe"
+    assert own["own-14.0.50727-x64"].exe == rtm / "bin/x86_amd64/cl.exe"
+    assert own["own-14.0.50727.762-x64"].exe == sp1 / "bin/x86_amd64/cl.exe"
+    assert own["own-14.0.50727.762"].name.endswith("(14.0.50727.762)")  # (and the name still says SP1's build)
+    ids = {c.id for c in consoles.get("pc").compilers}
+    assert {"MSVC/own-14.0.50727", "MSVC/own-14.0.50727.762", "MSVC/own-14.0.50727-x64",
+            "MSVC/own-14.0.50727.762-x64"} <= ids
+    assert pc.own_versions(pc.own_compiler_args(own.values())) == set(own)  # (configure.py is told all four)
+
+
+def test_the_copy_registered_second_under_a_build_number_names_itself_whole(tmp_path, monkeypatch):
+    """The order decides which copy keeps the three-number id: SP1 first, the same way round."""
+    _setup(monkeypatch, tmp_path)
+    rtm = _vc_copy(tmp_path / "rtm", "14.0.50727.42")
+    sp1 = _vc_copy(tmp_path / "sp1", "14.0.50727.762")
+    _install_visualcpp(sp1, rtm)
+    own = {c.version: c for c in kits.compilers(("visualcpp",))}
+    assert set(own) == {"own-14.0.50727", "own-14.0.50727-x64", "own-14.0.50727.42", "own-14.0.50727.42-x64"}
+    assert own["own-14.0.50727"].exe == sp1 / "bin/cl.exe"
+    assert own["own-14.0.50727.42"].exe == rtm / "bin/cl.exe"
+
+
+def test_one_copy_alone_keeps_the_three_number_id(tmp_path, monkeypatch):
+    _setup(monkeypatch, tmp_path)
+    copy = _vc_copy(tmp_path / "vs", "14.0.50727.762")
+    _install_visualcpp(copy)
+    assert {c.version for c in kits.compilers(("visualcpp",))} == {"own-14.0.50727", "own-14.0.50727-x64"}
+    assert {c.version for c in kits.get("visualcpp").compilers(copy)} == {"own-14.0.50727", "own-14.0.50727-x64"}
+
+
+def test_one_build_in_two_folders_still_gives_one_compiler_per_target(tmp_path, monkeypatch):
+    """The same build set up twice is one compiler, the first copy's: no id changes for it."""
+    _setup(monkeypatch, tmp_path)
+    a = _vc_copy(tmp_path / "a", "19.16.27054.0")
+    b = _vc_copy(tmp_path / "b", "19.16.27054.0")
+    _install_visualcpp(a, b)
+    own = {c.version: c for c in kits.compilers(("visualcpp",))}
+    assert set(own) == {"own-19.16.27054", "own-19.16.27054-x64"}
+    assert own["own-19.16.27054"].exe == a / "bin/cl.exe"
+
+
+def test_removing_the_first_copy_gives_the_second_todays_id_again(tmp_path, monkeypatch):
+    _setup(monkeypatch, tmp_path)
+    rtm = _vc_copy(tmp_path / "rtm", "14.0.50727.42")
+    sp1 = _vc_copy(tmp_path / "sp1", "14.0.50727.762")
+    _install_visualcpp(rtm, sp1)
+    toolchains.remove_local("visualcpp", rtm.resolve())
+    assert {c.version for c in kits.compilers(("visualcpp",))} == {"own-14.0.50727", "own-14.0.50727-x64"}
