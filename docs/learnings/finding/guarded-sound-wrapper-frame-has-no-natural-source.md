@@ -54,3 +54,9 @@ neighbours share the shape. Which construct the original source had for the 8 by
 array is the only one found. The repair library's `missing_call_argument_local` should find the argument once
 requests 1797899639-05b8 and 1797900093-5c9f (the `sra` write carried across the branch to the call's label, and the
 `$a3 = $a0` prologue scratch copy not counted as an argument) are built.
+
+The twin (`* 0x3B`, command 0x38, a `void` body with no `return 0`) went the same way, measured with `fast_judge` and
+then recorded by the app: the m2c draft's own nested `if (playerCount == 1) { ... }` with only the third argument
+added scores 4 (the four frame rows), and `prove_chain.py --families inferred_frame_reservation` takes that to 0 in
+one step; the twin's matched C with `char __repair_stack_padding[8];`, constants changed, is exact. So the frame
+needs no search of its own: only the argument is the permuter's gap, and the two requests above cover it.
