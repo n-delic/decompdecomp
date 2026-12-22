@@ -312,6 +312,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `cvt.s.d` write again:** the parameter holds every step: `arg0 = fabs(E + arg0);`, `arg0 = arg0 - 0.5; return 1.0 - 2.0 * arg0;`, not
   m2c's temporary and one-expression `return` (55 -> 25 -> 0; decomp-repair `dead_param_inplace_reuse` then `local_stepped_in_place`,
   docs/learnings/function/ido-o2-float-parameter-stepped-through-falloff.md).
+- **IDO `-O2`, a matrix routine with the target's instructions but float registers and sum operands in another order:** matrices
+  read only by constant subscripts are records with a named member an element, `t.m12`, not `t.m[1][2]`, the frame's and the
+  parameter's together (420 -> 0; decomp-repair `constant_matrix_elements_named_members`). m2c's run of `f32 spXX` with
+  `addiu $aN, $sp, X` before a call is one record per passed address, every address an argument (17160 -> 90,
+  docs/learnings/function/ido-o2-matrix-concat-frame-records-named-members.md).
 - **IDO `-O2`, float products shared by several stores, computed in the target just above the store that first reads each, and
   register rows everywhere:** the products' frame homes read downwards (the first `swc1` of each) are the order of their
   statements: write them all in one block before the first store, in that order (7311 -> 0; decomp-repair
