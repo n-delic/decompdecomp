@@ -12,7 +12,7 @@
 - runtime_scoped.py: called code corroborated in RAM despite an overlapping overlay address.
 - runtime_data.py: independently called code observed at a new mapping inside an unowned data tail.
 - reimport_preserve.py: stage existing byte-verified entries omitted by a replacement split.
-- loader_mapping.py: bank mappings corroborated by constant arguments to independent loader helpers.
+- loader_mapping.py: bank mappings corroborated by constant arguments to independent loader helpers, or by a loaded copy's own calls (Add missed functions).
 - stack_dma.py: stack-argument PI transfers that prove data mapped alongside independently placed code.
 - indexed_overlays.py: shared RAM slots and DMA bounds recovered from loader arrays and cache calls.
 - indexed_runtime_code.py: executable archive members mapped at their declared runtime addresses.

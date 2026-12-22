@@ -296,18 +296,20 @@ def close_gaps(rom: bytes, found: list[tuple[int, int, int]], taken=()) -> list[
     return [tuple(x) for x in out]
 
 
-def complete_gaps(rom, taken, found, declared=(), entries=(), log=print):
+def complete_gaps(rom, taken, found, declared=(), entries=(), log=print, *, loader_copies=False):
     """`found` with the gaps between code on one mapping scanned as loader banks are (loader_code): a function
     reached only through a pointer the code builds (lui/addiu), a leaf with no frame, a switch, several functions
     in one gap, or an address the game was seen running (`entries`, runtime_entries). A racing game's split left 16
     of them (31 KB) as data, its object handlers among them, so its port called into nothing. Run last, after the
     game has been run for what it loads (loaded_code): what that finds by following calls stays as it was."""
     from .loader_code import complete as loaded_code
+    from .loader_mapping import self_proven
 
     check = getattr(log, 'check_cancel', lambda: None)
     check()
     spans=sorted(list(taken)+list(found))
     banks=mapped_gaps(spans)
+    proven=self_proven(rom,spans,check=check) if loader_copies else []
     # A gap between code on two mappings (two overlays side by side) has no address the code on both sides agrees
     # on; one where the game was seen running is scanned on the code before it, whose mapping places that address
     # in the gap (a racing game's 0x801D74F4: the first byte after its overlay's last listed function).
@@ -323,8 +325,28 @@ def complete_gaps(rom, taken, found, declared=(), entries=(), log=print):
     slack+=called_gaps(rom,spans,banks+slack,check=check)
     banks+=slack
     table=mapped_data(spans,declared,len(rom))+[dict(rom_start=a,rom_end=b,vram=v) for a,b,v in slack]
-    return loaded_code(rom,list(found),sorted(banks),taken,log,table_ranges=table,
-                       what='gaps between code on one mapping',entries=entries)
+    found=loaded_code(rom,list(found),sorted(banks),taken,log,table_ranges=table,
+                      what='gaps between code on one mapping',entries=entries)
+    # One bank at a time: copies loaded over each other share addresses, and each one's calls mean its own code.
+    for (lo,hi,vram),called in proven:
+        check()
+        found=loaded_code(rom,found,_unlisted([(lo,hi,vram)],list(taken)+found),taken,log,entries=called,shared_slot=True,
+                          table_ranges=[*table,dict(rom_start=lo,rom_end=hi,vram=vram)],
+                          what=f'the code a loader copies from ROM {lo:#x}')
+    return found
+
+
+def _unlisted(banks, listed):
+    """The parts of each (rom_start, rom_end, vram) bank that no listed code range covers, on the bank's mapping."""
+    out=[]
+    for lo,hi,vram in banks:
+        at=lo
+        for a,b,_ in sorted(listed):
+            if b<=at or a>=hi:continue
+            if a>at:out.append((at,a,vram+at-lo))
+            at=max(at,b)
+        if at<hi:out.append((at,hi,vram+at-lo))
+    return out
 
 
 def aligned_gaps(rom,spans,reach=0x100,*,check=lambda:None,on_deferred=lambda *_:None):
@@ -1388,7 +1410,7 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
         return []
     known = split.segments_from_config(config)
     declared = tuple((s.rom_start, s.rom_end, s.vram) for s in known)
-    found = complete_gaps(rom, taken, [], declared, runtime_entries(config.parent), log=log)
+    found = complete_gaps(rom, taken, [], declared, runtime_entries(config.parent), log=log, loader_copies=True)
     cfg = yaml.safe_load(initial_text)
     inside = _bodies_inside_code(cfg, rom, taken, known_functions, log) if known_functions else []
     if known_functions:

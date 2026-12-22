@@ -1,7 +1,8 @@
 """Loader constants, not coincidental library calls, establish bank boundaries."""
 import pytest
 
-from decompnet.consoles.n64.loader_mapping import refine, transfers
+from decompnet.consoles.n64.code import complete_gaps
+from decompnet.consoles.n64.loader_mapping import refine, self_proven, transfers
 
 
 def const(reg,value):
@@ -76,3 +77,35 @@ def test_conflicting_rom_destinations_are_left_for_review(monkeypatch):
     monkeypatch.setattr(loader_mapping,'transfers',lambda *_:ranges)
     segments=[(0x3000,0x3100,0x80010000)]
     assert refine(bytes(0x4000),segments)==segments
+
+
+def one_loader_fixture(calls):
+    """One DMA call copying a bank to 0x80200000, and a bank of framed functions that call each other."""
+    image=bytearray(0x4000)
+    words=const(4,0x2000)+const(5,0x80200000)+const(6,0x400)+[0x0c000800,0]
+    for i,w in enumerate(words):image[0x1000+i*4:0x1004+i*4]=w.to_bytes(4,'big')
+    for n in range(calls+1):
+        at=0x2000+n*0x20;next_=0x80200000+((n+1)%(calls+1))*0x20
+        body=[0x27bdffe8,0xafbf0014,0x0c000000|((next_>>2)&0x3ffffff),0,0x8fbf0014,0x03e00008,0x27bd0018,0]
+        for i,w in enumerate(body):image[at+i*4:at+i*4+4]=w.to_bytes(4,'big')
+    return bytes(image),[(0x1000,0x1000+len(words)*4,0x80001000)]
+
+
+def test_a_single_loader_copy_is_proven_by_its_own_calls():
+    image,taken=one_loader_fixture(10)
+    (bank,entries),=self_proven(image,taken)
+    assert bank==(0x2000,0x2400,0x80200000)
+    assert len(entries)==11
+    assert not transfers(image,taken)
+    recovered=complete_gaps(image,taken,[],loader_copies=True,log=lambda *_:None)
+    assert (0x2000,0x201c,0x80200000) in recovered
+    assert complete_gaps(image,taken,[],log=lambda *_:None)==[]
+
+
+def test_a_copy_whose_calls_do_not_reach_frames_is_not_proven():
+    image,taken=one_loader_fixture(10)
+    shifted=bytearray(image)
+    shifted[0x2000:0x2400]=image[0x2004:0x2400]+bytes(4)
+    assert not self_proven(bytes(shifted),taken)
+    few,few_taken=one_loader_fixture(3)
+    assert not self_proven(few,few_taken)

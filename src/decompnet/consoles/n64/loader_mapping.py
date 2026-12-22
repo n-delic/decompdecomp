@@ -8,9 +8,11 @@ from itertools import permutations
 
 from ...arch.mips import _mips_uses, is_frame
 
+_PROOF_CALLS = 8
 
-def transfers(image, taken):
-    """Read only constants in straight-line known code, including call delay slots."""
+
+def _calls(image, taken):
+    """Each direct call in known code with its argument registers, where they are constants."""
     calls=[]
     for start,end,vram in taken:
         joins=set()
@@ -50,6 +52,12 @@ def transfers(image, taken):
             elif reset:values={0:0};reset=False
             if op==3:pending=((vram+at-start+4)&0xf0000000)|((w&0x3ffffff)<<2)
             elif op in (1,2,4,5,6,7,20,21,22,23) or op==0 and fun in (8,9) or op==17 and rs==8:reset=True
+    return calls
+
+
+def transfers(image, taken):
+    """Read only constants in straight-line known code, including call delay slots."""
+    calls=_calls(image,taken)
     evidence=defaultdict(set)
     for callee,args in calls:
         for source,destination,length in permutations(range(4),3):
@@ -99,3 +107,35 @@ def refine(image, segments, taken=(), log=print):
             or not any(v<t[2]+t[1]-t[0] and t[2]<v+b-a for a,b,v in safe)]
     if changed:log(f'Recovered explicit load mappings for {changed} code ranges from corroborated loader calls.')
     return result
+
+
+def self_proven(image, taken, *, check=lambda: None):
+    """((rom_start, rom_end, vram), entries) of loader copies whose own code proves where they run: `entries` are
+    the framed addresses their own `jal`s reach, which recovery starts from.
+
+    A game with one DMA routine that loads each overlay from a different place gives neither two helpers nor
+    adjacent transfers, so `verified` sees nothing: a football game's 150 KB of code stayed data. The copy's own
+    `jal`s settle it: with the loader's RAM address, many of those landing inside the copy begin a stack frame.
+    """
+    triples=set()
+    for _,args in _calls(image,taken):
+        check()
+        rom,ram,size=args[:3]
+        if (rom is not None and ram is not None and size is not None and not (rom%4 or ram%4 or size%4)
+                and 0x1000<=rom<rom+size<=len(image) and 0x400<=size<=0x400000
+                and 0x80000400<=ram<ram+size<=0x80800000):
+            triples.add((rom,rom+size,ram))
+    proven=[]
+    for lo,hi,ram in sorted(triples):
+        check()
+        frames,targets=set(),set()
+        for at in range(lo,hi,4):
+            w=int.from_bytes(image[at:at+4],'big')
+            if is_frame(w):frames.add(ram+at-lo)
+            elif w>>26==3:
+                target=0x80000000|(w&0x3ffffff)<<2
+                if ram<=target<ram+hi-lo:targets.add(target)
+        hits=len(targets&frames)
+        # Most of a real bank's internal calls reach framed functions (the rest are leaves).
+        if hits>=_PROOF_CALLS and hits*2>=len(targets):proven.append(((lo,hi,ram),targets&frames))
+    return proven
