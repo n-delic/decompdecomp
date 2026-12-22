@@ -1548,12 +1548,12 @@ def register(app: App) -> None:
             count = dismiss_all(net, slug, data.get('ids'))
             return {'dismissed':count, 'overview':net.overview(slug)}
         if data.get('action') == 'apply-all':
-            from ..function_profile_suggestions import accept_all
+            from .. import suggestion_worker
             with jobs._lock:
                 previous = suggestion_jobs.get((slug, 'all'))
                 if previous and jobs.jobs.get(previous, {}).get('state') == 'running':
                     return {'job':previous}
-                job = jobs.start('Apply waiting compiler suggestions', lambda log:accept_all(net, slug, log))
+                job = jobs.start('Apply waiting compiler suggestions', lambda log:suggestion_worker.accept_all(net, slug, log))
                 suggestion_jobs[slug, 'all'] = job
                 return {'job':job}
         if data.get("background") and data.get("action") == "apply":
