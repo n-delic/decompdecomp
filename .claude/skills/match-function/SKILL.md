@@ -1214,7 +1214,8 @@ For each manual step that moved the score, answer: **could the permuter have don
      (`REPAIR_META`, `variants`, `dispatch`, a `#[cfg(test)]` test; never a `.py` twin, never the generated table
      by hand).
   **Checking a rule: no cargo build, no cargo test, no warm slot.** Use a `decomprepair` that is already built, in any
-  light clone of decomp-repair (`git clone --depth 1`) for the branch and the PR:
+  light clone of decomp-repair (`git clone --filter=blob:none`; a `--depth 1` clone
+  conflicts when you rebase onto a main that moved) for the branch and the PR:
   ```bash
   tool=$(scripts/warm_repair.sh tool)                 # a built binary; a note names any rule of main it is too old for
   "$tool" rules check rules/<id>.json                 # its problems, or ok
