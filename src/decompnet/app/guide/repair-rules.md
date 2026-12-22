@@ -137,6 +137,11 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   decimal (`sll $t6, $t3, 16`, where the diff shows `0x10`), offsets in hex, float registers by name (`$ft3`, `$fv0`).
   A guard written in the diff's spelling never takes a site. Checking a rule with the library's binary, pass the listing
   (`run rule:<id> FILE.c --function F --asm FILE.s`): without it an assembly guard takes no site either.
+- What only the target knows can be written into the C: `{asm:name}` in `replace`, and in the `pattern` and `text` of
+  `prepend_unless_declared`, is the text of the `(?P<name>...)` group of the site's `asm_matches` pattern. With
+  `"unnamed_in_body": "name"` beside `asm_matches`, the first match of the target whose `name` the function never
+  mentions is taken (`rules/inserted_volatile_read_lhu.json` in the library inserts a discarded volatile read of such a
+  global). (Library releases before this refuse a rule that has either.)
 - `children.all` is one child with every site rewritten; `children.each` adds one child per site.
 - Escape every backslash in the JSON string (`\\s`, `\\t`, `\\(`). A pattern that repeats a repeated group, like `(a+)+`,
   is refused, and so is one over 2,000 characters.
