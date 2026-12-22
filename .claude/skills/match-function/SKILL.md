@@ -327,6 +327,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   parameter's together (420 -> 0; decomp-repair `constant_matrix_elements_named_members`). m2c's run of `f32 spXX` with
   `addiu $aN, $sp, X` before a call is one record per passed address, every address an argument (17160 -> 90,
   docs/learnings/function/ido-o2-matrix-concat-frame-records-named-members.md).
+- **IDO `-O2`, a 4x4 float matrix built on the stack and copied out three words a pass (m2c: sixteen `f32 spNN` and
+  `M2C_MEMCPY_ALIGNED(arg, &sp2C, 0x3C)`):** one record assigned whole, `*arg1 = mtx;`; a slot loaded, stored and read back is
+  a local stepped from itself; the locals kept in registers are declared above the first `spXX` (11983 -> 0 from the draft;
+  decomp-repair #4410's rules, docs/learnings/function/ido-o2-look-at-matrix-copied-frame-record-from-draft.md).
 - **IDO `-O2`, float products shared by several stores, computed in the target just above the store that first reads each, and
   register rows everywhere:** the products' frame homes read downwards (the first `swc1` of each) are the order of their
   statements: write them all in one block before the first store, in that order (7311 -> 0; decomp-repair

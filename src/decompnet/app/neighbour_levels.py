@@ -15,7 +15,8 @@ its low-priority worker group, "Drafts under other profiles" in Background work,
   toolchain, at least MIN_AGREE and a share of MAJORITY agree on one level that isn't the function's. The levels are
   the compiler family's (opt_levels.levels, from the flag search's table per family), so a compiler without levels
   never gets a finding and no console is named here.
-- the function's own flags with that level put in place of its own (`profile`) are judged first, for the stored
+- the function's own flags with that level put in place of its own (`profile`; for IDO also with the instruction set
+  the target's code shows, `_shown_isa`) are judged first, for the stored
   draft, a fresh m2c draft and the saved C, when the function is far from matching for its size (`far`) or a draft
   judged at that level already beats its best (`wanted`), never when it is near-exact (`near`); a neighbour matched
   under the project's default with no profile of its own counts for neither level (`neutral`);
@@ -150,7 +151,19 @@ def finding(net, proj, cfg, fn, own=None) -> dict | None:
         return None
     theirs = [{**compiler_for(cfg, other["vram"], other), "neutral": neutral(cfg, other)}
               for other in nearest(net, proj, fn)]
-    return decide({"toolchain": own["toolchain"], "flags": _flags(own.get("flags"))}, theirs)
+    found = decide({"toolchain": own["toolchain"], "flags": _flags(own.get("flags"))}, theirs)
+    if found:
+        found["profile"]["flags"] = _shown_isa(proj, fn, found["profile"])
+    return found
+
+
+def _shown_isa(proj, fn, profile) -> list[str]:
+    """The profile's flags with the instruction set the target's code shows (opt_levels.ido_isa). An N64 matrix builder
+    with an `ldc1` was drafted and advised at its neighbours' -O2 under its own `-mips1`, where no C is exact; it
+    matched under `-O2 -mips2`."""
+    from ..arch.mips_profile_evidence import words_of
+    words = words_of(bytes(dict(fn).get("target") or b""), bool(dict(proj).get("big_endian", True)))
+    return opt_levels.ido_isa(profile["toolchain"], profile["flags"], words) or profile["flags"]
 
 
 def neutral(cfg, other) -> bool:

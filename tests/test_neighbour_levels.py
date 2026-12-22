@@ -98,6 +98,19 @@ def test_the_nearest_matched_neighbours_are_counted_by_place(monkeypatch):
     assert found and found['level'] == '-O1' and (found['count'], found['of']) == (12, 12)
 
 
+def test_the_level_is_offered_with_the_instruction_set_the_target_shows(monkeypatch):
+    """An IDO function with an `ldc1` (MIPS II) under a `-mips1` default was advised `-O2 -mips1`, where nothing is exact."""
+    own = {'toolchain': 'ido-5.3', 'flags': ['-O1', '-mips1', '-G', '0']}
+    theirs = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips1', '-G', '0']}
+    monkeypatch.setattr(neighbour_levels, 'nearest', lambda net, proj, fn: [{'name': 'n', 'vram': 4}] * 8)
+    monkeypatch.setattr(neighbour_levels, 'neutral', lambda cfg, other: False)
+    monkeypatch.setattr('decompnet.project.compiler_for', lambda cfg, vram, fn=None: own if fn['name'] == 'open' else theirs)
+    fn = {'name': 'open', 'vram': 0, 'target': bytes.fromhex('d42809e0' '46004021')}  # ldc1 $f8, 0x9E0($at)
+    assert neighbour_levels.finding(None, {}, {}, fn)['profile']['flags'] == ['-O2', '-mips2', '-G', '0']
+    plain = {**fn, 'target': bytes.fromhex('03e00008' '00000000')}  # jr $ra: nothing shows
+    assert neighbour_levels.finding(None, {}, {}, plain)['profile']['flags'] == ['-O2', '-mips1', '-G', '0']
+
+
 # --- the pass ----------------------------------------------------------------------------------------------------------
 
 class Store:
