@@ -237,6 +237,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
   (docs/learnings/function/ido-o2-zeroed-word-pairs-are-u64-members.md).
+- **IDO `-O2` leaf, only the `addiu $sp` rows differ:** the frame ends at the deepest declared local that has a home, so words declared
+  above an address-taken local push it down even when they live in registers: leave `(frame - home - size) / 4` words above it (2 -> 0;
+  decomp-repair `ido_addressed_pair_home_order`). A 16.16 matrix-to-float loop with a `volatile s32` word is libultra's punned
+  `q = *(s32 *) &e;` shape (1072 -> 0; `ido_fixed_matrix_words_punned`,
+  docs/learnings/function/ido-o2-fixed-matrix-words-punned-and-deepest-home-frame.md).
 - **GCC 2.7.2, a call's result stored to a field and passed to the next call: `sw $v0, x($s0); move $a1, $v0` in the target,
   ours `move` first (a local) or `lw $a1, x($s0)` (the field read back):** the read-back is the source and the `lw` is the
   KMC compiler's; judge it under `sn-n64-272-0004`/`-0006` with any fence opened (80 under KMC -> 0; decomp-repair
