@@ -13,7 +13,7 @@ use crate::mips_link::{bytes, patch};
 mod data;
 pub use data::link_data;
 
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
 type Key = (usize, i64);
 type Read = (i64, usize, Option<String>);
 
@@ -383,12 +383,17 @@ impl<'a, R: Reader> Linker<'a, R> {
         self.word_at(row.off).is_none_or(|word| (word >> 21) & 0x1f != 28)
     }
 
-    fn section_place(&self, key: Key, kind: u8) -> Option<i64> {
-        let address = wrapped(self.bases.get(&key.0)? + key.1);
-        self.target_at
-            .values()
-            .any(|&hit| hit == (kind, address))
-            .then_some(address)
+    /// match.section_place: the voted base, where the target refers to that address and the ROM there can hold
+    /// the datum (a zero low word alone can vote a double onto zeros of .bss).
+    async fn section_place(&mut self, key: Key, kind: u8) -> Result<Option<i64>, String> {
+        let Some(base) = self.bases.get(&key.0) else {
+            return Ok(None);
+        };
+        let address = wrapped(base + key.1);
+        if !self.target_at.values().any(|&hit| hit == (kind, address)) {
+            return Ok(None);
+        }
+        Ok(self.holds(key, address).await?.then_some(address))
     }
 
     fn place_data(&mut self, key: Key, address: i64, load: Option<Option<usize>>) {
@@ -478,7 +483,7 @@ impl<'a, R: Reader> Linker<'a, R> {
         } else {
             let mut want = self.target_at.get(&(row.off as i64)).copied();
             if prefer_base || want.is_none_or(|(kind, _)| kind != row.kind) {
-                if let Some(placed) = self.section_place(key, row.kind).filter(|&p| p != 0) {
+                if let Some(placed) = self.section_place(key, row.kind).await?.filter(|&p| p != 0) {
                     want = Some((row.kind, placed));
                 }
             }

@@ -621,12 +621,16 @@ class _Linker:
 
     def section_place(self, shndx: int, off: int, rtype: int) -> int | None:
         """The ROM address of `off` in one of the candidate's own sections by its voted base, when the target
-        refers to that address with a reference of the same type somewhere in the function."""
+        refers to that address with a reference of the same type somewhere in the function and the ROM there can
+        hold the datum. A double with a zero low word (360.0/1024) had its base voted by that half alone, onto
+        zeros of .bss, and the high half followed it there."""
         base = getattr(self, "bases", {}).get(shndx)
         if base is None:
             return None
         addr = (base + off) & 0xFFFFFFFF
-        return addr if any(t == rtype and a == addr for t, a in self.target_at.values()) else None
+        if not any(t == rtype and a == addr for t, a in self.target_at.values()):
+            return None
+        return addr if self.holds_own_word(shndx, off, base) else None
 
     def _relocs_in(self, shndx: int):
         """(offset, type, symbol) of relocations inside one of the candidate's data sections."""

@@ -933,3 +933,17 @@ def test_reimport_rechecks_a_revoked_connections_saved_c(tmp_path):
     messages = []
     net._judge_kept_matches('game', [('work', 'int x;', stopped.id)], messages.append)
     assert seen == ['you'] and not any('revoked' in m for m in messages)
+
+
+def test_a_moved_name_the_header_declared_is_declared_again():
+    from decompnet.app.engine.importing import _preserve_moved_references
+    from decompnet.rom.symbols import SymbolTable
+
+    header = 'u16 func_80001000;\nvoid other(void);\n'
+    result = _preserve_moved_references('void f(void) { func_80001000 = 1; }', {'func_80001000': 0x80001000},
+                                        SymbolTable(), header=header)
+    assert result == 'extern u16 reimport_ref_80001000;\nvoid f(void) { reimport_ref_80001000 = 1; }'
+    # the source's own declaration is renamed where it is: no second one
+    own = 'extern u16 func_80001000;\nvoid f(void) { func_80001000 = 1; }'
+    assert _preserve_moved_references(own, {'func_80001000': 0x80001000}, SymbolTable(), header=header) == \
+        'extern u16 reimport_ref_80001000;\nvoid f(void) { reimport_ref_80001000 = 1; }'

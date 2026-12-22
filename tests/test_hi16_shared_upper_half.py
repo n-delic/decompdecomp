@@ -16,7 +16,7 @@ from decompnet import toolchains
 from decompnet.compiler import compile_source
 from decompnet.project import compiler_config
 from decompnet.rom import match
-from decompnet.rom.symbols import SymbolTable
+from decompnet.rom.symbols import Symbol, SymbolTable
 from tests.test_rom_jump_table import (  # noqa: F401 (`judge` runs every case through both linkers)
     NAME,
     RODATA,
@@ -143,3 +143,47 @@ def test_both_linkers_place_a_double_by_its_low_halves():
     result = _double_after_sum(POOL + 4)  # the `lui` named after the `%lo` of the low word
     assert result.exact, result.problems
     assert not _double_after_sum(POOL + 0x10004).exact
+
+
+def test_a_zero_low_word_does_not_drag_a_double_onto_other_zeros():
+    """360.0/1024 has a zero low word. References to two zeroed globals voted the literal's base onto them, and the
+    high word followed although the ROM there is not its bytes: an exact match of an N64 platformer reopened."""
+    double = struct.pack('>d', 360 / 1024)
+    relocs = ((0, match.R_MIPS_HI16), (4, match.R_MIPS_LO16), (8, match.R_MIPS_LO16))
+    zeros = 0x800BC548
+    # two globals at `zeros` and `zeros + 4` (the second loaded twice), before the literal
+    others = [(0, match.R_MIPS_HI16, zeros), (4, match.R_MIPS_LO16, zeros),
+              (8, match.R_MIPS_HI16, zeros + 4), (12, match.R_MIPS_LO16, zeros + 4),
+              (16, match.R_MIPS_HI16, zeros + 4), (20, match.R_MIPS_LO16, zeros + 4)]
+    globals_code = [match._patch(0x3C020000 if kind == match.R_MIPS_HI16 else 0x8C420000, kind, addr, 0)
+                    for _, kind, addr in others]
+    mine = _words([0x3C020000, 0x8C420000] * 3 + [LUI, HIGH, LOW, 0x03E00008, 0], '>')
+    symtab, strtab = _symbols('>', [('', 0, 0, STB_LOCAL, STT_SECTION, RODATA),
+                                    (NAME, 0, len(mine), STB_GLOBAL, STT_FUNC, TEXT),
+                                    ('A', 0, 0, STB_GLOBAL, 0, 0), ('B', 0, 0, STB_GLOBAL, 0, 0)])
+    rows = [(0, match.R_MIPS_HI16, 3), (4, match.R_MIPS_LO16, 3), (8, match.R_MIPS_HI16, 4),
+            (12, match.R_MIPS_LO16, 4), (16, match.R_MIPS_HI16, 4), (20, match.R_MIPS_LO16, 4),
+            *((24 + at, kind, 1) for at, kind in relocs)]
+    obj = _elf('>', [
+        ('.text', SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, mine, 0, 0),
+        ('.rodata', SHT_PROGBITS, SHF_ALLOC, 0, double, 0, 0),
+        ('.symtab', SHT_SYMTAB, 0, 0, symtab, STRTAB, 2),
+        ('.strtab', SHT_STRTAB, 0, 0, strtab, 0, 0),
+        ('.rel.text', SHT_REL, 0, 0, _relocations('>', rows), SYMTAB, TEXT),
+    ])
+    words = [match._patch(word, kind, value, 0) for word, kind, value in
+             ((LUI, match.R_MIPS_HI16, POOL), (HIGH, match.R_MIPS_LO16, POOL), (LOW, match.R_MIPS_LO16, POOL + 4))]
+    # The disassembler names only the low word's load; the other two are left as plain numbers.
+    target = match.RomTarget(NAME, 0x80001000, _words([*globals_code, *words, 0x03E00008, 0], '>'),
+                             [*others, (32, match.R_MIPS_LO16, POOL + 4)], big_endian=True)
+    symbols = SymbolTable()
+    symbols.add(Symbol('A', zeros, 4, 'data'))
+    symbols.add(Symbol('B', zeros + 4, 4, 'data'))
+
+    def rom(addr, n):
+        if zeros <= addr < zeros + 8:
+            return bytes(n)
+        return double[addr - POOL:addr - POOL + n] or None
+
+    result = match.link(obj, NAME, target, symbols, rom)
+    assert result.exact, result.problems

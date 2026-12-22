@@ -197,11 +197,22 @@ def _carry_moved_compilers(cfg, functions, old_functions):
         cfg['function_compilers'] = profiles
 
 
-def _preserve_moved_references(source, moved, symbols, *, current_name=None):
-    """Give saved C stable names for symbols whose new mapping changed their address."""
+def _declaration(text, name):
+    """The one-line declaration of `name` that starts at the margin of `text`, or None."""
+    for line in re.findall(rf'^[A-Za-z_][^\n{{}}=]*\b{re.escape(name)}\b[^\n{{}}=]*;', text, re.M):
+        if not line.startswith(('return ', 'typedef ', '#')):
+            return line
+    return None
+
+
+def _preserve_moved_references(source, moved, symbols, *, current_name=None, header=''):
+    """Give saved C stable names for symbols whose new mapping changed their address. `header` is the context the
+    source compiles with: a name it declares there is declared again under its new name, or the source stops
+    compiling (two matches of an N64 platformer used a `u16 func_X;` the header had for plain data)."""
     from ..function_names import rename_identifiers
 
     replacements = {}
+    declarations = []
     for name, address in moved.items():
         # The definition and recursive calls must keep the function being rejudged.
         if name == current_name:
@@ -217,7 +228,18 @@ def _preserve_moved_references(source, moved, symbols, *, current_name=None):
         if alias not in symbols.by_name:
             symbols.add(Symbol(alias, address, 0, 'data'), alias=True, reindex=False)
         replacements[name] = alias
-    return rename_identifiers(source, replacements) if replacements else source
+        if _declaration(source, name) is None and (line := _declaration(header, name)):
+            line = rename_identifiers(line, {name: alias})
+            declarations.append(line if line.startswith(('extern ', 'static ')) else f'extern {line}')
+    if not replacements:
+        return source
+    return ''.join(f'{line}\n' for line in declarations) + rename_identifiers(source, replacements)
+
+
+def _unit_header(db, pid, unit):
+    row = db.execute('SELECT header FROM context_versions WHERE project_id=? AND unit=? ORDER BY version DESC LIMIT 1',
+                     (pid, unit)).fetchone() if unit else None
+    return row['header'] or '' if row else ''
 
 
 def _recreated_matches(net, pid, gone, compatible_analysis):
@@ -767,8 +789,9 @@ class ImportMixin:
                             "WHERE id=?",
                             (fn.size, n_insns, target.code, relocs, asm, unit, fn.vram, fn.rom, meta, status, old["id"]))
                         source = old['matched_source'] if status == 'matched' else old['best_source'] if status == 'open' else None
-                        rebound = _preserve_moved_references(source, moved_symbols, symbols,
-                                                            current_name=old['name']) if source else source
+                        rebound = _preserve_moved_references(
+                            source, moved_symbols, symbols, current_name=old['name'],
+                            header=_unit_header(db, pid, unit)) if source else source
                         if source and rebound != source:
                             agent_id = old['matched_agent_id'] if status == 'matched' else old['best_agent_id']
                             # Keep the original before rejudging; a stopped import must not lose saved C.
@@ -804,8 +827,9 @@ class ImportMixin:
                                         db.execute('INSERT INTO notes(project_id,function_id,text,created_at) VALUES(?,?,?,?)',
                                                    (pid, old['id'], f"[{old['name']} before reimport: saved C]\n{source}", now))
                                         source = rebound
-                                rebound = _preserve_moved_references(source, moved_symbols, symbols,
-                                                                     current_name=old['name'])
+                                rebound = _preserve_moved_references(
+                                    source, moved_symbols, symbols, current_name=old['name'],
+                                    header=_unit_header(db, pid, old['unit']))
                                 if rebound != source:
                                     db.execute('INSERT INTO notes(project_id,function_id,text,created_at) VALUES(?,?,?,?)',
                                                (pid, old['id'], f"[{old['name']} before reimport: saved C]\n{source}", now))
