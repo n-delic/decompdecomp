@@ -217,7 +217,7 @@ def _fresh_build(engine, proj, fp, unit):
 @contextmanager
 def _locked(engine, slug, function, read=False):
     """Serialize this unit; only a build linked into the whole game needs the project to itself."""
-    proj, fp, _ = engine.get(slug)
+    proj, fp, _ = engine.work(slug)  # (up to date before the locks: what builds under them takes it as it is)
     fn = engine._fn(slug, function)
     unit = fp.unit(fn['unit'])
     siblings = fp.units_for(unit.source) if unit.source else [unit]
@@ -231,7 +231,7 @@ def preview(engine, agent, slug, function, source):
     """Measure without bookkeeping or publication, restoring source and outputs on every exit."""
     from .forkengine import _CHEAT, _strip_comments, scaled
 
-    proj, fp, _ = engine.get(slug)
+    proj, fp, _ = engine.work(slug)
     fn = engine._fn(slug, function)
     definition(engine, fn, source)
     if _CHEAT.search(_strip_comments(source)):

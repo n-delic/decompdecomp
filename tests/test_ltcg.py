@@ -659,7 +659,8 @@ def test_a_function_with_a_register_convention_matches_through_the_harness_and_w
     agent, _ = net.local_agent("ltcg-agent")
     net.claim(agent, slug, name)
     # without a driver the unit compiles alone (no /GL): the standard convention, not the game's
-    alone = net.attempt(agent, name, ABS_C.format(address=address), slug)
+    # (not kept: the app builds the driver's change at the next compile, and this C matches with it)
+    alone = net.forks.attempt(agent, slug, name, ABS_C.format(address=address), keep=False)
     assert not alone["matched"], alone["text"]
     # with a driver calling it, the link gives it the game's convention (the argument in EAX)
     (fp.root / "harness" / f"{unit}.drv.cpp").write_text(DRIVER.format(address=address))
@@ -667,7 +668,8 @@ def test_a_function_with_a_register_convention_matches_through_the_harness_and_w
     assert not wrong["matched"] and "BUILD ERROR" not in wrong["text"] and "% match" in wrong["text"], wrong["text"]
     right = net.attempt(agent, name, ABS_C.format(address=address), slug)
     assert right["matched"], right["text"]
-    report = json.loads((fp.root / "build" / "demoquest" / "src" / "auto" / f"{unit}.ltcg.json").read_text())
+    built = net.forks.work(slug)[1].unit(unit).base
+    report = json.loads(built.with_suffix(".ltcg.json").read_text())
     assert report["functions"][name]["conflicts"] == [] and report["problems"] == []
 
 
@@ -860,5 +862,5 @@ def test_a_pc_game_built_with_gl_starts_in_harness_mode_and_its_function_matches
         encoding="utf-8")
     res = net.attempt(agent, name, "s32 func_00401000(s32 a, s32 b) { return a + b; }\n", slug)
     assert res["matched"], res["text"]
-    report = json.loads((fp.root / "build" / fp.manifest["version"] / "src" / "auto" / "game.ltcg.json").read_text())
+    report = json.loads((net.forks.work(slug)[1].root / "build" / fp.manifest["version"] / "src" / "auto" / "game.ltcg.json").read_text())
     assert report["functions"][name]["conflicts"] == [] and report["problems"] == []
