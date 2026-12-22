@@ -18,6 +18,17 @@ from . import process_names
 log = logging.getLogger(__name__)
 
 
+def verifier_command(gateway, server, name, packs, *, slots, poll, idle_exit=None):
+    """The command of a verifier that leases only score-only search trials from `server`'s queue (verifier.rs), judging
+    with this install's own judge worker from verification packs, so it needs no game imported. The token goes in
+    DECOMP_VERIFIER_TOKEN, and the verifier ends when its stdin closes (--parent-pipe)."""
+    return [process_names.rust(gateway, "verifier"), "verifier", "--server", server, "--name", name,
+            "--slots", str(slots), "--packs", str(packs), "--poll", str(poll),
+            *(["--idle-exit", str(idle_exit)] if idle_exit else []),
+            "--trials-only", "--parent-pipe", "--judge", process_names.python("verifier-judge"),
+            "--judge-arg", "-m", "--judge-arg", "decompnet.app.cli", "--judge-arg", "judge-worker"]
+
+
 class LocalVerifiers:
     """Start one local queue consumer per configured hosted service on demand."""
 
@@ -48,10 +59,7 @@ class LocalVerifiers:
                 logs.mkdir(parents=True, exist_ok=True)
                 with (logs / "local-verifier.log").open("ab") as output:
                     child = subprocess.Popen(
-                        [process_names.rust(gateway, "verifier"), "verifier", "--server", server, "--name", self.name,
-                         "--slots", "2", "--packs", str(cache), "--poll", "0.25", "--idle-exit", "20",
-                         "--trials-only", "--parent-pipe", "--judge", process_names.python("verifier-judge"),
-                         "--judge-arg", "-m", "--judge-arg", "decompnet.app.cli", "--judge-arg", "judge-worker"],
+                        verifier_command(gateway, server, self.name, cache, slots=2, poll=0.25, idle_exit=20),
                         env=dict(os.environ, DECOMP_VERIFIER_TOKEN=token, DECOMP_WINDOW="0", DECOMP_TRAY="0"),
                         stdin=subprocess.PIPE, stdout=output, stderr=output,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -90,11 +98,14 @@ class RemoteJudge:
 
     @classmethod
     def configured(cls, net, slug, fn, request):
-        path = os.environ.get("DECOMP_REMOTE_JUDGES")
-        if not path or net is None:
+        if net is None:
             return None
         try:
-            settings = json.loads(Path(path).read_text()).get(slug)
+            settings = None
+            if path := os.environ.get("DECOMP_REMOTE_JUDGES"):
+                settings = json.loads(Path(path).read_text()).get(slug)
+            if settings is None and (lend := getattr(net, "lend", None)) is not None:
+                settings = lend.judge_settings(net, slug)  # computers lent over the tailnet (lend.py)
             if settings is None:
                 return None
             header = net._context(fn["project_id"], fn["unit"])["header"]

@@ -47,6 +47,7 @@ from .routes import (
     browser_bridge,
     data_directories,
     forks,
+    lend,
     life,
     pages,
     projects,
@@ -74,6 +75,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     from .permuter_worker import PermuterWorker
     from .remote_judge import LocalVerifiers
     net.local_verifiers = LocalVerifiers(home)
+    from .lend import Lend
+    net.lend = Lend(home)
     net.permuter = PermuterWorker(net)
     # Agents' function briefs and compile_and_diff calls, run in processes of their own (tool_workers.py). After the
     # gateway's compile-slot broker is attached (cli.py), so their compiles share the app's slots.
@@ -130,6 +133,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         if close_window:bounded('Closing the app window',lambda _:window.close_app(),3)
         bounded('Stopping deep searches and queued repairs',lambda _:net.deep_sweeps.shutdown(),5)
         bounded('Stopping local verifiers',lambda _:net.local_verifiers.close(),5)
+        bounded('Stopping lent computers',lambda _:net.lend.close(),5)
         bounded('Stopping the permuter process',lambda _:net.permuter.close(),5)
         if getattr(net,'tool_workers',None):bounded('Stopping the tool workers',lambda _:net.tool_workers.close(),5)
         stopped=bounded('Saving agent recovery and releasing claims',lambda notify:manager.shutdown(notify=notify),30)
@@ -531,7 +535,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
                      busy=busy, quit_app=quit_app, web_login=net.web_login, headless=headless, reader=reader, error_reports=reporter)
     from . import web_login
     web_login.register(app)
-    for part in (pages, state, projects, repair_feedback, repository_sync, forks, setup, life, rooms, pairing, browser_bridge, data_directories, public_progress):
+    for part in (pages, state, projects, repair_feedback, repository_sync, forks, setup, life, rooms, lend, pairing, browser_bridge, data_directories, public_progress):
         part.register(app)
 
     security = TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(allowed_hosts),

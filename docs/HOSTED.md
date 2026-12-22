@@ -272,9 +272,24 @@ decomp lend-pair --remove http://studio.my-tailnet.ts.net:8080
   server refuses every code for a minute after ten wrong ones. Letters are case-insensitive and the dash is optional.
 - The new user has the `verifier` role, named after the computer (made unique), so it can lease queued work and
   register compiler servers but cannot claim functions or administer the server.
-- The token is kept in `.decomp/lend-pairs.json` (owner-only). Bind the server to your tailnet address, not to all
-  interfaces. Starting the server and the verifier from the app comes next; for now follow "Delegate desktop ROM
-  searches" below with the paired token as `verifier_token`.
+- The token is kept in `.decomp/lend-pairs.json` (owner-only).
+
+### From the app
+
+**Settings → This computer → Lend computers** does all of this without a terminal:
+
+- **Accept helpers** (the computer you work on) starts the hosted server as a child of the app, bound to this
+  computer's Tailscale address on port 6491 only, never the LAN or all interfaces. It refuses to start without
+  Tailscale. **Make a pairing code** shows a code and the address to pair with. The server's admin token is made once
+  and kept owner-only in `.decomp/lend-host/`.
+- **Pair with this host**, then **Start lending** (an idle computer) runs a verifier that leases only search trials
+  from that host, with two to four slots at low priority, until you stop it or quit the app.
+- While a lent computer is connected, the Deep Permuter's pair and two-move search batches go to it. The host
+  publishes the project's pack by itself when it hasn't for ten minutes, so no `DECOMP_REMOTE_JUDGES` file or SHA is
+  needed (that file still wins when set). Searches stay local while no one is connected, and a lent computer only
+  compiles and scores: the host rejudges any winner itself.
+- Only ROM projects can be lent for: a project-mode build judges through objdiff in the project's own tree, which
+  this queue does not carry yet.
 
 ## Delegate desktop ROM searches to another computer
 

@@ -1638,6 +1638,20 @@ def local_addresses() -> list[dict]:
     return _addresses[1]
 
 
+def tailscale_self() -> tuple[str, list[str]] | None:
+    """(this computer's tailnet DNS name, its IPv4 tailnet addresses), or None without a running Tailscale."""
+    ts = shutil.which("tailscale")
+    if not ts:
+        return None
+    try:
+        res = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=5,
+                             encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        me = json.loads(res.stdout).get("Self") or {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return (me.get("DNSName") or "").rstrip("."), [a for a in me.get("TailscaleIPs") or [] if "." in a]
+
+
 def _local_addresses() -> list[dict]:
     import socket
 
@@ -1650,16 +1664,8 @@ def _local_addresses() -> list[dict]:
             out.append({"label": "this network (LAN)", "address": f"http://{ip}:6481"})
     except OSError:
         pass
-    ts = shutil.which("tailscale")
-    if ts:
-        try:
-            res = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=5,
-                                 encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
-            me = json.loads(res.stdout).get("Self") or {}
-            name = (me.get("DNSName") or "").rstrip(".")
-            ips = [a for a in me.get("TailscaleIPs") or [] if "." in a]
-            if name or ips:
-                out.append({"label": "Tailscale (your tailnet)", "address": f"http://{name or ips[0]}:6481"})
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
+    if (me := tailscale_self()) is not None:
+        name, ips = me
+        if name or ips:
+            out.append({"label": "Tailscale (your tailnet)", "address": f"http://{name or ips[0]}:6481"})
     return out

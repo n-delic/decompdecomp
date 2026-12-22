@@ -1,0 +1,63 @@
+/* Lending idle computers of yours over a tailnet (lend.py): this computer as the host that gets help, and as an idle
+   computer that helps. Everything goes through /api/lend*; the server owns the state, so a reload shows it again. */
+let lendRequest = 0, lendTimer = null;
+function lendWorkers(workers) {
+  if (!workers.length) return '<p class="small muted">No computer has paired yet.</p>';
+  return `<ul class="small">${workers.map(w => `<li><b>${esc(w.name)}</b>: ${w.connected ? `connected, ${w.slots} slot${w.slots === 1 ? '' : 's'}` : 'not connected now'}</li>`).join('')}</ul>`;
+}
+async function renderLend() {
+  const request = ++lendRequest, root = $('lendPanel');
+  if (!root) return;
+  clearTimeout(lendTimer);
+  try {
+    const state = await api('/api/lend');
+    if (request !== lendRequest || $('lendPanel') !== root) return;
+    const open = root.querySelector('details')?.open ?? false;
+    const { host, pairs, lending } = state;
+    const connected = host.workers.filter(w => w.connected).length;
+    root.innerHTML = `<details class="panel settings-disclosure"${open ? ' open' : ''}><summary class="panel-head"><h2>Lend computers</h2>
+      <span class="disclosure-context muted small">${host.running ? `${connected} helping you` : ''}${host.running && lending.running ? ' · ' : ''}${lending.running ? 'lending this computer' : ''}</span></summary><div class="pad">
+      <p class="muted small">Idle computers on your Tailscale network can compile and score the Deep Permuter's search batches for the one you work on. They never change your project: you still rejudge every winner here.</p>
+      <h3>Get help from your other computers</h3>
+      <div class="row"><button type="button" class="${host.running ? '' : 'primary '}small-btn" id="lendHostToggle">${host.running ? 'Stop accepting helpers' : 'Accept helpers'}</button>
+        <button type="button" class="small-btn" id="lendCode"${host.running ? '' : ' disabled'}>Make a pairing code</button></div>
+      <div id="lendCodeBox" class="small"></div>
+      ${host.running ? `<p class="small muted">Helpers pair with <span class="mono">${esc(host.address)}</span>, reachable only on your tailnet.</p>${lendWorkers(host.workers)}` : ''}
+      <h3>Lend this computer</h3>
+      ${pairs.map(p => `<div class="row"><span class="mono small">${esc(p.server)}</span><span class="muted small">as ${esc(p.name)}</span>
+        <button type="button" class="small-btn" data-lend="${lending.server === p.server ? 'stop' : 'start'}" data-server="${esc(p.server)}">${lending.server === p.server ? 'Stop lending' : 'Start lending'}</button>
+        <button type="button" class="small-btn" data-lend="remove" data-server="${esc(p.server)}" aria-label="Forget the pairing with ${esc(p.server)}">Forget</button></div>`).join('') || '<p class="small muted">Not paired with any computer yet.</p>'}
+      <label class="field"><span>Host address</span><input id="lendServer" class="mono" placeholder="http://studio.my-tailnet.ts.net:6491"></label>
+      <label class="field"><span>Pairing code</span><input id="lendCodeInput" class="mono" placeholder="ABCDE-23456" autocomplete="off"></label>
+      <div class="row"><button type="button" class="primary small-btn" id="lendPair">Pair with this host</button></div>
+      <pre id="lendLog" class="joblog" hidden></pre></div></details>`;
+    const log = $('lendLog');
+    let busy = false;
+    async function act(label, controls, work) {
+      if (busy) return;
+      busy = true;
+      const finish = beginWork(log, label, controls, 'Done.');
+      log.hidden = false;
+      showJobError(log, '');
+      try { await work(); await renderLend(); }
+      catch (error) { if ($('lendPanel') === root) showJobError(log, error.message); }
+      finally { busy = false; finish(); }
+    }
+    const post = (path, body) => api(path, { method: 'POST', body });
+    $('lendHostToggle').onclick = () => act(host.running ? 'Stopping' : 'Starting the helper server', [$('lendHostToggle'), $('lendCode')],
+      () => post('/api/lend/host', { action: host.running ? 'stop' : 'start' }));
+    $('lendCode').onclick = () => act('Making a pairing code', [$('lendCode')], async () => {
+      const made = await post('/api/lend/host', { action: 'code' });
+      $('lendCodeBox').innerHTML = `<p>On the other computer, pair with <span class="mono">${esc(made.address)}</span> and this code (it works once, for ten minutes):</p>${cmdBox(made.code)}`;
+      wireCopies($('lendCodeBox'));
+    });
+    $('lendPair').onclick = () => act('Pairing', [$('lendPair'), $('lendServer'), $('lendCodeInput')],
+      () => post('/api/lend/pair', { server: $('lendServer').value.trim(), code: $('lendCodeInput').value.trim() }));
+    root.querySelectorAll('[data-lend]').forEach(button => {
+      const server = button.dataset.server, what = button.dataset.lend;
+      button.onclick = () => act(what === 'start' ? 'Starting to lend' : what === 'stop' ? 'Stopping' : 'Forgetting the pairing', [button],
+        () => what === 'remove' ? post('/api/lend/pair', { remove: server }) : post('/api/lend/lending', { action: what, server }));
+    });
+    if (host.running) lendTimer = setTimeout(() => { if ($('lendPanel') === root && !root.querySelector('input:focus')) renderLend(); }, 10000);
+  } catch (error) { if (request === lendRequest && $('lendPanel') === root) { root.textContent = ''; showJobError(root, error.message); } }
+}
