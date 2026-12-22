@@ -20,6 +20,10 @@ unaligned load: write `*(__unaligned s16 *) p` (`u16` for `lbu $at`), not two by
 cases, so no C spelling makes it. Write the plain four-case `switch` (no extra labels) and ask for the per-function
 profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/finding/ido-four-case-switch-never-a-jump-table.md).
 
+**A value stored to a global and masked again for a `beq` run, with no load of the global** (`addiu $v1, $v1, %lo(G); andi
+$v0, $a0, 0xFFFF; ...; sh $a0, 0($v1)`, `-O2`): `G = arg0; switch (G) {`, with G narrow and not `volatile`
+(docs/learnings/function/ido-o2-switch-reads-the-global-just-stored.md).
+
 ## Near-match checklist
 
 1. **Confirm context:** check ABI, prototypes, original types and same-unit helpers before broad
