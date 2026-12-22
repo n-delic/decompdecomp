@@ -1,6 +1,7 @@
 name: Windows portable
 on:
   workflow_call:
+  workflow_dispatch:  # check the Windows build without making a release
 permissions:
   contents: read
 jobs:

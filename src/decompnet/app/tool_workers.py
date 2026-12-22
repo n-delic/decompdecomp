@@ -166,6 +166,8 @@ class Pool:
         self._spawn = spawn or _spawn
         self.lock = threading.Condition()
         self.workers: list[Worker] = []
+        self.launched: set[Worker] = set()  # spawned, not ready yet: close() stops these too
+        self.spawning = threading.Lock()  # held while a process is being spawned, so close() can't miss it
         self.starting = 0
         self.closed = False
         self.ids = itertools.count(1)
@@ -196,16 +198,27 @@ class Pool:
         def start():
             worker = None
             try:
-                worker = Worker(self._spawn(self.net), self.effects.put)
+                with self.spawning:
+                    with self.lock:
+                        if self.closed:
+                            self.starting -= 1
+                            return
+                    worker = Worker(self._spawn(self.net), self.effects.put)
+                    with self.lock:
+                        self.launched.add(worker)
                 ready = worker.ask({"id": next(self.ids), "kind": "ready"}, START_SECONDS)
                 if not ready.get("ok"):
                     raise Unavailable("not ready")
             except Exception:  # noqa: BLE001 - a worker that can't start leaves the work to the app
-                log.warning("A tool worker could not start", exc_info=True)
+                if not self.closed:  # (closing the pool ends a starting worker: nothing went wrong)
+                    log.warning("A tool worker could not start", exc_info=True)
                 if worker is not None:
                     worker.close()
+                    with self.lock:
+                        self.launched.discard(worker)
                 worker = None
             with self.lock:
+                self.launched.discard(worker)
                 self.starting -= 1
                 if worker is not None and not self.closed:
                     self.workers.append(worker)
@@ -250,10 +263,14 @@ class Pool:
         return reply
 
     def close(self) -> None:
+        """Stop every worker and wait for it to end, the ones still starting too: one left behind kept writing its
+        log after the app had quit (Windows' portable smoke test, which stops the app right after it starts)."""
         with self.lock:
             self.closed = True
-            workers, self.workers = self.workers, []
             self.lock.notify_all()
+        with self.spawning:  # a spawn under way is in `launched` once this is free; none starts after `closed`
+            with self.lock:
+                workers, self.workers = [*self.workers, *self.launched], []
         self.effects.put(None)
         for worker in workers:
             worker.close()

@@ -2,6 +2,8 @@
 worker can."""
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -90,6 +92,24 @@ def test_without_a_worker_the_app_builds_the_brief(net):
     finally:
         net.tool_workers = None
         pool.close()
+
+
+def test_closing_the_pool_stops_workers_that_are_still_starting():
+    """A Stop soon after startup: the workers have not said they are ready, and must not outlive the app."""
+    spawned, entered, release = [], threading.Event(), threading.Event()
+
+    def slow(_net):
+        entered.set()
+        release.wait(10)
+        spawned.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        return spawned[-1]
+
+    pool = tool_workers.Pool(None, 1, spawn=slow)
+    assert entered.wait(10)
+    threading.Timer(0.2, release.set).start()  # close() is called while the process is being spawned
+    pool.close()
+    assert len(spawned) == 1 and all(process.poll() is not None for process in spawned)
 
 
 @needs_demo
