@@ -282,6 +282,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `((s << 5) & 0xFFFF) << 16`), globals by name (no `p = &G`), the string stepped as the parameter (50 at once; then the two stores each arm shares in the other
   order, 0). From m2c's draft the library goes 3915 -> 0 in six steps (decomp-repair #4388's rules,
   docs/learnings/function/ido-o2-text-drawer-returned-cursor-from-draft.md).
+- **IDO `-O2`, one allocation carved into many objects, each address made from the last (`addiu $t3, $v0, 0x80; addiu $v1, $t3, 0x100; ..`) where
+  ours folds them all to the block, and `or $a0, $zero, $zero; jal; addiu $a0, $a0, K`:** one byte cursor that IS the call's result
+  (`p = alloc(size); if (p == NULL) ..; a = p; p += sizeof(A); b = p; ..`; a copy of it folds, 8867), stepped past the last object too
+  (2731 -> 0), and `size = 0; size += sizeof(A); ..` part by part (105). With it: a frame-kept value's store goes where its reload is
+  (decomp-repair #4550's rules, docs/learnings/function/ido-o2-one-allocation-carved-through-one-cursor.md).
 - **IDO `-O2`, `sb $zero` to a global, three more off the next byte's own symbol (`2`, `1`, `0($v0)`), then `swl`/`swr` pairs and a
   terminator byte:** one buffer: `u8 *ptr = G;` (declared before the record), `for (i = 0; i < 4; i++) { *ptr++ = 0; }`, the record copied
   whole through the cursor, `ptr += sizeof(rec); ptr[0] = 0xFE;`, a `u8` parameter (libultra's serial packets; 4190 -> 0; decomp-repair
