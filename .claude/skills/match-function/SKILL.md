@@ -79,6 +79,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   of those arguments; the target's `jal` order and the saved registers the results wait in give the order. Write it in
   place of the guessed argument (`h(a, f(x), f(x), s, g())`, 250 -> 0, IDO -O1; decomp-repair
   `discarded_call_argument_fold`, docs/learnings/function/ido-o1-discarded-call-is-a-logging-argument.md).
+- **IDO `-O1`, a call given `$sp + K` in `$a0` whose `$v0` is never read, and a callee whose matched C ends `*(T *)arg0 = v; return
+  arg0;`:** it returns a record: `v = f(x);`, or the call written straight in a by-value argument (`h(f(x), g(x), k(x))`, whose
+  temporaries sit at the frame's bottom). With it: the register pointer declared first and narrow register locals last, a
+  word-array copy target as a byte record, a `u16` return for `k(x) & 0xFFFF` (1458 -> 0; decomp-repair #4152's rules,
+  docs/learnings/function/ido-o1-record-returning-calls-and-register-homes.md).
 - **A `void` function whose target ends `move $v0,reg`** returns the object: give it the return type.
 - **An unfilled delay slot before the epilogue means `$v0` is live:** declare `s32` and return nothing.
 - **IDO `-O1`, every instruction right but the frame larger than the target's:** each declared local takes a frame home
