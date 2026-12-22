@@ -255,6 +255,9 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   pointer and field loaded again after a test is `if (c) { WORK } else { return; }`, not a leaving guard; `andi $s4, $v0, 0xFF` is a `u8` callee.
   Before reading a large best's diff, check that its `temp_sN` pointers are `register` (102682 -> 45523;
   docs/learnings/function/ido-o1-menu-screen-drawer-typed-from-target.md).
+- **IDO `-O1`, a value just tested is read from the stack again for the next test (`beqz $t7; nop; lw $t8, K($sp)`):** a block starts there.
+  `if (E && E == K) { WORK }` is `if (E == 0) { } else if (E == K) { WORK }`, and a loop body `if (A && B) { WORK }` is a `continue` guard (7749 instructions:
+  a typed rewrite 13182, decomp-repair #4684's rules to 0; docs/learnings/function/ido-o1-name-entry-screen-typed-from-target.md).
 - **IDO `-O1`, a best stuck in the tens of thousands and an m2c draft full of `var_s0_2`, `(v + 1) & 0xFF` and `goto loop_N`:** start from
   the draft: every `var_sN`/`temp_sN` is a `register` local, the webs of one register one `register u8` (31709 -> 12587 alone), declared in `$sN`
   order above the stack locals; then byte `for` loops, `sp58[i]` for `M2C_FIELD((sp + i), ..)`, `!(x % 4)` for `(x % 4) == 0` (0; decomp-repair
