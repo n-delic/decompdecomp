@@ -212,6 +212,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `register s32` that takes `(A < B) & 0xFF` as `register u8`; each alone worse, together 5 -> 0. A `$t6`/`$t7` exchange from the first
   comparison on is its operand order, `v = x > D[2];` (170 -> 0). A tail `L: S` with a `goto L` and an `else { S }` is S once after
   the `if` (2214 -> 849). decomp-repair #4174's rules (docs/learnings/function/ido-o1-shared-tail-short-circuit-slot-and-second-pointer.md).
+- **IDO `-O2`, only stack rows left: the frame too large and a passed matrix's `addiu $sN, $sp, K` too high:** scalars have frame homes
+  at `-O2` too, in declaration order from the top, though they live in registers. Declare the array after every scalar, and
+  size it as what it is (`[16]`, not what fills the frame); 3 -> 0 (decomp-repair `ido_local_array_declared_last`,
+  `ido_passed_word_array_matrix_size`, docs/learnings/function/ido-o2-passed-matrix-declared-last.md).
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
 - **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
