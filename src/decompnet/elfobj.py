@@ -312,6 +312,12 @@ def _read_function_symbols(elf) -> dict[str, tuple[int, int, int]]:
     return {**extra, **out}
 
 
+# Below this an object is read in this process: starting the helper cost more than parsing did (an object of a few KB,
+# the usual candidate: 12.7 ms through the helper, 2.5 ms here), and Autopilot reads thousands. Above it the helper
+# still pays for itself by not holding the interpreter lock.
+RUST_ELF_MIN_BYTES = 64 * 1024
+
+
 def _rust_elf_extract(action: str, data: bytes, *, name: str = "", masks: dict[str, list[int]] | None = None) -> dict | None:
     """Run `decomp-mcp-gateway elf-extract` when available; return None on missing binary, fallback, or error."""
     import json
@@ -319,6 +325,8 @@ def _rust_elf_extract(action: str, data: bytes, *, name: str = "", masks: dict[s
 
     from .app import mcp_gateway
 
+    if len(data) < RUST_ELF_MIN_BYTES:
+        return None
     exe = mcp_gateway.program()
     if exe is None:
         return None

@@ -325,6 +325,10 @@ def _child_logging():
 
 def child(db_path: str, home: str, slots: str | None = None) -> None:
     _child_logging()
+    # The app's collector settings (gc_tuning.py): with Python's defaults a worker holding 1-4 GB spent up to half of
+    # its CPU walking that heap.
+    from . import gc_tuning
+    gc_tuning.install(log)
     from .. import thread_cpu
     thread_cpu.start_worker("autopilot")
     if slots:

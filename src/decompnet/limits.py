@@ -5,7 +5,7 @@ one can eat all memory and swap until the system's out-of-memory killer takes th
 On Linux each heavy command runs in its own systemd scope with a memory cap and no swap, so only that command
 is stopped.
 
-How memory is capped, system by system (macOS has no systemd and no working RLIMIT_AS, so a watchdog reads `ps`):
+How memory is capped, system by system (macOS has no systemd and no working RLIMIT_AS, so a watchdog reads the process table):
 - a compiler: Linux, 2 GB of address space each (prlimit, `compiler.LIMITS`); macOS, 2 GB resident per process
   (`compiler_memory_limit`, DECOMP_COMPILER_MEMORY_MB); Windows, none.
 - a project build: Linux, the whole build at `default_cap()` (its systemd scope); macOS, the whole build at
@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -128,6 +129,64 @@ _MEMORY_SNAPSHOT = None
 MEMORY_SNAPSHOT_SECONDS = 0.1
 
 
+def _ps_rows() -> list[tuple[int, int, int]] | None:
+    """(pid, parent, resident bytes) of every process, from ps; None when it can't be run."""
+    try:
+        result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,rss='], capture_output=True,
+                                text=True, timeout=2, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = []
+    for line in result.stdout.splitlines():
+        try:
+            pid, parent, rss = map(int, line.split())
+        except ValueError:
+            continue
+        rows.append((pid, parent, rss * 1024))
+    return rows
+
+
+@lru_cache(maxsize=1)
+def _libproc():
+    """macOS's process library, or None where it can't be loaded."""
+    import ctypes
+    try:
+        lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+        lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    except (OSError, AttributeError):
+        return None
+    return lib
+
+
+# <sys/proc_info.h>: proc_taskallinfo is a proc_bsdinfo (136 bytes, pbi_ppid at 16) and a proc_taskinfo (96 bytes,
+# pti_resident_size at 8).
+_PROC_PIDTASKALLINFO, _TASKALLINFO_BYTES, _PPID_AT, _RSS_AT = 2, 232, 16, 144
+
+
+def _libproc_rows() -> list[tuple[int, int, int]] | None:
+    """What `_ps_rows` says, asked of macOS itself: starting ps for each look was about a sixth of the processes an
+    Autopilot worker started, and took ten times as long. Only processes this user may inspect are listed, which a
+    compiler the app started always is."""
+    import ctypes
+    lib = _libproc()
+    if lib is None:
+        return None
+    count = lib.proc_listallpids(None, 0)
+    if count <= 0:
+        return None
+    pids = (ctypes.c_int * (count + 256))()  # room for processes started since the count
+    count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+    if count <= 0:
+        return None
+    info = ctypes.create_string_buffer(_TASKALLINFO_BYTES)
+    rows = []
+    for pid in pids[:count]:
+        if lib.proc_pidinfo(pid, _PROC_PIDTASKALLINFO, 0, info, _TASKALLINFO_BYTES) == _TASKALLINFO_BYTES:
+            rows.append((pid, struct.unpack_from('=I', info, _PPID_AT)[0], struct.unpack_from('=Q', info, _RSS_AT)[0]))
+    return rows or None
+
+
 def _process_memory_snapshot():
     global _MEMORY_SNAPSHOT
     with _MEMORY_SNAPSHOT_LOCK:
@@ -137,22 +196,18 @@ def _process_memory_snapshot():
             started, owner, children, sizes = _MEMORY_SNAPSHOT
             if owner == identity and 0 <= now-started < MEMORY_SNAPSHOT_SECONDS:
                 return children, sizes
-        try:
-            result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,rss='], capture_output=True,
-                                    text=True, timeout=2, check=True)
-        except (OSError, subprocess.SubprocessError):
+        rows = _libproc_rows() if sys.platform == 'darwin' else None
+        if rows is None:
+            rows = _ps_rows()
+        if rows is None:
             # Share failed attempts briefly too; queued watchdogs must not each
             # wait through another two-second ps timeout. Never return old RSS.
             _MEMORY_SNAPSHOT = (time.monotonic(), identity, {}, {})
             return {}, {}
         children, sizes = {}, {}
-        for line in result.stdout.splitlines():
-            try:
-                pid, parent, rss = map(int, line.split())
-            except ValueError:
-                continue
+        for pid, parent, rss in rows:
             children.setdefault(parent, []).append(pid)
-            sizes[pid] = rss * 1024
+            sizes[pid] = rss
         # Age from the start of sampling: a slow ps must never extend freshness.
         _MEMORY_SNAPSHOT = (now, identity, children, sizes)
         return children, sizes

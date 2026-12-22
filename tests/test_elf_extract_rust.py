@@ -74,6 +74,7 @@ def test_rust_elf_extract_parity(monkeypatch, big_endian):
         pytest.skip("decomp-mcp-gateway binary not built")
 
     data = _build_mips_elf32(big_endian)
+    monkeypatch.setattr(elfobj, "RUST_ELF_MIN_BYTES", 0)  # this object is small enough to be read here
 
     monkeypatch.setattr(mcp_gateway, "program", lambda: None)
     py_list = elfobj.list_functions(data)
@@ -100,3 +101,14 @@ def test_rust_elf_extract_fallback_when_gateway_missing(monkeypatch):
     assert fn.big_endian is True
     assert len(fn.relocs) == 1
     assert fn.relocs[0].symbol == "bar"
+
+
+def test_small_objects_are_read_without_starting_the_helper(monkeypatch):
+    def started():
+        raise AssertionError("the helper was looked for")
+
+    monkeypatch.setattr(mcp_gateway, "program", started)
+    data = _build_mips_elf32(True)
+    assert len(data) < elfobj.RUST_ELF_MIN_BYTES
+    assert elfobj.list_functions(data) == ["foo"]
+    assert elfobj.extract_function(data, "foo") is not None

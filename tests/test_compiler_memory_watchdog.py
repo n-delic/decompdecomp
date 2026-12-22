@@ -34,10 +34,27 @@ def test_watchdog_stops_memory_hungry_child_and_parent():
 
 
 def test_process_tree_parses_descendants(monkeypatch):
+    monkeypatch.setattr(limits, '_libproc_rows', lambda: None)  # the ps reader, faked below
     class Result:
         stdout = '10 1 100\n11 10 200\n12 11 300\n90 1 900\n'
     monkeypatch.setattr(limits.subprocess, 'run', lambda *args, **kwargs: Result())
     assert dict(limits._process_memory_tree(10)) == {10: 102400, 11: 204800, 12: 307200}
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS process table')
+def test_the_process_table_is_read_without_starting_ps(monkeypatch):
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+    try:
+        listed = {pid: (parent, rss) for pid, parent, rss in limits._ps_rows()}
+        monkeypatch.setattr(limits, '_MEMORY_SNAPSHOT', None)
+        monkeypatch.setattr(limits.subprocess, 'run', lambda *args, **kwargs: pytest.fail('ps was started'))
+        children, sizes = limits._process_memory_snapshot()
+    finally:
+        child.kill()
+        child.wait()
+    assert child.pid in children[os.getpid()]
+    assert listed[child.pid][0] == os.getpid()
+    assert sizes[child.pid] > 1024 * 1024  # bytes, not ps's kilobytes
 
 
 @pytest.mark.skipif(sys.platform != 'darwin', reason='macOS process tree watchdog')
@@ -264,6 +281,7 @@ def test_watchdog_denied_group_signal_stops_owned_child_without_closing_pipes(mo
 
 
 def test_concurrent_watchdogs_share_scan_but_keep_separate_trees(monkeypatch):
+    monkeypatch.setattr(limits, '_libproc_rows', lambda: None)  # the ps reader, faked below
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
     calls = []
@@ -285,6 +303,7 @@ def test_concurrent_watchdogs_share_scan_but_keep_separate_trees(monkeypatch):
 
 
 def test_slow_or_failed_scan_is_not_kept_as_fresh(monkeypatch):
+    monkeypatch.setattr(limits, '_libproc_rows', lambda: None)  # the ps reader, faked below
     from types import SimpleNamespace
     clock = [100.0];calls = []
     def scan(*args, **kwargs):
