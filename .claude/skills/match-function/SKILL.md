@@ -292,6 +292,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `v->x = *(f32 *)(o + 0xF0) + d->x`); then two registers exchanged in every row is the order of the two loads before the loop (list
   pointer before the count). 2965 -> 325 -> 0 (decomp-repair `unrolled_pair_loop_for`, `repeated_block_order_swap`,
   docs/learnings/function/ido-o2-unrolled-pair-loop-member-updates-and-setup-load-order.md).
+- **IDO `-O2`, a field tested and relocated with one load but a skipped temporary (`lw $t9; beqz $t9; addu $t1, $t9, $s1`: no `$t0`) where
+  ours has it in `$v0`:** tested as a pointer, summed as a word: `if (*(u8 **) &h->f != 0) { h->f = h->f + base; }` (490 -> 60). A counted-down loop
+  round a call: the pointer's step after the counter's in the `for` header (60 -> 0). m2c's draft reaches 0 by the library alone (decomp-repair
+  #4511, docs/learnings/function/ido-o2-bank-header-relocator-pointer-tests-and-count-first-step.md).
 - **IDO `-O2`, only `$tN` rows from a colour word's `lbu`/`sll 24`/`sll 16`/`sll 8` on, the target's numbers skipping:** the word is the SDK
   macro's, each channel masked, `((r & 0xFF) << 24) | ... | (a & 0xFF)`: a byte's mask leaves no `andi` but takes a temporary. With
   it, a pointer per packet and no local for a command word (375 with these two, the masks 0; decomp-repair rule `gbi_packet_macro_words`,
