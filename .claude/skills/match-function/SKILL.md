@@ -146,6 +146,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   worse or no better, together 615 -> 0 (decomp-repair `texture_rect_member_fields`). Writing the whole display list from the
   SDK macros on a record parameter was exact at once: try that before tuning a searched best
   (docs/learnings/function/ido-o1-texture-rectangle-member-fields.md).
+- **IDO `-O1`, an arm that calls and returns sits after the loop's `bne` where the target has it before the counter's step:** m2c's
+  `goto` loop with the test inside one arm; write `do { ..; if (c) { .. } else { ..; return i; } i += 1; } while (T != K);`
+  (755 -> 5). An `addu` with the scaled index before the base in a loop test that steps the counter: a subscript, `p[++i].flags`,
+  not a byte sum (5 -> 0; decomp-repair `goto_loop_else_return_do_while`, `preincrement_offset_record_index`,
+  docs/learnings/function/ido-o1-goto-loop-returning-else-and-preincrement-element.md).
 - **IDO, every instruction right but nops before the dead epilogue after a `while (1)`:** the epilogue is 32-byte aligned in
   the object; put the function's matched contiguous predecessors' C in front, back to the nearest one at 0 mod 32 (up
   to seven: a thread entry's was six back), prototypes and data types reconciled; the judge accepts the unit
