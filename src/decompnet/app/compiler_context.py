@@ -13,7 +13,11 @@ from elftools.elf.elffile import ELFFile
 from ..elfobj import _function_symbols, metadata_functions, metadata_placeholders
 from . import predecessor_context
 
-MAX_FUNCTIONS=4
+# Every body in the unit is linked at its own ROM address and must be exact, so the cap only bounds the work. A
+# library file built at IDO -O3 is one unit because it inlines and allocates registers across its functions: the SDK's
+# scheduler has 14, and an N64 game's judged exact with 11 bodies (its statics, their empty stubs and the one public
+# function that takes the thread entry's address) while a cap of 4 refused to save it.
+MAX_FUNCTIONS=16
 MAX_CODE=16384
 
 

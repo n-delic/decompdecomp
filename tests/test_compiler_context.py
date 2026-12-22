@@ -50,7 +50,9 @@ def test_every_layout_identity_and_body_check_remains_required(monkeypatch,bad):
     if bad=='gap':found['entry']=(4,20,32)
     if bad=='different_section':found['helper']=(5,0,16)
     if bad=='too_large':found['entry']=(4,16,20000);rows['entry']['size']=20000
-    if bad=='too_many':found.update({str(i):(4,48+i*8,8) for i in range(3)})
+    if bad=='too_many':
+        for i in range(context.MAX_FUNCTIONS-1):
+            found[str(i)]=(4,48+i*8,8);rows[str(i)]=dict(name=str(i),vram=0x80001030+i*8,size=8,status='open')
     if bad=='no_metadata':monkeypatch.setattr(context,'metadata_functions',lambda e:{})
     if bad=='other_arch':p['arch']='ppc'
     if bad=='project_mode':net.is_rom=lambda p:False
@@ -65,6 +67,19 @@ def test_real_context_entries_can_occupy_different_known_rom_ranges(monkeypatch)
     proof=context.private_unit(net,p,rows['entry'],b'obj')
     assert proof['context_functions']==['helper']
     assert calls==['helper','entry']
+
+
+def test_a_whole_library_file_is_one_unit_and_every_body_is_still_judged(monkeypatch):
+    """An SDK scheduler built at IDO -O3 has 14 functions, statics and their empty stubs among them."""
+    net,p,rows,found,calls=setup(monkeypatch)
+    for i in range(12):
+        found[f'f{i}']=(4,48+i*8,8);rows[f'f{i}']=dict(name=f'f{i}',vram=0x80001030+i*8,size=8,status='open')
+    proof=context.private_unit(net,p,rows['entry'],b'obj')
+    assert len(proof['context_functions'])==13 and len(calls)==14
+    judge=net.console(None).link_function
+    monkeypatch.setattr(net.console(None),'link_function',
+                        lambda obj,name,*a:LinkResult(object(),name!='f11',[],{},linked_code=b'code') if name=='f11' else judge(obj,name,*a))
+    assert context.private_unit(net,p,rows['entry'],b'obj') is None
 
 
 def test_only_proven_discarded_inline_stubs_can_fill_compiler_context_gaps(monkeypatch):

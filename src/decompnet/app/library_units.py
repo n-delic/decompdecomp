@@ -31,7 +31,7 @@ from functools import lru_cache
 from pathlib import Path
 
 MODULE = 'static_helper_caller_unit'
-MAX_CALLERS = 3    # the judge accepts four bodies in a unit, the helper's among them (compiler_context.MAX_FUNCTIONS)
+MAX_CALLERS = 3    # callers built around a helper: more make a larger unit that proves nothing extra
 MAX_HELPERS = 3    # static functions of the file tried as the helper
 MAX_INSNS = 400
 DEFAULT_FLAGS = ('-mips2', '-G', '0', '-non_shared', '-Xcpluscomm', '-Wab,-r4300_mul')

@@ -31,7 +31,8 @@ in. All 0 in the linking judge and recorded by the app. What decided it:
 Failed experiments that would otherwise be repeated:
 
 - The unit is refused when a second exported body belongs to a set-aside function: make the entry `static`, as the
-  library's file has it. It is also refused with more than four bodies: turn an exported one into its prototype.
+  library's file has it. It is also refused with more than
+  `compiler_context.MAX_FUNCTIONS` (16, formerly 4) bodies: turn an exported one into its prototype.
 - `ido-7.1` ties at 0 on many small functions but is 370 to 5195 off on the large `-O3` ones. Use `ido-5.3`.
 - Some bodies are older than any build of the reference source: a buffer clear over 16 words rather than 15, no
   initialised check in the motor file, `address > 0x40` tested first in the EEPROM calls. Read those from the assembly.
