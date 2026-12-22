@@ -23,6 +23,7 @@ MAX_DECODE_PROBES = 256  # pictures and sounds identified per scan
 MAX_STREAM_EXPANSION = 512 * 1024 * 1024
 MAX_STREAM_PROBES = 65536
 STREAM_CHUNK = 16 * 1024
+MAX_LZ_EXPANSION = 64 * 1024 * 1024  # what Yaz0, Yay0 and MIO0 blocks may expand to per scan (pure Python: ~10 s)
 MAX_FORMAT_CLUES = 8192
 MAX_ARCHIVE_EXPANSION = 256 * 1024 * 1024
 HEADERS = re.compile(b'\x1f\x8b\x08|\x78[\x01\x5e\x9c\xda]|Yaz0|Yay0|MIO0|RNC[\x01\x02]|\x89PNG\r\n\x1a\n|RIFF|OggS|VAGp|\xff\xd8\xff')
@@ -74,6 +75,15 @@ def _clue(image, offset, budget):
                               (b'OggS','Ogg container','audio'),(b'VAGp','VAGp audio','audio')):
         if head.startswith(magic):
             clue=dict(offset=offset,kind=kind,label=name,confidence='tentative',reason='Format signature only; payload and extent have not been validated.')
+            if name in ('Yaz0','Yay0','MIO0') and budget[3] > 0:
+                from .asset_formats import MAX_BYTES, AssetError, unpack_extent
+                try:
+                    output, _, used = unpack_extent(image[offset:offset+MAX_BYTES])
+                except AssetError:
+                    return clue
+                budget[3] -= len(output)
+                clue.update(size=used, expanded_size=len(output), confidence='validated',
+                            reason='The block decodes to the size its header declares.')
             if kind in ('image','audio') and name!='Ogg container':
                 from .asset_formats import MAX_BYTES, AssetError, identify
                 if not budget[1]:return None
@@ -479,7 +489,7 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         asset_ends.append(max(asset_ends[-1] if asset_ends else 0,c['offset']+c['size']))
     for clue in clues:
         cuts.update((clue["offset"],clue["offset"]+clue["size"]))
-    budget = [MAX_STREAM_PROBES,MAX_DECODE_PROBES,MAX_STREAM_EXPANSION]
+    budget = [MAX_STREAM_PROBES,MAX_DECODE_PROBES,MAX_STREAM_EXPANSION,MAX_LZ_EXPANSION]
     format_limit=False;contained_end=0
     # Scan each byte once, including headers straddling a display page.
     for lo in range(0, size, PAGE_BYTES):

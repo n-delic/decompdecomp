@@ -1240,3 +1240,12 @@ def test_data_after_a_relocated_segment_loads_at_the_boot_offset():
     assert tail[0]['mappings'][0]['address'] == 0x80000100
     report = analyse(bytes(range(256))*3, segments, [function('reader', 0, relocs=refs[:8])], [])
     assert all(not r['mappings'] for r in report['regions'] if r['start'] >= 256)
+
+
+def test_a_mio0_block_is_measured_by_decoding_it():
+    # The header alone claimed 16 bytes and left the block's data unknown.
+    block = b'MIO0' + struct.pack('>3I', 8, 17, 17) + bytes([0xff]) + b'abcdefgh'
+    image = block + b'\x00' * 7
+    report = analyse(image, [], [], [])
+    row = next(r for r in report['regions'] if r['start'] == 0)
+    assert (row['kind'], row['confidence'], row['size']) == ('compressed', 'validated', len(block))
