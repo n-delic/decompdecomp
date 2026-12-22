@@ -165,6 +165,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   directly, and the frame 8 or 16 bytes too large:** the value read after the call is a record member, not `*(s64 *)(p + K)`,
   with the call inline and `+=` kept: `p->total += osGetTime() - p->start;` (996 -> 0; decomp-repair rule
   `int64_call_difference_member`, docs/learnings/function/ido-o1-int64-call-difference-member.md).
+- **IDO `-O1`, `jal __ll_mul` (`0, K`) then `jal __ull_div` (`0, D`) after a call's `$v0`/`$v1`, and m2c's halves as `sp` locals in a frame
+  too large:** one 64-bit expression, `p->t = (osGetTime() + a + b) * 64 / 3;` (`OS_CYCLES_TO_NSEC`); an `sra 31` high half is an `s32` operand,
+  a zero one a `u32`. A word behind `extern u8 X[]` is a scalar extern, named plainly (4307 -> 1142 -> 1051 -> 1 -> 0; decomp-repair
+  `ido_int64_split_scaled_quotient`, `byte_array_extern_word_scalar`, `block_pointer_copy_as_outer_local`,
+  docs/learnings/function/ido-o1-scaled-u64-call-quotient.md).
 - **IDO `-O1`, an arm that calls and returns sits after the loop's `bne` where the target has it before the counter's step:** m2c's
   `goto` loop with the test inside one arm; write `do { ..; if (c) { .. } else { ..; return i; } i += 1; } while (T != K);`
   (755 -> 5). An `addu` with the scaled index before the base in a loop test that steps the counter: a subscript, `p[++i].flags`,
