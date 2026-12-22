@@ -13,7 +13,9 @@ The sources are the predecessors' own matched C, never invented padding or stand
 matched files needs their file-scope declarations reconciled: a function prototyped differently in two of them (an
 m2c `M2C_UNK f(M2C_UNK *, void *)` beside `void f()`) is declared once without a prototype, a prototype that
 disagrees with a definition in the unit is dropped, and a typedef repeated by a later file is dropped when identical
-or renamed in that file when it differs (typedef names never reach the object). A data symbol declared with two
+or renamed in that file when it differs (typedef names never reach the object). A function a file declares as data
+(m2c's `extern M2C_UNK func;` where its address is taken) is declared as that function: by the definition's header, or
+by another file's prototype when the unit does not define it. A data symbol declared with two
 different types (m2c's `M2C_UNK D;` in one file, `char D[];` or `u16 *D;` in another) is declared once, as its first
 scalar declaration, and every other file keeps its own meaning by casts at each use: a read `((u16 *) D)`, an address
 `((char (*)[]) &D)`, an array's decay `((char *) &D)`; an assignment's target stays plain (the store converts). Casts
@@ -27,9 +29,9 @@ again after the label, as the volatile read did), and the entry, whose own C mus
 through `*(volatile T *)&D`. The judge links every function of the unit, so a unit that guesses wrong is refused.
 
 How many predecessors: the epilogue's padding is counted from the object's start, so the unit must start where the
-file did, at 0 mod 32. A 45-instruction thread entry starting at 28 mod 32 had its nearest 32-aligned matched
+file did: at the target epilogue's address mod 32 (0 unless the object was linked only 16-aligned). A 45-instruction thread entry starting at 28 mod 32 had its nearest 32-aligned matched
 predecessor six functions back (behind a 2,688-byte fault thread); one to three predecessors all start at 16 mod 32 and
-can never place it. The lane offers the units that start at 0 mod 32 first (up to `MAX_PREDECESSORS`, the judge's
+can never place it. The lane offers the units that start there first (up to `MAX_PREDECESSORS`, the judge's
 `predecessor_context.MAX_FUNCTIONS` less the entry), then the nearest one to three.
 """
 import re
@@ -58,19 +60,28 @@ def _mnemonics(asm):
 
 def dead_epilogue(asm):
     """Whether the target ends `b <loop>; <slot>; <restores>; jr $ra; nop`: an epilogue only padding can place."""
+    return epilogue_at(asm) is not None
+
+
+def epilogue_at(asm):
+    """The instruction index where that dead epilogue starts, or None."""
     ops = _mnemonics(asm)
     if len(ops) < 5 or ops[-2] != 'jr':
-        return False
+        return None
     at = len(ops) - 3
     while at >= 0 and _EPILOGUE.match(ops[at]):
         at -= 1
     if at == len(ops) - 3:
-        return False
+        return None
+    # A branch's delay slot that reads as a restore was taken with them: the epilogue starts after it.
+    start = at + 2 if at >= 0 and _BRANCH.match(ops[at]) else at + 1
     # The padding nops before the restores (a thread entry's target keeps one) and the branch's delay slot: a nop
     # slot is skipped with them, a filled one sits right after the unconditional branch.
     while at >= 0 and ops[at] == 'nop':
         at -= 1
-    return at >= 0 and (bool(_BRANCH.match(ops[at])) or (at >= 1 and bool(_BRANCH.match(ops[at - 1]))))
+    if at >= 0 and (_BRANCH.match(ops[at]) or (at >= 1 and _BRANCH.match(ops[at - 1]))):
+        return start
+    return None
 
 
 def predecessors(net, proj, fn):
@@ -278,6 +289,8 @@ def unit(sources, entry):
                 data.setdefault(name, set()).add(words.removeprefix('extern ').strip())
     if entry not in defined:
         return None
+    # A name that is a function anywhere is never a data symbol to retype.
+    data = {name: kinds for name, kinds in data.items() if name not in defined and name not in protos}
     # One declaration per data symbol: the first scalar one (an array's decay and address cast back exactly).
     # For same-width narrow integers (s8/u8, s16/u16), prefer a declaration from a file that actually reads the
     # symbol over one that only writes it: `sb`/`sh` is identical for signed and unsigned, whereas casting a read
@@ -285,7 +298,7 @@ def unit(sources, entry):
     canonical, canonical_read = {}, {}
     for text, items in parsed:
         for _, end, kind, name, words in items:
-            if kind == 'data' and len(data[name]) > 1:
+            if kind == 'data' and len(data.get(name, ())) > 1:
                 own = _unqualified(words, name)
                 reads = _is_read(text, end, name)
                 if name not in canonical:
@@ -311,12 +324,15 @@ def unit(sources, entry):
                     volatiles[name] = words
                 if _unqualified(words, name) != canonical[name]:
                     retyped[name] = _unqualified(words, name)
-            elif kind == 'prototype' and name in defined:
+            elif kind == 'data' and name in protos and name not in defined:
+                edits.append((start, end, sorted(protos[name])[0].removesuffix(';') + ';' if len(protos[name]) == 1
+                              else f'{_return_type(min(protos[name]), name)} {name}();'))
+            elif kind in ('prototype', 'data') and name in defined:
                 at, header = defined[name]
                 # From the definition's own file on, the definition declares it; an earlier file that prototypes it
                 # otherwise (a fault thread's `void f(u32, char *, void *);` before `void f(s32, s32, u8 *) {`) takes the
                 # definition's header, which IDO would otherwise refuse as a redeclaration.
-                if header != words.removeprefix('extern ').removesuffix(';').strip():
+                if kind == 'data' or header != words.removeprefix('extern ').removesuffix(';').strip():
                     edits.append((start, end, '' if at <= index else header + ';'))
             elif kind == 'prototype' and len(protos[name]) > 1:
                 edits.append((start, end, '' if name in declared else f'{_return_type(words, name)} {name}();'))
@@ -363,10 +379,12 @@ def _sources(rows):
 def variants(net, proj, fn, source, asm):
     """[(family, unit)] with the last one, two and three matched predecessors in front of `source`; `asm` is the
     target's text (repair_asm.current)."""
-    if not dead_epilogue(asm) or not find(source, fn['name']):
+    end = epilogue_at(asm)
+    if end is None or not find(source, fn['name']):
         return []
     chain = predecessors(net, proj, fn)
-    aligned = [count for count in range(1, len(chain) + 1) if chain[-count]['vram'] % 32 == 0]
+    phase = (fn['vram'] + 4 * end) % 32 if chain else 0
+    aligned = [count for count in range(1, len(chain) + 1) if chain[-count]['vram'] % 32 == phase]
     nearest = [count for count in range(1, min(len(chain), NEAREST) + 1) if count not in aligned]
     out, seen = [], set()
     for count in aligned + nearest:

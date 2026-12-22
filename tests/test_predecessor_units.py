@@ -131,6 +131,26 @@ def test_an_earlier_prototype_takes_the_later_definitions_header():
     assert 'void later(s32 a, s32 b, u8 *c);' in text and 'u32, char *' not in text
 
 
+def test_a_function_declared_as_data_takes_the_definitions_header():
+    """An earlier file takes a later thread entry's address as `extern M2C_UNK entry;`: cfe refused the unit."""
+    starter = 'extern M2C_UNK entry;\nvoid head(void) { start(&entry); }\n'
+    text = pu.unit([starter, 'void entry(s32 arg0) { while (1); }\n'], 'entry')
+    assert 'M2C_UNK' not in text and 'void entry(s32 arg0);\nvoid head' in text
+    assert 'start(&entry);' in text
+
+
+def test_a_function_declared_as_data_takes_another_files_prototype():
+    starter = 'extern M2C_UNK other;\nvoid head(void) { start(&other); }\n'
+    caller = 'void other(s32);\nvoid check(void) { other(1); }\n'
+    text = pu.unit([starter, caller, 'void entry(void) { while (1); }\n'], 'entry')
+    assert 'M2C_UNK' not in text and text.count('void other(s32);') == 2 and 'start(&other);' in text
+
+
+def test_the_dead_epilogue_starts_after_a_delay_slot_that_reads_as_a_restore():
+    assert pu.epilogue_at(LOOP_ASM) == 6
+    assert pu.epilogue_at(LOOP_ASM.replace('  b .L1\n   nop\n', '  b .L1\n   lw $a0, 0($a1)\n')) == 6
+
+
 def test_unit_needs_the_entry_definition():
     assert pu.unit([A, B], 'entry') is None
 
@@ -184,8 +204,10 @@ def test_variants_offer_the_files_aligned_start_first_even_six_functions_back():
         rows.append(_row(f'p{i}', vram, size, source=f'void p{i}(void) {{\n}}\n'))
         vram += size
     fn = {'name': 'entry', 'vram': vram}
-    out = pu.variants(_Net(rows), proj, fn, 'void entry(void) { while (1); }\n', LOOP_ASM)
-    assert vram % 32 == 28 and len(out) == 4
+    # The target's epilogue is 32-aligned from the object's start: nine instructions into an entry at 28 mod 32.
+    asm = LOOP_ASM.replace('  b .L1\n   nop\n', '  b .L1\n   nop\n  nop\n  nop\n  nop\n')
+    out = pu.variants(_Net(rows), proj, fn, 'void entry(void) { while (1); }\n', asm)
+    assert vram % 32 == 28 and (vram + 4 * pu.epilogue_at(asm)) % 32 == 0 and len(out) == 4
     first = out[0][1]
     assert first.index('void p0(void)') < first.index('void p5(void)') < first.index('void entry(void)')
     assert 'void p0' not in out[1][1] and 'void p5' in out[1][1]
@@ -239,6 +261,8 @@ def test_variants_reach_eight_predecessors_and_the_judge_takes_the_nine_function
         rows.append(_row(f'p{i}', vram, size, source=f'void p{i}(void) {{\n}}\n'))
         vram += size
     fn = {'name': 'entry', 'vram': vram}
-    out = pu.variants(_Net(rows), proj, fn, 'void entry(void) { while (1); }\n', LOOP_ASM)
+    asm = LOOP_ASM.replace('  b .L1\n   nop\n', '  b .L1\n   nop\n' + '  nop\n' * 6)
+    assert (fn['vram'] + 4 * pu.epilogue_at(asm)) % 32 == 0
+    out = pu.variants(_Net(rows), proj, fn, 'void entry(void) { while (1); }\n', asm)
     assert any('void p0(void)' in text and 'void p7(void)' in text for _, text in out)
     assert predecessor_context.MAX_FUNCTIONS >= 9 and pu.MAX_PREDECESSORS == predecessor_context.MAX_FUNCTIONS - 1
