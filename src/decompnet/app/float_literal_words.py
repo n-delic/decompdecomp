@@ -10,7 +10,7 @@ cannot show. This reads it, read only, from the ROM: for each symbol the target'
   so a pointer or a small integer is never offered).
 A symbol loaded with `ldc1` the same way is a double: its eight bytes are read and handed to decomprepair's
 double_literal_global (the same plausibility test: a normal finite double, not zero, magnitude 2**-64..2**64). So is a
-double IDO -mips1 loads as two `lwc1`, `%lo(S)` then `%lo(S + 0x4)`, and a
+double IDO -mips1 loads as two `lwc1`, `%lo(S)` and `%lo(S + 0x4)` (`_split_doubles`), and a
 symbol GAS's `li.d` loads into a pair of general registers, `lui $at, %hi(S)` then `lw $s4, %lo(S)($at)` and `lw $s5,
 %lo(S+4)($at)` (a double a loop keeps in saved registers across its calls; a global read into a pair goes through its own
 destination registers, and an indexed table read has an `addu $at` between). A raw `lui $at` / `lwc1` pair of an overlay linked without its KSEG0 bit names its pool word by address (`raw_loads`). A symbol loaded both ways is not a constant. Every MIPS ROM console with a float unit reaches it the same way (the N64, the PS2, the PSP); the PS1 has no float unit
@@ -23,7 +23,8 @@ LIMIT = 256  # symbols per function (a 3,047-instruction N64 renderer loads 109 
 _LOAD = re.compile(r'\b(lwc1|ldc1)\s+\$\w+\s*,\s*%(?:lo\(\s*([A-Za-z_]\w*)\s*\)\s*\(\s*\$at\s*\)|gp_rel\(\s*([A-Za-z_]\w*)\s*\)\s*\(\s*\$gp\s*\))')
 
 
-_LOW_WORD = re.compile(r'lwc1\s+\$\w+\s*,\s*%lo\(\s*([A-Za-z_]\w*)\s*\)\s*\(\s*\$at\s*\)')
+_WORD_LOAD = re.compile(r'lwc1\s+\$\w+\s*,\s*%lo\(\s*([A-Za-z_]\w*)\s*(\+\s*(?:0x)?4\s*)?\)\s*\(\s*\$at\s*\)')
+_LUI_SYMBOL = re.compile(r'lui\s+\$at\s*,\s*%hi\(\s*([A-Za-z_]\w*)\s*\)')
 _PAIR = re.compile(r'lw\s+\$\w+\s*,\s*%lo\(\s*([A-Za-z_]\w*)\s*\)\s*\(\s*\$at\s*\)')
 _SECOND = re.compile(r'lw\s+\$\w+\s*,\s*%lo\([^)]*\)\s*\(\s*\$at\s*\)')
 
@@ -56,6 +57,29 @@ def raw_loads(asm: str) -> dict[str, int]:
     return {name: size for name, size in sizes.items() if size}
 
 
+def _second_word(name: str) -> str | None:
+    """The automatic name of the word four bytes into `name`."""
+    return f'D_{int(name[2:], 16) + 4:08X}' if re.fullmatch(r'D_[0-9A-F]{8}', name) else None
+
+
+def _split_doubles(codes: list[str]) -> list[tuple[str, int]]:
+    """[(symbol, line)] of the doubles -mips1 loads as two `lwc1`, having no `ldc1`: `%lo(S)` and `%lo(S + 0x4)`, in either
+    order and with other instructions between them. A listing may also name the second word `D_<S+4>`, and the one `lui`
+    of the pair after it: then no `lui` names S, which tells the pair from two floats side by side."""
+    low: dict[str, int] = {}
+    offsets = set()
+    for at, code in enumerate(codes):
+        word = _WORD_LOAD.match(code)
+        if word:
+            if word[2]:
+                offsets.add(word[1])
+            else:
+                low.setdefault(word[1], at)
+    high = {m[1] for code in codes for m in [_LUI_SYMBOL.match(code)] if m}
+    return [(name, at) for name, at in low.items()
+            if name in offsets or (_second_word(name) in low and _second_word(name) in high and name not in high)]
+
+
 def loads(asm: str) -> dict[str, int]:
     """{symbol: bytes loaded (4 for lwc1, 8 for ldc1 or a `lui $at; lw; lw` register pair)} for the symbols `asm` loads the
     way a literal is loaded, in order of first use; a symbol loaded at both widths is left out."""
@@ -68,11 +92,8 @@ def loads(asm: str) -> dict[str, int]:
         pair = _PAIR.match(first)
         if pair and re.match(r'lui\s+\$at\s*,\s*%hi\(\s*' + pair[1] + r'\s*\)', high) and _SECOND.match(second):
             found.append((at, pair[1], 8))
-    # -mips1 has no ldc1: a double is `lwc1 %lo(S)($at)` then `lwc1 %lo(S + 0x4)($at)`, so S's word is eight bytes
-    for (at, first), (_, second) in zip(lines, lines[1:]):
-        low = _LOW_WORD.match(first)
-        if low and re.match(r'lwc1\s+\$\w+\s*,\s*%lo\(\s*' + low[1] + r'\s*\+\s*(?:0x)?4\s*\)', second):
-            found = [entry for entry in found if entry[1] != low[1] or entry[2] != 4] + [(at, low[1], 8)]
+    for name, at in _split_doubles([code for _, code in lines]):
+        found = [entry for entry in found if entry[1] not in (name, _second_word(name))] + [(lines[at][0], name, 8)]
     out: dict[str, int] = {}
     for _, name, size in sorted(found):
         if out.setdefault(name, size) != size:

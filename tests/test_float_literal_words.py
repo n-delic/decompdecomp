@@ -239,3 +239,13 @@ def test_two_lwc1_through_at_are_one_eight_byte_load():
     asm = ('lui $at, %hi(D_80092328)\nlwc1 $f19, %lo(D_80092328)($at)\nlwc1 $f18, %lo(D_80092328 + 0x4)($at)\n'
            'lui $at, %hi(D_80092000)\nlwc1 $f4, %lo(D_80092000)($at)\n')
     assert float_literal_words.loads(asm) == {'D_80092328': 8, 'D_80092000': 4}
+
+
+def test_a_double_s_two_lwc1_may_be_apart_and_name_the_second_word():
+    asm = ('lui $at, %hi(D_800DDFB0)\nlwc1 $ft5f, %lo(D_800DDFB0)($at)\nnop\nlwc1 $ft5, %lo(D_800DDFB0 + 0x4)($at)\n'
+           'lui $at, %hi(D_800DDFBC)\nlwc1 $ft2, %lo(D_800DDFBC)($at)\nnop\nlwc1 $ft2f, %lo(D_800DDFB8)($at)\n')
+    assert float_literal_words.loads(asm) == {'D_800DDFB0': 8, 'D_800DDFB8': 8}
+    # Two floats side by side each have a `lui` of their own.
+    floats = ('lui $at, %hi(D_800DDFB8)\nlwc1 $f0, %lo(D_800DDFB8)($at)\n'
+              'lui $at, %hi(D_800DDFBC)\nlwc1 $f2, %lo(D_800DDFBC)($at)\n')
+    assert float_literal_words.loads(floats) == {'D_800DDFB8': 4, 'D_800DDFBC': 4}
