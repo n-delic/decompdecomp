@@ -36,6 +36,7 @@ MAX_LZHUF_EXPANSION = 32 * 1024 * 1024  # what the tables' LZHUF files may expan
 CONTINUATION_SLACK = 0x1000  # bytes a segment's continuation may run past the last address the code references
 BOOT_COPY = 0x100000  # how much of a cartridge the N64's boot code copies to RAM
 MAX_REFERENCE_GAP = 0x4000  # a longer stretch of addresses the code never names ends a segment's data
+BOOT_REFERENCES = 16  # addresses that must name a gap at the boot segment's offset, when its own offset names none
 MIN_LOOSE_CODE = 32  # fewer loose bytes that decode are as likely a few pointers or floats as instructions
 MAX_LOOSE_CODE = 64 * 1024  # a longer unclaimed stretch inside a segment is not decoded to tell
 
@@ -328,21 +329,32 @@ def _continuations(segments, functions, symbols, assets, size):
         # names: past it, the addresses are its .bss, which takes no ROM bytes.
         after = bisect.bisect_right(asset_starts, lo)
         limit = min(hi, asset_starts[after] if after < len(asset_starts) else hi)
-        first = bisect.bisect_left(addresses, base+lo)
-        named, reach = [], base+lo
-        for a in addresses[first:bisect.bisect_left(addresses, base+limit)]:
-            if any(v <= a < w for v, w in vram_ranges):
+        def named_at(base, lo=lo, limit=limit):
+            named, reach = [], base+lo
+            for a in addresses[bisect.bisect_left(addresses, base+lo):bisect.bisect_left(addresses, base+limit)]:
+                if any(v <= a < w for v, w in vram_ranges):
+                    continue
+                if a - reach > MAX_REFERENCE_GAP:
+                    break
+                named.append(a)
+                reach = max(reach, ends.get(a, a+1), a+1)
+            return named, reach
+        owner = 'the segment'
+        named, reach = named_at(base)
+        # A packed model-and-level game's second segment runs from a relocated copy, while the 160 KB of data after
+        # it stays where the boot code loaded it: the first segment's offset, which 687 of its addresses name.
+        boot = code[0]['vram'] - code[0]['rom_start']
+        if not named and boot != base:
+            named, reach = named_at(boot)
+            if len(named) < BOOT_REFERENCES:
                 continue
-            if a - reach > MAX_REFERENCE_GAP:
-                break
-            named.append(a)
-            reach = max(reach, ends.get(a, a+1), a+1)
+            base, owner = boot, code[0]['name']
         if not named:
             continue
         end = min(limit, reach-base)
         end = limit if limit-end <= CONTINUATION_SLACK else min(limit, (end+15) & ~15)
-        reason = (f"Past the end of {s['name']}, which its code references ({len(named)} addresses): "
-                  "data that loads with it, at the segment's ROM-to-RAM offset.")
+        reason = (f"Past the end of {s['name']}, and the code references it ({len(named)} addresses): "
+                  f"data that loads with {owner}, at its ROM-to-RAM offset.")
         result.append(dict(s, rom_start=lo, rom_end=end, vram=base+lo, continued=reason))
     return result
 

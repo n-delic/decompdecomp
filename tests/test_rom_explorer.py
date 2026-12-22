@@ -1228,3 +1228,15 @@ def test_every_small_zlib_stream_is_validated_however_many_there_are():
     report = analyse(image, [], [], [])
     assert not any(row['kind'] == 'unknown' for row in report['regions'])
     assert report['decoder_probes'] >= 1000
+
+
+def test_data_after_a_relocated_segment_loads_at_the_boot_offset():
+    """A packed game's second segment ran from a relocated copy, and the data after it where the boot code put it."""
+    refs = [(4*i, 5, 0x80000100+8*i) for i in range(16)]
+    segments = [mapping('entry', 0, 64), mapping('moved', 64, 256, 0x80100000)]
+    report = analyse(bytes(range(256))*3, segments, [function('reader', 0, relocs=refs)], [])
+    tail = [r for r in report['regions'] if r['start'] >= 256]
+    assert tail and all(r['kind'] != 'unknown' and r['mappings'] for r in tail)
+    assert tail[0]['mappings'][0]['address'] == 0x80000100
+    report = analyse(bytes(range(256))*3, segments, [function('reader', 0, relocs=refs[:8])], [])
+    assert all(not r['mappings'] for r in report['regions'] if r['start'] >= 256)
