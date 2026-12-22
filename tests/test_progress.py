@@ -465,13 +465,16 @@ def test_an_invalid_merged_rename_does_not_write_the_manifest(project):
 def test_a_failed_edited_match_keeps_the_last_match_as_a_best_backup(project):
     net, folder, _ = project
     with net.store.tx() as db:
-        db.execute("UPDATE functions SET status='matched',matched_source='known match',matched_at=1 WHERE name='f'")
+        db.execute("UPDATE functions SET status='matched',matched_source='the known match',matched_at=1 "
+                   "WHERE name='f'")
     net.progress.sync("game", force=True)
     path = folder / "src/f.c"
+    # The edit's size differs from the synced file's on every platform (Windows writes "\n" as "\r\n"): a same-size
+    # rewrite in the sync's clock tick would keep the file's stats, and this test is not about that.
     path.write_text("compile error", encoding="utf-8")
     net.progress.sync("game", force=True)
     fn = net._function("f", "game")
-    assert fn["status"] == "open" and fn["best_source"] == "known match"
+    assert fn["status"] == "open" and fn["best_source"] == "the known match"
     assert path.read_text() == "compile error"
 
 
@@ -810,9 +813,10 @@ def test_a_best_attempt_can_be_edited_and_deleted(project):
     path = folder / "best/f.c"
     path.write_text("first attempt", encoding="utf-8")
     net.progress.sync("game", force=True)
-    path.write_text("worse attempt", encoding="utf-8")
+    # A different size from the first attempt: a same-size rewrite in one Windows clock tick would keep its stats.
+    path.write_text("a worse attempt", encoding="utf-8")
     net.progress.sync("game", force=True)
-    assert net._function("f", "game")["best_source"] == "worse attempt"
+    assert net._function("f", "game")["best_source"] == "a worse attempt"
     path.unlink()
     net.progress.sync("game", force=True)
     assert net._function("f", "game")["best_source"] is None
