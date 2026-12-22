@@ -71,6 +71,39 @@ def test_peek_reads_a_closed_project_without_opening_it_and_sees_new_writes(tmp_
         close(net)
 
 
+def test_peek_max_age_answers_from_memory_until_it_is_that_old(tmp_path, monkeypatch):
+    """Donor lists may lag 90 s (shared_reuse.DONOR_AGE): any write to a game used to make the next brief read all
+    ~270 games again, though few had changed anything a donor list reads."""
+    path = upgraded(tmp_path)
+    net = Network(path, project_databases=True)
+    clock = [1000.0]
+    monkeypatch.setattr(project_files.time, 'monotonic', lambda: clock[0])
+    try:
+        sql = 'SELECT name FROM projects WHERE id=?'
+        rows = 'SELECT name FROM projects WHERE id=? ORDER BY id'
+        assert net.peek_project(2, sql, 2, max_age=90) == {'name': 'second'}
+        assert net.peek_project_rows(2, rows, 2, remember=True, max_age=90) == [{'name': 'second'}]
+        net.project_store('first')  # an open project answers the same way
+        assert net.peek_project(1, sql, 1, max_age=90) == {'name': 'first'}
+        writer = Network(path, project_databases=True)
+        try:
+            for pid, name in ((1, 'first renamed'), (2, 'renamed')):
+                with writer.project_store(pid).tx() as db:
+                    db.execute('UPDATE projects SET name=? WHERE id=?', (name, pid))
+        finally:
+            close(writer)
+        clock[0] += 60
+        assert net.peek_project(2, sql, 2, max_age=90) == {'name': 'second'}  # kept: under 90 s old
+        assert net.peek_project_rows(2, rows, 2, remember=True, max_age=90) == [{'name': 'second'}]
+        assert net.peek_project(1, sql, 1, max_age=90) == {'name': 'first'}
+        assert net.peek_project(2, sql, 2) == {'name': 'renamed'}  # without max_age: the files changed
+        clock[0] += 31
+        assert net.peek_project_rows(2, rows, 2, remember=True, max_age=90) == [{'name': 'renamed'}]
+        assert net.peek_project(1, sql, 1, max_age=90) == {'name': 'first renamed'}
+    finally:
+        close(net)
+
+
 def test_sidebar_summaries_and_room_restore_open_no_project(tmp_path):
     from decompnet.app.engine.rooms import RoomMixin
 

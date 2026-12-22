@@ -774,12 +774,13 @@ class Network:
                                  (slug,name,description,arch,int(big_endian),str(root),json.dumps(config))).lastrowid
             yield db,pid
 
-    def peek_project(self, project_id: int, sql: str, *args) -> dict | None:
-        """One row from a project's own database without keeping it open (project_files.Files.peek)."""
+    def peek_project(self, project_id: int, sql: str, *args, max_age: float | None = None) -> dict | None:
+        """One row from a project's own database without keeping it open (project_files.Files.peek; `max_age`: an
+        answer that old may be given even if the project changed since)."""
         if self._project_files is None:
             row = self.project_store(project_id).cached_one(sql, *args)  # one database: nothing to keep closed
             return None if row is None else dict(row)
-        return self._project_files.peek(project_id, sql, *args)
+        return self._project_files.peek(project_id, sql, *args, max_age=max_age)
 
     def borrowed_project(self, project_id: int):
         """Read another project in the background and close it again afterwards if it was closed before
@@ -796,12 +797,14 @@ class Network:
             return nullcontext()
         return self._project_files.borrowing()
 
-    def peek_project_rows(self, project_id: int, sql: str, *args, remember: bool = False) -> list[dict]:
+    def peek_project_rows(self, project_id: int, sql: str, *args, remember: bool = False,
+                          max_age: float | None = None) -> list[dict]:
         """Every row a read-only query finds in a project's own database, without keeping it open. `remember`: kept
-        until the project's files change (a few small rows only, never code)."""
+        until the project's files change (a few small rows only, never code); with `max_age`, also given unchecked
+        for that many seconds."""
         if self._project_files is None:
             return [dict(row) for row in self.project_store(project_id).all(sql, *args)]
-        return self._project_files.peek(project_id, sql, *args, many=True, remember=remember)
+        return self._project_files.peek(project_id, sql, *args, many=True, remember=remember, max_age=max_age)
 
     def project_stores(self):
         """Discover operational owners explicitly; shared-layout callers still query once."""

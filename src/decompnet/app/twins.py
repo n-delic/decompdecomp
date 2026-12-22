@@ -1696,8 +1696,13 @@ class Twins:
         # of a busy home made each brief ~1,000 reads.
         small = ((lambda pid, sql, *a: rows_of(pid, sql, *a, remember=True)) if rows_of is not None else peek)
 
+        from .shared_reuse import DONOR_AGE
+        recent = ((lambda pid, sql, *a: rows_of(pid, sql, *a, remember=True, max_age=DONOR_AGE)) if rows_of is not None
+                  else peek)
+
         def revisions(pid):
-            found = {r['kind']: r['revision'] for r in small(pid, 'SELECT kind,revision FROM read_revisions WHERE kind IN '
+            # (up to DONOR_AGE old, like the donor list itself: shared_reuse.DONOR_AGE)
+            found = {r['kind']: r['revision'] for r in recent(pid, 'SELECT kind,revision FROM read_revisions WHERE kind IN '
                                                                  "('reuse_index','fingerprints','matched_evidence','project_list')")}
             return {kind: found.get(kind, 0) for kind in ('reuse_index', 'fingerprints', 'matched_evidence', 'project_list')}
         # One read a game answers both searches below, and the next function's (donor_index.py).

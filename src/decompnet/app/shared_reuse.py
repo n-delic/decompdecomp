@@ -13,6 +13,12 @@ from ..network import NetworkError
 from .twins import ACROSS_MIN_BYTES, transfer_min_bytes
 
 TTL = 60
+# How old a donor game's row (its settings, matched count) and change counters may be when a brief, suggest or
+# find_similar lists donors: any write to a game (a claim, a note, a counter) cleared what peek remembered, and in a busy
+# home most of 370 game databases were written every few minutes, so every call read ~270 games again (find_similar's
+# median was 127 s). A list 90 s behind only misses that long a donor that was just matched; an exact copy is still
+# confirmed in the donor's own database before it is offered (twins.suggestions).
+DONOR_AGE = 90.0
 
 
 def machine(net, proj):
@@ -43,7 +49,7 @@ def compatible(net, proj, *, active_only=False, donor_slug=None):
         if peek is not None:
             # Without the donor's compiler suggestions: nothing reading a donor uses them, and they were most of a big
             # game's settings (2-3.7 MB), which every brief's donor list then parsed for each of 300 projects.
-            other = peek(catalog['id'], DONOR_ROW, catalog['id'])
+            other = peek(catalog['id'], DONOR_ROW, catalog['id'], max_age=DONOR_AGE)
         else:
             store = net.project_store(catalog['id'])
             other = store.one('SELECT * FROM projects WHERE id=?', catalog['id'])

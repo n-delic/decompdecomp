@@ -57,7 +57,7 @@ class Files:
         self.closed = 0  # cold stores closed so far (/api/debug/memory)
         self.borrows = {}  # how borrowed() ended: closed, or why the store stayed open
         self._scopes = []  # borrowing(): the projects each scope's work opened
-        self._peeked = OrderedDict()  # (project, sql, args, many) -> (file stamps, row or rows)
+        self._peeked = OrderedDict()  # (project, sql, args, many) -> (file stamps, row or rows, monotonic read time)
         self._journal_kept = None  # (the journal row's text, parsed)
         self._peek_readers = OrderedDict()  # project id -> (path, [free _ThreadReader]), taken out while in use
         from .writer_gate import WriterGate
@@ -189,17 +189,29 @@ class Files:
     def _remembered(self, key, stamp):
         # Read without the lock (one dict lookup is atomic): every peek of every project asked for it, and under load
         # a thread holding it waited long for the interpreter to run it again, so the sidebar and the activity feed
-        # queued 10 s and more behind one dict lookup. The recency move only takes the lock when it is free.
+        # queued 10 s and more behind one dict lookup.
         cached = self._peeked.get(key)
         if cached is not None and cached[0] == stamp:
-            if self.lock.acquire(blocking=False):
-                try:
-                    if key in self._peeked:
-                        self._peeked.move_to_end(key)
-                finally:
-                    self.lock.release()
+            self._touch(key)
             return True, cached[1]
         return False, None
+
+    def _recent(self, key, max_age):
+        """A remembered value read under `max_age` seconds ago, whatever was written since (peek's max_age)."""
+        cached = self._peeked.get(key)
+        if cached is None or len(cached) < 3 or time.monotonic() - cached[2] >= max_age:
+            return False, None
+        self._touch(key)
+        return True, cached[1]
+
+    def _touch(self, key):
+        # The recency move only takes the lock when it is free (see _remembered).
+        if self.lock.acquire(blocking=False):
+            try:
+                if key in self._peeked:
+                    self._peeked.move_to_end(key)
+            finally:
+                self.lock.release()
 
     def _open_store(self, pid):
         """The project's open Store or None, read without the lock (see _remembered): asked by every peek."""
@@ -207,7 +219,7 @@ class Files:
 
     def _remember(self, key, stamp, value):
         with self.lock:
-            self._peeked[key] = (stamp, value)
+            self._peeked[key] = (stamp, value, time.monotonic())
             while len(self._peeked) > MAX_PEEKED:
                 self._peeked.popitem(last=False)
 
@@ -222,7 +234,7 @@ class Files:
         return None if relative is None else self._stamp(self.path(pid, relative))
 
     def peek(self, pid: int, sql: str, *args, many: bool = False,
-             remember: bool | None = None) -> dict | list[dict] | None:
+             remember: bool | None = None, max_age: float | None = None) -> dict | list[dict] | None:
         """One row from a project's database without opening its Store: an open project answers from its own,
         any other through a short-lived read-only connection, remembered until its files change.
 
@@ -231,8 +243,17 @@ class Files:
 
         `many`: every row, remembered only with `remember` (a few small rows: never code). A brief's hints from
         other games ask each of 300 projects for a few rows, open or not; read afresh, that was ~1,000 reads a
-        get_function in a busy home."""
+        get_function in a busy home.
+        `max_age`: a remembered answer read under that many seconds ago is returned even if the project was written
+        since, without looking at its files. For lists that may lag a little: a function's donors from other games
+        asked ~270 projects twice per brief, and in a busy home 301 of 370 project databases were written within 30
+        minutes (claims, notes, counters), so the stamp almost never held and each find_similar read them all again
+        (median 127 s), though only a dozen games a minute changed anything a donor list reads."""
         remember = not many if remember is None else remember
+        if remember and max_age:
+            hit, value = self._recent((pid, sql, args, many), max_age)
+            if hit:
+                return [dict(row) for row in value] if many else value
         store = self._open_store(pid)
         if store is not None:
             # An open project's rows are kept by its files' stamp too: its Store's cached_one keeps one row per reader,
