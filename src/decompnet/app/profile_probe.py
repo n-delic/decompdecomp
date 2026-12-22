@@ -17,7 +17,8 @@ does it where the permuter and the autopilot already are, with no model:
    A function that left an IDO project's compiler is judged under the project's flags with `-g3` too
    (`project_default_twins`).
    An IDO function whose code shows the other instruction set than its flags name (`-mips1` puts a `nop` after a load
-   that is used next, `-mips2` never does) gets its levels with that one instead (`level_probes`).
+   that is used next, `-mips2` never does) gets its levels with that one instead (`level_probes`). When its code shows
+   neither, the other one is judged too, at its own level (opt_levels.ido_unshown_isa).
 2. judge (`run`): each profile through deep_profiles.probe, the same call the permuter's profile sweep uses, so a result
    is cached durably per (function, saved C, build inputs, profile) and never compiled twice, and an EXACT pair is
    rechecked and applied for that function only through `suggest`, with the project's own rule for automatic compiler
@@ -365,7 +366,14 @@ def level_probes(facts) -> list[dict]:
     why = 'another optimisation level of its compiler'
     if shown is not own:
         flag_sets, why = [shown['flags'], *flag_sets], "the target's loads show the other MIPS instruction set"
-    return [probe({'toolchain': own['toolchain'], 'flags': flags}, 'level', why) for flags in flag_sets]
+    out = [probe({'toolchain': own['toolchain'], 'flags': flags}, 'level', why) for flags in flag_sets]
+    other = opt_levels.ido_unshown_isa(own['toolchain'], own.get('flags') or (), facts.words) if facts.arch == 'mips' else None
+    if other:
+        # at the function's own level, after its -g3 twin
+        at = 1 if flag_sets and flag_sets[0] == opt_levels.ido_debug_twin(own['flags']) else 0
+        out.insert(at, probe({'toolchain': own['toolchain'], 'flags': other}, 'level',
+                             'its code does not show which MIPS instruction set built it'))
+    return out
 
 
 def with_levels(planned, levels) -> list[dict]:
@@ -520,6 +528,12 @@ def marker_lead(net, proj, fn, own):
     except Exception:  # noqa: BLE001 - as above
         shown, switched = [], False
     lead = (lead, 'isa') if any(shown) else lead
+    try:
+        from . import opt_levels
+        unshown = opt_levels.ido_unshown_isa(own.get('toolchain') or '', own.get('flags') or (), words)
+    except Exception:  # noqa: BLE001 - as above
+        unshown = None
+    lead = (lead, 'other isa') if unshown and not own.get('cmd') else lead
     return (lead, 'kept isa') if switched else lead
 
 

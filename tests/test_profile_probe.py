@@ -710,6 +710,20 @@ def test_a_load_that_is_waited_for_tells_mips1_from_mips2(words, isa):
     assert evidence.mips_isa(words) == isa
 
 
+def test_an_ido_function_whose_code_shows_no_instruction_set_is_judged_under_the_other_one_too():
+    """An SDK routine of 39 instructions on a `-mips1` profile: every load was followed by a `lui`, and it was exact
+    only under `-mips2`."""
+    own = {'toolchain': 'ido-5.3', 'flags': ['-O1', '-mips1']}
+    words = [LW_T0, LUI_AT, LW_T0, LUI_AT]
+    assert evidence.mips_isa(words) is None
+    got = [p['flags'] for p in profile_probe.level_probes(facts(own=own, words=words))]
+    assert got[:2] == [['-g3', '-O1', '-mips1'], ['-O1', '-mips2']] and len(got) <= opt_levels.LEVELS_MAX + 1
+    assert [f for f in got if '-mips2' in f] == [['-O1', '-mips2']]
+    shown = [p['flags'] for p in profile_probe.level_probes(facts(own=own, words=[LW_T0, NOP, USE_T0]))]
+    assert not any('-mips2' in f for f in shown)
+    assert opt_levels.ido_unshown_isa('gcc-2.7.2-kmc', ['-O2', '-mips2'], words) is None
+
+
 def test_an_ido_function_is_judged_under_the_instruction_set_its_loads_show():
     """Five near-misses of one game were exact as they stood under `-mips1`, which no probe tried on a `-mips2` default."""
     got = profile_probe.level_probes(facts(own=IDO_PROJECT, words=[LW_T0, NOP, USE_T0]))

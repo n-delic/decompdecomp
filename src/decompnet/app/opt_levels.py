@@ -55,6 +55,18 @@ def ido_isa(toolchain: str, flags, words) -> list[str] | None:
     return None if isa is None or isa in flags else [isa if f in ('-mips1', '-mips2') else f for f in flags]
 
 
+def ido_unshown_isa(toolchain: str, flags, words) -> list[str] | None:
+    """IDO flags with the other of `-mips1` and `-mips2`, when the target's code shows neither: the two assemblers order
+    some instructions differently, so a function can be exact only under the one its profile doesn't name, with nothing
+    to tell (an N64 SDK routine of 39 instructions: 60 under `-mips1`, exact under `-mips2`)."""
+    from ..arch.mips_profile_evidence import mips_isa
+    flags = flags.split() if isinstance(flags, str) else list(flags)
+    if family(toolchain) != 'ido' or not {'-mips1', '-mips2'} & set(flags) or not words or mips_isa(words) is not None:
+        return None
+    swap = {'-mips1': '-mips2', '-mips2': '-mips1'}
+    return [swap.get(f, f) for f in flags]
+
+
 def variants(toolchain: str, flags) -> list[list[str]]:
     """`flags` at each other level of the compiler: the level is replaced where it stands (added when the flags name
     none) and every other flag is kept. For IDO, also the function's own level and -O2/-O1 with `-g3` the other way."""
