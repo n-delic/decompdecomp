@@ -642,7 +642,7 @@ def test_rejected_and_unverified_compression_headers_do_not_classify_bytes(monke
     report=analyse(bad,[],[],[])
     assert not any(row['kind']=='compressed' for row in report['regions'])
     assert any(e['confidence']=='rejected' for row in report['regions'] for e in row['evidence'])
-    monkeypatch.setattr(module,'MAX_DECODE_PROBES',0)
+    monkeypatch.setattr(module,'MAX_STREAM_PROBES',0)
     report=analyse(zlib.compress(b'valid but unprobed'),[],[],[])
     assert not any(row['kind']=='compressed' for row in report['regions'])
     assert any('budget' in e['reason'] for row in report['regions'] for e in row['evidence'])
@@ -1207,3 +1207,11 @@ def test_offset_table_files_that_are_lzhuf_streams_are_validated_with_their_expa
     image[data_at:data_at+offsets[-1]]=bytes(rng.randrange(1,256) for _ in range(offsets[-1]))
     rows=analyse(bytes(image),[],[],[])['regions']
     assert {r['kind'] for r in rows if r['archive_path']}=={'archive file'}
+
+
+def test_every_small_zlib_stream_is_validated_however_many_there_are():
+    # A game that packs thousands of small streams must not run out of probes part way through.
+    image = b''.join(zlib.compress(b'stream %d ' % i * 4) for i in range(1000))
+    report = analyse(image, [], [], [])
+    assert not any(row['kind'] == 'unknown' for row in report['regions'])
+    assert report['decoder_probes'] >= 1000

@@ -17,7 +17,12 @@ from functools import lru_cache
 PAGE_BYTES = 64 * 1024
 SAMPLE_BYTES = 4096
 DECODE_BYTES = 1024 * 1024
-MAX_DECODE_PROBES = 256
+MAX_DECODE_PROBES = 256  # pictures and sounds identified per scan
+# zlib and gzip are bounded by what they expand to, not by how many there are: one game packs thousands of small
+# streams, and a 256-stream cap left 5 MB of them "unknown". A wrong header fails within a few bytes.
+MAX_STREAM_EXPANSION = 512 * 1024 * 1024
+MAX_STREAM_PROBES = 65536
+STREAM_CHUNK = 16 * 1024
 MAX_FORMAT_CLUES = 8192
 MAX_ARCHIVE_EXPANSION = 256 * 1024 * 1024
 HEADERS = re.compile(b'\x1f\x8b\x08|\x78[\x01\x5e\x9c\xda]|Yaz0|Yay0|MIO0|RNC[\x01\x02]|\x89PNG\r\n\x1a\n|RIFF|OggS|VAGp|\xff\xd8\xff')
@@ -43,15 +48,20 @@ def _clue(image, offset, budget):
     if label:
         clue = dict(offset=offset, label=label, confidence='tentative',
                     reason='Recognized stream header; decoding not validated within the scan budget.')
-        if budget[0] > 0:
+        if budget[0] > 0 and budget[2] > 0:
             budget[0] -= 1
             try:
                 decoder = zlib.decompressobj(31 if label == 'gzip' else 15)
-                raw = image[offset:offset+DECODE_BYTES]
-                output = decoder.decompress(raw, DECODE_BYTES)
+                # Fed a chunk at a time: copying a megabyte for each of thousands of short streams adds up.
+                at, limit, expanded = offset, min(len(image), offset + DECODE_BYTES), 0
+                while at < limit and not decoder.eof and expanded < DECODE_BYTES:
+                    chunk = image[at:min(limit, at + STREAM_CHUNK)]
+                    expanded += len(decoder.decompress(chunk, DECODE_BYTES - expanded))
+                    at += len(chunk)
+                budget[2] -= expanded
                 if decoder.eof:
-                    clue.update(kind='compressed',confidence='validated', size=len(raw)-len(decoder.unused_data),
-                                 expanded_size=len(output), reason='Decoder reached the stream end and validated its checksum.')
+                    clue.update(kind='compressed',confidence='validated', size=at-offset-len(decoder.unused_data),
+                                 expanded_size=expanded, reason='Decoder reached the stream end and validated its checksum.')
             except zlib.error:
                 clue['confidence']='rejected'
                 clue['reason'] = 'Rejected compression signature: decoding failed. These bytes are not classified as compressed.'
@@ -430,7 +440,7 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         asset_ends.append(max(asset_ends[-1] if asset_ends else 0,c['offset']+c['size']))
     for clue in clues:
         cuts.update((clue["offset"],clue["offset"]+clue["size"]))
-    budget = [MAX_DECODE_PROBES,MAX_DECODE_PROBES]
+    budget = [MAX_STREAM_PROBES,MAX_DECODE_PROBES,MAX_STREAM_EXPANSION]
     format_limit=False;contained_end=0
     # Scan each byte once, including headers straddling a display page.
     for lo in range(0, size, PAGE_BYTES):
@@ -623,5 +633,5 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         kinds[row['kind']] += row['size']
         totals['recorded' if row['confidence'] in ('recorded','validated') else 'unknown' if row['confidence']=='unknown' else 'tentative'] += row['size']
     return dict(schema=1,image_hash=identity,size=size,regions=rows,runtime_symbols=runtime,totals=dict(totals),kinds=dict(kinds),conflicts=conflicts,complete=True,
-                decoder_probes=MAX_DECODE_PROBES-budget[0],media_probes=MAX_DECODE_PROBES-budget[1],format_limit=format_limit,
+                decoder_probes=MAX_STREAM_PROBES-budget[0],media_probes=MAX_DECODE_PROBES-budget[1],format_limit=format_limit,
                 note=('Media-validation budget reached; additional media headers were not classified. ' if not budget[1] else '')+('Format-candidate limit reached; additional signatures were not inspected. ' if format_limit else '')+'Coverage describes the analysis image, which may include expanded code. Recorded labels come from the import; validated labels confirm a bounded stream or asset structure, not runtime use. Anonymous spans are display pages, not asset boundaries. References can be incomplete; no references found does not mean unused. Pointer chains are leads, not proven data flow. Entropy and pointer sampling examine at most 4 KiB per region. No code or matching status is changed.')
