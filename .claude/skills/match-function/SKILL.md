@@ -217,6 +217,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   table behind a header word is `G->e[c + r * 10]`, `swl/swr 0x4($sp)` before a `jal` is a halfword record by value, a scan's steps are
   `p++, i++` in the `for` header (3236 -> 0, a typed rewrite judged 39 at once; decomp-repair #4268's nine rules,
   docs/learnings/function/ido-o1-square-registration-typed-records.md).
+- **IDO `-O1`, a best stuck in the tens of thousands and an m2c draft full of `var_s0_2`, `(v + 1) & 0xFF` and `goto loop_N`:** start from
+  the draft: every `var_sN`/`temp_sN` is a `register` local, the webs of one register one `register u8` (31709 -> 12587 alone), declared in `$sN`
+  order above the stack locals; then byte `for` loops, `sp58[i]` for `M2C_FIELD((sp + i), ..)`, `!(x % 4)` for `(x % 4) == 0` (0; decomp-repair
+  #4573's rules, docs/learnings/function/ido-o1-register-webs-byte-loops-from-m2c-draft.md).
 - **IDO `-O1`, `$t1`/`$t6` rows through a whole display-list drawer and one missing `addu $a3, $a3, $tN` in a branch's slot:** m2c dropped a
   parameter's step that nothing reads again: write it after the other parameter's step (`arg7 += n; arg3 += n;`). Fix the missing and
   extra rows before any register row; each edit alone may be worse (1075 -> 100 -> 0; decomp-repair
