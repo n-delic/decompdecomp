@@ -1255,7 +1255,8 @@ For each manual step that moved the score, answer: **could the permuter have don
   The library's CI runs the whole suite: the PR's `check` when that workflow is enabled (then `gh pr checks --watch`
   and merge only once it passes; "no checks reported" means it is off, so merge), and always the `release` workflow
   after the merge, which tests everything before it tags. A release run that fails on your merge is yours to fix.
-  **`propose` without `--only` runs no JSON rules**, so it can make an existing rule look missing: look for one with
+  **`propose` without `--only` runs no JSON rules, and leaves some registered modules out too** (`byte_sign_test`,
+  `float_local_merge`), so it can make an existing rule or family look missing: look for one with
   `decomprepair rules list` and try it with `--only rule:<id>`. For a Rust module, `--only` takes the module's name, not the family's: an unknown
   name proposes nothing and says nothing, so 0 children there is no evidence that a step is missing.
   A rule is registered as `rule:<id>` and its families are ordinary
