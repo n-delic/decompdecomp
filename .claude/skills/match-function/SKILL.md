@@ -298,6 +298,11 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `$a3` returned after every call: one status local (2253 -> 243 -> 43 -> 15 -> 0; decomp-repair `peeled_byte_checksum_for`,
   `block_tail_same_return_drop`, `status_pair_one_local`, `unused_result_callee_void`,
   docs/learnings/function/ido-o2-pak-id-read-void-callee-checksum-and-status-pair.md).
+- **IDO `-O2`, m2c's `M2C_UNK sp60; u16 sp54; s32 sp50;` where `sp60` and `sp54` only end pointer walks from `&sp50`:** one record read into
+  the frame, its names compared with `for (i = 0; i < 16; i++) { if (dir.game_name[i] != arg3[i]) { fail = 1; break; } }`; the ends are
+  IDO's, not locals (libultra's pak file search; 718 for 71 attempts, the SDK's shape 0 at once, from the draft 674 -> 619 -> 18 -> 0;
+  decomp-repair `m2c_directory_entry_name_scans`, `guarded_goto_block_step_for`, `m2c_masked_halfword_parameters_u16`,
+  docs/learnings/function/ido-o2-pak-file-search-directory-record-scans.md).
 - **IDO, adjacent words cleared from registers holding 0 (`addiu $t9,$zero,0` twice, then `sw $t9,4(p); sw $t8,0(p)`) where ours
   stores `$zero`:** one `u64` member (1065 -> 75; decomp-repair `ido_zero_word_pair_u64_store`). And judge a "closer attempt under
   another profile" under the ISA the target shows first: one kept at 480 under `-mips1` was exact, unchanged, under `-mips2`
