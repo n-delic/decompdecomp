@@ -1232,30 +1232,33 @@ def register(app: App) -> None:
             raise NetworkError("leave the shared room before reimporting this game")
         if consoles.identify(path).id != consoles.of(cfg).id:
             raise NetworkError("choose a game for the same console as this project")
-        if net.surveys.get(slug, {}).get("state") == "running":
-            raise NetworkError("wait for the compiler survey to finish before reimporting this game")
-        log.check_cancel()
-        manager.stop_project(slug)
-        log.check_cancel()
-        net.stop_autopilot(slug)
-        log.check_cancel()
-        net.twins.stop(slug)
-        log.check_cancel()
-        net.permuter.stop(slug)
-        log.check_cancel()
-        if fork:
-            return net.forks.reimport(slug, path, log=log)
-        result = net.reimport_rom(slug, path, confirmed=True, name=path.name, log=log)
-        # Like a first import: matches others published for this ROM on decompile.wtf, each judged here. Matched
-        # functions are skipped, so it only adds what the replaced split lost or never had. A page that is down or
-        # a function without a verdict never fails a reimport that already succeeded.
-        from .. import public_progress
-        try:
+        # A running compiler survey reads the functions this replaces: stopped, and none starts until the reimport ends.
+        log.progress(dict(phase='Stopping the compiler survey'))
+        with net.survey_runs.pause(slug, log.check_cancel), \
+                net.filecompilers.survey_runs.pause(slug, log.check_cancel):
+            log.progress(dict(phase='Reimporting the game'))
             log.check_cancel()
-            public_progress.adopt(net, app.home, slug, log)
-        except (NetworkError, toolchains.ToolchainError) as error:
-            log(f"Couldn't apply matches from the page: {error}")
-        return result
+            manager.stop_project(slug)
+            log.check_cancel()
+            net.stop_autopilot(slug)
+            log.check_cancel()
+            net.twins.stop(slug)
+            log.check_cancel()
+            net.permuter.stop(slug)
+            log.check_cancel()
+            if fork:
+                return net.forks.reimport(slug, path, log=log)
+            result = net.reimport_rom(slug, path, confirmed=True, name=path.name, log=log)
+            # Like a first import: matches others published for this ROM on decompile.wtf, each judged here. Matched
+            # functions are skipped, so it only adds what the replaced split lost or never had. A page that is down or
+            # a function without a verdict never fails a reimport that already succeeded.
+            from .. import public_progress
+            try:
+                log.check_cancel()
+                public_progress.adopt(net, app.home, slug, log)
+            except (NetworkError, toolchains.ToolchainError) as error:
+                log(f"Couldn't apply matches from the page: {error}")
+            return result
 
     compiler_maintenance = {}
     compiler_maintenance_lock = threading.Lock()

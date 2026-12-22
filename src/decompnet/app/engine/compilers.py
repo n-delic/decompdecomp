@@ -19,6 +19,7 @@ from ...compile_sessions import batched
 from ...network import Agent, NetworkError
 from ...project import compiler_for
 from .. import profile_attempts, project_analysis_storage
+from ..survey_runs import SurveyStopped
 from .common import parse_ranges
 
 
@@ -266,17 +267,25 @@ class CompilerMixin:
         state = self.surveys.get(slug)
         if state and state["state"] == "running":
             return state
+        if self.survey_runs.paused(slug):
+            return {"state": "paused"}
         state = self.surveys[slug] = {"state": "running", "tried": 0, "confirmed": 0, "suggested": [], "error": None,
                                       "t": time.time()}
 
-        def run():
+        def run(check):
+            def quiet(line):
+                pass
+            quiet.check_cancel = check
             try:
-                state.update(self.survey_compilers(slug, limit=limit, state=state))
+                with compiler.cancellable(check):
+                    state.update(self.survey_compilers(slug, log=quiet, limit=limit, state=state))
                 state["state"] = "done"
+            except SurveyStopped:
+                state["state"] = "stopped"
             except Exception as e:  # noqa: BLE001  a background job says why it stopped
                 logging.getLogger("decompdecomp").exception("compiler survey failed")
                 state.update(state="error", error=str(e))
-        threading.Thread(target=run, daemon=True, name=f"survey-{slug}").start()
+        self.survey_runs.start(slug, run, f"survey-{slug}")
         return state
 
     def _comparison_candidates(self, proj, all_installed=True):
@@ -723,6 +732,7 @@ class CompilerMixin:
                     log(f"{n} functions tried, {found} with exact matches")
                 continue
             for tc, flags in candidates:
+                check_cancel()
                 if (tc, flags) == today or not self._judge_with(proj, fn, tc, list(flags), source)[0]:
                     continue
                 if self._judge_with(proj, fn, today[0], list(today[1]), source)[0]:
@@ -747,6 +757,7 @@ class CompilerMixin:
                     "deferred": deferred, "confirmed": found, "matches": confirmed, "comparison": comparison,
                     "improvements": sorted(improvements, key=lambda r: -r["best"]), "results": results,
                     "auto_apply": auto_apply, "apply_matches": apply_matches, "applied_count": applied_count}
+        check_cancel()
         self._update_cfg(slug, lambda c: c.__setitem__("compiler_survey", {"tried": tried, "confirmed": confirmed,
                                                                            "t": time.time()}))
         suggested = self._suggest_from_map(proj, confirmed)

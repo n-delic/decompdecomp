@@ -21,6 +21,7 @@ from ... import consoles, hostenv
 from ...network import Agent, Network, NetworkError, hash_token
 from ...rom import split
 from ...rom.symbols import Symbol, SymbolTable
+from ..survey_runs import SurveyRuns
 from .common import _ADDRESS
 
 FORK_SLUG_SECONDS = 10.0  # how long fork_slug keeps its answer (a project's kind never changes)
@@ -102,6 +103,7 @@ class Core(Network):
         self._cmaps: OrderedDict[int, tuple] = OrderedDict()  # project id -> (what it was built from, compiler map)
         self._cmap_builds: dict[int, threading.Lock] = {}  # project id -> held while its compiler map builds
         self.surveys: dict[str, dict] = {}  # slug -> the judge's compiler survey, running or last
+        self.survey_runs = SurveyRuns()
         self._compiler_comparison_locks: dict[str, threading.Lock] = {}
         from ..forkengine import ForkEngine  # forks build on this class's claims, attempts and live view
         from ..permute import Permuter

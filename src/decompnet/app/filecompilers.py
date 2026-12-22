@@ -31,6 +31,7 @@ from .. import compilermap, consoles
 from ..network import NetworkError
 from .engine.common import parse_ranges
 from .rangecheck import MAX_TASKS, PROCESS_STARTED, REACH, Step, evaluate
+from .survey_runs import SurveyRuns, SurveyStopped
 
 log = logging.getLogger("decompdecomp")
 SURVEY_FILES = 60  # files a survey run builds (each once per compiler it tries)
@@ -48,6 +49,7 @@ class FileCompilers:
     def __init__(self, net):
         self.net = net
         self.surveys: dict[str, dict] = {}  # slug -> the running or last survey
+        self.survey_runs = SurveyRuns()
         self._lock = threading.Lock()  # one check run at a time
         self._running: dict[str, int] = {}  # slug -> check runs under way (the panel says "checking" while one does)
         self._running_lock = threading.Lock()
@@ -194,23 +196,25 @@ class FileCompilers:
         state = self.surveys.get(slug)
         if state and state["state"] == "running":
             return state
+        if self.survey_runs.paused(slug):
+            return {"state": "paused"}
         state = self.surveys[slug] = {"state": "running", "tried": 0, "confirmed": 0, "suggested": [], "error": None,
                                       "t": time.time()}
 
-        def run():
+        def run(check):
             try:
-                state.update(self.survey(slug, limit=limit, state=state))
+                state.update(self.survey(slug, limit=limit, state=state, check_cancel=check))
                 state["state"] = "done"
+            except SurveyStopped:
+                state["state"] = "stopped"
             except Exception as e:  # noqa: BLE001  a background job says why it stopped
                 log.exception("compiler survey failed")
                 state.update(state="error", error=str(e))
-        if self.background:
-            threading.Thread(target=run, daemon=True, name=f"file-survey-{slug}").start()
-        else:
-            run()
+        self.survey_runs.start(slug, run, f"file-survey-{slug}", background=self.background)
         return state
 
-    def survey(self, slug: str, limit: int = SURVEY_FILES, state: dict | None = None, log=lambda line: None) -> dict:
+    def survey(self, slug: str, limit: int = SURVEY_FILES, state: dict | None = None, log=lambda line: None,
+               check_cancel=lambda: None) -> dict:
         """The judge's part of the map: each file with open functions and C for them, built with each candidate
         compiler but its own (a file's C as it is: the same C with the same compilers is skipped next time). A
         function that matches with one and not with the file's own confirms it. Then the map's runs with
@@ -236,6 +240,7 @@ class FileCompilers:
                 continue
             n += 1
             for compiler in (c for c in wanted if c != own):
+                check_cancel()
                 try:
                     mine, theirs = self.net.forks.file_scores(slug, source, compiler)
                 except NetworkError:
@@ -247,6 +252,7 @@ class FileCompilers:
                         log(f"{name}: its C matches the game with {compiler}, not with {own}")
             tried[source] = digest
             state.update(tried=n, confirmed=found)
+        check_cancel()
         self.net._update_cfg(slug, lambda c: c.__setitem__("file_survey", {"tried": tried, "confirmed": confirmed,
                                                                            "t": time.time()}))
         suggested = self._suggest_from_map(slug) if found else []
