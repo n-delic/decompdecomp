@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -364,7 +363,12 @@ def run_m2c(asm_text: str, name: str, target: str, context_header: str = "", dat
         asm_text = re.sub(r"^\s*arm_func_start\s+(\w+)", r"glabel \1", asm_text, flags=re.M)
         asm_text = re.sub(r"\bld(s[hb])\b", r"ldr\1", asm_text)
     m2c = toolchains.venv_bin(toolchains.path("m2c") / "venv", "m2c")
-    with tempfile.TemporaryDirectory(prefix="decompnet-m2c-") as tmp:
+    from .compiler import chosen_dir_or_temp
+
+    # in the chosen compile folder when there is one: a draft is made for every function a helper claims and every
+    # one the autopilot tries, each with the project's whole context, which was written to the system's temp
+    # folder every time, on the disk
+    with chosen_dir_or_temp("decompnet-m2c-") as tmp:
         asm = Path(tmp) / f"{name}.s"
         asm.write_text(asm_text, encoding="utf-8")
         argv = [str(m2c), *(["--valid-syntax"] if valid else []), "-t", target, "-f", name, str(asm)]

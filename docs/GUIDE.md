@@ -307,6 +307,15 @@ window; the tray icon where available (or `decomp`) brings it back. **Quit** end
 **Updates.** When a new version is available, the app asks you one time. One click installs it and restarts the app.
 Helper agents continue their work. To change this behavior, go to Settings.
 
+**Where a ROM project's compiles work.** Each compile makes a small work folder for the C and the object it builds.
+The project's headers are written once for each version and read in place, rather than copied into every work folder.
+Settings → **Compile folder** (or `DECOMP_COMPILE_DIR`, which takes its place for one launch) puts these files in a
+folder you choose — a RAM disk is best, since a Deep permuter search compiles thousands of times and every write wears
+an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
+beside your projects, on the disk. This covers the compilers that run directly on your computer: on Linux all of them,
+on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. Forks and games started
+from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.
+
 ## On a server: decomp serve
 
 decompdecomp needs no desktop. On a machine with no screen to open a window on — a server in a colo, say —

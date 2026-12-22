@@ -521,8 +521,14 @@
       <section class="panel"><header class="panel-head"><h2>This computer</h2></header><div class="pad" id="setComputer"></div></section>
       <section class="panel"><header class="panel-head"><h2>ROM library</h2></header><div class="pad">
         <p class="muted small">Imported projects search this folder and its subfolders for a game with the expected SHA-1. N64 byte orders are normalized for matching. Files stay on this computer; archives must be extracted first.</p>
-        <label class="field"><span>Folder path (leave empty to disable)</span><input id="romLibrary" class="mono" placeholder="/Volumes/Data/ROMs"></label>
+        <label class="field"><span>Folder path (leave empty to disable)</span><input id="romLibrary" class="mono"></label>
         <div class="row"><button class="ghost" id="romLibraryPick" type="button">Choose folder…</button><button class="primary" id="romLibrarySave" type="button">Save</button></div>
+      </div></section>
+      <section class="panel"><header class="panel-head"><h2>Compile folder</h2></header><div class="pad">
+        <p class="muted small">Where a ROM project's compiles put their temporary files: the C, the object and the project's headers. A deep search compiles thousands of times, and every write wears an SSD, so a RAM disk is best. <span id="compileDirDefault"></span> Compilers that run in WSL or the macOS Linux runner don't use it yet. Forks and games started from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.</p>
+        <label class="field"><span>Folder path (leave empty for the default)</span><input id="compileDir" class="mono"></label>
+        <p class="small" id="compileDirProblem" role="status"></p>
+        <div class="row"><button class="ghost" id="compileDirPick" type="button">Choose folder…</button><button class="primary" id="compileDirSave" type="button">Save</button></div>
       </div></section>
       <section class="panel"><header class="panel-head"><h2>About</h2></header><div class="pad" id="setAbout"></div></section>
     </div>

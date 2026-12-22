@@ -87,6 +87,10 @@ jobs:
           DECOMP_TEST_COCOA: "1"
           DECOMP_TRAY: "0"
   check:
+    strategy:
+      fail-fast: false
+      matrix:  # a Linux user's compiles run in bwrap when it's installed, unsandboxed when it isn't: both are tested
+        sandbox: [bwrap, none]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -95,6 +99,17 @@ jobs:
       - run: uv run ruff check src tests projects
       - name: The N64 demo's linker (ld.lld, llvm-objcopy)
         run: sudo apt-get install -y --no-install-recommends lld llvm
+      # Ubuntu 24.04 gives a program no rights in a user namespace unless an AppArmor profile allows it, so bwrap
+      # couldn't set up its sandbox ("loopback: Failed RTM_NEWADDR: Operation not permitted"). This is the profile a
+      # Linux user loads for it: it lets bwrap use namespaces and restricts nothing else, like Ubuntu's own for flatpak.
+      - name: The Linux sandbox (bwrap), with the AppArmor profile it needs on Ubuntu 23.10 and later
+        if: matrix.sandbox == 'bwrap'
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' '' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          bwrap --unshare-all --die-with-parent --ro-bind / / -- true
       - name: Cache the compilers (again when toolchains.toml changes)
         uses: actions/cache@v6
         with:  # m2c isn't cached: it's a Python environment of its own, made again each time

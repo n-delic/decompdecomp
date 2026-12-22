@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .. import agents as kinds
-from .. import hostenv, wine
+from .. import compiler, hostenv, wine
 from ..network import NetworkError
 from . import agents, collab, routes, saves, sessions, tools, updates, window
 from .engine import RomNetwork
@@ -97,6 +97,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         settings.data.update(auto_update=False, check_updates=False)
         settings.save()
     net.auto_compiler = bool(settings.data.get("auto_compiler"))
+    compiler.use_own_dir(home / "tmp")  # where compiles work when no folder is chosen
+    compiler.configure_compile_dir(settings.data.get("compile_dir", ""))  # a saved compile folder, from startup
     manager.budget = lambda: float(settings.data.get("budget_usd") or 0)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 

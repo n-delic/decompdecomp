@@ -7,6 +7,7 @@ import shutil
 import sys
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -1293,6 +1294,43 @@ def test_rom_library_setting_and_background_lookup(app, tmp_path, monkeypatch):
     assert result['state'] == 'done' and result['result']['path'].endswith('game.z64')
     assert seen == [(p, {'sha1': 'a' * 40}, str(library))]
     assert client.post('/api/settings', json={'rom_library': ''}, headers={'X-Decomp': '1'}).json()['rom_library'] == ''
+
+
+def test_compile_folder_setting_round_trip_and_compiles_follow_it(app, tmp_path, monkeypatch):
+    """Settings -> Compile folder: typed as a user pastes it (quotes, spaces, ~), saved and shown as a path, used
+    by compiles in this process at once (the route configures them), and cleared back to the system's temp
+    folder."""
+    client, net, _ = app
+    from decompnet import compiler
+    from decompnet.compiler import CompilerConfig
+
+    where = [sys.executable, "-c", "import os; open('func.o', 'wb').write(os.getcwd().encode())"]
+    monkeypatch.setattr(compiler, "_SHM", str(tmp_path / "no-dev-shm"))  # Linux's default
+    own = Path(net.workspace) / ".decomp" / "tmp"
+    assert own.is_dir() and compiler._OWN  # made and used from the app's start
+    monkeypatch.setattr(compiler, "_OWN", str(own.resolve()))  # (other tests here start apps in this process too)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # (what ~ is on Windows)
+    (tmp_path / "ram disk").mkdir()
+    posted = client.post("/api/settings", json={"compile_dir": ' "~/ram disk" '}, headers={"X-Decomp": "1"})
+    assert posted.json()["compile_dir"] == str(tmp_path / "ram disk")
+    assert client.get("/api/state").json()["settings"]["compile_dir"] == str(tmp_path / "ram disk")
+    saved = json.loads((Path(net.workspace) / ".decomp" / "settings.json").read_text())
+    assert saved["compile_dir"] == str(tmp_path / "ram disk")
+    result = compiler.compile_source(CompilerConfig(cmd=where, sandbox="none"), "", "int f(void) { return 1; }")
+    assert result.ok, result.log
+    assert Path(result.obj.decode()).parent == tmp_path / "ram disk"
+    assert posted.json()["compile_dir_problem"] == ""
+    gone = client.post("/api/settings", json={"compile_dir": str(tmp_path / "gone")}, headers={"X-Decomp": "1"})
+    assert "isn't there" in gone.json()["compile_dir_problem"]  # saved (a RAM disk may be made later), and said
+    monkeypatch.setenv("DECOMP_COMPILE_DIR", str(tmp_path / "ram disk"))
+    assert "takes this setting's place" in client.get("/api/state").json()["settings"]["compile_dir_problem"]
+    monkeypatch.delenv("DECOMP_COMPILE_DIR")
+    cleared = client.post("/api/settings", json={"compile_dir": ""}, headers={"X-Decomp": "1"})
+    assert cleared.json()["compile_dir"] == ""
+    result = compiler.compile_source(CompilerConfig(cmd=where, sandbox="none"), "", "int f(void) { return 1; }")
+    assert result.ok, result.log
+    assert Path(result.obj.decode()).parent == own.resolve()  # the app's own folder again
 
 
 def test_compiler_profile_jobs_stream_progress_and_reuse_active_task(app, monkeypatch, tmp_path):
