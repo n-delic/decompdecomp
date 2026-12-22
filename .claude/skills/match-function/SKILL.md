@@ -222,6 +222,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `register s32` that takes `(A < B) & 0xFF` as `register u8`; each alone worse, together 5 -> 0. A `$t6`/`$t7` exchange from the first
   comparison on is its operand order, `v = x > D[2];` (170 -> 0). A tail `L: S` with a `goto L` and an `else { S }` is S once after
   the `if` (2214 -> 849). decomp-repair #4174's rules (docs/learnings/function/ido-o1-shared-tail-short-circuit-slot-and-second-pointer.md).
+- **IDO `-O1`, `$tN` rows one register round from a wait loop on, `sw` pairs through one `lui $at` for a 64-bit global, a stub copied to
+  `0x80000000`..`0x180`:** libultra's initialisation: `while (f(x))` without `!= 0`, `u64 H;` defined in the file with `H = H * 3 / 4;`, four
+  `*(Rec *) 0x80000000 = stub;` copies, registers as `*(volatile u32 *) 0xA4500008 = 1;`, under `-mips2` though the best scores worse there (5803 -> 0;
+  decomp-repair #4359's rules, docs/learnings/function/ido-o1-sdk-initialise-vectors-clock-and-registers.md).
 - **IDO, a function that reads `$s0..$s6` it never sets or saves (or skips an argument register):** not assembly: a `static` helper
   of a file built `-O3`, whose arguments sit where its callers' registers suit. Put it, `static`, in one source with every
   caller, `ido-5.3 -O3 -mips2` first even in a `-mips1` game (audio library: the published bodies, unchanged; 4858 -> 0), and
