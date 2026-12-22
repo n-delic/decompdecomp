@@ -51,6 +51,8 @@ def app(tmp_path, monkeypatch):
                 seen["full"] += 1
                 return self.answer(200, {"total": 40, "completed": seen["full"] if seen["advancing"] else 3,
                                          "improvements": [{"new_score": 100}]})
+            if seen.get("sequence"):  # control states in turn, then seen["state"]
+                return self.answer(200, seen["sequence"].pop(0))
             return self.answer(200, seen["state"])
 
         def do_POST(self):
@@ -202,6 +204,27 @@ def test_next_after_moves_on_when_the_pass_fails(app, clock, capsys):
 def test_a_failed_pass_without_next_after_ends_the_run(app, clock):
     app["state"] = {"state": "error", "error": "boom"}
     assert cli.main(["deep-pass", "start", "--random", "--until", "09:00"]) == 1
+
+
+def test_a_pass_lost_to_an_app_restart_starts_again_on_the_same_project(app, clock, capsys):
+    app["sequence"] = [{"state": "running"}, {"state": "idle"}]  # the app restarted: it no longer knows the pass
+    assert cli.main(["deep-pass", "start", "--random", "--until", "09:00", "--next-after", "10"]) == 0
+    assert actions(app)[:3] == [("open-game", "start"), ("open-game", "start"), ("open-game", "stop")]
+    assert "stopped without finishing (the app restarted?): starting it again (1 of 3)" in capsys.readouterr().out
+
+
+def test_a_pass_that_keeps_vanishing_moves_on_after_the_restarts(app, clock, capsys):
+    app["state"] = {"state": "idle"}
+    assert cli.main(["deep-pass", "start", "--random", "--until", "09:00", "--next-after", "10"]) == 0
+    assert actions(app)[:5] == [("open-game", "start")] * 4 + [("open-game", "stop")]
+    assert actions(app)[5] == ("busy-game", "start")
+    assert "stopped the deep pass on open-game: its pass ended" in capsys.readouterr().out
+
+
+def test_a_finished_pass_isnt_started_again(app, clock):
+    app["state"] = {"state": "done"}
+    assert cli.main(["deep-pass", "start", "open-game", "--until", "09:00"]) == 0
+    assert actions(app) == [("open-game", "start")]
 
 
 def test_next_after_needs_random_and_until(app, capsys):

@@ -1056,7 +1056,11 @@ def shortcut(args) -> int:
 
 
 DEEP_PASS_POLL_SECONDS = 60.0
-DEEP_PASS_ROTATION = "deep-pass-rotation.json"  # --rotate: the projects that have had their turn this round
+DEEP_PASS_ROTATION = "deep-pass-rotation.json"
+# How often --until starts a project's pass again after it vanished unfinished (state idle, not done): the app
+# restarted, which leaves interrupted passes stopped (deep_sweep.resume). A night's first project lost its pass to an
+# in-place restart for new code after 90 minutes.
+DEEP_PASS_RESTARTS = 3  # --rotate: the projects that have had their turn this round
 DEEP_PASS_PROGRESS_SECONDS = 300.0  # --next-after: how often the pass's progress is read (the full status, not the poll's)
 
 
@@ -1184,6 +1188,8 @@ def deep_pass_cmd(args) -> int:
                   f"{_open_functions(chosen)} open) of {len(candidates)} projects{note}")
             return chosen["slug"]
 
+        restarts: dict[str, int] = {}
+
         def begin(slug):
             visited.add(slug)
             if args.rotate:
@@ -1247,6 +1253,17 @@ def deep_pass_cmd(args) -> int:
                 if not _listening(running["port"]):
                     raise SystemExit(f"{edition.NAME} stopped while the deep pass ran") from None
                 print(e, file=sys.stderr)
+                running = _running_app(0) or running  # (a restarted app may have written a new secret)
+                continue
+            if state.get("state") == "idle" and restarts.get(slug, 0) < DEEP_PASS_RESTARTS:
+                # Idle, not done: the app no longer knows the pass, which a restart does (a finished one says done).
+                restarts[slug] = restarts.get(slug, 0) + 1
+                print(f"{time.strftime('%H:%M')} the deep pass on {slug} stopped without finishing (the app restarted?): "
+                      f"starting it again ({restarts[slug]} of {DEEP_PASS_RESTARTS})")
+                begin(slug)
+                if stall_seconds:
+                    last_seen, last_change = progress(slug), time.time()
+                    checked = last_change
                 continue
             if state.get("state") not in ("running", None):
                 print(line(slug, state))
