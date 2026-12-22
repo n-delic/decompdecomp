@@ -1976,6 +1976,12 @@ class Twins:
             unit = units.get(a['unit'])
             settings = build.for_unit(unit) if unit is not None else None
             replacement = build.replacement_source(unit, donor_name) if unit is not None else None
+            # A donor with no Makefile (one decompdecomp itself builds: build.json) declares each file's types and
+            # callees in that file, not in this game's header: where the function alone doesn't match, its whole
+            # file is built with this function's own compiler.
+            own_build = bool(build and unit is not None and not (settings or replacement))
+            if own_build:
+                settings = dict(compiler_for(self.net.cfg(proj), b['vram'], b))
             if names is None and not (settings or replacement):
                 return 0
             original = self.net.forks._current_source(fp, a)
@@ -1991,13 +1997,23 @@ class Twins:
             if known_miss and not (settings or replacement):
                 return 0
             count(job, cross_candidates=1, cross_tried=1, **({'reuse_attempts': 1} if bounded else {}))
-            if manual:
+            # Not for a borrowed compiler: the similar-code pass maps addresses from the instructions, which matched
+            # 33 functions of one wrestling game that this trial's names missed, and it skips donors marked here.
+            if manual and not own_build:
                 with checked_lock:
                     checked[b_id].add(a['id'])
             report(job, 'Compiling candidate', game=other['name'], function=b['name'], donor=a['name'])
             outcome, why = 'skip', ''
             fallback = None
-            if settings or replacement:
+
+            def function_alone():
+                return self._attempt_twin(agent, proj, a, b, source, origin=f" in {other['name']}", mapping=names)
+
+            alone = source is not None and not known_miss and not (job and job.stop.is_set())
+            if own_build and alone:
+                fallback, alone_why = function_alone()
+                outcome, why, alone = fallback, alone_why, False
+            if outcome != 'match' and (settings or replacement):
                 try:
                     outcome, why = donor_build.verify(
                         self.net, proj, b, other, a, trial_names, settings, agent, job, build.headers,
@@ -2025,14 +2041,13 @@ class Twins:
                                 break
                 except (NetworkError, OSError, ValueError) as error:
                     outcome, why = 'skip', str(error)
-            if outcome != 'match' and source is not None and not known_miss and not (job and job.stop.is_set()):
-                fallback, detail = self._attempt_twin(
-                    agent, proj, a, b, source, origin=f" in {other['name']}", mapping=names)
+            if outcome != 'match' and alone and not (job and job.stop.is_set()):
+                fallback, alone_why = function_alone()
                 if fallback == 'match' or not why:
-                    outcome, why = fallback, detail
+                    outcome, why = fallback, alone_why
             now = time.time()
             attempt_row = (proj["id"], b_id, other["id"], a["id"], outcome, why[:WHY_CHARS], now)
-            miss_row = (b_id, self._miss_key(source), proj["id"], now, detail) if fallback == "miss" else None
+            miss_row = (b_id, self._miss_key(source), proj["id"], now, alone_why) if fallback == "miss" else None
             fanout.record_attempt(self.net.project_store(proj['id']), attempt_row, miss_row)
             if outcome != "match":
                 return 0

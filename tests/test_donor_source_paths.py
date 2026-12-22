@@ -80,3 +80,37 @@ def test_inferred_imported_c_reaches_the_rom_judge(tmp_path, monkeypatch):
     assert net.twins.cross_game_results('destination')['counts']=={'miss':1}
     assert net.twins._fork_to_rom(None,proj,donor,{'same':[2]},{2:pb},None)==0
     assert len(calls)==1
+
+
+def test_a_donor_without_a_makefile_builds_its_whole_file_with_this_functions_compiler(tmp_path, monkeypatch):
+    """A decomp decompdecomp itself builds (build.json) declares each file's types and callees in that file: the
+    function alone didn't compile against another game's header, so identical code never transferred."""
+    from decompnet.app import donor_build
+    from decompnet.app.twins import Job, Print
+    from decompnet.project import compiler_for
+    from tests.test_similar_matches import pair as fixture
+    net = fixture.__wrapped__(tmp_path, monkeypatch)
+    root = tmp_path / 'donor'
+    (root / 'src').mkdir(parents=True)
+    (root / 'src/module.c').write_text('typedef int Word;\nWord old(Word x) { return x + 60; }')
+    (root / 'objdiff.json').write_text(json.dumps({'units': [{'name': 'src/module'}]}))
+    with net.store.tx() as db:
+        db.execute('UPDATE projects SET root=? WHERE id=1', (str(root),))
+        db.execute("UPDATE functions SET unit='src/module' WHERE id=1")
+    donor, proj = net.project_row('source'), net.project_row('destination')
+    monkeypatch.setattr(net.forks, 'get', lambda slug: (donor, ForkProject(root), {'platform': 'n64'}))
+    monkeypatch.setattr(net.twins, '_fork_prints', lambda *a, **kw: {1: Print('same', [], 32)})
+    alone, used = [], []
+    monkeypatch.setattr(net.twins, '_attempt_twin',
+                        lambda *a, **kw: alone.append(1) or ('miss', "parse error before `*'"))
+
+    def verify(net_, proj_, fn, other, a, names, settings, *rest, **kw):
+        used.append(settings)
+        return 'match', 'Verified exact.'
+    monkeypatch.setattr(donor_build, 'verify', verify)
+    job = Job()
+    job.cross_exhaustive = True
+    target = net.project_store('destination').one('SELECT * FROM functions WHERE id=2')
+    assert net.twins._fork_to_rom(None, proj, donor, {'same': [2]}, {2: Print('same', [], 32)}, job) == 1
+    assert alone == [1]  # the function by itself still goes first: it matches some the whole file doesn't
+    assert used == [dict(compiler_for(net.cfg(proj), target['vram'], target))]
