@@ -29,6 +29,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from ...kits.visualcpp import pack_name
 from ...network import NetworkError
 from .. import BETA, Compiler, Console
 from ..pc import WindowsPC
@@ -44,9 +45,9 @@ class Xbox(WindowsPC):
     short = "Xbox"
     aliases = ()
     status = BETA
-    compilers = (Compiler("MSVC/7.1", "Visual C++ 7.1", "games made with the XDK from 2003 on"),
-                 Compiler("MSVC/7.0", "Visual C++ 7.0", "games made with earlier XDKs"))  # (+ your XDKs': kit_compilers)
-    packs = (("msvc", "Visual C++ 7.0 and 7.1, the compilers of Xbox games (proprietary)"),
+    compilers = (Compiler("MSVC/7.1", pack_name("MSVC/7.1"), "games made with the XDK from 2003 on"),
+                 Compiler("MSVC/7.0", pack_name("MSVC/7.0"), "games made with earlier XDKs"))  # (+ your XDKs': kit_compilers)
+    packs = (("msvc", "Visual C++ .NET 2002 (7.0) and .NET 2003 (7.1), the compilers of Xbox games (proprietary)"),
              ("ghidra", "finds an Xbox game's functions, and drafts of its code (540 MB, needs Java 21+)"))
     kits = ("xdk",)  # the user's own XDK: its libraries' code set aside, its compiler for early games
     guides = ("x86", "xbox", "cpp")
@@ -77,6 +78,11 @@ class Xbox(WindowsPC):
         from ... import wine
 
         return wine.build_env(always=True)
+
+    def missing_compiler_name(self, compiler_id: str) -> str | None:
+        """An XDK's Visual C++ too (MSVC/xdk-3911), as its kit names it (kits/xdk.py)."""
+        xdk = compiler_id.removeprefix("MSVC/xdk-")
+        return f"XDK {xdk}'s Visual C++" if xdk != compiler_id else super().missing_compiler_name(compiler_id)
 
     def tool_args(self) -> list[str]:
         """The PC's, and the compilers of the kits the user set up (each XDK's own Visual C++: MSVC/xdk-3911)."""

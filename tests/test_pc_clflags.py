@@ -53,7 +53,7 @@ def test_named_flags_are_checked_against_the_files_compiler():
     assert clflags.parse("/GS- /hotpatch", "MSVC/8.0", "x86") == ["/GS-", "/hotpatch"]
     assert clflags.parse("-O1  -Oy-", "MSVC/6.0", "x86") == ["/O1", "/Oy-"]  # (cl.exe takes - for /)
     assert clflags.parse("/Gs4096 /Gs4096", "MSVC/6.0", "x86") == ["/Gs4096"]
-    with pytest.raises(NetworkError, match=r"isn't taken by Visual C\+\+ 6.0 \(x86\)\. Allowed, by group: frame "
+    with pytest.raises(NetworkError, match=r"isn't taken by Visual C\+\+ 6.0 for x86\. Allowed, by group: frame "
                                            r"pointer: /Oy- /Oy;") as said:
         clflags.parse("/GS-", "MSVC/6.0", "x86")
     assert "/hotpatch" not in str(said.value) and "/Gs<bytes>" in str(said.value)

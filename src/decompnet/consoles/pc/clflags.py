@@ -32,6 +32,7 @@ import re
 from dataclasses import dataclass
 
 from ...network import NetworkError
+from .. import compiler_name
 
 X86, X64, BOTH = frozenset({"x86"}), frozenset({"x64"}), frozenset({"x86", "x64"})
 
@@ -222,7 +223,7 @@ def parse(text: str, compiler: str, target: str) -> list[str]:
         entry = lookup(flag)
         if entry is None or not entry.takes(key, target):
             why = "isn't a flag search_flags may try" if entry is None else \
-                f"isn't taken by Visual C++ {compiler.removeprefix('MSVC/')} ({target})"
+                f"isn't taken by {compiler_name('MSVC/' + compiler.removeprefix('MSVC/'))} for {target}"
             raise NetworkError(f"{token!r} {why}. Allowed, by group: {allowed_text(compiler, target)}")
         if entry.group in groups and groups[entry.group] != flag:
             raise NetworkError(f"{groups[entry.group]} and {flag} are one choice ({entry.group}): name one of them")

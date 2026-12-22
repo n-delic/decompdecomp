@@ -47,14 +47,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ...kits.visualcpp import missing_copy_name, pack_name
 from ...network import NetworkError
 from .. import BETA, PROJECT, REBUILD_CHECK, Compiler, Console
 
 MSVC_VERSIONS = ["MSVC/6.0", "MSVC/7.0", "MSVC/7.1",  # the `msvc` pack
                  "MSVC/8.0", "MSVC/8.0SP1", "MSVC/9.0", "MSVC/9.0SP1", "MSVC/10.0", "MSVC/10.0SP1",  # `msvc2005`
                  "MSVC/14.16", "MSVC/14.16-x64"]  # `msvc2015`: its 32-bit compiler and its 64-bit one
-# what the app calls a version whose number alone doesn't say it: 2017's (Visual Studio's year, and its target)
-MSVC_NAMES = {"14.16": "Visual C++ 14.16 (2017)", "14.16-x64": "Visual C++ 14.16 (2017, 64-bit)"}
 X64_SUFFIX = "-x64"  # a 64-bit compiler's version: the rest are 32-bit x86's (Compiler.target)
 # what a project made before Function ID's names were kept is told, once (on_start, ANALYSIS 8)
 REIMPORT_FOR_LIBRARY = ("Reimport to name and set aside library code (Settings, Reimport): decompdecomp now names the "
@@ -74,14 +73,13 @@ class WindowsPC(Console):
     arch = "x86"
     mode = PROJECT
     layout = "Ghidra + objdiff"
-    compilers = tuple(Compiler(v, MSVC_NAMES.get(v.removeprefix("MSVC/"),
-                                                 f"Visual C++ {v.removeprefix('MSVC/').replace('SP', ' SP')}"),
-                               target="x64" if v.endswith(X64_SUFFIX) else "x86")
+    compilers = tuple(Compiler(v, pack_name(v), target="x64" if v.endswith(X64_SUFFIX) else "x86")
                       for v in MSVC_VERSIONS)
-    packs = (("msvc", "Visual C++ 6.0, 7.0 and 7.1, the compilers of PC games (proprietary)"),
-             ("msvc2005", "Visual C++ 2005, 2008 and 2010, the compilers of newer PC games (proprietary, 600 MB)"),
-             ("msvc2015", "Visual C++ 2017, 32- and 64-bit, with its Windows 10 SDK (proprietary, 220 MB; runs "
-                          "through wine on Linux and macOS, which you install)"),
+    packs = (("msvc", "Visual C++ 6.0, .NET 2002 (7.0) and .NET 2003 (7.1), the compilers of PC games (proprietary)"),
+             ("msvc2005", "Visual C++ 2005 (8.0), 2008 (9.0) and 2010 (10.0), the compilers of newer PC games "
+                          "(proprietary, 600 MB)"),
+             ("msvc2015", "Visual C++ 2017 (14.16), 32- and 64-bit, with its Windows 10 SDK (proprietary, 220 MB; "
+                          "runs through wine on Linux and macOS, which you install)"),
              ("ghidra", "finds a PC game's functions, and drafts for platforms m2c can't read (540 MB, needs Java 21+)"))
     kits = ("visualcpp",)  # the user's own Visual C++ copies: games built with a build the packs don't have
     guides = ("x86", "cpp")
@@ -186,6 +184,15 @@ class WindowsPC(Console):
         from . import scratch
 
         return scratch.tool_args(self.kits)
+
+    def compiler_asked(self, asked: str, compilers: list[Compiler]) -> str | None:
+        """By its version alone too, "Visual C++ 9.0 SP1" for MSVC/9.0SP1: its name before it had its product's."""
+        _, product, version = asked.strip().lower().partition("visual c++ ")
+        return super().compiler_asked(asked, compilers) or (
+            super().compiler_asked(f"MSVC/{version.replace(' ', '')}", compilers) if product else None)
+
+    def missing_compiler_name(self, compiler_id: str) -> str | None:
+        return missing_copy_name(compiler_id)
 
     def kit_compilers(self) -> tuple[Compiler, ...]:
         from ... import kits

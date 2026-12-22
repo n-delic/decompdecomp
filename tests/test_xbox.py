@@ -213,7 +213,7 @@ def test_search_flags_tries_named_visual_cpp_71_flags_on_a_file(demo, project):
     code = f"int __fastcall {name.lstrip('_@').split('@')[0]}(int a, int b) {{\n    return (a * 31) ^ (b >> 3);\n}}\n"
     agent, _ = net.local_agent("xbox-agent")
     xbox.set_file_flags(fp, source, ["/Od"])
-    with pytest.raises(Exception, match=r"isn't taken by Visual C\+\+ 7.1"):
+    with pytest.raises(Exception, match=r"isn't taken by Visual C\+\+ \.NET 2003 \(7\.1\) for x86"):
         net.search_flags(agent, slug, name, source=code, flags="/hotpatch")
     said = net.search_flags(agent, slug, name, source=code, flags="/G7")
     assert "none matches" in said and xbox.file_flags(fp, source) == ["/Od"], said

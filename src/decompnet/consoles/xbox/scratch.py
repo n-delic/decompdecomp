@@ -32,6 +32,7 @@ from pathlib import Path
 
 from ... import kits
 from ...forks.project import ForkError
+from .. import compiler_name
 from . import xboxkrnl
 
 MAGIC = b"XBEH"
@@ -320,14 +321,14 @@ def game_info(path: Path) -> dict:
     build = xdk_build(xbe)
     compiler = DEFAULT_COMPILER if build is None or build >= FIRST_71 else "7.0"
     if build is None:
-        why = f"the program has no library version table to say which XDK built it: most were Visual C++ {compiler}"
+        why = f"the program has no library version table to say which XDK built it: most were {compiler_name(f'MSVC/{compiler}')}"
     elif build >= FIRST_71 or build == EXACT_70:
-        why = f"its libraries come from XDK {build}, which ships Visual C++ {compiler}"
+        why = f"its libraries come from XDK {build}, which ships {compiler_name(f'MSVC/{compiler}')}"
     elif (own := _xdk_compiler(build)) is not None:  # (its own 7.0 build)
         compiler, why = own.version, f"its libraries come from XDK {build}: your XDK {build}'s own Visual C++ builds it"
     else:
-        why = (f"its libraries come from XDK {build}, whose compiler is an early Visual C++ 7.0 build: the nearest "
-               f"decompdecomp has is Visual C++ 7.0 (13.00.9466), so some functions may differ by an instruction; "
+        why = (f"its libraries come from XDK {build}, whose compiler is an early build of "
+               f"{compiler_name('MSVC/7.0')}: the nearest decompdecomp has is build 13.00.9466, so some functions may differ by an instruction; "
                f"set up your own XDK {build} in Setup to build with its own")
     if compiler == DEFAULT_COMPILER and sys.platform == "win32":
         # the pack's 7.1 cl.exe doesn't start on Windows itself: its runtime (MSVCR71.dll) isn't in the pack, where
@@ -336,7 +337,7 @@ def game_info(path: Path) -> dict:
         if (own := _own_71(build)) is not None:
             compiler, why = own.version, f"{why}; on Windows your XDK's own copy of it builds ({own.name})"
         else:
-            why += ("; on Windows the msvc pack's Visual C++ 7.1 can't start (its runtime, MSVCR71.dll, isn't in the "
+            why += (f"; on Windows the msvc pack's {compiler_name('MSVC/7.1')} can't start (its runtime, MSVCR71.dll, isn't in the "
                     "pack): set up your own XDK in Setup, whose copy of 7.1 has it")
     regions = ", ".join(n for bit, n in REGIONS.items() if xbe.region & bit) or "unknown region"
     title = xbe.title or path.stem

@@ -91,4 +91,26 @@ async function main() {
   assert.match(notes[1], /built with EE-GCC 2.96 again/);
   assert.match(notes[1], /function it had reopened stays open/);
 }
+/* A suggested compiler's button (steering.js) names it as the server's text beside it does. A version of a pack
+   (MSVC/7.1) isn't a toolchain, so the button read "Use MSVC/7.1". */
+function suggestedCompilerButton() {
+  const ctx = { S: { st: {
+    toolchains: [{ id: "ee-gcc-2.96", name: "its toolchain's" }, { id: "gcc-other", name: "Other GCC" }],
+    consoles: [{ id: "ps2", compilers: [{ id: "ee-gcc-2.96", name: "EE-GCC 2.96" }] },
+      { id: "pc", compilers: [{ id: "MSVC/7.1", name: "Visual C++ .NET 2003 (7.1)" }] }],
+  } }, miniMarkdown: String, clock: String };
+  vm.createContext(ctx);
+  const base = read("base"), source = read("steering");
+  vm.runInContext(base.match(/^const esc = .*$/m)[0] + base.match(/^const plural = .*$/m)[0], ctx);
+  vm.runInContext(source.slice(source.indexOf("function saidHead"), source.indexOf('$("suggestList").onclick')), ctx);
+  const button = (toolchain, flags = [], ranges = []) => ctx.suggestionHtml(
+    { id: 1, agents: ["a"], text: "", toolchain, flags, ranges }).match(/data-apply="1">([^<]*)</)[1];
+  assert.equal(button("MSVC/7.1", [], [[1, 2]]), "Use Visual C++ .NET 2003 (7.1) for 1 part");
+  assert.equal(button("ee-gcc-2.96", ["-O2"]), "Use EE-GCC 2.96 -O2");
+  assert.equal(button("gcc-other"), "Use Other GCC");
+  assert.equal(button("MSVC/unknown"), "Use MSVC/unknown");
+  ctx.S.st = null;  // (the state not read yet)
+  assert.equal(button("MSVC/7.1"), "Use MSVC/7.1");
+}
+suggestedCompilerButton();
 main().catch((error) => { console.error(error); process.exitCode = 1; });

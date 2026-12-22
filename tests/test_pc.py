@@ -205,7 +205,7 @@ def test_a_32_bit_games_project_is_offered_32_bit_compilers_only(tmp_path, monke
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))  # (none: refused before it looks)
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x105, 27027, 1)]))
-    with pytest.raises(ForkError, match=r"14\.16-x64 makes x64 code, and this game is an x86 program"):
+    with pytest.raises(ForkError, match=r"2017 \(14\.16, 64-bit\) makes x64 code, and this game is an x86 program"):
         scratch_pe.create(tmp_path / "project", game, compiler="MSVC/14.16-x64", log=lambda *_: None)
     assert not (tmp_path / "project").exists()
     with pytest.raises(ForkError, match="comes in"):  # (its own, 32-bit: on to the pack it needs)
@@ -1506,7 +1506,10 @@ def test_a_game_of_2005_to_2010_builds_with_its_own_visual_cpp_and_matches(tmp_p
     said = []
     slug = net.import_rom(build / "demoquest.exe", confirmed=True, log=said.append)
     assert net.overview(slug)["rebuild"]["identical"]
-    assert any(f": Visual C++ {version}" in line and "closest" not in line for line in said), said
+    shown = consoles.compiler_name(f"MSVC/{version}")
+    readme = (Path(net.project_row(slug)["root"]) / "README.md").read_text(encoding="utf-8")
+    assert f"\nCompiler: {shown}. Change " in readme
+    assert any(f": {shown}" in line and "closest" not in line for line in said), said
     configure = (Path(net.project_row(slug)["root"]) / "tools" / "configure.py").read_text()
     assert f'MSVC_VERSION = "{version}"' in configure and '"/EHsc"]' in configure
     syms = _map(build / "symbols.map")
@@ -1558,7 +1561,8 @@ def test_a_file_of_a_newer_game_takes_any_installed_packs_visual_cpp(tmp_path, b
     assert scratch_pe.file_compilers(root, "demoquest") == {last: other}
     if built == "10.0SP1":  # 7.1, from the other pack, builds the file too, and compiles add_score otherwise (2005
         # RTM and 7.1 compile it alike): the file keeps its compiler
-        with pytest.raises(NetworkError, match=f"stays with MSVC/{other}: .* no longer match"):
+        stays = re.escape(f"stays with {consoles.compiler_name(f'MSVC/{other}')}: ")
+        with pytest.raises(NetworkError, match=f"{stays}.* no longer match"):
             net.forks.set_file_compiler_by_hand(slug, last, "MSVC/7.1")
         assert scratch_pe.file_compilers(root, "demoquest") == {last: other}
     assert net._function(adder, slug)["status"] == "matched"
@@ -1579,7 +1583,7 @@ def test_agents_divide_a_file_and_give_it_its_own_compiler(pc):
                                 f"_func_{syms['_clamp_s32']:08X}").startswith("✅ src/auto/text_00401000.cpp is divided")
     assert net.overview(slug)["rebuild"]["identical"]
     second = f"src/auto/text_{syms['_clamp_s32']:08X}.cpp"
-    with pytest.raises(NetworkError, match="stays with MSVC/6.0: .* no longer match"):  # player_take_damage, in it
+    with pytest.raises(NetworkError, match=r"stays with Visual C\+\+ 6\.0: .* no longer match"):  # player_take_damage, in it
         net.forks.set_file_compiler_by_hand(slug, second, "MSVC/7.1")
     assert net.forks.split_file(agent, slug, second, f"_func_{syms['_entity_spawn']:08X}").startswith("✅")
     last = f"src/auto/text_{syms['_entity_spawn']:08X}.cpp"
@@ -1674,7 +1678,7 @@ def _settings_choose_visual_cpp_2017(tmp_path):
     said = net.forks.try_compiler(agent, slug, adder, "MSVC/14.16", source=source)  # (2017 compiles it otherwise)
     assert re.search(r"MSVC/14\.16: [\d.]+% match", said) and "stays with MSVC/6.0" in said, said
     assert net.attempt(agent, adder, source, slug)["matched"]
-    with pytest.raises(NetworkError, match="stays with MSVC/6.0: .* no longer match"):
+    with pytest.raises(NetworkError, match=r"stays with Visual C\+\+ 6\.0: .* no longer match"):
         net.forks.set_file_compiler_by_hand(slug, last, "MSVC/14.16")
     assert scratch_pe.file_compilers(root, "demoquest") == {} and net._function(adder, slug)["status"] == "matched"
 
@@ -1754,8 +1758,8 @@ def test_a_game_of_2017_imports_with_its_own_visual_cpp_and_all_of_it_matches(tm
     net = RomNetwork(tmp_path / "app.db", tmp_path)
     said = []
     slug = net.import_rom(build / "demoquest.exe", confirmed=True, log=said.append)
-    assert any(line.endswith(": Visual C++ 14.16") and "closest" not in line for line in said), said
-    assert "it can match: decompdecomp builds with Visual C++ 14.16" in said
+    assert any(line.endswith(": Visual C++ 2017 (14.16)") and "closest" not in line for line in said), said
+    assert "it can match: decompdecomp builds with Visual C++ 2017 (14.16)" in said
     proj = net.project_row(slug)
     root = Path(proj["root"])
     configure = (root / "tools" / "configure.py").read_text()
@@ -1813,7 +1817,7 @@ def test_a_64_bit_game_imports_with_2017s_64_bit_compiler_and_all_of_it_matches(
     said = []
     slug = net.import_rom(exe, confirmed=True, log=said.append)
     assert any(line.startswith("the program: 64-bit (x64), built with Visual C++ 2017") for line in said), said
-    assert "it can match: decompdecomp builds with Visual C++ 14.16-x64" in said
+    assert "it can match: decompdecomp builds with Visual C++ 2017 (14.16, 64-bit)" in said
     proj = net.project_row(slug)
     root = Path(proj["root"])
     assert 'MSVC_VERSION = "14.16-x64"' in (root / "tools" / "configure.py").read_text()
@@ -2052,7 +2056,7 @@ def test_a_game_whose_visual_cpp_is_not_installed_says_which_pack_to_install(tmp
     (tmp_path / "toolchains" / "msvc" / toolchains.MANIFEST).write_text("{}")
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x84, 30729, 300), (0x91, 30729, 1)], linker=(9, 0)))
-    with pytest.raises(ForkError, match="Visual C\\+\\+ 9.0SP1, which comes in Microsoft Visual C\\+\\+ 2005, 2008"):
+    with pytest.raises(ForkError, match="Visual C\\+\\+ 2008 SP1 \\(9.0\\), which comes in Microsoft Visual C\\+\\+ 2005 \\(8.0\\), 2008"):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None)
     assert not (tmp_path / "project").exists()
     # every installed pack goes to the build, 6.0-7.1's last: an older project's configure.py keeps only the last
@@ -2249,7 +2253,7 @@ def test_a_2017_game_without_its_sdk_or_wine_says_so_before_ghidra_runs(tmp_path
     (tmp_path / "toolchains" / "msvc2015" / toolchains.MANIFEST).write_text("{}")
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x105, 27027, 300), (0x102, 27027, 1)], linker=(14, 16)))
-    with pytest.raises(ForkError, match="Visual C\\+\\+ 14.16, which comes in Microsoft Visual C\\+\\+ 2017"):
+    with pytest.raises(ForkError, match="Visual C\\+\\+ 2017 \\(14.16\\), which comes in Microsoft Visual C\\+\\+ 2017 \\(14.16\\)"):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None)
     (tmp_path / "toolchains" / "winsdk-10.0.17763").mkdir()
     (tmp_path / "toolchains" / "winsdk-10.0.17763" / toolchains.MANIFEST).write_text("{}")
@@ -3364,7 +3368,7 @@ def test_a_source_files_code_in_several_places_is_several_spans(tmp_path, monkey
     switched = []
     monkeypatch.setattr(ForkEngine, "set_file_compiler_by_hand",
                         lambda self, slug, source, compiler: switched.append(source))
-    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ 7.1."
+    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ .NET 2003 (7.1)."
     assert switched == [lib]
     assert net.filecompilers._file_of("p", 0x401030) == lib and net.filecompilers._file_of("p", 0x401020) is None
     assert sorted(net.filecompilers.build("p").of) == [0x401000, 0x401010, 0x401030, 0x401040, 0x401060, 0x401070]
@@ -4691,7 +4695,7 @@ def test_the_survey_confirms_another_visual_cpp_and_its_neighbouring_file_applie
     (suggestion,) = net.cfg(net.project_row("p"))["suggestions"]
     assert suggestion["status"] == "applied" and suggestion["ranges"] == [[0x401020, 0x401040]]
     text = net.compiler_map_text("p")
-    assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ 7.1: confirmed by" in text
+    assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ .NET 2003 (7.1): confirmed by" in text
     answer = net.compiler_answer("p")
     assert answer["checks"][0]["status"] == "confirmed" and answer["survey"]["confirmed"] == 1
 
@@ -4707,7 +4711,7 @@ def test_a_functions_brief_says_when_the_map_says_its_file_looks_built_by_anothe
     assert net.filecompilers.survey("p")["confirmed"] == 2
     source = "src/auto/text_00401030.cpp"
     assert net.filecompilers.brief("p", net._function("_func_00401030", "p"), source) == [
-        f"The compiler map says {source} looks built by Visual C++ 7.1: if it won't match, "
+        f"The compiler map says {source} looks built by Visual C++ .NET 2003 (7.1): if it won't match, "
         'try_compiler("_func_00401030", "MSVC/7.1").']
     assert net.filecompilers.brief("p", net._function("_func_00401000", "p"), "src/auto/text_00401000.cpp") == []
 
@@ -4833,7 +4837,7 @@ def test_a_suggested_file_compiler_both_neighbours_refute_is_a_quirk(tmp_path, m
     assert check["status"] == "quirk" and not switched
     assert net.cfg(net.project_row("p"))["suggestions"][0]["status"] == "dismissed"
     note = net.store.one("SELECT text FROM notes WHERE function_id=?", net._function("_func_00401020", "p")["id"])
-    assert "Range check #1" in note["text"] and "matches with Visual C++ 7.1" in note["text"]
+    assert "Range check #1" in note["text"] and "matches with Visual C++ .NET 2003 (7.1)" in note["text"]
 
 
 def test_a_neighbouring_file_nobody_can_tell_yet_goes_to_an_agent(tmp_path, monkeypatch):
@@ -5059,13 +5063,13 @@ def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, mon
     proj, _, cfg = net.forks.get("p")
     net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/14.16"})
     ov = net.overview("p")  # (a project made before file_compilers.json: Settings has no compiler for it)
-    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 14.16 (2017)")
+    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 2017 (14.16)")
     scratch_pe.compilers_file(root, "game").write_text("{}")  # its own is .decomp.wtf.json's, 6.0, changed since
     ov = net.overview("p")
     assert ov["compiler_label"] == ov["compiler"]["name"] == "Visual C++ 6.0" and ov["compiler_name"] == "MSVC/14.16"
     monkeypatch.setattr(type(net), "project_missing", lambda self, proj: "its folder isn't there")
     ov = net.overview("p")  # (what the database knows, for a project whose folder is missing)
-    assert ov["missing"] and ov["compiler_label"] == "Visual C++ 14.16 (2017)"
+    assert ov["missing"] and ov["compiler_label"] == "Visual C++ 2017 (14.16)"
     # GameCube, Wii and DS projects keep what their header said: their consoles name their CodeWarriors so
     assert ForkEngine._compiler_label({"compiler": "GC/1.3.2"}, {}) == "CodeWarrior GC/1.3.2"
     assert ForkEngine._compiler_label({"compiler": "DS/2.0/sp1p5"}, {}) == "CodeWarrior for DS 2.0/sp1p5"
@@ -6403,3 +6407,55 @@ def test_configure_builds_a_file_with_the_second_of_two_copies_of_one_build_numb
     sp1 = make_vc(tmp_path / "sp1", "14.0.50727.762").resolve() / "bin/cl.exe"
     toolchains.install("visualcpp", folder=tmp_path / "sp1", accept_license=True, log=lambda *_: None)
     assert built_with("own-14.0.50727", "own-14.0.50727.762") == [rtm, str(sp1)]
+
+
+def test_a_pack_compiler_is_named_by_its_product_and_version():
+    """The packs' compilers are named as a game built with them is ("Visual C++ 2008 SP1", once "Visual C++ 9.0 SP1"),
+    with the version their id has, and by every console that lists one: consoles.compiler_name takes the first
+    console's entry (the Xbox's for 7.0 and 7.1), so two names for one id would show a different one by screen."""
+    from decompnet.consoles.pc import MSVC_VERSIONS
+
+    names = {"MSVC/6.0": "Visual C++ 6.0", "MSVC/7.0": "Visual C++ .NET 2002 (7.0)",
+             "MSVC/7.1": "Visual C++ .NET 2003 (7.1)", "MSVC/8.0": "Visual C++ 2005 (8.0)",
+             "MSVC/8.0SP1": "Visual C++ 2005 SP1 (8.0)", "MSVC/9.0": "Visual C++ 2008 (9.0)",
+             "MSVC/9.0SP1": "Visual C++ 2008 SP1 (9.0)", "MSVC/10.0": "Visual C++ 2010 (10.0)",
+             "MSVC/10.0SP1": "Visual C++ 2010 SP1 (10.0)", "MSVC/14.16": "Visual C++ 2017 (14.16)",
+             "MSVC/14.16-x64": "Visual C++ 2017 (14.16, 64-bit)"}
+    assert list(names) == MSVC_VERSIONS
+    assert {cid: consoles.compiler_name(cid) for cid in names} == names
+    for console in ("pc", "xbox"):
+        listed = {c.id: c.name for c in consoles.get(console).compilers if c.id in names}
+        assert listed and listed == {cid: names[cid] for cid in listed}, console
+    described = dict(consoles.get("pc").packs)
+    for cid, name in names.items():  # (what its pack is called names it so too: "2008 (9.0)", its SP1 or not)
+        pack = scratch_pe.compiler_pack(cid.removeprefix("MSVC/"))
+        short = name.removeprefix("Visual C++ ").replace(" SP1", "").replace(", 64-bit", "")
+        assert short in toolchains.get(pack).name and short in described[pack], cid
+
+
+def test_an_agent_can_suggest_a_compiler_by_its_id_its_name_or_its_version(tmp_path, monkeypatch):
+    """suggest took "Visual C++ 7.1" when that was the compiler's name: its product's name is taken now, and its
+    version alone still is."""
+    net, _, _ = _file_compiler_project(tmp_path, monkeypatch, {})
+    agent = net.local_agent("autopilot")[0]
+    for asked in ("MSVC/7.1", "Visual C++ .NET 2003 (7.1)", " visual c++ 7.1"):
+        net.suggest(agent, "p", f"asked as {asked}", compiler=asked)
+    (suggestion,) = net.cfg(net.project_row("p"))["suggestions"]
+    assert suggestion["toolchain"] == "MSVC/7.1"
+    with pytest.raises(NetworkError, match="no compiler 'Visual C.. 7.2' for this game; its own: MSVC/6.0"):
+        net.suggest(agent, "p", "no such one", compiler="Visual C++ 7.2")
+    pc = consoles.get("pc")
+    assert pc.compiler_asked("Visual C++ 9.0 SP1", pc.compilers) == "MSVC/9.0SP1"
+    assert pc.compiler_asked("9.0 SP1", pc.compilers) is None
+
+
+@pytest.mark.parametrize("cid, name", [
+    ("MSVC/own-15.0.30729", "your Visual C++ 2008 SP1 (15.0.30729)"),
+    ("MSVC/own-14.0.50727.762", "your Visual C++ 2005 SP1 (14.0.50727.762)"),
+    ("MSVC/own-19.16.27027-x64", "your Visual C++ 2017 (19.16.27027, 64-bit)"),
+    ("MSVC/xdk-3911", "XDK 3911's Visual C++"),
+    ("MSVC/own-7.0.1", "MSVC/own-7.0.1"),  # (no Visual C++ it could be)
+    ("MSVC/9.9", "MSVC/9.9")])
+def test_a_copy_that_isnt_set_up_is_named_from_its_id(cid, name):
+    """A project can name a copy of the user's own that isn't set up here: errors said "MSVC/own-15.0.30729"."""
+    assert consoles.compiler_name(cid) == name

@@ -239,8 +239,11 @@ Example: PC has Visual C++ 6.0 to 2010, and you want Visual C++ 2012 (11.0).
    first Windows function it doesn't have and names it (2010's compiler needed `msvcp100.dll` beside it; 2005's and
    later linkers stop at `lstrcmpiW` in wibo 1.2.0). A Linux compiler needs nothing; a 32-bit one may need
    `requires = ["runtime-i386"]`.
-4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. A ROM console's compilers are its
-   `compilers` tuple: `Compiler(id, name, built, guess)` (see `consoles/ps2/__init__.py`).
+4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. The app names it by its product
+   (`pack_name` in `kits/visualcpp.py`), so its version must be in `VISUAL_STUDIO` there, or in `PACK_VERSIONS` when a
+   Rich header calls it something else (14.16 is 14.1); without either, decompdecomp stops with a `KeyError` as it
+   starts. A ROM console's compilers are its `compilers` tuple: `Compiler(id, name, built, guess)` (see
+   `consoles/ps2/__init__.py`).
 5. **Which game used it.** PC reads the program's Rich header: `RICH_COMPILERS` in `consoles/pc/scratch.py`
    already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates (`RELEASES` and
    `VISUAL_STUDIO` are in `kits/visualcpp.py`, which names a copy of the user's own by them too). `RICH_BUILDS`

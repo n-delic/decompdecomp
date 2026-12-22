@@ -1070,7 +1070,7 @@ subdir = "ps3dev"
 platforms = ["macos-x86_64"]
 
 [msvc]
-name = "Microsoft Visual C++ 6.0, 7.0 and 7.1 (PC)"
+name = "Microsoft Visual C++ 6.0, .NET 2002 (7.0) and .NET 2003 (7.1) for PC"
 kind = "compiler-pack"
 platform = "PC"
 license = "proprietary"
@@ -1105,7 +1105,7 @@ platforms = ["windows-x86_64"]
 # with; RTM is there for the rest (#42): try_compiler and Settings switch a file to it. wibo has no msvcp100.dll of its own (2010's compiler calls a few of its functions), so 2010's Bin gets the
 # Visual C++ 2010 redistributable's, from the archive the CodeWarrior pack (mwcc) already pins.
 [msvc2005]
-name = "Microsoft Visual C++ 2005, 2008 and 2010 (PC)"
+name = "Microsoft Visual C++ 2005 (8.0), 2008 (9.0) and 2010 (10.0) for PC"
 kind = "compiler-pack"
 platform = "PC"
 license = "proprietary"
@@ -1188,7 +1188,7 @@ keep = { "Include/10.0.17763.0/shared" = "Include", "Include/10.0.17763.0/um" = 
 # 2005-2010), and Visual C++ 2015 (Update 3) is to join this pack beside 2017, both run through wine. An install is
 # filed under its id, so the id was chosen before anyone installed the pack; its name says 2015 once 2015 is in it.
 [msvc2015]
-name = "Microsoft Visual C++ 2017 (PC)"
+name = "Microsoft Visual C++ 2017 (14.16) for PC"
 kind = "compiler-pack"
 platform = "PC"
 license = "proprietary"

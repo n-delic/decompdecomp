@@ -28,8 +28,8 @@ const project = (platform, id, label) => ({
 const chips = () => get("phChips").innerHTML;
 const show = (ov) => { ctx.S.ov = ov; ctx.renderHeader(ov); };
 
-show(project("pc", "MSVC/14.16", "Visual C++ 14.16 (2017)"));
-assert.match(chips(), />Visual C\+\+ 14\.16 \(2017\)</);
+show(project("pc", "MSVC/14.16", "Visual C++ 2017 (14.16)"));
+assert.match(chips(), />Visual C\+\+ 2017 \(14\.16\)</);
 assert.doesNotMatch(chips(), /CodeWarrior/);
 show(project("nds", "DS/2.0", "CodeWarrior for DS 2.0"));
 assert.match(chips(), />CodeWarrior for DS 2\.0</);

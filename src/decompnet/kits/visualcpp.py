@@ -27,6 +27,7 @@ headers are found beside the copy (Windows Kits) when they are there; verify say
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from . import Kit, OwnCompiler, file_version, find, folders
@@ -139,9 +140,40 @@ def product_name(version: str, number: int | None, revision: int | None = None) 
 
 
 def product_of(build: str) -> str:
-    """product_name for a copy's compiler, by its c2.dll file version ("14.0.50727.762": Visual C++ 2005 SP1)."""
+    """product_name for a copy's compiler, by its c2.dll file version ("14.0.50727.762": Visual C++ 2005 SP1), or by
+    its first three numbers, as most ids have it."""
     version, number = rich_version(build)
-    return product_name(version, number, int(build.split(".")[3]))
+    return product_name(version, number, *map(int, build.split(".")[3:]))
+
+
+def copy_name(build: str, x64: bool) -> str:
+    """What the app calls the compiler of a copy of the user's own."""
+    return f"your {product_of(build)} ({build}{', 64-bit' if x64 else ''})"
+
+
+def missing_copy_name(compiler_id: str) -> str | None:
+    """copy_name for a copy that isn't set up here, from the build in its id (MSVC/own-15.0.30729-x64); None: not one."""
+    m = re.fullmatch(r"MSVC/own-((\d+)\.\d+\.\d+(?:\.\d+)?)(-x64)?", compiler_id)
+    return copy_name(m[1], bool(m[3])) if m and int(m[2]) >= FIRST else None
+
+
+# the packs' versions that VISUAL_STUDIO has under another key: 2017's last toolset is 14.16, a Rich header's 14.1
+PACK_VERSIONS = {"14.16": "14.1"}
+
+
+def pack_name(compiler_id: str) -> str:
+    """A compiler of the packs as people name it, with the version its id has: "Visual C++ 2008 SP1 (9.0)" is
+    MSVC/9.0SP1, "Visual C++ 2017 (14.16, 64-bit)" is MSVC/14.16-x64. The product is product_name's, as a game's
+    compiler and a copy of the user's own are named. The version stays because agents give try_compiler the id, and
+    a game's own name has it too (Build.compiler)."""
+    version = compiler_id.removeprefix("MSVC/")
+    base, _, service_pack = version.removesuffix("-x64").partition("SP")
+    known = PACK_VERSIONS.get(base, base)
+    name = product_name(known, None) + (f" SP{service_pack}" if service_pack else "")
+    detail = [base] if VISUAL_STUDIO[known] != base else []  # (6.0 is its product's name already)
+    if version.endswith("-x64"):
+        detail.append("64-bit")
+    return f"{name} ({', '.join(detail)})" if detail else name
 
 
 class VisualCpp(Kit):
@@ -217,8 +249,7 @@ class VisualCpp(Kit):
             cid = f"own-{short}{suffix}"
             if taken.get(cid) not in (None, build):  # (an earlier copy of another build took this id)
                 cid = f"own-{build}{suffix}"
-            name = f"your {product_of(build)} ({build}{', 64-bit' if suffix else ''})"
-            out.append(OwnCompiler(cid, name, find(bin_, "cl.exe"),
+            out.append(OwnCompiler(cid, copy_name(build, bool(suffix)), find(bin_, "cl.exe"),
                                    tuple(p for p in (include, old_sdk, *self.sdk(folder, build)) if p is not None),
                                    runner=runner, build=build))
         return out
