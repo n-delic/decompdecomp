@@ -300,6 +300,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   counter by one and its scaled value, `for (j = 0; j < 16; j++, p++) { .. (f32)(j * 2 - 16) .. }`, the cursor stepped in the header.
   `j += 2` is not enough (2005; 0 with the unit counter). A `div.s` by a power of two is `/ (f32)16`: `/ 16.0f` becomes a product, and a local
   for it swaps `$f0`/`$f2` (docs/learnings/finding/ido-o2-unit-counter-second-induction-variable.md).
+- **IDO `-O2`, `andi 0x3; negu; beqz` before a loop and then four copies of a body with an `if`/`else` in it (`*d = bit ? *s++ : 0.0f`), and a
+  record pointer stepped in place (`addiu $a2, $a2, 8; bnel ..; lw $a2, 8($s0)`):** one `while (n != 0)` with an `s32` mask, and one local for
+  the pointer, stepped, stored back and read again through (18582 -> 0 from m2c's draft by library steps alone; decomp-repair #4553,
+  docs/learnings/function/ido-o2-bit-select-copy-unrolled-with-if-else.md).
 - **IDO `-O2`, a loop written as the target shows it, unrolled twice (`if (n & 1) { i = 1; BODY } do { i += 2; BODY BODY } while (i != n);`):**
   one `for (i = 0; i < n; i++)`; its record pointer read again for each record and the reads written as members (`v->x += d->x`, not
   `v->x = *(f32 *)(o + 0xF0) + d->x`); then two registers exchanged in every row is the order of the two loads before the loop (list
