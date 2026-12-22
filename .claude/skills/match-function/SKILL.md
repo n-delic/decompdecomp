@@ -298,6 +298,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `$a3` returned after every call: one status local (2253 -> 243 -> 43 -> 15 -> 0; decomp-repair `peeled_byte_checksum_for`,
   `block_tail_same_return_drop`, `status_pair_one_local`, `unused_result_callee_void`,
   docs/learnings/function/ido-o2-pak-id-read-void-callee-checksum-and-status-pair.md).
+- **IDO `-O2`, a loop over a stack buffer that adds its counter to the buffer's address each pass (`addu $v0, $a3, $v1; lbu 0($v0)`), with
+  `addiu $a3, $sp, K` in branch slots, where ours steps a pointer to an end address:** the element is `*(&buf[0] + i)` or `p[i]` on a pointer
+  local, not `buf[i]` (1540 -> 0; decomp-repair `accumulated_element_address_sum`, from m2c's draft
+  `m2c_frame_bytes_or_unrolled_for`; docs/learnings/function/ido-o2-buffer-element-address-sum-keeps-counter.md).
 - **IDO `-O2`, m2c's `M2C_UNK sp60; u16 sp54; s32 sp50;` where `sp60` and `sp54` only end pointer walks from `&sp50`:** one record read into
   the frame, its names compared with `for (i = 0; i < 16; i++) { if (dir.game_name[i] != arg3[i]) { fail = 1; break; } }`; the ends are
   IDO's, not locals (libultra's pak file search; 718 for 71 attempts, the SDK's shape 0 at once, from the draft 674 -> 619 -> 18 -> 0;
