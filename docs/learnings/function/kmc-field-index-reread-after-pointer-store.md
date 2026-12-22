@@ -41,6 +41,15 @@ The app recorded the match (155 -> 0) with the `s32 i` source.
 decomp-repair `field_index_reread_split` (rules/field_index_reread_split.json, PR #4085) writes it: one child from the
 saved best, judged 0; no child on the matched source.
 
+A twin setter in the same game (same shape, its lookups written halfword table first: `v = D88[..]; b = D80[..];`)
+matched the same way (155 -> 0), and confirmed which read takes the local: in both targets it is the *first* of the two
+`lh`, the register that indexes the halfword table (`lui $at, %hi(T); addu $at, $at, $v1`). There the local is the
+*first* statement's read (`int i` read above the callback stores, `v = D88[i]; b = D80[*(s16 *)(p + 0x50)];`: 0), and
+the rule's old child, the second statement's read, scored 10; how many stores the local is read above made no
+difference (above one or both: 0). `field_index_reread_split` now tries a site for the first read first, taken only when
+the target's first load register indexes the first statement's table, and keeps the old site otherwise (decomp-repair
+PR #4088: one child on each function, both 0).
+
 Failed experiments that would otherwise be repeated:
 
 - `volatile` on both field reads, in either order: 920 to 930.
