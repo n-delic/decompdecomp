@@ -181,8 +181,54 @@ def test_the_symlink_member_is_refused(tmp_path):
 def test_the_background_runner_never_raises_and_reports(pin, package, monkeypatch):
     monkeypatch.setattr(nl, "ensure_repair_library", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
     runner = nl.RepairLibrary(delay=0)
-    runner._run()  # a failure is logged, not raised into the thread
+    runner._check()  # a failure is logged, not raised into the thread
     assert runner.state == "" and runner.snapshot() is None
+
+
+def test_a_running_app_builds_a_pin_that_changed_under_it(pin, package, monkeypatch):
+    pinned, built = {"ref": REF}, []
+    monkeypatch.setattr(nl, "repair_library_pin", lambda: dict(pinned))
+
+    def ensure(*args):
+        built.append(pinned["ref"])
+        (package / "bin" / nl._rust_lib_name()).write_bytes(b"lib")
+        (package / "bin" / nl.REPAIR_LIBRARY_MARK).write_text(pinned["ref"] + "\n")
+        return True
+
+    monkeypatch.setattr(nl, "ensure_repair_library", ensure)
+    monkeypatch.setattr(nl, "package_folder", lambda: package)
+    runner = nl.RepairLibrary(delay=0)
+    runner._check()
+    runner._check()  # current: nothing to do
+    assert built == [REF]
+    pinned["ref"] = "b" * 40  # a pull
+    runner._check()
+    assert built == [REF, "b" * 40] and runner.state == "installed"
+
+
+def test_a_pin_that_did_not_build_waits_before_it_is_tried_again(pin, package, monkeypatch):
+    pinned, tried, now = {"ref": REF}, [], [1000.0]
+    monkeypatch.setattr(nl, "repair_library_pin", lambda: dict(pinned))
+    monkeypatch.setattr(nl, "package_folder", lambda: package)
+    monkeypatch.setattr(nl, "ensure_repair_library", lambda *a: tried.append(pinned["ref"]) or False)
+    monkeypatch.setattr(nl.time, "monotonic", lambda: now[0])
+    runner = nl.RepairLibrary(delay=0)
+    runner._check()
+    runner._check()
+    assert tried == [REF]
+    now[0] += nl.RETRY_SECONDS
+    runner._check()
+    pinned["ref"] = "b" * 40  # another pin is tried at once
+    runner._check()
+    assert tried == [REF, REF, "b" * 40]
+
+
+def test_the_background_runner_keeps_watching_until_stopped(monkeypatch):
+    monkeypatch.setattr(nl, "PIN_CHECK_SECONDS", 0)
+    runner, checks = nl.RepairLibrary(delay=0), []
+    monkeypatch.setattr(runner, "_check", lambda: checks.append(1) or (len(checks) == 3 and runner.stop()))
+    runner._run()
+    assert len(checks) == 3
 
 
 def test_the_search_engine_library_is_the_one_built_from_the_pin(pin, package, tmp_path, monkeypatch):

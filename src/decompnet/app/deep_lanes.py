@@ -73,7 +73,8 @@ def uncoordinated_reason(net, slug, *, rank_candidates=False, all_repairs=False)
         if not rust_permuter._lanes_supported(rust_permuter.program()):
             return 'this gateway did not answer `deep-lanes --help` (it is asked again in a few seconds)'
         if native_library.engine_library() is None:
-            return "the decomp-repair engine library for the pinned release is not installed yet (it is built in the background)"
+            return ("the decomp-repair engine library for the pinned release is not installed: "
+                    f"{rust_permuter.missing_library_reason(native_library)}")
         return ''
     except Exception as error:  # (whatever cannot be told: a child per lane is always correct)
         log.debug('Could not tell whether the deep lanes can share one process', exc_info=True)

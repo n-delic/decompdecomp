@@ -35,6 +35,8 @@ class Monitor:
                              detail=str(detail or ''), stoppable=stoppable, cpu_percent=None))
         if compiling := native_library.compiler.snapshot():
             add('native', 'library', 'Compiling the repair library', compiling['state'], detail=compiling['detail'])
+        if library := native_library.repair_library.snapshot():  # (cargo runs to its end: there is nothing to stop)
+            add('native', 'repair-library', 'Building the Rust repair library', library['state'], detail=library['detail'], stoppable=False)
         if building := rt64_autobuild.build.snapshot():
             add('native', 'rt64', 'Building the RT64 adapter', building['state'], detail=building['detail'])
         startup = getattr(self.net, 'startup', None)

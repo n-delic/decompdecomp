@@ -25,6 +25,7 @@ import sys
 import sysconfig
 import tarfile
 import threading
+import time
 import tomllib
 import urllib.request
 from contextlib import contextmanager
@@ -39,6 +40,8 @@ KERNEL_SECONDS = 600
 BATCH_SECONDS = 1800  # the largest modules take minutes each
 MODULES_PER_JOB = 4
 START_AFTER_SECONDS = 60  # leave the app's own startup work the machine first
+PIN_CHECK_SECONDS = 60    # how often a running app looks for a pin it has not built
+RETRY_SECONDS = 1800      # before a pin that did not build (no network, no cargo) is tried again
 
 
 def package_folder() -> Path | None:
@@ -629,28 +632,46 @@ def engine_library(package: Path | None = None) -> Path | None:
 
 class RepairLibrary:
     """`ensure_repair_library` in the background: the app starts at once and the library is built behind it, at low priority. Processes
-    that start after it is installed (the repair proposals, permuter workers) use it; the app itself from its next start."""
+    that start after it is installed (the repair proposals, permuter workers) use it; the app itself from its next start.
+
+    It keeps watching the pin. A checkout that is pulled under a running app names a new library at once (`repair_library_pin` reads the
+    file each time) and `engine_library` then has none, so every deep search ran in Python until somebody restarted the app."""
 
     def __init__(self, *, delay: float = START_AFTER_SECONDS):
         self.delay = delay
         self.stopping = threading.Event()
         self.thread = None
         self.state = ""
+        self._failed = None  # (ref, when) of the last pin that did not build
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self._run, daemon=True, name="repair-library")
         self.thread.start()
 
     def _run(self) -> None:
-        if self.stopping.wait(self.delay):
-            return
-        self.state = "building"
+        wait = self.delay
+        while not self.stopping.wait(wait):
+            self._check()
+            wait = PIN_CHECK_SECONDS
+
+    def _check(self) -> None:
+        """Build and install the pinned library when the installed one is another."""
+        ref = ""
         try:
-            ok = ensure_repair_library()
-            self.state = "installed" if ok else ""
-        except Exception:  # an optional speed-up: its thread says why and ends
+            pin = repair_library_pin()
+            if pin is None or not repair_library_outdated():
+                return
+            ref = pin["ref"]
+            if self._failed and self._failed[0] == ref and time.monotonic() - self._failed[1] < RETRY_SECONDS:
+                return
+            self.state = "building"
+            if ensure_repair_library():
+                self.state, self._failed = "installed", None
+                log.info("the Rust repair library %s is installed", ref[:12])
+                return
+        except Exception:  # an optional speed-up: its thread says why and carries on
             log.exception("building the Rust repair library stopped")
-            self.state = ""
+        self.state, self._failed = "", (ref, time.monotonic())
 
     def stop(self) -> None:
         self.stopping.set()
@@ -659,7 +680,7 @@ class RepairLibrary:
         if self.state != "building":
             return None
         return {"state": "stopping" if self.stopping.is_set() else "running",
-                "detail": "Building the Rust repair library. The app uses it from its next start."}
+                "detail": "Building the Rust repair library. Deep searches use Rust again when it is installed."}
 
 
 repair_library = RepairLibrary()
