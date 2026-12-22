@@ -391,6 +391,12 @@ class Console:
         gets whole overlays from the disc (PS1, PS2) has their data in the segments already."""
         return []
 
+    def loader_images(self, image: bytes, segments: list[dict]) -> list[tuple[int, int, int]]:
+        """(rom_start, vram, vram_end) of each file the game's own loader code copies to a fixed address, read from
+        that code and its table in the ROM. The judge reads the data of a function inside such a file from it,
+        whatever address the split gave the function."""
+        return []
+
     def import_pointer_is_data(self, image, offset):
         """Recognise a word whose native container gives it a data role."""
         return False

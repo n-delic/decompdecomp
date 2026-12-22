@@ -7,11 +7,12 @@ left to put right. ROM mode, MIPS (the only linker that compares a candidate's o
 """
 import json
 
+from .. import consoles
 from ..arch import mips
 from ..network import NetworkError
 
 # Raised when this check has to run again on every project (a config key, so it runs once per project)
-REVISION = 1
+REVISION = 2
 KEY = "constants_checked"
 # The judge's problems that say the constants alone are wrong (rom/match.py's `verify_data`)
 DATA_PROBLEMS = ("your data for ", "your constant for ")
@@ -38,8 +39,9 @@ def _addresses(fn) -> set[int]:
     return found
 
 
-def _unmapped(net, proj, fn) -> bool:
-    """Whether the function loads from an address no mapping has bytes for, where the judge used to compare nothing."""
+def _unchecked(net, proj, fn, loaded) -> bool:
+    """Whether the function loads from an address where the judge used to compare nothing, or another file's bytes:
+    one no mapping has bytes for, or one only the game's loader table maps (`Console.loader_images`)."""
     addresses = _addresses(fn)
     if not addresses:
         return False
@@ -47,9 +49,21 @@ def _unmapped(net, proj, fn) -> bool:
     if not hasattr(read, "own_image"):
         return False
     try:
-        return any(read(address, 4) is None for address in addresses)
+        if any(read(address, 4) is None for address in addresses):
+            return True
     except NetworkError:  # several overlays hold the address: the judge never skipped that
         return False
+    offset = fn.get("rom_offset")
+    return offset is not None and any(
+        start <= offset < start + end - vram and any(vram <= address < end for address in addresses)
+        for start, vram, end in loaded)
+
+
+def _loader_images(net, proj) -> list[tuple[int, int, int]]:
+    cfg = net.cfg(proj)
+    if not cfg.get("platform"):
+        return []
+    return consoles.get(cfg["platform"]).loader_images(net._rom(proj)[0], cfg["segments"])
 
 
 def run(net, proj, log=print) -> int:
@@ -58,7 +72,8 @@ def run(net, proj, log=print) -> int:
     big_endian = bool(net.cfg(proj).get("big_endian", True))
     matched = store.all("SELECT * FROM functions WHERE project_id=? AND status='matched' AND gone_mark IS NULL",
                         proj["id"])
-    suspects = [fn for fn in matched if _unmapped(net, proj, dict(fn) | {"big_endian": big_endian})]
+    loaded = _loader_images(net, proj) if matched else []
+    suspects = [fn for fn in matched if _unchecked(net, proj, dict(fn) | {"big_endian": big_endian}, loaded)]
     wrong = []
     for done, fn in enumerate(suspects, 1):
         getattr(log, "check_cancel", lambda: None)()

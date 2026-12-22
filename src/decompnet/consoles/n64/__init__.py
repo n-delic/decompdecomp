@@ -645,6 +645,14 @@ class Nintendo64(Console):
 
         return [(row.start, row.vram, row.vram_end) for row in read(image, resident(segments))]
 
+    def loader_images(self, image, segments):
+        from .indexed_dma_directory import read
+        from .overlay_records import resident
+
+        mapped = [(s["rom_start"], s["rom_end"], s["vram"]) for s in segments]
+        return [(bank.start, bank.vram, bank.vram + bank.end - bank.start)
+                for bank in read(image, resident(segments), mapped=mapped)]
+
     def import_pointer_is_data(self, image, offset):
         from .packed_pointers import is_data
 

@@ -732,8 +732,13 @@ def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
                     # last: the ranges above can be data proven to be loaded elsewhere
                     cfg = net.cfg(proj)
                     if cfg.get("platform"):
-                        overlays = consoles.get(cfg["platform"]).overlay_images(rom, cfg["segments"])
+                        console = consoles.get(cfg["platform"])
+                        overlays = console.overlay_images(rom, cfg["segments"])
                         banks.extend(split.own_images(cfg["segments"], overlays))
+                        # First: the loader's own proof outranks every guess above, and holds where the split put
+                        # the code at another address (an import merged nine of one game's files into a segment).
+                        banks[:0] = [(start, start + end - vram, start, vram, end)
+                                     for start, vram, end in console.loader_images(rom, cfg["segments"])]
                 break
         if isinstance(cache, OrderedDict):
             _lru_put(cache, key, (rom_entry, banks), MAX_IMAGES)

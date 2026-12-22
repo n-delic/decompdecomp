@@ -330,8 +330,12 @@
 
 - Done (MIPS ROM mode): a candidate's constants that no segment maps are compared with the bytes loaded with the
   function's code at its ROM-to-RAM offset (the judge took them for .bss and accepted any value), and Check again
-  reopens matches saved with wrong ones. Planned: find where an overlay keeps data the game loads apart from its
-  code (one N64 game does); constants there are still not compared.
+  reopens matches saved with wrong ones.
+- Done (N64): where the game's own indexed loader copies each file to a fixed address, the constants of code inside
+  that file are compared with it, whatever address the import gave the code; Check again judges those matches again.
+  Planned: place existing projects' functions at the loader's address too (only a reimport does now; one platformer
+  imported before the recogniser has five overlay segments at another address), and read the files of other loader
+  shapes and of PS1, PS2 and PSP games, whose constants outside a mapped segment are still not compared.
 
 - N64 reimport stages non-overlapping existing entries omitted by the new split when the analysis image and each
   body still match. It retains them only when a temporary split reproduces both the new and existing bodies.
