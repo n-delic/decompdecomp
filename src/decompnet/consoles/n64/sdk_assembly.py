@@ -505,10 +505,19 @@ LIBGCC = {
 }
 _R_MIPS_26, _R_MIPS_HI16, _R_MIPS_LO16 = 4, 5, 6
 
+# KMC libgcc's __udivdi3 is hand-written: a 24-byte dispatcher on the divisor's high word and two division bodies.
+# A game with them left the dispatcher open for agents (autopilot tried it 12 times). Each digest is of the body with
+# its `j` target fields cleared, and the only relocations are those jumps. {digest: (name, size, jump offsets)}.
+KMC_UDIVDI3 = {
+    '97ebc177e559da7e03c1e385349a79121be3dc9bd1055b36f580d5c08143bc3a': ('__udivdi3', 24, (8, 16)),
+    '1da2bf942db1bba0ab5020df7e3bc338327dd0eff0ffbaf32515f6d06459df89': ('__udivdi3_by_64', 252, (140,)),
+    '3ef361f82c1f9fedfadffaf70b41016c19ce7dd0bcbf97311ba6b3e1ff0f63d8': ('__udivdi3_by_32', 200, (144,)),
+}
+
 SIZES = tuple(sorted({size for _, size, _, _ in KNOWN.values()} | {size for size, _ in _MTX_CAT_ASM}
                      | {size for _, size, _ in KNOWN_C.values()} | {size for _, size, _ in KMC_ASSEMBLY.values()}
                      | {size for _, size, _, _ in LIBLEO_ASSEMBLY.values()}
-                     | {size for _, size, _, _ in LIBGCC.values()}))
+                     | {size for _, size, _, _ in LIBGCC.values()} | {size for _, size, _ in KMC_UDIVDI3.values()}))
 
 
 # The cartridge's entry stub (libultra's makerom boot code, which the port replaces with its own start-up): clear BSS
@@ -587,6 +596,28 @@ def identify(code,big_endian=True):
                 if digest == '0d2684bf636120d0ea3abd316796881b67f36d7ca1c8269ff33656065be940eb' else {})}
 
 
+def _kmc_udivdi3(code, triples, words):
+    """One of KMC's three __udivdi3 bodies (see KMC_UDIVDI3), or None."""
+    offsets = tuple(sorted(at for at, _, _ in triples))
+    if any(kind != _R_MIPS_26 or at % 4 or not 0 <= at < len(code) or words[at // 4] >> 26 != 2 for at, kind, _ in triples):
+        return None
+    masked = [w & 0xFC000000 if i * 4 in offsets else w for i, w in enumerate(words)]
+    digest = hashlib.sha256(b''.join(w.to_bytes(4, 'big') for w in masked)).hexdigest()
+    found = KMC_UDIVDI3.get(digest)
+    if not found or found[1] != len(code) or found[2] != offsets:
+        return None
+    name, size, _ = found
+    if len(offsets) == 2:
+        # the dispatcher is told by where it goes, never by its shape: the two bodies sit side by side in the library,
+        # the 32-bit divisor's (jumped to first) right after the 252-byte 64-bit one
+        by_32, by_64 = (words[at // 4] & 0x03FFFFFF for at in offsets)
+        if (by_32 - by_64) * 4 != 252:
+            return None
+    return {'name': name, 'names': [name], 'corpus': 'KMC handwritten runtime', 'bytes': size,
+            'target_sha256': hashlib.sha256(code).hexdigest(), 'reference': '', 'variant': 'KMC libgcc 64-bit divide',
+            'evidence': 'KMC libgcc\'s handwritten __udivdi3: every instruction but the jump targets matches; no C coverage.'}
+
+
 def identify_libgcc(code, relocations, big_endian=True):
     """libgcc's 64-bit division helpers (see LIBGCC) in a game that linked them, or None.
 
@@ -600,6 +631,8 @@ def identify_libgcc(code, relocations, big_endian=True):
     kinds = {at: kind for at, kind, _ in triples}
     if len(kinds) != len(triples) or any(at % 4 or not 0 <= at < len(code) for at in offsets):
         return None
+    if found := _kmc_udivdi3(code, triples, words):
+        return found
     jumps = []
     for at, kind, _ in triples:
         op = words[at // 4] >> 26

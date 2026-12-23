@@ -113,3 +113,28 @@ def test_real_project_helpers_are_identified():
     for name, identity in found.items():
         if identity and not name.startswith('func_'):
             assert identity['name'] == name
+
+
+def test_the_handwritten_udivdi3_dispatcher_is_told_by_where_it_jumps():
+    def forge(by_32, by_64):
+        words = [0x14C00003, 0, 0x08000000 | by_32 >> 2, 0, 0x08000000 | by_64 >> 2, 0]
+        return b''.join(w.to_bytes(4, 'big') for w in words), [[8, 4, by_32], [16, 4, by_64]]
+
+    code, relocs = forge(0x000527B4, 0x000526B8)
+    found = sdk_assembly.identify_libgcc(code, relocs)
+    assert found and found['name'] == '__udivdi3' and not found.get('from_c')
+    assert 24 in sdk_assembly.SIZES
+    assert sdk_assembly.identify_libgcc(*forge(0x000526B8, 0x000527B4)) is None  # the same shape going elsewhere
+    assert sdk_assembly.identify_libgcc(code, relocs[:1]) is None
+
+
+@pytest.mark.parametrize('size,jump', [(252, 140), (200, 144)])
+def test_the_udivdi3_bodies_are_identified_wherever_they_are_linked(monkeypatch, size, jump):
+    words = [0] * (size // 4)
+    words[jump // 4] = 0x08000000
+    digest = hashlib.sha256(b''.join(w.to_bytes(4, 'big') for w in words)).hexdigest()
+    monkeypatch.setattr(sdk_assembly, 'KMC_UDIVDI3', {digest: ('body', size, (jump,))})
+    words[jump // 4] |= 0x1234
+    code = b''.join(w.to_bytes(4, 'big') for w in words)
+    assert sdk_assembly.identify_libgcc(code, [[jump, 4, 0]])['name'] == 'body'
+    assert sdk_assembly.identify_libgcc(code, [[jump, 4, 0], [0, 4, 0]]) is None
