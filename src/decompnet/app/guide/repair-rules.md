@@ -154,6 +154,11 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   (`rules/flat_table_row_subscript.json`). Such a rule has no `children.each`.
 - A site with `"drop_unused": ["t"]` folds away the local its group names: the declaration goes once nothing else
   mentions it.
+- A body site with `"declare": "void *__addr_{p}_{k} = {p} + {k};"` adds that line, its `{group}`s filled from the match,
+  at the head of the function's body after its leading declarations, for a fresh local the replacement names. One line,
+  ending in `;`; the same text is declared once however many matches make it, and a child of one site carries only that
+  site's line (`rules/repeated_offset_address_head_local.json` in the library). (Library releases before this refuse a
+  rule that has it.)
 - `children.all` is one child with every site rewritten; `children.each` adds one child per site. With
   `"require_all_sites": true` there is no child unless every site made an edit, so half a rewrite is never offered.
   (Library releases before these keys, tokens or kinds refuse a rule that has them.)
