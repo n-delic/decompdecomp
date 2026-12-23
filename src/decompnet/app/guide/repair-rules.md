@@ -140,7 +140,8 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   `group_compares` (`{"group_compares": {"group": "k", "op": ">=", "than": "n"}}`, or `">"`: both groups captured
   integer literals and `k` is at least, or above, `n`, as when a `while (j != k)` left at `j >= n` is a `for` skipping
   `k` only then), `group_lacks` (`{"group_lacks": {"group": "body", "word": "continue"}}`: the captured text never says
-  the word) and `asm_matches`. (Library releases before `group_differs`, `never_written_through`, `never_read_after`, `group_compares` or `group_lacks` refuse a rule that
+  the word; `"word": "{other}"` asks the same of the text another group captured, as `{"group": "mid", "word": "{p}"}` for
+  "the lines between never mention that pointer", and library releases before it refuse a rule that has it) and `asm_matches`. (Library releases before `group_differs`, `never_written_through`, `never_read_after`, `group_compares` or `group_lacks` refuse a rule that
   has them.)
 - `{"declared_as": {"group": "v", "type": "f32 \\[3\\]"}}` takes a site only when the name the group captured is declared
   with that type, in the function (its parameters too) or else in the file before it. `type` is a regular expression for
