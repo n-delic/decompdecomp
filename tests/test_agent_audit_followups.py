@@ -299,3 +299,10 @@ def test_continuation_does_not_offer_a_repair_pass_as_the_compile():
     assert 'compile_patch' in text and 'compile_and_diff' in text
     assert 'or run a bounded' not in text
     assert 'keep the starting candidate do not count' in text
+
+
+def test_continuation_tells_a_near_match_report_from_progress():
+    # A terra helper claimed a function saved at score 95, ran a repair pass, wrote a status message and stopped,
+    # three sessions in a row (paused: "ended without a build or investigation").
+    text = session_followups.CONTINUATION
+    assert 'starting point, not a finished report' in text and 'change the C yourself' in text

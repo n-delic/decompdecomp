@@ -93,6 +93,11 @@ CONTINUATION = ('The previous session ended early while eligible work remained. 
                 'a repair pass that found nothing better is not the end of the work. Write your own change to the C '
                 'and compile it with the ordinary compiler through compile_patch or compile_and_diff, reading the diff for the first mismatch, then '
                 'continue to another eligible function while capacity remains. '
+                'A saved near-match (a score like 5 or 95) is the starting point, not a finished report: a status '
+                'message about the remaining register or ordering differences ends the session without progress, and '
+                'three of those in a row pause you. Read the diff, change the C yourself (reorder or retype '
+                'locals, change how the expression is written, split or merge statements), compile it, and keep '
+                'going until the score drops or you can name the exact blocker. '
                 'Low effort or difficulty alone is not a reason to stop. If inputs are unavailable, explain the '
                 'specific blocker and release the claim; do not invent changes or compile merely to meet a quota.')
 
