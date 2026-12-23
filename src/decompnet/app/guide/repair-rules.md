@@ -200,6 +200,12 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   ending in `;`; the same text is declared once however many matches make it, and a child of one site carries only that
   site's line (`rules/repeated_offset_address_head_local.json` in the library). (Library releases before this refuse a
   rule that has it.)
+- A later site can ask for what an earlier one captured: `@SAME:name@` in its `match` is that text, taken literally, and
+  `{same:name}` in its `replace` writes it (a row pointer's table and stride named in the body and then in the extern's
+  declaration, `rules/row_pointer_over_flat_table_as_rows.json`; the callee of one call and its prototype,
+  `rules/float_pick_int_argument_call_in_arms.json`). The first edit that captured the name lends it, in the order of the
+  sites; a site asking for a name no edit has captured makes none. Such a rule has no `children.each`. (Library releases
+  before this refuse a rule that asks.)
 - A site with `"companion": true` only edits beside another site: a rule whose companions alone matched makes no child
   (`void *arg0` in the signature becoming `u8 *arg0` because a body site steps it).
 - A site with `"must_vanish": ["t"]` names locals the rule takes apart: there is no child while the function still uses
