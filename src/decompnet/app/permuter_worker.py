@@ -97,6 +97,10 @@ class PermuterWorker:
         self._stopped_cond = threading.Condition(self._lock)
         self._update_mutex = threading.Lock()
         self._paused = False
+        # The user's "pause background permuter" setting: searches the app starts itself wait (`_held`) and the ones it
+        # started stop, so the CPU is free; searches the user started stay.
+        self.background_paused = False
+        self._held: set[str] = set()
         self._statuses: dict[str, dict] = {}
         self.jobs: dict[str, SimpleNamespace] = {}
         self._running: set[str] = set()
@@ -184,6 +188,9 @@ class PermuterWorker:
         if slug in self.net.links:
             return None  # A room member receives its host's matches.
         with self._lock:
+            if automatic and self.background_paused and slug not in self.explicit:
+                self._held.add(slug)  # started again by set_background_paused(False)
+                return None
             self._running.add(slug)
             if not automatic:
                 self.explicit.add(slug)
@@ -211,6 +218,20 @@ class PermuterWorker:
             self.jobs[slug] = SimpleNamespace(state="running")
             self._send("start", slug=slug)
             return self.jobs[slug]
+
+    def set_background_paused(self, paused: bool) -> None:
+        """Pause (or resume) the searches the app starts by itself, as the Settings checkbox does. Pausing stops each
+        one that wasn't started by the user and remembers it; resuming starts those again."""
+        with self._lock:
+            self.background_paused = bool(paused)
+            if paused:
+                for slug in [s for s in self._running if s not in self.explicit]:
+                    self._held.add(slug)
+                    self.stop(slug)
+                return
+            held, self._held = self._held, set()
+        for slug in held:
+            self.start(slug, automatic=True)
 
     def stop(self, slug: str) -> None:
         with self._lock:

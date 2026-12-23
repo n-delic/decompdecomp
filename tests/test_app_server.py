@@ -4868,3 +4868,19 @@ def test_a_refused_agent_start_is_no_crash_report(app, monkeypatch):
         logging.getLogger('decompdecomp').removeHandler(handler)
     assert status['state'] == 'error' and refusal in status['error']
     assert reports == [None]
+
+
+def test_background_permuter_pause_setting_is_validated_saved_and_applied_live(app):
+    client, net, *_ = app
+    headers = {'X-Decomp':'1'}
+    for value in ('yes', 1, None):
+        assert client.post('/api/settings', json={'background_permuter_paused':value}, headers=headers).status_code == 400
+    try:
+        response = client.post('/api/settings', json={'background_permuter_paused':True}, headers=headers)
+        assert response.json()['background_permuter_paused'] is True
+        assert net.permuter.background_paused
+        assert net.permuter.start('some-game', automatic=True) is None  # the app's own starts wait
+        assert client.post('/api/settings', json={'background_permuter_paused':False}, headers=headers).json()['background_permuter_paused'] is False
+        assert not net.permuter.background_paused
+    finally:
+        net.permuter.set_background_paused(False)

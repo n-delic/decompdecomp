@@ -381,6 +381,7 @@ async function showSettingsPage() {
     <label class="field"><span>Local repairs: seconds per submission (1–15, soft limit; an active compiler can finish)</span><input id="agentLocalSeconds" type="number" min="1" max="15" value="${st.settings.agent_local_seconds ?? 5}"></label>
     <h3>Permuter limits</h3>
     <p class="small muted">Global limits for random permutation of near misses (within 6% of an exact match). Larger functions take longer per compile. Changes apply to new turns; running turns keep their deadline. Raising the turn limit gives previously exhausted functions more turns. Targeted deterministic repairs have separate budgets.</p>
+    <label class="check"><input type="checkbox" id="backgroundPermuterPaused" ${st.settings.background_permuter_paused ? "checked" : ""}><span>Pause the background permuter. Stops the searches the app started by itself and keeps it from starting more, so the CPU is free. Searches you start yourself keep running. Untick to resume where they left off.</span></label>
     <label class="field"><span>Maximum instructions per function (1–100,000)</span><input id="permuterMaxInsns" type="number" min="1" max="100000" value="${st.settings.permuter_max_insns ?? 400}"></label>
     <label class="field"><span>Seconds per function per turn (1–3,600)</span><input id="permuterSeconds" type="number" min="1" max="3600" value="${st.settings.permuter_seconds ?? 60}"></label>
     <label class="field"><span>Background worker threads for the permuter and machine drafts (no limit; empty = automatic, ${st.settings.worker_threads_default ?? 1} on this computer). More threads match faster and leave the app slower to respond.</span><input id="workerThreads" type="number" min="1" placeholder="${st.settings.worker_threads_default ?? 1}" value="${st.settings.worker_threads || ""}"></label>
@@ -553,6 +554,8 @@ async function showSettingsPage() {
     const minutes = Number($("savedRecheckMinutes").value);
     save({ saved_recheck_minutes: Number.isFinite(minutes) && minutes >= 0 ? minutes : 60 }, "Re-check interval saved.");
   };
+  $("backgroundPermuterPaused").onchange = () => save({ background_permuter_paused: $("backgroundPermuterPaused").checked },
+    $("backgroundPermuterPaused").checked ? "Background permuter paused." : "Background permuter resumed.");
   $("workerThreads").onchange = () => save({ worker_threads: Number($("workerThreads").value) || 0 }, "Worker threads saved.");
   $("perSession").onchange = () => save({ per_session: Number($("perSession").value) }, "Saved.");
   $("autopilotSet").onchange = () => save({ autopilot: $("autopilotSet").checked }, "Saved.");

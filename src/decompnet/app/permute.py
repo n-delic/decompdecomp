@@ -443,6 +443,10 @@ class Permuter:
         self.parallel_claims = True
         self.jobs: dict[str, State] = {}
         self.max_insns, self.seconds, self.max_turns = MAX_INSNS, SECONDS, MAX_TURNS
+        self.background_paused = False  # the Settings checkbox: searches the app starts itself wait
+
+    def set_background_paused(self, paused: bool) -> None:
+        self.background_paused = bool(paused)
 
     def configure(self, settings: dict) -> None:
         """Global random-permutation budgets; running turns keep their existing deadline."""
@@ -469,6 +473,8 @@ class Permuter:
         if (st := self.jobs.get(slug)) is not None and st.state in ("running", "update_wait"):
             return st
         if slug in self.net.links:  # a room member: the host's copy permutes, and its matches come back here
+            return None
+        if automatic and self.background_paused:
             return None
         st = self.jobs[slug] = State()
         st.thread = threading.Thread(target=self._loop, args=(slug, st), daemon=True, name=f"permuter-{slug}")

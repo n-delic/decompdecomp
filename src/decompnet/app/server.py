@@ -197,6 +197,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
                            settings.data.get('iterative_threads', 0))
     net.permuter.configure(settings.data)
     workers.configure(net.permuter.parent_threads(settings.data.get("worker_threads")))
+    net.permuter.set_background_paused(settings.data.get("background_permuter_paused", False))
     net.auto_compiler = settings.auto_compiler
     net.autopilot_enabled = bool(settings.data.get("autopilot", True))  # also gates the machine drafts' judging
     from .engine import autopilot as autopilot_engine
