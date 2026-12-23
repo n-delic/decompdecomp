@@ -252,6 +252,12 @@ def _token_abandoned(token: Path) -> bool:
         return False
 
 
+def _say(line: str) -> None:
+    """A line in the terminal the app was started from. Said where the waiting or compiling happens: said before, two callers
+    of one build both claimed to be building it."""
+    print(f"    {line}", flush=True)
+
+
 @contextmanager
 def _compile_turn(seconds: float):
     """Wait for a turn to compile, at most `seconds`. Yields a function that wraps the command to run in it, or None when no
@@ -286,6 +292,7 @@ def _compile_turn(seconds: float):
                     break
                 if not _queued.is_set():
                     log.info("another compile of the repair library is running; waiting for it")
+                    _say("waiting for another compile of the Rust repair library to finish…")
                     _queued.set()
                 time.sleep(1)
     finally:
@@ -404,9 +411,10 @@ INCREMENTAL_RELEASE = {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"}
 
 
 @contextmanager
-def _build_lock(folder: Path, wait: bool = True):
+def _build_lock(folder: Path, wait: bool = True, waiting=None):
     """Hold `folder`/build.lock while building: `uv sync` and the app may build at once, and both use the one source folder.
-    Yields whether it is held: with `wait` False, another holder (a build of many minutes) means False at once."""
+    Yields whether it is held: with `wait` False, another holder (a build of many minutes) means False at once.
+    `waiting` is called once before waiting for another holder, so a long silent wait says what it is."""
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / "build.lock", "a+b") as handle:
         try:
@@ -415,12 +423,14 @@ def _build_lock(folder: Path, wait: bool = True):
             import msvcrt
             handle.seek(0)
             try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
-                if wait:
-                    raise
-                yield False
-                return
+                if not wait:
+                    yield False
+                    return
+                if waiting is not None:
+                    waiting()
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
             try:
                 yield True
             finally:
@@ -428,10 +438,14 @@ def _build_lock(folder: Path, wait: bool = True):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             return
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            yield False
-            return
+            if not wait:
+                yield False
+                return
+            if waiting is not None:
+                waiting()
+            fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield True
         finally:
@@ -606,7 +620,8 @@ def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True, queue
     # builds at once (uv sync and the app) wait for each other instead of clashing.
     target = cache.parent / "target"
     with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch, \
-            _build_lock(cache.parent, wait=compile_it) as held:
+            _build_lock(cache.parent, wait=compile_it,
+                        waiting=lambda: _say("waiting for the Rust repair library build already under way…")) as held:
         if not held:
             log.info("another process is building the repair library; not waiting for it")
             return None
@@ -647,6 +662,7 @@ def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True, queue
             if in_turn is None:
                 log.info("not building the repair library now: other compiles of it are still running")
                 return None
+            _say("compiling the Rust repair library (only needed when its Rust code changes)…")
             done = _execute(in_turn(command), REPAIR_LIBRARY_BUILD_SECONDS, jobs=2, env=env, memory=memory)
         if done is None:  # cargo couldn't start: nothing about this machine to remember
             return None
@@ -720,8 +736,6 @@ def ensure_repair_library(package: Path | None = None, compile_it: bool = True, 
             log.info("not building the Rust repair library %s again: %s last time (see %s)", pin["ref"][:12], reason,
                      _repair_library_cache(pin).parent / REPAIR_LIBRARY_FAILED)
             return False
-        if compile_it:
-            print("    updating the Rust repair library (compiled only when its Rust code changed)…", flush=True)
         library = _build_repair_library(pin, cache, compile_it, queue)
         if library is None:
             return False

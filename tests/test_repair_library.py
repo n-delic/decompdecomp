@@ -7,6 +7,7 @@ import hashlib
 import io
 import tarfile
 import threading
+import time
 
 import pytest
 
@@ -410,3 +411,22 @@ def test_a_rules_folder_or_library_of_the_users_own_is_left_alone(releases, pack
     monkeypatch.delenv("DECOMP_REPAIR_ENGINE_LIB")
     nl.use_shipped_rules()
     assert nl.os.environ[nl.SHIPPED_RULES] == str(tmp_path / "my-rules")
+
+
+def test_a_second_caller_says_it_waits_and_only_the_compile_says_it_compiles(releases, package, capsys):
+    """Two callers of one build each printed that they were updating the library, as if it were built twice."""
+    pin = releases.install("a")
+    done = []
+    caller = threading.Thread(target=lambda: done.append(nl.ensure_repair_library(package)), daemon=True)
+    with nl._build_lock(nl._repair_library_cache(pin).parent):
+        caller.start()
+        said = ""
+        until = time.monotonic() + 30
+        while "waiting" not in said and time.monotonic() < until:
+            time.sleep(0.01)
+            said += capsys.readouterr().out
+        assert "already under way" in said and "compiling" not in said
+    caller.join(30)
+    assert done == [True] and capsys.readouterr().out.count("compiling the Rust repair library") == 1
+    releases.install("b", rules__two_json=b"{}")  # nothing to compile: nothing to say about compiling
+    assert nl.ensure_repair_library(package) and "compiling" not in capsys.readouterr().out
