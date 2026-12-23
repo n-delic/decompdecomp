@@ -382,7 +382,7 @@ function joinProblem({ link, name, copy, own }) {
       : !own ? "Confirm it's your own copy of the game." : "");
 }
 
-function openJoin(project = null) {
+function openJoin(project = null, preselect = "") {
   project = typeof project === "string" ? project : null;
   const body = dialog("Join a team's room", `<p class="muted">${project ? "Using the game copy already stored in your current project. Paste the invite link or public room address; decompdecomp will check your game matches the host's." : "Paste the invite link (or a public room's address), then pick <b>your own copy</b> of the same game. decompdecomp checks it's identical to the host's; your copy itself is never sent."}</p>
     <div id="jMine" hidden><label class="field"><span>One of your computers is sharing</span><select id="jMineRoom"></select></label>
@@ -400,7 +400,8 @@ function openJoin(project = null) {
   const check = () => { const f = fields(), why = joinProblem(f); $("jGo").disabled = !!why; $("jWhy").textContent = f.link.trim() || f.name ? why : ""; };
   body.querySelectorAll("input").forEach((el) => { el.oninput = check; el.onchange = check; });
   body.querySelector("#jGo").onclick = async () => {
-    const existingProject = (typeof project === "string" ? project : null) || mineProject;
+    const fromHost = mineProject === "@host";
+    const existingProject = (typeof project === "string" ? project : null) || (fromHost ? null : mineProject);
     const path = $("jPath").value.trim();
     if (joinProblem(fields())) return check();
     const log = body.querySelector("#jLog");
@@ -410,7 +411,7 @@ function openJoin(project = null) {
     try {
       // by its path, never through the page: a GameCube disc picked as a file turned the window black on Join
       const q = `link=${encodeURIComponent($("jLink").value.trim())}&name=${encodeURIComponent($("jName").value)}`
-        + `&confirmed=1&${existingProject ? `project=${encodeURIComponent(existingProject)}` : `path=${encodeURIComponent(path)}`}`;
+        + `&confirmed=1&${existingProject ? `project=${encodeURIComponent(existingProject)}` : fromHost ? "from_host=1" : `path=${encodeURIComponent(path)}`}`;
       const { job } = await api(`/api/collab/join?${q}`, { method: "POST", raw: new Blob([]) });
       const res = await followJob(job, log);
       if ($("jLog") === log) closeDialog();
@@ -419,9 +420,9 @@ function openJoin(project = null) {
       toast("Joined the room.", "match");
     } catch (e) { showJobError(log, e.message); } finally { finish(); if ($("jLog") === log) check(); }
   };
-  loadMyComputers(body, project, (room, name, have) => {
+  loadMyComputers(body, project, preselect, (room, name, have) => {
     $("jLink").value = room ? room.link : "";
-    mineProject = room && !project ? have : null;
+    mineProject = room && !project ? (have || "@host") : null;  // "@host": copy the game from that computer
     $("jPath").closest("label").hidden = !!(project || mineProject);
     if (room && !$("jName").value) $("jName").value = name;
     check();
@@ -430,7 +431,7 @@ function openJoin(project = null) {
 
 /* The Join dialog's "one of your computers is sharing" list: the rooms your other computers on the tailnet share, so
    there is no invite link to paste (collab.mine). Hidden when Tailscale isn't running or none of them shares one. */
-async function loadMyComputers(body, project, choose) {
+async function loadMyComputers(body, project, preselect, choose) {
   let found;
   try { found = await api("/api/collab/mine"); } catch { return; }
   if (!found.tailscale || !body.isConnected) return;
@@ -439,11 +440,14 @@ async function loadMyComputers(body, project, choose) {
   if (!rooms.length) return;
   pick.innerHTML = `<option value="">Choose a room…</option>` + rooms.map((r, i) => `<option value="${i}" ${r.joined ? "disabled" : ""}>${esc(r.title || r.room)} · on ${esc(r.computer)}${r.joined ? " (you're already in)" : ""}</option>`).join("");
   box.hidden = false;
+  const first = rooms.findIndex((r) => r.link === preselect && !r.joined);
   pick.onchange = () => {
     const room = rooms[Number(pick.value)];
-    note.textContent = !room ? "" : room.have && !project ? "You already have this game here, so its copy is used." : "";
+    note.textContent = !room || project ? "" : room.have ? "You already have this game here, so its copy is used."
+      : `Your game will be copied from ${room.computer} (your own computer, over your tailnet), so you needn't find a file.`;
     choose(room || null, found.name, room ? room.have : null);
   };
+  if (first >= 0) { pick.value = String(first); pick.onchange(); }
 }
 
 /* Every compiler of the project's console, then the compiler test again with all of them (install_compilers). */

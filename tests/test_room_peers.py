@@ -5,9 +5,11 @@ import json
 import subprocess
 from types import SimpleNamespace
 
+import pytest
 from starlette.testclient import TestClient
 
 from decompnet.app import collab, room_peers
+from decompnet.network import NetworkError
 
 
 def whois(monkeypatch, account, owner="7"):
@@ -125,3 +127,23 @@ def test_asking_a_computer_that_says_nothing_gives_no_rooms(monkeypatch):
         raise httpx.ConnectError("no")
     monkeypatch.setattr(room_peers.httpx, "get", refuse)
     assert room_peers.ask("studio.ts.net") == []
+
+
+def test_a_room_s_game_is_copied_only_to_your_own_computers(tmp_path, monkeypatch):
+    rom = tmp_path / "host" / "demo.z64"
+    rom.parent.mkdir()
+    rom.write_bytes(b"GAMEBYTES" * 1000)
+    monkeypatch.setattr(collab, "project_game", lambda net, slug: rom)
+    rooms = {"demo": FakeRoom("demo", {"open": True, "mode": "address", "address": "http://studio:6481", "code": "secretcode"})}
+    monkeypatch.setattr(collab, "same_account", lambda ip: ip == "100.64.0.9")
+    shown = []
+    got = collab.fetch_game("http://studio:6481/join/secretcode#room=demo", tmp_path / "guest", log=shown.append,
+                            client=host_client(rooms))
+    assert got == tmp_path / "guest" / "demo.z64" and got.read_bytes() == rom.read_bytes()
+    stranger = host_client(rooms, ip="100.64.0.77")
+    with pytest.raises(NetworkError, match="your own computers"):
+        collab.fetch_game("http://studio:6481/join/secretcode#room=demo", tmp_path / "x", client=stranger)
+    assert stranger.get("/collab/game?room=demo").status_code == 403
+    assert host_client(rooms, own=False).get("/collab/game?room=demo").status_code == 403
+    rooms["demo"].cfg["collab"]["open"] = False
+    assert host_client(rooms).get("/collab/game?room=demo").status_code == 400  # a closed room sends nothing

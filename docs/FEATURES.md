@@ -1825,6 +1825,12 @@ has a project of the game, its copy are filled in. Only a computer that `tailsca
 and only on a tailnet address, gets the list; a tunnel never does, and other people's computers and the LAN still need
 the invite link. The game is checked the same way as for any member: it has to be this computer's own copy.
 
+Your other computers' rooms also appear in the sidebar under **Your computers** (refreshed every 30 s, hidden without
+Tailscale or a shared room). Click one to join it: if this computer has no project of that game, the game file is
+copied from the sharing computer over the tailnet (`/collab/game`, same account only; the join still checks it is the
+host's game and the copy is removed once imported). The project then opens as a normal one here, so its agents,
+matchers and the Deep Permuter run on this computer's processors while the host checks every match.
+
 Agent creation in **Add agents** is a background job. Its progress bar, elapsed time and log distinguish
 request acceptance, project/model checks, project preparation, identity reservation and worker launch.
 Closing/reopening the popover retains the in-progress view during the same page session; duplicate

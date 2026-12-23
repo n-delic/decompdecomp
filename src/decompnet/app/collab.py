@@ -31,7 +31,7 @@ import anyio
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from decompnet.hostenv import NO_WINDOW
@@ -656,11 +656,30 @@ def host_app(net, rooms: dict[str, Room], own_computers: bool = False) -> Starle
                          | {"address": c["address"].rstrip("/"), "invite": code})
         return JSONResponse({"rooms": found}, headers={"Cache-Control": "no-store"})
 
+    def game(request: Request):
+        """The room's game file, for another computer of the same Tailscale account: no need to find and pick a copy
+        of a game you already have on one of your own computers. The same checks as /collab/mine, and the room has
+        to be open at an address."""
+        if not own_computers or not same_account(request.client.host if request.client else ""):
+            return JSONResponse({"error": "the game is only copied to your own computers on the tailnet"}, status_code=403)
+        try:
+            room = room_for(request)
+            if not (room.cfg.get("collab") or {}).get("open"):
+                raise NetworkError("this room is closed")
+            path = project_game(net, room.slug)
+        except NetworkError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return FileResponse(path, filename=path.name, headers={"Cache-Control": "no-store"})
+
+    async def game_endpoint(request: Request):
+        return await anyio.to_thread.run_sync(game, request)
+
     async def mine_endpoint(request: Request):
         return await anyio.to_thread.run_sync(mine, request)
 
     routes = [
         Route("/collab/mine", mine_endpoint),
+        Route("/collab/game", game_endpoint),
         Route("/collab/hello", endpoint(hello, auth=False)),
         Route("/collab/join", endpoint(join, auth=False), methods=["POST"]),
         Route("/collab/state", endpoint(state)),
@@ -1466,6 +1485,37 @@ def project_game(net, slug: str) -> Path:
             if candidate.is_file() and identity and forkroom.game_identity(candidate) == identity:
                 return candidate
     raise NetworkError("This project's original game file is no longer available. Restore its game copy, or use New project → Join a team's room to choose a file.")
+
+
+def fetch_game(link: str, folder: Path, log=print, client: httpx.Client | None = None) -> Path:
+    """Copy a room's game file from the host into `folder`, for a host that is another of your own computers (it
+    refuses any other: /collab/game). Returns the file; joining still checks it is the host's game."""
+    url, code = parse_invite(link)
+    room = link.split("#room=", 1)[1] if "#room=" in link else ""
+    http = client or httpx.Client(timeout=httpx.Timeout(60, connect=15))
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        with http.stream("GET", f"{url}/collab/game", params={"room": room}) as r:
+            if r.status_code != 200:
+                r.read()
+                try:
+                    why = r.json().get("error", "")
+                except ValueError:
+                    why = ""
+                raise NetworkError(why or "that computer wouldn't send its game; pick your own copy of it instead")
+            match = re.search(r'filename="?([^";]+)', r.headers.get("content-disposition", ""))
+            dest = folder / (Path(match.group(1)).name if match else "game.bin")
+            total, done, shown = int(r.headers.get("content-length") or 0), 0, 0.0
+            with open(dest, "wb") as out:
+                for chunk in r.iter_bytes(1 << 20):
+                    out.write(chunk)
+                    done += len(chunk)
+                    if time.time() - shown > 1:
+                        shown = time.time()
+                        _join_progress(log, "Copying the game from your other computer", done=done, total=total)
+    except httpx.HTTPError:
+        raise NetworkError("can't reach that computer: is its decompdecomp open and sharing the room?") from None
+    return dest
 
 
 def join_room(net, link: str, name: str, rom: bytes | Path, log=print, client: httpx.Client | None = None,

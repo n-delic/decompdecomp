@@ -336,6 +336,8 @@ def register(app: App) -> None:
             game = await app.call(hostenv.local_path, q["path"])
             if not await app.call(lambda: game.is_file()):
                 return fail(ValueError(f"no file at {game}"))
+        elif not project and q.get("from_host") == "1":  # copied from the host, another of your own computers (work below)
+            pass
         elif not project:  # the browser's upload, streamed to disk
             upload = home / "uploads" / uuid.uuid4().hex[:8]
             await app.call(lambda: upload.mkdir(parents=True, exist_ok=True))
@@ -355,7 +357,13 @@ def register(app: App) -> None:
             uploaded = game is not None
 
         def work(log):
+            nonlocal game
+            copied = None
             try:
+                if not project and not game and q.get("from_host") == "1":
+                    log("Copying the game from your other computer.")
+                    copied = home / "uploads" / uuid.uuid4().hex[:8]
+                    game = collab.fetch_game(link, copied, log=log)
                 copy = collab.project_game(net, project) if project else game
                 if project:
                     log("Using the game copy already stored in your project; checking it against the host's game.")
@@ -363,6 +371,8 @@ def register(app: App) -> None:
             finally:
                 if uploaded:
                     shutil.rmtree(game.parent, ignore_errors=True)
+                if copied:
+                    shutil.rmtree(copied, ignore_errors=True)
             settings.data["last_project"] = slug
             settings.save()
             return {"slug": slug}

@@ -32,16 +32,16 @@ def ask(address: str) -> list[dict]:
 
 
 def local_games(net) -> dict[str, dict]:
-    """sha1 -> {"slug", "rooms": the rooms that project is already joined to} for this computer's projects, read
+    """sha1 -> {"slug", "rooms": {room: slug of the project joined to it}} for this computer's projects, read
     without opening any project that isn't open already (a game this computer has is joined without choosing a file)."""
     found: dict[str, dict] = {}
     for row in net.store.all("SELECT id, slug FROM projects"):
         cfg = net.peek_project(row["id"], "SELECT config FROM projects WHERE id=?", row["id"])
         cfg = json.loads(cfg["config"]) if cfg else {}
         if sha1 := forkroom.project_identity(cfg):
-            item = found.setdefault(sha1, {"slug": row["slug"], "rooms": set()})
+            item = found.setdefault(sha1, {"slug": row["slug"], "rooms": {}})
             if room := (cfg.get("link") or {}).get("room"):
-                item["rooms"].add(room)
+                item["rooms"][room] = row["slug"]
     return found
 
 
@@ -52,7 +52,7 @@ def suggested_name(self_name: str) -> str:
 
 def mine(net, status: dict | None = None, ask=ask) -> dict:
     """{"tailscale": whether Tailscale answered, "name": a member name for this computer, "computers": [{"name",
-    "rooms": [{"room", "title", "game_code", "kind", "functions", "matched", "link", "have", "joined"}]}]} for
+    "rooms": [{"room", "title", "game_code", "kind", "functions", "matched", "link", "have", "joined", "project"}]}]} for
     each online computer of this Tailscale account that shares a room. `have` is this computer's own project of
     that game (its copy is used, so no file is asked for); `joined`: this computer is already in that room."""
     status = collab.tailscale_status() if status is None else status
@@ -70,7 +70,8 @@ def mine(net, status: dict | None = None, ask=ask) -> dict:
             out.append({k: r.get(k) for k in ("room", "title", "game_code", "region", "kind", "functions", "matched")}
                        | {"link": f"{r['address']}/join/{r['invite']}#room={r['room']}",
                           "have": mine_["slug"] if mine_ else None,
-                          "joined": bool(mine_ and r["room"] in mine_["rooms"])})
+                          "joined": bool(mine_ and r["room"] in mine_["rooms"]),
+                          "project": mine_["rooms"].get(r["room"]) if mine_ else None})
         if out:
             computers.append({"name": computer["name"], "rooms": out})
     computers.sort(key=lambda c: c["name"])
