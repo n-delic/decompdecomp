@@ -155,3 +155,46 @@ def test_tailscale_is_found_where_its_apps_install_it(tmp_path, monkeypatch):
     assert collab.tailscale_program() == str(app)
     monkeypatch.setattr(collab.shutil, "which", lambda name: "/usr/bin/tailscale")
     assert collab.tailscale_program() == "/usr/bin/tailscale"  # the PATH wins
+
+
+def status_json(me=7):
+    def peer(name, user=me, online=True, os="macOS"):
+        return {"DNSName": f"{name}.tail1.ts.net.", "UserID": user, "Online": online, "OS": os}
+
+    return {"Self": {"UserID": me, "DNSName": "studio.tail1.ts.net."},
+            "Peer": {"a": peer("mini"), "b": peer("laptop"), "c": peer("old-laptop", online=False),
+                     "d": peer("phone", os="iOS"), "e": peer("friend", user=99), "f": peer("pc", os="windows")}}
+
+
+def test_the_dropdown_lists_your_online_computers_with_those_accepting_helpers_first(monkeypatch):
+    monkeypatch.setattr(lend.collab, "tailscale_status", lambda: status_json())
+    asked = []
+
+    def probe(address):
+        asked.append(address)
+        return address.startswith("http://laptop.")
+
+    found = lend.peers(probe)
+    assert found["tailscale"] is True
+    assert [(p["name"], p["accepting"]) for p in found["peers"]] == [("laptop", True), ("mini", False), ("pc", False)]
+    assert found["peers"][0]["address"] == "laptop.tail1.ts.net"  # offline, phones and other accounts are left out
+    assert sorted(asked) == [f"http://{n}.tail1.ts.net:{lend.PORT}" for n in ("laptop", "mini", "pc")]
+
+
+def test_the_dropdown_says_when_tailscale_is_not_running(monkeypatch):
+    monkeypatch.setattr(lend.collab, "tailscale_status", lambda: None)
+    assert lend.peers(lambda address: pytest.fail("nothing to probe")) == {"tailscale": False, "peers": []}
+
+
+def test_a_computer_accepts_helpers_only_when_its_lending_server_answers(monkeypatch):
+    reply = lambda status, body: SimpleNamespace(status_code=status, json=lambda: body)  # noqa: E731
+    monkeypatch.setattr(lend.httpx, "get", lambda url, timeout: reply(401, {"error": "a valid API token is required"}))
+    assert lend.accepting("http://mini:6491")
+    monkeypatch.setattr(lend.httpx, "get", lambda url, timeout: reply(401, {"error": "sign in"}))
+    assert not lend.accepting("http://mini:6491")  # another service that also refuses
+
+    def down(url, timeout):
+        raise lend.httpx.ConnectError("refused")
+
+    monkeypatch.setattr(lend.httpx, "get", down)
+    assert not lend.accepting("http://mini:6491")

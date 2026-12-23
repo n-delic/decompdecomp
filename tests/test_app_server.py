@@ -269,6 +269,7 @@ def test_lend_routes_report_state_and_refuse_what_cannot_work(app):
     assert 'isn\'t paired' in client.post('/api/lend/lending',headers=h,json={'action':'start','server':'http://studio:6491'}).json()['error']
     assert client.post('/api/lend/lending',headers=h,json={'action':'stop'}).json()['lending']['running'] is False
     assert net.lend.status()['pairs']==[]
+    assert set(client.get('/api/lend/peers').json())=={'tailscale','peers'}
 
 
 @pytest.fixture(scope="module")

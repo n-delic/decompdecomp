@@ -23,6 +23,7 @@ import os
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -37,6 +38,8 @@ START_SECONDS = 15.0
 CONNECTED_SECONDS = 90.0  # a lent computer that asked for work within this long is connected
 REPUBLISH_SECONDS = 600.0  # how long a published pack is trusted before the project is published again
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+PROBE_SECONDS = 1.5  # how long to wait for a computer to say whether it accepts helpers
+PHONES = ("ios", "android", "tvos")  # computers that can't lend processors
 
 
 def _gateway() -> Path:
@@ -45,6 +48,38 @@ def _gateway() -> Path:
         raise NetworkError("The decompdecomp gateway program isn't installed on this computer, and lending needs it. "
                            "Update decompdecomp, or build it with `cargo build --release` in gateway/.")
     return Path(exe)
+
+
+def accepting(address: str) -> bool:
+    """Whether a lending server answers at `address`: it refuses an unauthenticated /v1/projects in its own words."""
+    try:
+        reply = httpx.get(f"{address}/v1/projects", timeout=PROBE_SECONDS)
+        return reply.status_code == 401 and "API token" in str(reply.json().get("error", ""))
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False
+
+
+def peers(probe=accepting) -> dict:
+    """The online computers signed in to this computer's Tailscale account, for the Lend computers dropdown:
+    {"tailscale": whether Tailscale answered, "peers": [{"name", "address", "os", "accepting"}]}, those accepting
+    helpers first. Phones and offline computers are left out; `accepting` is a quick look at whether the computer
+    runs a lending server (so it is False for one that is online but not accepting helpers)."""
+    status = collab.tailscale_status()
+    if status is None:
+        return {"tailscale": False, "peers": []}
+    mine = (status.get("Self") or {}).get("UserID")
+    found = []
+    for peer in (status.get("Peer") or {}).values():
+        dns = (peer.get("DNSName") or "").rstrip(".")
+        if (not peer.get("Online") or not dns or peer.get("UserID") != mine
+                or str(peer.get("OS", "")).lower() in PHONES):
+            continue
+        found.append({"name": dns.split(".")[0], "address": dns, "os": peer.get("OS", "")})
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
+        for item, yes in zip(found, pool.map(lambda item: probe(f"http://{item['address']}:{PORT}"), found)):
+            item["accepting"] = bool(yes)
+    found.sort(key=lambda item: (not item["accepting"], item["name"]))
+    return {"tailscale": True, "peers": found}
 
 
 class LendHost:

@@ -7,7 +7,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ...network import NetworkError
-from .. import lend_pairing
+from .. import lend, lend_pairing
 from . import App
 
 
@@ -19,6 +19,13 @@ def register(app: App) -> None:
         if (bad := guard(request)):
             return bad
         return JSONResponse(await call(net.lend.status))
+
+    @mcp.custom_route("/api/lend/peers", methods=["GET"])
+    async def api_lend_peers(request: Request) -> Response:
+        """Your other online computers on the tailnet, and which of them accept helpers (for the dropdown)."""
+        if (bad := guard(request)):
+            return bad
+        return JSONResponse(await call(lend.peers))
 
     @mcp.custom_route("/api/lend/host", methods=["POST"])
     async def api_lend_host(request: Request) -> Response:
