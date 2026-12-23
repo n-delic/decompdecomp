@@ -48,6 +48,31 @@ def test_the_plain_form_is_only_judged_under_another_compiler(monkeypatch):
     assert 'P' not in [source for _, source in search.judged]
 
 
+DEBUG = {'toolchain': 'sn', 'flags': ['-G0', '-O2', '-mfp64', '-g']}
+
+
+def test_a_target_with_marks_of_g_gets_a_chain_with_it_however_far_the_c_is(monkeypatch):
+    # 776 with and without -g; the repairs that make it exact only pay off with it
+    _, probed = setup(monkeypatch, {'A': [('branch_orientation', 'B')], 'B': [('frame_gap_scaffold', 'C')]})
+    usual(monkeypatch, [OTHER], None)
+    monkeypatch.setattr('decompnet.app.debug_pairs.wants_g', lambda asm: True)
+    monkeypatch.setattr('decompnet.app.debug_pairs.debug_flags', lambda *a: list(DEBUG['flags']))
+    search = Search({'A': 776, 'B': 246, 'C': 0})
+    assert explore(search, 776) is True
+    assert probed == [('C', DEBUG)]
+    assert all(list(flags) == DEBUG['flags'] for flags, _ in search.judged)
+
+
+def test_no_chain_with_g_where_the_c_scores_worse_with_it(monkeypatch):
+    setup(monkeypatch, {'A': [('branch_orientation', 'B')]})
+    usual(monkeypatch, [OTHER], None)
+    monkeypatch.setattr('decompnet.app.debug_pairs.wants_g', lambda asm: True)
+    monkeypatch.setattr('decompnet.app.debug_pairs.debug_flags', lambda *a: list(DEBUG['flags']))
+    search = Search({'A': 776, 'B': 0})
+    assert explore(search, 700) is False
+    assert [source for _, source in search.judged] == ['A']  # (measured once; the usual profiles are a near-match's)
+
+
 def test_the_first_moves_share_of_the_time_ends_the_chain_not_the_search(monkeypatch):
     setup(monkeypatch, {})
     usual(monkeypatch, [OTHER], None)

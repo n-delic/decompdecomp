@@ -198,19 +198,27 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
     The chain starts from the closer of the saved C and its plain form (profile_probe.plain_form) under another
     compiler: a text drawer of an N64 game was 115 under the profile it needed, 60 with its fences opened there. From
     the first the whole budget went on one step (passthrough_argument, 55); from the second that same repair was
-    exact on the fourth compile."""
+    exact on the fourth compile.
+
+    A target with a mark of `-g` (debug_pairs.wants_g) gets a chain under the function's own settings with -g first,
+    however far off the C is, unless it scores worse there: -g alone can change nothing (776 with and without it on one
+    N64 function) and be what three ordinary repairs need to be exact."""
     from ..project import compiler_for
-    from . import deep_profiles, profile_probe
+    from . import debug_pairs, deep_profiles, profile_probe
     from .profile_detection import NEAR_MAX
 
-    if not 0 < own_score <= NEAR_MAX:
+    if not own_score:
         return False
     try:
         cfg = search.net.cfg(proj)
         own = compiler_for(cfg, fn['vram'], fn)
         if own.get('cmd'):
             return False
-        profiles = usual_profiles(search.net, proj, cfg, fn, own)
+        flags = debug_pairs.debug_flags(search.net, own) if debug_pairs.wants_g(dict(fn).get('asm')) else None
+        debug = {'toolchain': own['toolchain'], 'flags': flags} if flags else None
+        profiles = [debug] if debug else []
+        if own_score <= NEAR_MAX:
+            profiles += [p for p in usual_profiles(search.net, proj, cfg, fn, own) if p != debug]
         header = search.net._context(proj['id'], fn['unit'])['header'] if profiles else ''
     except Exception:  # noqa: BLE001 - this is one more lead: without the project's records there is none
         return False
@@ -229,11 +237,12 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
             opened = _judge(search, proj, fn, profile, plain)
             if opened is not None and (score is None or opened < score):
                 start, score = plain, opened
-        if score is None or score > NEAR_MAX:
+        if score is None or score > (own_score if profile is debug else NEAR_MAX):
             continue
         best_source, best = start, score
         if score:
-            search.log(f'Repair chain under {key}, which matched functions use, from score {score}.')
+            search.log(f'Repair chain under {key}, '
+                       f"{'whose marks the target shows' if profile is debug else 'which matched functions use'}, from score {score}.")
             best_source, best, _ = repair_chain(search, agent, proj, fn, start, score, profile, budget, check,
                                                 header, key,
                                                 opened_first=profile['toolchain'] != own['toolchain'])
