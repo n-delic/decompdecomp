@@ -139,7 +139,9 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   before it is assigned again, so its assignment can go; a site in a loop or before a `goto` or label is refused),
   `group_compares` (`{"group_compares": {"group": "k", "op": ">=", "than": "n"}}`, or `">"`: both groups captured
   integer literals and `k` is at least, or above, `n`, as when a `while (j != k)` left at `j >= n` is a `for` skipping
-  `k` only then), `group_lacks` (`{"group_lacks": {"group": "body", "word": "continue"}}`: the captured text never says
+  `k` only then; `"op": "=="` with an optional `"plus": 1` asks that `k` is `n` plus that, as the subscripts of three
+  stores in a row are, `rules/frame_word_run_record_copy.json`, and library releases before it refuse a rule that has
+  it), `group_lacks` (`{"group_lacks": {"group": "body", "word": "continue"}}`: the captured text never says
   the word; `"word": "{other}"` asks the same of the text another group captured, as `{"group": "mid", "word": "{p}"}` for
   "the lines between never mention that pointer", and library releases before it refuse a rule that has it) and `asm_matches`. (Library releases before `group_differs`, `never_written_through`, `never_read_after`, `group_compares` or `group_lacks` refuse a rule that
   has them.)
@@ -147,6 +149,12 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   with that type, in the function (its parameters too) or else in the file before it. `type` is a regular expression for
   all of the declaration with the name taken out: the base type, a space, then its stars and dimensions (`s32`, `u8 \\*`,
   `unsigned int \\*`, `u8 \\[\\]`); storage words such as `extern` and `const` are left out of it.
+- A named group in the `type` of `declared_as` or `member_declared_as` can be written in `replace` and `declare` as
+  `{type_of:name}`, so a fresh local gets the type of something the site captured: with
+  `{"declared_as": {"group": "dst", "type": "(?P<cursor>\\w+ \\*+)"}}`,
+  `"declare": "{type_of:cursor}__head = *{p};"` declares a local of `dst`'s own type
+  (`rules/parameter_pointee_loaded_at_entry.json`). Put a space after a type that ends in a word:
+  `{type_of:type} __first_{v};`. (Library releases before this refuse a rule that has it.)
 - `{"body_before": {"has": "..."}}` or `{"body_before": {"lacks": "..."}}` looks for a multi-line regular expression in
   the function's body from its opening brace up to the site, and `body_through` in the body up to the site's end, the
   site included. `{group}` in it is the text the site captured, as in `asm_matches`. `lacks` does not look at what the
