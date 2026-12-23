@@ -21,7 +21,8 @@ if (effectSlots[idx].m0 & 1) {
 ```
 
 decomp-repair rule `masked_bit_inner_if_local` (#4778) offers it. The saved m2c `goto` loop scored 1330; the library's
-chain from it stopped at 625 (the counted-loop rewrite is on the repair list).
+chain from it stopped at 625, gets 35 with this rule and then 0 with `loop_ref_weight_fence` (a fence the hand-written
+`for` above does not need).
 
 Failed experiments: the loop index as `s32` or `u32` local with the joined test (625); a `bit` local computed before the
 `if` (225: the index becomes block local and takes `$a0`, pushing the first parameter to `$t0`).
