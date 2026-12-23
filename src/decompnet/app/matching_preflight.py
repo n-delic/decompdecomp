@@ -49,6 +49,10 @@ def _run(net, proj, fn, log, check, max_profiles, only_pairs=False):
     count = dict(fn).get('n_insns') or 0
     promising = count > 0 and fn['best_score'] is not None and fn['best_score'] <= count * 10
     debug = net.debug_flag_variants(own['toolchain'], list(own['flags'])) if promising and hasattr(net, 'debug_flag_variants') else []
+    # However far the C is, a target with `-g`'s marks is judged with it: -g alone took saved drafts near 2000 most
+    # of the way, so a score gate never let them near enough to pass it.
+    if not promising and debug_pairs.wants_g(dict(fn).get('asm')) and (marked := debug_pairs.debug_flags(net, own)):
+        debug = [marked]
     focused = []
     assembly = dict(fn).get('asm', '')
     if own['toolchain'] == 'gcc-2.7.2-kmc':

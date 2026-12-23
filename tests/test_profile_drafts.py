@@ -19,6 +19,7 @@ from decompnet.app import (
     profile_attempts,
     profile_drafts,
 )
+from decompnet.app.engine.compilers import CompilerMixin
 
 SN = {'toolchain': 'sn-n64-281', 'flags': '-G0 -mips3 -O2 -mgas -meb -mcpu=VR4300 -mhard-float -mfp64'.split()}
 KMC = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O2']}
@@ -480,3 +481,34 @@ def test_a_refuted_kept_attempt_is_not_repaired_there_and_the_draft_is_repaired_
     fn = {**FN, 'target': MIPS2_TARGET}
     assert profile_drafts.run_one(net, None, PROJ, fn, used(({**IDO, 'flags': ['-O2', '-mips2']}, 40))) == 'matched'
     assert ('-mips3', 'K') not in judged and ('-mips2', 'E') in judged
+
+
+# --- the function's own flags with -g ---------------------------------------------------------------------------------
+
+DEBUG = ('gcc-2.7.2-kmc', '-G0 -mips3 -O2 -g')
+MARKED = {**FN, 'best_score': 2000, 'n_insns': 99, 'asm': 'lui $at, 0x3F80\nmtc1 $at, $f0\nnop\njr $ra\nnop\n'}
+
+
+def with_g(monkeypatch, scores, **kw):
+    net, store, held, judged, kept = arrange(monkeypatch, scores, **kw)
+    net.debug_flag_variants = CompilerMixin.debug_flag_variants
+    return net, store, held, judged, kept
+
+
+def test_a_far_draft_is_judged_with_g_though_no_matched_function_uses_it(monkeypatch):
+    """No score gate: drafts near 2000 needed only -g, and every trial of it waited for a near miss."""
+    assert keys(profile_drafts.plan('mips', KMC, [], b'', debug=[*KMC['flags'], '-g'])) == [DEBUG]
+    net, store, held, judged, kept = with_g(monkeypatch, {('-g', 'F'): 0})
+    assert profile_drafts.run_one(net, None, PROJ, {**FN, 'best_score': 2000}, []) == 'matched'
+    assert judged == [('-g', 'D'), ('-g', 'F')]
+
+
+def test_where_the_target_shows_g_the_draft_is_repaired_with_it_even_when_another_text_is_closer(monkeypatch):
+    scores = {('-g', 'D'): 730, ('-g', 'F'): 900, ('-g', 'S'): 400, ('-g', 'D1'): 0}
+    net, store, held, judged, kept = with_g(monkeypatch, scores, children={'D': ['D1'], 'S': []})
+    assert profile_drafts.run_one(net, None, PROJ, MARKED, []) == 'matched'
+    assert judged[-1] == ('-g', 'D1')
+    # without the marks only the closest text is repaired
+    net, store, held, judged, kept = with_g(monkeypatch, scores, children={'D': ['D1'], 'S': []})
+    assert profile_drafts.run_one(net, None, PROJ, {**MARKED, 'asm': ''}, []) == 'tried'
+    assert ('-g', 'D1') not in judged

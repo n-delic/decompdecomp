@@ -34,15 +34,29 @@ _INSTRUCTION = re.compile(r'^[ \t]*(?:/\*.*?\*/[ \t]*)?([a-z][a-z0-9.]*)(?:[ \t]
 
 def wants_g(asm) -> bool:
     """Whether the target shows what `-g` leaves behind: a `nop` in front of a floating multiply that does not follow one
-    (the assembler's after a line entry), or a stack release with the return's delay slot left empty after it."""
+    (the assembler's after a line entry), a `nop` after `mtc1` (a float literal's load: a 332-instruction function had
+    one after nearly every one, and its draft went from 2040 to 480 with -g), or a stack release with the return's delay
+    slot left empty after it."""
     code = [(name, (args or '').replace(' ', '')) for name, args in _INSTRUCTION.findall(asm or '')
             if name not in ('glabel', 'endlabel', 'nonmatching', 'jlabel', 'dlabel', 'alabel')]
+    if any((first, second) == ('mtc1', 'nop') for (first, _), (second, _) in zip(code, code[1:])):
+        return True
     for (first, a), (second, _), (third, _) in zip(code, code[1:], code[2:]):
         if second == 'nop' and third.startswith('mul.') and not first.startswith('mul'):
             return True
         if first == 'addiu' and a.startswith('$sp,$sp,') and second == 'jr' and third == 'nop':
             return True
     return False
+
+
+def debug_flags(net, own) -> list[str] | None:
+    """`own`'s flags with `-g`, where that is a debug-line switch that changes the code (old GCC): None under it
+    already, for IDO (its -g is an optimisation level: app/neighbour_levels.py) and for every other family."""
+    if not hasattr(net, 'debug_flag_variants') or str(own['toolchain']).startswith('ido'):
+        return None
+    flags = list(own['flags'])
+    debug = [*(flag for flag in flags if flag not in ('-g', '-g0', '-g1', '-g2', '-g3')), '-g']
+    return debug if debug != flags and debug in [list(v) for v in net.debug_flag_variants(own['toolchain'], flags)] else None
 
 
 def _near_g(net, proj, fn, own):

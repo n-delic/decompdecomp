@@ -18,7 +18,10 @@ What runs, for each open function, smallest first:
   functions beside it that the most used ones leave out (`neighbour_profiles`: a file or library built its own way
   is a few functions of a large project, so counting the whole project never reaches its profile); for a library
   function (by name or library detection), before the used ones, the profiles the console's SDK library was built with
-  (`Console.library_profiles`: libultra under IDO), which no matched function need use yet; and for a MIPS GCC function whose
+  (`Console.library_profiles`: libultra under IDO), which no matched function need use yet; before all of them but the
+  neighbours' level, for old GCC, the function's own flags with `-g` (debug_pairs.debug_flags), however far its C is:
+  in one N64 game most hand matches needed `-g` for that one function, some on a machine draft scoring near 2000, and
+  no score gate let those be tried; and for a MIPS GCC function whose
   target's float registers point to the other register file (fp_fingerprints.why), the other `-mfp` flag of its own
   profile and of each of those;
 - the profile the compiler comparison scored the function's C best under, when that C was far from matching and
@@ -38,6 +41,8 @@ What runs, for each open function, smallest first:
   for that function only; an attempt within neighbour_levels.CLOSE_SCORE gets a larger allowance). A function at 465 under its KMC profile had a 50 kept under SN 2.8.1 whose two-register swap
   one library child closed (a `do { } while (0)` on one assignment), and nothing ever repaired it: the agents' search
   and the Deep Permuter run under the function's own profile only;
+- where the target shows `-g`'s marks (debug_pairs.wants_g), the closest draft under `-g` is repaired under it too
+  (bounded), even when another text is closer: a saved C tuned without `-g` can't get there;
 - the closest pair that was not exact is kept as the function's closest attempt under another profile
   (profile_attempts.py), which briefs hand on. It changes no score and no setting.
 
@@ -60,6 +65,7 @@ import logging
 from ..arch.mips_profile_evidence import words_of
 from . import (
     comparison_leads,
+    debug_pairs,
     deep_permuter,
     deep_profiles,
     fp_fingerprints,
@@ -141,13 +147,14 @@ def library_profiles(net, proj, fn, own) -> list[dict]:
     return [p for p in found if _ready(p["toolchain"])]
 
 
-def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None, library=()) -> list[dict]:
+def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None, library=(), debug=None) -> list[dict]:
     """The profiles to judge one function's texts under, in order: the used ones (at most MAX_USED), those of its
     matched neighbours (`near`) not among them, then the other float-register file of its own profile and of each of
     those. Never its own profile, never one twice. `level` (neighbour_levels.finding) goes first: the function's own
     flags at the level most of its nearest matched neighbours share. `lead` (comparison_leads.lead) comes next,
     whether or not it is among the most used: the profile the compiler comparison scored the function's C best under.
-    `library` (library_profiles): what the SDK library was built with, for a library function, before the used ones."""
+    `library` (library_profiles): what the SDK library was built with, for a library function, before the used ones.
+    `debug` (debug_pairs.debug_flags): the function's own flags with `-g`, next after `level`."""
     seen, out = {key(own)}, []
     words = words_of(bytes(code or b""), big_endian) if arch == "mips" else []
 
@@ -160,6 +167,8 @@ def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None,
             out.append({"toolchain": profile["toolchain"], "flags": profile["flags"], "why": why})
     if level is not None:
         add(level["profile"], f"{level['count']} of its {level['of']} nearest matched neighbours use {level['level']}")
+    if debug is not None:
+        add({"toolchain": own["toolchain"], "flags": debug}, "its own flags with -g, which old GCC's assembler heeds")
     for profile in library:
         add(profile, profile["why"])
     if lead is not None and _ready(lead["profile"]["toolchain"]):
@@ -278,8 +287,9 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     # beats the function's best. Without that a function 2,000 off in 1,000 instructions got its -O1 draft kept as a
     # closer attempt and then nothing more, however many automatic attempts it had at the project's level.)
     probe_level = found or (None if neighbour_levels.near(fn) else neighbour_levels.finding(net, proj, cfg, fn, own))
+    debug = debug_pairs.debug_flags(net, own)
     profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used),
-                    probe_level, comparison_leads.lead(net, proj, fn, own), library_profiles(net, proj, fn, own))
+                    probe_level, comparison_leads.lead(net, proj, fn, own), library_profiles(net, proj, fn, own), debug)
     exact = exact_kept(net, fn, own)
     if exact is not None:  # (judged first, and its profile is part of the marker: a new exact attempt means a new pass)
         profiles = [{"toolchain": exact["toolchain"], "flags": list(exact["flags"]),
@@ -292,7 +302,9 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
         return "done"
     if not net.permuter._hold(agent, fn, count_turn=False, seconds=HOLD_SECONDS):
         return "busy"
-    best = level_best = draft_best = None
+    best = level_best = draft_best = debug_best = None
+    # (the target shows -g: the closest draft under it is repaired there, whatever another text scores)
+    marked = bool(debug) and debug_pairs.wants_g(dict(fn).get("asm"))
     # (the target shows another instruction set than the function's own flags: its machine draft is repaired too)
     words = words_of(bytes(fn["target"] or b""), big) if arch == "mips" else []
     refuted = bool(opt_levels.ido_isa(own["toolchain"], own["flags"], words))
@@ -307,7 +319,7 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
             _record(net, proj, fn, profiles, "nothing", None, prior)
             return "skip"
         repairs = neighbour_levels.CLOSE_BUDGET  # (the level's or the closer profile's: one of them, at its largest allowance)
-        repairs *= 2 if refuted else 1
+        repairs *= 2 if refuted or marked else 1
         search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs + 1,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
@@ -333,6 +345,10 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                     if (which.endswith("draft") and score is not None
                             and (draft_best is None or score < draft_best["score"])):
                         draft_best = {**profile, "score": score, "text": which, "source": text}
+                    if (marked and which.endswith("draft") and score is not None
+                            and key(profile) == key({"toolchain": own["toolchain"], "flags": debug})
+                            and (debug_best is None or score < debug_best["score"])):
+                        debug_best = {**profile, "score": score, "text": which, "source": text}
                     if (probe_level and score is not None and key(profile) == key(probe_level["profile"])
                             and (level_best is None or score < level_best["score"])):
                         level_best = {**profile, "score": score, "text": which, "source": text}
@@ -377,19 +393,21 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                     return "matched"
                 if text != closest["source"] and score is not None and (best is None or score < best["score"]):
                     best = {**other, "score": score, "text": "repaired " + closest["text"], "source": text}
-            if refuted and draft_best is not None and draft_best["source"] != repaired:
-                # a draft far behind the closest text under the right set can still be the one a rewrite finishes
-                shown = {"toolchain": draft_best["toolchain"], "flags": list(draft_best["flags"])}
+            # a draft far behind the closest text can still be the one a rewrite finishes: under the set the target
+            # shows, or with -g where it shows that
+            also = draft_best if refuted and draft_best is not None else debug_best
+            if also is not None and also["source"] != repaired:
+                shown = {"toolchain": also["toolchain"], "flags": list(also["flags"])}
                 score, text = neighbour_levels.repair(
-                    search, agent, proj, fn, shown, draft_best["source"], draft_best["score"],
+                    search, agent, proj, fn, shown, also["source"], also["score"],
                     lambda child: deep_profiles.probe(search, agent, proj, fn, child, shown, scored=True,
                                                       review_variants=False))
                 if score == 0:
                     _record(net, proj, fn, profiles, "matched",
-                            {**shown, "score": 0, "text": "repaired " + draft_best["text"]}, prior)
+                            {**shown, "score": 0, "text": "repaired " + also["text"]}, prior)
                     return "matched"
                 if score is not None and (best is None or score < best["score"]):
-                    best = {**shown, "score": score, "text": "repaired " + draft_best["text"], "source": text}
+                    best = {**shown, "score": score, "text": "repaired " + also["text"], "source": text}
     except deep_permuter.SearchLimit as error:
         if str(error).startswith(WAITING):  # (the exact pair is on the project page: judging on would only repeat it)
             _record(net, proj, fn, profiles, "waiting", None, prior)

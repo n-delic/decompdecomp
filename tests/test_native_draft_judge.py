@@ -293,7 +293,7 @@ def test_profile_drafts_prefetches_through_judge_batch_and_respects_env_flag(tmp
     outcome = profile_drafts.run_one(net, agent, proj, fn, [other])
     assert outcome == 'tried'
     assert len(server.batch_calls) == 1
-    assert len(server.batch_calls[0][0]) == 2
+    assert len(server.batch_calls[0][0]) == 4  # both drafts, under the used profile and its own flags with -g
     assert python_judges == [], 'all misses were answered from judge_batch prefetch without calling Python _judge_with'
     assert server.evicted, 'plan was evicted when profile_session closed'
     assert not any(stages.iterdir()), 'stage directories were cleaned up on exit'
