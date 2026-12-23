@@ -9,6 +9,12 @@ predecessors in front (the first at 0 mod 32 of its address), the unit was byte-
 accepted it through `predecessor_context.verified` (400 -> 0). No permuter step tried it: the predecessors' C is in
 the project's database, out of the repair library's reach, so the lane lives here.
 
+A second sign: IDO -O2 and -O3 know what a procedure compiled earlier in the same file touches. A function whose
+static counts its loops was compiled alone with that static stored before a `jal` and loaded again after it; the target
+did neither, because the callee stands before it in the file and never mentions the static. With the callee's matched C
+in front the unit was exact (1975 -> 0 for a 1,065-instruction N64 function). `held_over_call` sees the extra access in
+the diff, and the callee alone is offered first, then every matched function from it to the entry.
+
 The sources are the predecessors' own matched C, never invented padding or stand-in functions. Joining several
 matched files needs their file-scope declarations reconciled: a function prototyped differently in two of them (an
 m2c `M2C_UNK f(M2C_UNK *, void *)` beside `void f()`) is declared once without a prototype, a prototype that
@@ -376,20 +382,76 @@ def _sources(rows):
             if not names[index] or not names[index] <= set().union(*names[index + 1:])]
 
 
-def variants(net, proj, fn, source, asm):
-    """[(family, unit)] with the last one, two and three matched predecessors in front of `source`; `asm` is the
-    target's text (repair_asm.current)."""
-    end = epilogue_at(asm)
-    if end is None or not find(source, fn['name']):
+_ACCESS = re.compile(r'^(?:sw|lw|sh|lh|lhu|sb|lb|lbu)\b.*%lo\(([A-Za-z_]\w*)')
+AROUND = 5  # rows either side of a `jal` where a store before it or a load after it stands
+
+
+def held_over_call(rows) -> bool:
+    """Whether the diff shows our code storing or loading a global next to a `jal` where the target does not."""
+    calls = [at for at, row in enumerate(rows) if row[2].startswith('jal')]
+    for at, (mark, target, ours) in enumerate(rows):
+        hit = _ACCESS.match(ours)
+        if (hit and mark.strip() and f'%lo({hit[1]}' not in target
+                and any(abs(at - call) <= AROUND for call in calls)):
+            return True
+    return False
+
+
+def called_before(net, proj, fn, asm):
+    """The matched functions shortly before `fn` that it `jal`s, nearest first."""
+    if dict(proj).get('arch') != 'mips' or fn['vram'] is None:
         return []
+    called = set(re.findall(r'\bjal\s+([A-Za-z_]\w*)', asm or ''))
+    rows = net.project_store(proj['id']).all(
+        "SELECT name,vram,size,status,matched_source FROM functions WHERE project_id=? AND vram<? AND vram>=? "
+        "ORDER BY vram DESC", proj['id'], fn['vram'], fn['vram'] - 0x4000)
+    return [dict(row) for row in rows if row['name'] in called and row['status'] == 'matched' and row['matched_source']]
+
+
+def _callee_units(net, proj, fn, source, asm, rows):
+    """Units for `held_over_call`: each called predecessor alone, then every matched function from it to the entry."""
+    from ..project import compiler_for
+    if not held_over_call(rows):
+        return []
+    own = compiler_for(net.cfg(proj), fn['vram'], fn)
+    flags = own.get('flags') or []
+    flags = flags.split() if isinstance(flags, str) else flags
+    if not str(own.get('toolchain') or '').startswith('ido-') or not {'-O2', '-O3'} & set(flags):
+        return []
+    callees = called_before(net, proj, fn, asm)[:NEAREST]
+    if not callees:
+        return []
+    between = net.project_store(proj['id']).all(
+        "SELECT name,vram,size,status,matched_source FROM functions WHERE project_id=? AND vram<? AND vram>=? "
+        "AND status='matched' AND matched_source IS NOT NULL ORDER BY vram", proj['id'], fn['vram'], callees[-1]['vram'])
+    groups = []
+    for callee in callees:
+        groups.append([callee])
+        groups.append([dict(row) for row in between if row['vram'] >= callee['vram']][-MAX_PREDECESSORS:])
+    return [unit(_sources(group) + [source], fn['name']) for group in groups]
+
+
+def variants(net, proj, fn, source, asm, rows=()):
+    """[(family, unit)] with matched predecessors in front of `source`: a called one where the diff `rows` show a global
+    saved over its call, and the last one, two and three before a dead epilogue. `asm` is the target's text
+    (repair_asm.current)."""
+    if not find(source, fn['name']):
+        return []
+    out, seen = [], set()
+
+    def add(text):
+        if text and text not in seen:
+            seen.add(text)
+            out.append((FAMILY, text))
+    for text in _callee_units(net, proj, fn, source, asm, rows):
+        add(text)
+    end = epilogue_at(asm)
+    if end is None:
+        return out
     chain = predecessors(net, proj, fn)
     phase = (fn['vram'] + 4 * end) % 32 if chain else 0
     aligned = [count for count in range(1, len(chain) + 1) if chain[-count]['vram'] % 32 == phase]
     nearest = [count for count in range(1, min(len(chain), NEAREST) + 1) if count not in aligned]
-    out, seen = [], set()
     for count in aligned + nearest:
-        text = unit(_sources(chain[-count:]) + [source], fn['name'])
-        if text and text not in seen:
-            seen.add(text)
-            out.append((FAMILY, text))
+        add(unit(_sources(chain[-count:]) + [source], fn['name']))
     return out

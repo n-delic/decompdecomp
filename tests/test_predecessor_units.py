@@ -266,3 +266,40 @@ def test_variants_reach_eight_predecessors_and_the_judge_takes_the_nine_function
     out = pu.variants(_Net(rows), proj, fn, 'void entry(void) { while (1); }\n', asm)
     assert any('void p0(void)' in text and 'void p7(void)' in text for _, text in out)
     assert predecessor_context.MAX_FUNCTIONS >= 9 and pu.MAX_PREDECESSORS == predecessor_context.MAX_FUNCTIONS - 1
+
+
+CALL_ASM = """glabel update
+  jal draw
+   nop
+  jr $ra
+   nop
+"""
+
+RELOAD = [('>', '', 'sw $t6, %lo(D_80129580)($at)'), (' ', 'jal draw', 'jal draw'), (' ', 'nop', 'nop')]
+
+
+def test_a_store_over_a_call_that_the_target_lacks_is_seen():
+    assert pu.held_over_call(RELOAD)
+    assert not pu.held_over_call([(' ', 'jal draw', 'jal draw'), ('|', 'sw $t6, %lo(D_1)($at)', 'sw $t7, %lo(D_1)($at)')])
+    assert not pu.held_over_call([('>', '', 'sw $t6, %lo(D_1)($at)')])
+
+
+def test_the_called_predecessor_stands_in_front_for_an_ido_o2_static(monkeypatch):
+    from types import SimpleNamespace
+
+    from decompnet import project
+    rows = [{'name': 'draw', 'vram': 0x80001000, 'size': 16, 'status': 'matched', 'matched_source': 'void draw(void) {\n}\n'},
+            {'name': 'other', 'vram': 0x80001010, 'size': 16, 'status': 'matched', 'matched_source': 'void other(void) {\n}\n'}]
+    store = SimpleNamespace(all=lambda sql, *args: rows[::-1] if 'DESC' in sql else rows)
+    net = SimpleNamespace(project_store=lambda pid: store, cfg=lambda proj: {})
+    own = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips2']}
+    monkeypatch.setattr(project, 'compiler_for', lambda *a: own)
+    fn = {'name': 'update', 'vram': 0x80002000}
+    source = 'void update(void) {\n    draw();\n}\n'
+    proj = {'id': 1, 'arch': 'mips'}
+    units = [text for _, text in pu.variants(net, proj, fn, source, CALL_ASM, RELOAD)]
+    assert len(units) == 2 and 'void draw(void)' in units[0] and 'void other(void)' not in units[0]
+    assert 'void other(void)' in units[1]
+    assert pu.variants(net, proj, fn, source, CALL_ASM) == []
+    own['flags'] = ['-O1']
+    assert pu.variants(net, proj, fn, source, CALL_ASM, RELOAD) == []

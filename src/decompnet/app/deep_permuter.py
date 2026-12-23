@@ -826,7 +826,7 @@ class Search(Permuter):
         # reproduce: their matched C as compiler context (a 672-instruction IDO fault thread, 400 -> 0). Gated on the
         # target's shape, so other functions pay nothing.
         if not self.net.fork_slug(proj['slug']):
-            proposals = predecessor_units.variants(self.net, proj, fn, source, asm) + proposals
+            proposals = predecessor_units.variants(self.net, proj, fn, source, asm, rows) + proposals
         return proposals, loop_shapes
 
     def operand_order_pass(self, agent, proj, fn, best, fork):
