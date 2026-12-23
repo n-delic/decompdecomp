@@ -32,6 +32,8 @@ CHAIN_STEPS = 4  # ... in at most this many steps of best-child greedy search
 CHAIN_CHILDREN = 100  # ... judging at most this many children a step
 USUAL_NEIGHBOUR = 1  # profiles of matched neighbours given a repair chain although the current C scores worse there
 USUAL_COMMON = 2  # ... and the project's most used per-function profiles
+USUAL_LOOKALIKE = 1  # ... and, before both, the profile of a matched look-alike built otherwise
+LOOKALIKE_SIMILARITY = .9  # how alike (find_similar's measure) a matched function must be for its profile to count
 USUAL_COMPILES = 2 * CHAIN_CHILDREN  # compiles one such chain may spend
 OPENED_FIRST = 24  # children with fewer one-shot fences that a chain under another compiler judges before anything else
 ONE_SHOT = re.compile(r'\bwhile\s*\(\s*0\s*\)')
@@ -140,18 +142,49 @@ def neighbour_profile(net, proj, cfg, fn, tested):
     return None
 
 
+def lookalike_profiles(net, proj, cfg, fn, mine) -> list[tuple]:
+    """The profiles of the matched functions most like `fn` (at least LOOKALIKE_SIMILARITY), where they differ from
+    its own, closest first.
+
+    A sound-command push of an N64 game (KMC GCC 2.7.2, like every neighbour by address) sat at 205 through 29 attempts
+    and 106 automatic trials; its 96%-similar look-alike in the same unit was matched under a per-function SN GCC
+    2.7.2 profile, and under that profile the push was 35, then exact with one rule. Neither neighbours nor the
+    project's common profiles named it."""
+    from ..project import compiler_for
+    from .profile_probe import key
+
+    if not hasattr(net, 'similar') or 'target' not in fn.keys() or fn['target'] is None:
+        return []
+    out = []
+    for row, alike in net.similar(proj, fn, top=5):
+        if row['status'] != 'matched' or alike < LOOKALIKE_SIMILARITY:
+            continue
+        profile = compiler_for(cfg, row['vram'], row)
+        if profile.get('cmd') or not profile.get('toolchain'):
+            continue
+        if (found := key(profile)) != mine and found not in out:
+            out.append(found)
+    return out
+
+
 def usual_profiles(net, proj, cfg, fn, own) -> list[dict]:
-    """The profiles other matched functions were built with, other than the function's own: the one most of its matched
-    neighbours use (at least two), then the project's most used per-function profiles."""
+    """The profiles other matched functions were built with, other than the function's own: a matched look-alike's
+    (lookalike_profiles), the one most of its matched neighbours use (at least two), then the project's most used
+    per-function profiles."""
     from .profile_detection import neighbours
     from .profile_probe import COMMON_MIN, key
 
     mine = key(own)
+    try:
+        alike = lookalike_profiles(net, proj, cfg, fn, mine)[:USUAL_LOOKALIKE]
+    except Exception:  # noqa: BLE001 - one more lead: without the project's code index there is none
+        alike = []
     votes, _ = neighbours(net, proj, cfg, fn)
-    near = [k for k, n in votes.most_common() if n >= 2 and k != mine][:USUAL_NEIGHBOUR]
+    near = [k for k, n in votes.most_common() if n >= 2 and k != mine and k not in alike][:USUAL_NEIGHBOUR]
     used = Counter(key(p) for p in (cfg.get('function_compilers') or {}).values() if p.get('toolchain'))
-    common = [k for k, n in used.most_common() if n >= COMMON_MIN and k != mine and k not in near][:USUAL_COMMON]
-    return [{'toolchain': toolchain, 'flags': list(flags)} for toolchain, flags in near + common]
+    common = [k for k, n in used.most_common()
+              if n >= COMMON_MIN and k != mine and k not in near and k not in alike][:USUAL_COMMON]
+    return [{'toolchain': toolchain, 'flags': list(flags)} for toolchain, flags in alike + near + common]
 
 
 def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:

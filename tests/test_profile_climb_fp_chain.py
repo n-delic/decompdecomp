@@ -235,3 +235,24 @@ def test_round_robin_interleaving_prevents_one_noisy_family_from_starving_struct
     assert profile_climb.climb(search, None, PROJ, FN, 'A', other, 120) == 0
     assert probed == [('EXACT', other)]
     assert len(search.judged) <= 3
+
+
+def test_a_matched_lookalikes_own_profile_comes_first(monkeypatch):
+    """A KMC sound-command push sat at 205; its 96%-similar look-alike was matched under a per-function SN profile that
+    no neighbour or common profile named, and under it the push was 35, then exact with one rule."""
+    monkeypatch.setattr('decompnet.app.profile_detection.neighbours', lambda net, proj, cfg, fn: (Counter(), 0))
+    sn = {'toolchain': 'sn-n64-272-0004', 'flags': ['-G8', '-mips2', '-O2']}
+    cfg = {'compiler': dict(OWN), 'function_compilers': {
+        'alike': {'function': 'enqueue', 'vram': 0x80056930, **sn},
+        'far': {'function': 'distant', 'vram': 0x80001000, 'toolchain': 'other', 'flags': ['-O1']}}}
+    rows = [({'name': 'open_one', 'vram': 0x80056000, 'status': 'open'}, .99),
+            ({'name': 'enqueue', 'vram': 0x80056930, 'status': 'matched'}, .96),
+            ({'name': 'distant', 'vram': 0x80001000, 'status': 'matched'}, .7),
+            ({'name': 'same', 'vram': 0x80056A00, 'status': 'matched'}, .95)]
+    net = SimpleNamespace(similar=lambda proj, fn, top=5: rows)
+    fn = dict(FN, target=b'\0' * 92)
+    assert profile_climb.usual_profiles(net, PROJ, cfg, fn, OWN) == [sn]
+    # its own profile already, or no code to compare: nothing
+    assert profile_climb.usual_profiles(net, PROJ, cfg, fn, sn) == [OWN]  # (the plain one, here the default)
+    assert profile_climb.usual_profiles(net, PROJ, cfg, dict(FN, target=None), OWN) == []
+    assert profile_climb.usual_profiles(net, PROJ, cfg, FN, OWN) == []
