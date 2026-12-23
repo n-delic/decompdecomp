@@ -48,6 +48,7 @@ from ..permuter import MUTATIONS, mutate
 from ..project import compiler_for
 from ..repair_feedback import trial as repair_trial
 from . import deep_line_order, draft_repairs, float_literal_words, local_claims, repair_asm, switch_tables, workers
+from .lost_labels import lost_labels
 from .trial_bookkeeping import buffered
 
 log = logging.getLogger("decompdecomp")
@@ -492,7 +493,7 @@ class Permuter:
             "AND best_score > 0 AND best_score <= n_insns * 100 * ? AND n_insns <= ? AND permuted < ? "
             "AND id NOT IN (SELECT function_id FROM claims) AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY CAST(best_score AS REAL) / (n_insns * 100) LIMIT ?",
             proj["id"], NEAR, self.max_insns, self.max_turns, json.dumps(list(held)), limit)
-        return [r for r in candidates if r["id"] not in held]
+        return [r for r in candidates if r["id"] not in held and not lost_labels(r['best_source'])]
 
     def _has_open_functions(self, proj) -> bool:
         """Whether any function is still open: without one (all matched or set aside), source preparation, repairs and
@@ -578,6 +579,8 @@ class Permuter:
         symbols = [tuple(row) for row in self.net.project_store(proj['id']).all(
             "SELECT name,address,size,kind FROM symbols WHERE project_id=? ORDER BY name", proj['id'])]
         for fn in todo:
+            if lost_labels(fn['best_source']):
+                continue  # not a program to repair (lost_labels.py)
             if st.stop.is_set() or attempts >= budget or time.monotonic() >= deadline:
                 break
             with self.net.project_store(proj['id']).tx() as db:

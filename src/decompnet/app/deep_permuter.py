@@ -57,6 +57,7 @@ from . import (
     switch_tables,
     trial_bookkeeping,
 )
+from .lost_labels import lost_labels
 from .permute import Permuter, State
 from .permute import available as permute_available
 from .trial_bookkeeping import buffered
@@ -183,6 +184,9 @@ def validate_function(net, slug, name):
     fn = restore(net, proj, fn)
     if fn['status'] != 'open' or not fn['best_source'] or fn['best_score'] is None:
         raise NetworkError('Choose an unmatched function with saved, scored C first.')
+    if lost_labels(fn['best_source']):
+        raise NetworkError('The saved C has a `switch` with no case labels, which is a different program. Redraft the '
+                           'function (or submit C with its labels), then start the deep pass.')
     return proj, fn
 
 

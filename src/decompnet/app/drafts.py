@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 
 from ..network import NetworkError
 from . import workers
+from .lost_labels import lost_labels, retire
 
 log = logging.getLogger("decompdecomp")
 POLL_SECONDS = 30  # how often a drafter looks whether what drafts are made from changed
@@ -220,8 +221,11 @@ class Drafter:
                 self.net.forks.background_draft(proj, fn)
                 recovered = not fn["best_source"]
             else:
-                self.net._seed_for(fn, proj)
+                made = self.net._seed_for(fn, proj)
                 recovered = not fn['best_source']
+                # a best that lost its case labels is put aside for the new draft, which the judge then scores
+                if made and not lost_labels(made) and retire(self.net, proj['id'], fid):
+                    recovered = True
             st.made += 1
             # judging the new draft is autopilot's work: not while Settings' Autopilot is off or the user stopped it
             # here (#6919: the drafter kept recording matches after both)
