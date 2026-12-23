@@ -96,6 +96,12 @@ RENEW_SECONDS = 300  # a claim lapses after about ten minutes; renewing at half 
 HOLDER_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 HOLDER_MAX = 40
 TMP = Path(os.environ.get("DD_SESSIONS_DIR", "/tmp"))
+# A RAM disk for sessions' files (`DD_RAM_SCRATCH`, default /Volumes/ddscratch): when one is mounted, a new session's real
+# folder is made there and /tmp/dd-HOLDER is a symlink to it, so every path in the skill and its scripts stays. A
+# volume with a `.fseventsd/no_log` file makes the OS log nothing for its thousands of small files (the venv, the
+# worktree, candidates), which kept fseventsd at 40% of a core. Nothing durable lives in a session folder (a match is
+# saved by the app), and /tmp is cleared on a restart anyway, as a RAM disk is.
+RAM_SCRATCH = Path(os.environ.get("DD_RAM_SCRATCH", "/Volumes/ddscratch"))
 STILL_RUNNING = "still running"  # the gateway's answer while the app works: repeat the identical call
 CALL_WAIT_SECONDS = int(os.environ.get("DD_CALL_WAIT_SECONDS", "1800"))  # how long one call may wait for the app (30 min)
 TRANSIENT_PAUSE = 5  # between repeats of a call the app or gateway dropped (overloaded, restarting)
@@ -355,6 +361,40 @@ def holder_name(wanted=None):
 
 def session_dir(holder):
     return TMP / f"dd-{holder}"
+
+
+def ram_scratch():
+    """The RAM disk's folder when one is mounted and writable, else None (sessions then live under TMP itself)."""
+    try:
+        return RAM_SCRATCH if RAM_SCRATCH.is_dir() and os.access(RAM_SCRATCH, os.W_OK) and RAM_SCRATCH.resolve() != TMP.resolve() else None
+    except OSError:
+        return None
+
+
+def make_session_dir(root):
+    """Make a new session folder: on the RAM disk with `root` a symlink to it, or `root` itself without one."""
+    ram = ram_scratch()
+    if ram is None:
+        root.mkdir(parents=True)
+        return
+    if root.is_symlink() and not root.exists():  # left by a RAM disk that was ejected
+        root.unlink()
+    real = ram / root.name
+    real.mkdir(parents=True)
+    try:
+        root.symlink_to(real, target_is_directory=True)
+    except OSError:
+        real.rmdir()
+        raise
+
+
+def remove_session_dir(root):
+    """Remove a session folder, and the RAM-disk folder a symlinked one points to."""
+    if root.is_symlink():
+        shutil.rmtree(root.resolve(), ignore_errors=True)
+        root.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def run(cmd, **kwargs):
@@ -942,7 +982,7 @@ def stop_session(holder, remote_ok=True):
     if primary and (root / "repo").exists():
         subprocess.run(["git", "-C", primary, "worktree", "remove", "--force", str(root / "repo")], capture_output=True)
         subprocess.run(["git", "-C", primary, "worktree", "prune"], capture_output=True)
-    shutil.rmtree(root, ignore_errors=True)
+    remove_session_dir(root)
     print(f"stopped {holder}: connection revoke {revoked}; removed {root}" if revoked is not None
           else f"stopped {holder}; removed {root}", flush=True)
     return 1 if survivors else 0
@@ -987,7 +1027,7 @@ def start(args):
         asked = info["claim_request"]
     else:
         def take():  # under the slots' lock: the folder is the slot
-            root.mkdir(parents=True)
+            make_session_dir(root)
             root.chmod(0o700)
             (root / "slot").write_text(json.dumps({"holder": holder, "slug": args.slug, "at": time.time()}))
 
