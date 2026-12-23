@@ -35,8 +35,8 @@ Matching agbcc
 - Loop shape (`for`, `while`, `do {} while`), `if (a) { if (b) }` against `if (a && b)`, and early returns against
   one exit all change the block layout.
 - Casts on subexpressions change where truncation happens. Try one more or one fewer temporary.
-- `register u32 x asm("r4")` pins a variable to a register. Use it only when natural C gets close and nothing else
-  works, as pret's decomps do.
+- Don't write `register u32 x asm("r4")`: the judge refuses any `asm`, so a source that pins a register can't be
+  submitted, though pret's decomps use it.
 
 Project conventions (pret style): `gSomething` for globals, `sSomething` for statics, `sub_08001234` for what
 nobody named yet. Keep the names the assembly shows, or rename the address first with `rename_symbol`.

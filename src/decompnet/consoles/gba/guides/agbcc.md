@@ -20,8 +20,7 @@ What moves the output
 - A byte mask derived from the constant stored just before (`movs r0, #0xf` ... `subs r0, #0x12`) can be a bit-field
   clear after a store through a struct member; a plain `*p &= -3` narrows the mask to `movs r0, #0xfd`.
 - Casts like `(u16)`/`(s32)` on subexpressions change when truncation happens.
-- `register u32 x asm("r4")` pins a variable to a register; pret projects use it sparingly where nothing else works.
-  Prefer natural code first.
+- Don't write `register u32 x asm("r4")`: the judge refuses any `asm`, though pret projects use it.
 
 Project conventions (pret style): `gSomething` globals, `sSomething` statics, `Task_*` callbacks, `FAKEMATCH` and
 `NONMATCHING` markers for hacks. Look at how matched files in the project write similar code before inventing a
