@@ -26,8 +26,9 @@ The branch: no spelling moved it (inner test as `while`/`for`/`switch`/`goto`/`d
 loops with `break`, `__builtin_expect`, returning inline helpers), nor did agbcc, `-O1`, `-O3`,
 `-fno-thread-jumps`, `-fno-cse-follow-jumps`, `-fno-cse-skip-blocks` or `-g`. `follow_jumps` in this compiler's
 `jump.c` (nearest public source) declines after reload only when something sits between the label, the `b` and its
-barrier. One lead: the helper resolving through a second local and returning it makes the inner `beq` land on the
-result's copy just before the `b` (230); no typing of the two tried made that copy compile to nothing.
+barrier. One lead: with a `static inline` helper that takes `&self->handle` and returns the resolved value, the inner `beq`
+lands on the copy of the result just before the `b` (230 on the 50-instruction case). Retyping the helper's local and
+return value did not reach the target (225 at best; where the `beq` lands in those was not checked).
 
 How far the flag is established: of the game's 678 matched functions, 1 uses `-fno-rerun-cse-after-loop`; with it
 added, 628 of the other 677 stay exact and 49 do not. A per-function setting at most, never the project's default.
