@@ -118,7 +118,7 @@ def test_a_game_this_computer_has_is_used_and_a_room_it_is_in_is_marked():
 
 def test_without_tailscale_the_list_is_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(collab, "tailscale_status", lambda: None)
-    assert room_peers.mine(None) == {"tailscale": False, "name": "", "computers": []}
+    assert room_peers.mine(None) == {"tailscale": False, "name": "", "computers": [], "quiet": []}
 
 
 def test_asking_a_computer_that_says_nothing_gives_no_rooms(monkeypatch):
@@ -126,7 +126,7 @@ def test_asking_a_computer_that_says_nothing_gives_no_rooms(monkeypatch):
     def refuse(url, timeout):
         raise httpx.ConnectError("no")
     monkeypatch.setattr(room_peers.httpx, "get", refuse)
-    assert room_peers.ask("studio.ts.net") == []
+    assert room_peers.ask("studio.ts.net") is None  # didn't answer: not the same as sharing nothing
 
 
 def test_a_room_s_game_is_copied_only_to_your_own_computers(tmp_path, monkeypatch):
@@ -220,3 +220,20 @@ def test_asking_a_computer_to_share_returns_its_link_or_its_reason(monkeypatch):
     assert ask(True) == "http://studio:6481/join/c#room=alpha"
     with pytest.raises(NetworkError, match="isn't sharing its projects"):
         ask(False)
+
+
+def test_a_computer_that_lists_nothing_is_named_with_why():
+    net = SimpleNamespace(store=SimpleNamespace(all=lambda sql: []))
+    answers = {"studio.tail.ts.net": None, "mini.tail.ts.net": []}
+    found = room_peers.mine(net, status=status(), ask=lambda address: answers[address])
+    assert found["computers"] == []
+    assert found["quiet"] == [{"name": "mini", "answered": True}, {"name": "studio", "answered": False}]
+
+
+def test_the_projects_are_listed_once_for_a_while(monkeypatch):
+    net = FakeNet([project("alpha")])
+    calls = []
+    real = net.summary_batch
+    net.summary_batch = lambda: calls.append(1) or real()
+    assert len(collab.own_projects(net)) == 1 and len(collab.own_projects(net)) == 1
+    assert len(calls) == 1  # the second ask, a few seconds later, is answered from the first

@@ -10,8 +10,15 @@ let computersTimer = 0;
 function renderComputers(found) {
   const box = $("navComputers");
   const rooms = (found?.computers || []).flatMap((c) => c.rooms.map((r) => ({ ...r, computer: c.name })));
-  box.hidden = !rooms.length;
-  if (!rooms.length) { box.textContent = ""; return; }
+  if (!found?.tailscale) { box.hidden = true; box.textContent = ""; return; }
+  box.hidden = false;
+  if (!rooms.length) {  // say why, so a computer that doesn't show up can be fixed
+    const quiet = found.quiet || [];
+    box.innerHTML = `<p class="nav-label">Your computers</p><p class="nav-empty">${quiet.length
+      ? quiet.map((c) => `${esc(c.name)}: ${c.answered ? "isn't showing its projects (Settings → Projects on your other computers)" : "didn't answer: open decompdecomp there and update it"}`).join("<br>")
+      : "None of your other computers is online on Tailscale."}</p>`;
+    return;
+  }
   box.innerHTML = `<p class="nav-label">Your computers<span>${found.computers.length > 1 ? ` (${found.computers.length})` : ""}</span></p>`
     + rooms.map((r, i) => `<a class="nav-proj nav-remote" href="${r.joined ? `#/p/${esc(r.project)}` : "#"}" data-remote="${i}"
         title="${r.joined ? "Open it here: its matchers and Deep Permuter use this computer" : `Join it from ${esc(r.computer)}, copying its game if you don't have it`}">

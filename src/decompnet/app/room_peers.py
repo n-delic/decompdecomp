@@ -17,17 +17,21 @@ import httpx
 from . import collab, forkroom, lend
 
 ROOM_PORT = collab.ROOM_PORT
-PROBE_SECONDS = 1.5
+PROBE_SECONDS = 10.0  # a computer with hundreds of projects takes a few seconds to list them (the host caches them)
 
 
-def ask(address: str) -> list[dict]:
-    """The rooms the computer at `address` shares with its own account's computers, or [] when it shares none,
-    isn't running decompdecomp or won't say."""
+def ask(address: str) -> list[dict] | None:
+    """The rooms the computer at `address` shares with its own account's computers: [] when it shares none,
+    None when it didn't answer (decompdecomp isn't open there, or is a version without this)."""
     try:
         reply = httpx.get(f"http://{address}:{ROOM_PORT}/collab/mine", timeout=PROBE_SECONDS)
-        rooms = reply.json().get("rooms") if reply.status_code == 200 else []
+        if reply.status_code == 403:
+            return []  # it answers, but isn't showing its projects to this computer (another account)
+        rooms = reply.json().get("rooms") if reply.status_code == 200 else None
+        if rooms is None:
+            return None
     except (httpx.HTTPError, ValueError, AttributeError):
-        return []
+        return None
     return [r for r in rooms or [] if isinstance(r, dict) and r.get("room")
             and (r.get("shared") is False or (r.get("invite") and r.get("address")))]
 
@@ -58,15 +62,15 @@ def mine(net, status: dict | None = None, ask=ask) -> dict:
     that game (its copy is used, so no file is asked for); `joined`: this computer is already in that room."""
     status = collab.tailscale_status() if status is None else status
     if status is None:
-        return {"tailscale": False, "name": "", "computers": []}
+        return {"tailscale": False, "name": "", "computers": [], "quiet": []}
     found = lend.own_computers(status)
     games = local_games(net) if found else {}
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
         answers = list(pool.map(lambda computer: ask(computer["address"]), found))
-    computers = []
+    computers, quiet = [], []
     for computer, rooms in zip(found, answers):
         out = []
-        for r in rooms:
+        for r in rooms or []:
             mine_ = games.get(r.get("sha1") or "")
             out.append({k: r.get(k) for k in ("room", "title", "game_code", "region", "kind", "functions", "matched")}
                        | {"shared": bool(r.get("invite")), "computer_address": computer["address"],
@@ -76,6 +80,8 @@ def mine(net, status: dict | None = None, ask=ask) -> dict:
                           "project": mine_["rooms"].get(r["room"]) if mine_ else None})
         if out:
             computers.append({"name": computer["name"], "rooms": out})
+        else:  # said in the sidebar, so a computer that doesn't show up is explained
+            quiet.append({"name": computer["name"], "answered": rooms is not None})
     computers.sort(key=lambda c: c["name"])
     return {"tailscale": True, "name": suggested_name(((status.get("Self") or {}).get("DNSName") or "").rstrip(".")),
-            "computers": computers}
+            "computers": computers, "quiet": sorted(quiet, key=lambda c: c["name"])}

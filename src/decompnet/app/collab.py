@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import threading
 import time
+import weakref
 from collections import defaultdict, deque
 from pathlib import Path
 
@@ -1784,7 +1785,23 @@ def tailscale_owner() -> str | None:
     return str(me["UserID"]) if me.get("UserID") else None
 
 
+_own_cache = weakref.WeakKeyDictionary()  # net -> (when, listing)
+_own_lock = threading.Lock()
+OWN_LIST_SECONDS = 30  # the list is asked every 30 s by each of your computers; with hundreds of projects it takes seconds
+
+
 def own_projects(net) -> list[dict]:
+    """own_listing, kept for 30 seconds."""
+    with _own_lock:
+        at, kept = _own_cache.get(net, (0.0, []))
+        if time.time() - at < OWN_LIST_SECONDS:
+            return kept
+        kept = own_listing(net)
+        _own_cache[net] = (time.time(), kept)
+        return kept
+
+
+def own_listing(net) -> list[dict]:
     """Every project of this computer that another of your computers could join, as /collab/mine lists them:
     {"room" (the project's slug), "kind", "title", "game_code", "region", "sha1", "functions", "matched", "members",
     "address": None, "invite": None, "shared": False}. Projects that are themselves joined to someone's room, can't be
