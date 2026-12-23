@@ -404,3 +404,37 @@ def test_the_jump_threader_probe_keeps_flags_spelled_as_one_string_whole(monkeyp
     search.net._judge_with = lambda proj, fn, tc, flags, source: tried.append(flags) or (False, None, '')
     assert profile_climb.lead(search, None, PROJ, FN, FN['best_source'], 155) is None
     assert tried == [['-O2', '-g', '-fno-thread-jumps']]
+
+
+# IDO's narrowing of a byte parameter: 5.3 into a fresh temporary, 7.1 in place (an 8-instruction N64 setter built with
+# 5.3 in a 7.1 game: `sb $t6` against `sb $a1`, the request that added the habit).
+IDO53_NARROW = (0xAFA50004, 0x90830004, 0x30AE00FF, 0xA08E0004, 0x006E1026, JR_RA, 0x0002102B)
+IDO71_NARROW = (0xAFA50004, 0x90830004, 0x30A500FF, 0xA0850004, 0x00651026, JR_RA, 0x0002102B)
+
+
+def test_a_byte_parameter_narrowed_into_a_temporary_or_in_place_is_read():
+    assert cf.traits(code(*IDO53_NARROW))[cf.NARROWED_IN_PLACE] is False
+    assert cf.traits(code(*IDO71_NARROW))[cf.NARROWED_IN_PLACE] is True
+    # no home store of the argument: an int masked by the C, which says nothing about the compiler
+    assert cf.NARROWED_IN_PLACE not in cf.traits(code(*IDO53_NARROW[1:]))
+    # the argument register written before the mask: not the incoming parameter
+    assert cf.NARROWED_IN_PLACE not in cf.narrowing_signal([0xAFA50004, 0x24050003, 0x30AE00FF, JR_RA, NOP])
+
+
+def test_the_narrowing_habit_ranks_ido_53_above_71_for_its_code(monkeypatch):
+    ido53 = {'toolchain': 'ido-5.3', 'flags': ['-O2']}
+    monkeypatch.setattr(cf, 'candidates', lambda *a: [ido53])
+    habits = {'ido-7.1': {cf.NARROWED_IN_PLACE: True}, 'ido-5.3': {cf.NARROWED_IN_PLACE: False}}
+    monkeypatch.setattr(cf, 'profile_traits', lambda tc, flags, be=True: habits[tc])
+    fn = {'target': code(*IDO53_NARROW)}
+    ranked = cf.ranked(None, {'big_endian': 1}, {}, fn, {'toolchain': 'ido-7.1', 'flags': ['-O2']})
+    assert ranked == [(1, ido53)]
+
+
+@pytest.mark.parametrize('toolchain, in_place', [('ido-5.3', False), ('ido-7.1', True)])
+def test_the_ido_compilers_show_their_own_narrowing(toolchain, in_place):
+    from decompnet import toolchains
+    if toolchains.installed(toolchain) is None:
+        pytest.skip(f'{toolchain} is not installed')
+    habits = cf.profile_traits(toolchain, ['-O2', '-mips2', '-G', '0', '-non_shared', '-Xcpluscomm', '-Wab,-r4300_mul'])
+    assert habits is not None and habits[cf.NARROWED_IN_PLACE] is in_place

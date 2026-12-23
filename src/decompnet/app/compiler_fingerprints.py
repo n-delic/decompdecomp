@@ -35,6 +35,11 @@ habits are read from the target, each also read from what every installed profil
     profiles, never excludes one. A function whose exact C scored 0 under 0006 and 1000 under 0004 had been searched
     under 0004 for 45 attempts.
   Each is read from a probe function of its own, so the habits above keep the probes they always had.
+- one that tells IDO 5.3 from IDO 7.1: a byte (or halfword) parameter, whose home both store, narrowed into a fresh
+  temporary (`sw $a1,4($sp); andi $t6,$a1,0xff`: 5.3's ugen narrows into a new register and moves it back, and as1
+  propagates the copy) or in place (`andi $a1,$a1,0xff`: 7.1). An 8-instruction N64 setter built with 5.3 in a 7.1
+  game sat at 5 for 264 attempts (`sb $t6` against `sb $a1`, no C under 7.1 gives it), and its byte-parameter
+  neighbours were exact under 5.3 once their profile was switched by hand.
 
 A habit the target doesn't show (no call, no division) counts neither way. Ranking only orders the profiles the
 deep pass measures (profile_climb); only the judge's linked verdict decides a match, and only the existing
@@ -73,12 +78,14 @@ extern unsigned char q_bytes[]; extern int q_words[];
 int s_index(int i, int j) { return q_bytes[i] + q_words[j]; }
 extern int q_clamp;
 int s_clamp(int a, int b) { int v = a - b; if (v < 0) { v = 0; } q_clamp = v; return a - v; }
+int s_narrow(unsigned char *p, unsigned char a) { unsigned char old = p[4]; p[4] = a; return a != old; }
 """
 ZERO_CLAMP = 'zero clamp as a mask'
+NARROWED_IN_PLACE = 'byte argument narrowed in place'
 # the probe function each of the GCC- and assembler-telling habits is read from (the other habits never read these)
 SIGNAL_PROBES = {'s_global': 'address register kept for the load', 's_zero': 'zero copied between registers',
                  's_literal': 'float literals loaded from memory', 's_index': 'indexed loads through $at',
-                 's_clamp': ZERO_CLAMP}
+                 's_clamp': ZERO_CLAMP, 's_narrow': NARROWED_IN_PLACE}
 
 WEIGHTS = {(ZERO_CLAMP, False): 1, (ZERO_CLAMP, True): 2}   # (habit, value in the target) -> its weight; others count 1
 
@@ -149,7 +156,7 @@ def traits(code: bytes, big_endian: bool = True) -> dict:
         out['unscheduled loads'] = True
     elif loads >= 3:
         out['unscheduled loads'] = False
-    out.update(gcc_signals(words))
+    out.update(probe_signals(words))
     return out
 
 
@@ -255,6 +262,30 @@ def gcc_signals(words: list[int]) -> dict:
     elif branch and not mask:
         out[ZERO_CLAMP] = False
     return out
+
+
+def narrowing_signal(words: list[int]) -> dict:
+    """IDO's narrowing of a byte or halfword parameter (the module's docstring): `andi rD, $aN, 0xff` (or `0xffff`) of
+    an argument register nothing wrote before, in a function that stores that register's home (`sw $aN, K($sp)`, which
+    both IDOs do for a narrow parameter, even in a leaf). Narrowed in place when rD is $aN; into a temporary otherwise.
+    Absent when the code shows neither, or both."""
+    seen = set()
+    written: set[int] = set()
+    homes: set[int] = set()
+    for w in words:
+        op, rs, rt = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        if op == 0x2B and rs == 29 and 4 <= rt <= 7 and rt not in written:
+            homes.add(rt)
+        if op == 0xC and 4 <= rs <= 7 and rs not in written and w & 0xFFFF in (0xFF, 0xFFFF):
+            seen.add((rs, rt == rs))
+        written |= _writes(w)
+    shown = {in_place for register, in_place in seen if register in homes}
+    return {NARROWED_IN_PLACE: shown.pop()} if len(shown) == 1 else {}
+
+
+def probe_signals(words: list[int]) -> dict:
+    """Every habit read from one probe function of its own (SIGNAL_PROBES): the GCC ones and IDO's narrowing."""
+    return {**gcc_signals(words), **narrowing_signal(words)}
 
 
 def _until_written(words: list[int], reg: int) -> list[int]:
@@ -377,7 +408,7 @@ def profile_traits(toolchain: str, flags, big_endian: bool = True) -> dict | Non
                 if 'frame first' in late:
                     found['frame first'] = late['frame first']
                 for name, habit in SIGNAL_PROBES.items():
-                    shown = gcc_signals(_words(every[name], big_endian)) if name in every else {}
+                    shown = probe_signals(_words(every[name], big_endian)) if name in every else {}
                     if habit in shown:
                         found[habit] = shown[habit]
     except Exception:  # noqa: BLE001 - a profile that can't be read is simply not ranked
