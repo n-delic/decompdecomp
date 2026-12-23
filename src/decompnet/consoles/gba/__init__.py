@@ -12,6 +12,7 @@ checksum; its built ROM isn't committed).
   directly; a function's assembly, bytes, Thumb/ARM mode and references come from it, and it cuts/adds functions at
   Thumb's 2-byte boundaries. luvdis only reads Thumb: ARM functions are found by their prologue in what it left
   (and read to their return), listed by split.py itself; hand-written ones are set aside (arch/arm.hand_written).
+- jump_tables.py: a switch's arms, which luvdis writes as `.byte` rows, disassembled for drafts and briefs.
 - export.py, export_build.py: luvdis assembly for the functions still in assembly, the matched C built with agbcc, and
   a tree whose build rebuilds the cartridge byte for byte. Its objdiff.json (one unit per function, the target object
   made by `build.py targets`) lets a repository sync report progress to ByteMatch like an N64 one; an older export is
@@ -113,9 +114,10 @@ class GameBoyAdvance(Console):
         return arm_processor.hand_written(code) or super().asm_reason(code)
 
     def draft_call_names(self, asm: str, name_at) -> str:
+        from .jump_tables import switch_listing
         from .split import label_calls, thunk_calls
 
-        return thunk_calls(label_calls(asm), name_at)
+        return thunk_calls(label_calls(switch_listing(asm, name_at)), name_at)
 
     def split_game(self, workdir: Path, picked: Picked, *, symbols: list[str] | None = None, log=print):
         """luvdis finds the functions; the candidate pass adds the code nothing calls directly (split.py)."""
