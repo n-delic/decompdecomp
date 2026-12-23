@@ -2488,6 +2488,28 @@ url = "https://raw.githubusercontent.com/LLONSIT/qemu-irix-helpers/n/qemu/ido5.3
 sha256 = "18b40acdc7b7f7c4ef840245f3f0a62d6be8b92738eee77dc02e05f378fa6fc7"
 platforms = ["linux-x86_64"]
 
+["ido-5.3-tables4"]
+case_sensitive = true
+linux_vm = true
+name = "IDO 5.3, four-case jump tables (IRIX emulation)"
+platform = "N64"
+arch = "mips"
+family = "ido"
+license = "proprietary"
+source = "https://raw.githubusercontent.com/LLONSIT/qemu-irix-helpers/n/qemu/ido5.3_cfront.tar.xz, with two bytes of cfe changed (its part's edits)"
+description = "IDO 5.3 whose C front end makes a jump table from four cases instead of five, as a 1990s N64 game's compiler did (docs/learnings/finding/ido53-four-case-switch-needs-ido53-tables4.md). Per-function profile only. Linux, WSL or macOS VM; install only after license acceptance."
+requires = ["runtime-irix-host"]
+driver = "consoles/n64/irix.py"
+flags = ["-O2", "-mips2", "-G", "0", "-32", "-non_shared", "-Xcpluscomm", "-woff", "649,838,712"]
+cmd = ["/usr/bin/env", "LD_LIBRARY_PATH={tc:runtime-irix-host}", "{python}", "{driver}", "--root", "{tc}", "--profile", "ido-5.3-tables4", "{src}", "{obj}", "{include}", "{flags}"]
+[["ido-5.3-tables4".parts]]
+url = "https://raw.githubusercontent.com/LLONSIT/qemu-irix-helpers/n/qemu/ido5.3_cfront.tar.xz"
+sha256 = "18b40acdc7b7f7c4ef840245f3f0a62d6be8b92738eee77dc02e05f378fa6fc7"
+platforms = ["linux-x86_64"]
+# The same two `sltiu $at, count, 5` in cfe's case grouping as ido-6.0-tables4 (same code, 0x29c lower in 5.3's cfe): both
+# immediates become 4. linuxvm_worker.edit_files checks the digests before and after.
+edits = [{file = "usr/lib/cfe", before = "1036d3beefb5c26ace2ee6fe57d2e08594bf46dbaebc89f4e2929b0befd97b35", after = "a6cff056a28a8c01a3876fe786a7bfe237ba8552f7e35a487f268ba47a7189ed", at = [[0x708fb, "05", "04"], [0x70b4b, "05", "04"]]}]
+
 ["ido-6.0"]
 case_sensitive = true
 linux_vm = true

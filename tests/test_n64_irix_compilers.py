@@ -14,7 +14,7 @@ from decompnet.project import compiler_config
 from decompnet.rom.match import RomTarget, link
 from decompnet.rom.symbols import Symbol, SymbolTable
 
-SGI = ['ido-4.1', 'ido-5.2', 'ido-5.3-cxx', 'ido-6.0', 'ido-6.0-tables4', 'mipspro-7.4.4']
+SGI = ['ido-4.1', 'ido-5.2', 'ido-5.3-cxx', 'ido-5.3-tables4', 'ido-6.0', 'ido-6.0-tables4', 'mipspro-7.4.4']
 GNU = ['gcc-egcs-1.1.2-4', 'gcc-4.4.0-n64']
 
 
@@ -235,3 +235,13 @@ def test_edits_change_bytes_and_check_both_digests(tmp_path):
     bad = {'edits': [{**part['edits'][0], 'before': digest(bytes(changed)), 'at': [[0x10, '11', 'aa']]}]}
     with pytest.raises(ValueError, match='differs at 0x10'):
         edit_files(tmp_path, bad)
+
+
+def test_ido_5_3_four_case_profile_is_the_pinned_cfront_archive_with_both_immediates_changed():
+    """A game built by IDO 5.3 also tabled four cases (an `$at` block copy, so not 6.0): the same two `sltiu $at, n, 5`
+    of cfe's case grouping, in 5.3's own cfe, changed to 4."""
+    (part,) = toolchains.get('ido-5.3-tables4').parts
+    (edit,) = part['edits']
+    assert {k: v for k, v in part.items() if k != 'edits'} == toolchains.get('ido-5.3-cxx').parts[0]
+    assert edit['file'] == 'usr/lib/cfe' and edit['before'] != edit['after']
+    assert [(old, new) for _, old, new in edit['at']] == [('05', '04'), ('05', '04')]

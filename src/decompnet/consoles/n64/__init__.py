@@ -101,6 +101,7 @@ class Nintendo64(Console):
         Compiler("ido-5.3-cxx", "IDO 5.3 C++", "separate SGI C++ frontend; Linux, WSL or macOS VM", automatic=False, released=1995),
         Compiler("ido-5.2", "IDO 5.2", "experimental SGI comparison; Linux, WSL or macOS VM", automatic=False, released=1994),
         Compiler("ido-6.0", "IDO 6.0", "experimental SGI comparison; Linux, WSL or macOS VM", automatic=False, released=1995),
+        Compiler("ido-5.3-tables4", "IDO 5.3 (four-case tables)", "IDO 5.3 whose cfe tables four cases; per-function; Linux, WSL or macOS VM", automatic=False, released=1995),
         Compiler("ido-6.0-tables4", "IDO 6.0 (four-case tables)", "IDO whose cfe tables four cases; per-function; Linux, WSL or macOS VM", automatic=False, released=1995),
         Compiler("ido-4.1", "IDO 4.1", "experimental early SGI comparison; Linux, WSL or macOS VM", automatic=False, released=1993),
         Compiler("mipspro-7.4.4", "MIPSpro 7.4.4", "experimental; retail N64 use unconfirmed; Linux, WSL or macOS VM", automatic=False, released=2001),

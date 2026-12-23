@@ -30,3 +30,14 @@ None of the following prevented IDO 6.0 from coalescing `sll $r, $r, 2` on an ex
 ## Takeaway
 
 `ido-6.0-tables4` (see `ido-four-case-switch-never-a-jump-table.md`) solves 4-case jump tables compiled by IDO 6.0/7.1 backends, but functions compiled with an IDO 5.3 backend that also use a 4-case jump table remain blocked at score 15 under `ido-6.0-tables4` (and score 150 with 63/64 exact instructions under `ido-5.3`) until an `ido-5.3-tables4` toolchain profile is added.
+
+## Resolution (2026-12-23): `ido-5.3-tables4`
+
+The profile now exists: the pinned `ido5.3_cfront.tar.xz` (the archive `ido-5.3-cxx` uses; its C path is the same 5.3 backend,
+scores equal `ido-5.3`'s) with the same two `sltiu $at, count, 5` immediates of `cfe`'s case grouping changed to 4. They sit
+0x29c lower than in 6.0's `cfe` (0x708fb and 0x70b4b; the 8 bytes before each are identical in both builds). A second
+dispatcher of the same game (`func_8028CB5C`, 150 instructions: a `$at` block copy of a 12-byte record argument, two
+switches) went 160 -> 10 under `ido-6.0-tables4` (only the `$at`/`$t6` copy temporary left) and 0 under `ido-5.3-tables4`
+once its `case 6:` label (a fifth label added to force a table, folded into `default:`) was deleted, as for 6.0.
+Controlled: the saved C under `ido-5.3` (5 labels) was 150 with only the `sltiu 5`; deleting the label gives a `beq` chain
+there (2125).

@@ -23,6 +23,8 @@ unaligned load: write `*(__unaligned s16 *) p` (`u16` for `lbu $at`), not two by
 **A four-entry jump table** (`sltiu $at, $t6, 4` then `jr` through a table): no released IDO tables fewer than five
 cases, so no C spelling makes it. Write the plain four-case `switch` (no extra labels) and ask for the per-function
 profile `ido-6.0-tables4`, an IDO 6.0 whose `cfe` tables four (docs/learnings/finding/ido-four-case-switch-never-a-jump-table.md).
+When the rest of the function is IDO 5.3's (a block copy through `$at`, the `$t6/$t7` ordering of 5.3), ask for `ido-5.3-tables4` instead: the same
+two bytes changed in 5.3's own `cfe` (docs/learnings/finding/ido53-four-case-switch-needs-ido53-tables4.md).
 
 **A value stored to a global and masked again for a `beq` run, with no load of the global** (`addiu $v1, $v1, %lo(G); andi
 $v0, $a0, 0xFFFF; ...; sh $a0, 0($v1)`, `-O2`): `G = arg0; switch (G) {`, with G narrow and not `volatile`
