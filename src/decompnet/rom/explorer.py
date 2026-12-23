@@ -454,7 +454,8 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
     references use imported relocation targets, including interior addresses.
     """
     size = len(image)
-    segments = [dict(s) for s in segments]
+    # A split can leave a segment with no bytes (a racing game's "main" ended where it began): it maps nothing.
+    segments = [dict(s) for s in segments if s['rom_start'] != s['rom_end']]
     for s in segments:
         if not 0 <= s['rom_start'] < s['rom_end'] <= size:
             raise ValueError('A segment exceeds the analysis image. Reimport the project before scanning.')

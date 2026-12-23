@@ -1299,3 +1299,8 @@ def test_jpeg_pictures_take_nothing_from_the_media_probe_budget():
                + segment(0xda, bytes((1, 1, 0, 0, 63, 0))) + b'\x12\x34\xff\xd9')
     report = analyse(picture * 300, [], [], [])
     assert sum(r['kind'] == 'image' for r in report['regions']) == 300
+
+
+def test_a_segment_with_no_bytes_maps_nothing_instead_of_failing_the_scan():
+    report = analyse(bytes(128), [mapping(end=64), mapping('empty', 64, 64)], [], [])
+    assert not any(m['segment'] == 'empty' for row in report['regions'] for m in row['mappings'])
