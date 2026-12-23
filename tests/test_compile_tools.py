@@ -107,7 +107,7 @@ def test_preview_restores_source_outputs_and_database_even_for_an_exact_match(ri
     after = dict(rig.net.store.one('SELECT * FROM functions WHERE id=1'))
     kept = lambda row: {k: v for k, v in row.items() if k not in ('attempts', 'last_checked')}  # noqa: E731
     assert kept(after) == kept(function)
-    rows = rig.net.store.all('SELECT agent_id, score, source, via FROM attempts')
+    rows = rig.net.store.all('SELECT agent_id, score, source, via FROM attempts', tries=True)
     assert [dict(r) for r in rows] == [{'agent_id': 7, 'score': 100, 'source': SOURCE, 'via': 'try_recipes'}]
     assert rig.net.store.one('SELECT agent_id FROM claims WHERE function_id=1')['agent_id'] == 7
 

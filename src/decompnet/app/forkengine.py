@@ -1464,6 +1464,7 @@ class ForkEngine:
                         self._matched(db, proj, old, agent, texts[uname])
             gone = [r["id"] for rs in moved.values() for r in rs]  # functions no unit has any more
             if gone:
+                self.net.store.save_tries()  # (a function with tries keeps its row)
                 with_history = {r["function_id"] for r in db.execute(
                     f"SELECT DISTINCT function_id FROM attempts WHERE function_id IN ({','.join('?' * len(gone))})", gone)}
                 for fid in gone:
@@ -2310,7 +2311,7 @@ class ForkEngine:
             return f"No look-alikes found for {fn['name']} {note}."
         lines = [f"Functions that look like {fn['name']} {note}:"]
         for r, sim in hits:
-            lines.append(f"- {r['name']}  {sim * 100:.0f}% similar  {state_text(r)}  "
+            lines.append(f"- {r['name']}  {sim * 100:.0f}% similar  {state_text(self.net.store.counted(r))}  "
                          f"({r['unit']}, {r['n_insns']} insns)")
         best = next((r for r, _ in hits if r["status"] == "matched"), None)
         if best is not None:
@@ -2912,7 +2913,7 @@ class ForkEngine:
         lines = [f"## {header}: {fn['name']}  ({proj['name']})", f"unit {unit.name}, {fn['size']} bytes"]
         if fn["status"] != "matched":
             lines.append(move_on_brief(fn))
-            lines += tried_brief(fn)
+            lines += tried_brief(self.net.store.counted(fn))
         if meta.get("demangled"):
             lines.append(f"C++ name: {meta['demangled']}")
         if unit.scratch:
@@ -4274,7 +4275,7 @@ class ForkEngine:
         if (link := self.net.links.get(slug)) is not None:
             link.call("/collab/release", agent, function=fn["name"], notes=notes, not_c=not_c)
         latest = self.net.store.one("SELECT score FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1",
-                                    fn["id"], agent.id)
+                                    fn["id"], agent.id, tries=True)
         if (fn["best_source"] and fn["status"] != "matched" and latest and latest["score"] is not None
                 and fn["best_score"] is not None and latest["score"] > fn["best_score"]):
             try:  # leave the file at its best state for the next agent
@@ -4646,6 +4647,7 @@ class ForkEngine:
         proj, fp, cfg = self.get(slug)
         agg = self.net.store.one(f"SELECT {PROGRESS_COLUMNS}, SUM(attempts) AS attempts "
                                  f"FROM functions WHERE project_id=? AND {IN_BUILD}", proj["id"])
+        compiles = (agg["attempts"] or 0) + self.net.unsaved_tries(proj["id"])
         if missing := self.net.project_missing(proj):
             # Nothing here reads the tree (it isn't there): what the database knows, and why it can't be opened.
             return {
@@ -4661,7 +4663,7 @@ class ForkEngine:
                 "compilers": [],
                 "functions": agg["total"] or 0, "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
                 "matched_bytes": agg["matched_bytes"] or 0, "set_aside": agg["set_aside"] or 0,
-                "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": agg["attempts"] or 0,
+                "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": compiles,
                 "context_version": 0, "folder": proj["root"], "room": self.net._room_info(slug),
                 "measures": cfg.get("measures") or {}, "uncovered": None, "rebuild": None,
                 "reimports": cfg.get("origin") == "scratch" and consoles.get(cfg.get("platform")).reimports,
@@ -4687,7 +4689,7 @@ class ForkEngine:
             **facts,
             "functions": agg["total"] or 0, "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
             "matched_bytes": agg["matched_bytes"] or 0, "set_aside": agg["set_aside"] or 0,
-            "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": agg["attempts"] or 0,
+            "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": compiles,
             "context_version": 0, "folder": proj["root"], "room": self.net._room_info(slug),
             "measures": m, "uncovered": self.uncovered(slug) if cfg.get("ready") and fp.linkable() else None,
             "rebuild": (fp.manifest or {}).get("rebuild") if cfg.get("origin") == "scratch" else None,
@@ -5019,7 +5021,7 @@ class ForkEngine:
             _, span = self._find(text, self._names(meta, fn))
             current = text[span[0]:span[1]] if span else None
         attempts = self.net.store.all("SELECT t.score, t.created_at, a.name AS agent FROM attempts t LEFT JOIN agents a "
-                                      "ON a.id=t.agent_id WHERE t.function_id=? ORDER BY t.id", fn["id"])
+                                      "ON a.id=t.agent_id WHERE t.function_id=? ORDER BY t.id", fn["id"], tries=True)
         notes = self.net.store.all("SELECT n.text, n.created_at, a.name AS agent FROM notes n LEFT JOIN agents a "
                                    "ON a.id=n.agent_id WHERE n.function_id=? ORDER BY n.id DESC LIMIT 10", fn["id"])
         best_source = fn["best_source"]

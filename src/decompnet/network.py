@@ -70,6 +70,7 @@ PROGRESS_COLUMNS = (
 IN_BUILD = "gone_mark IS NULL"
 BRIEF_NOTES = 8  # the newest notes on a function its brief shows
 REPEATS_KEPT = 4096  # compile results kept in memory for repeat_of
+UNSAVED_TRIES = 100  # tries that gained nothing kept in memory at most, then they're saved (Network._record)
 # events after which earlier compile results don't stand for a repeat (bump_generation): a header, a source file, a
 # name, the compiler, the project's files changed
 GENERATION_EVENTS = frozenset({"context", "source", "rename", "compiler", "split", "files", "sync", "link", "import",
@@ -623,7 +624,7 @@ class Network:
     def remember_compile(self, key: str, agent: Agent, fn, text: str, score: int | None) -> None:
         """A compile's result (without its move-on line), for repeat_of."""
         n = self.store.one("SELECT COUNT(*) AS n FROM attempts WHERE function_id=? AND agent_id=?", fn["id"],
-                           agent.id)["n"]
+                           agent.id, tries=True)["n"]
         self._compiled[key] = {"text": text, "score": score, "agent_id": agent.id, "n": n, "at": time.time()}
         while len(self._compiled) > REPEATS_KEPT:
             self._compiled.popitem(last=False)
@@ -635,7 +636,7 @@ class Network:
         if score is None or st["claimed_at"] is None:
             return ""
         rows = self.store.all("SELECT score, source FROM attempts WHERE function_id=? AND agent_id=? AND created_at >= ? "
-                              "ORDER BY id", fn_id, agent_id, st["claimed_at"])
+                              "ORDER BY id", fn_id, agent_id, st["claimed_at"], tries=True)
         mine = normalized_source(source)
         for k, r in enumerate(rows[:-1], 1):  # (the last row is this compile)
             if r["score"] == score and normalized_source(r["source"] or "") != mine:
@@ -805,6 +806,7 @@ class Network:
         with self.store.tx() as db:  # its own transaction: a claim by name of the set-aside function still drops it
             self._drop_dead_claims(db, agent.id)  # #283: a function set aside while it held it isn't a hold
         with self.store.tx() as db:
+            self.store.save_tries()  # (the claim is written anyway, and which function comes next asks who tried what)
             self._expire_claims(db)
             held = db.execute("SELECT f.* FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=?",
                               (agent.id,)).fetchone()
@@ -940,6 +942,7 @@ class Network:
             row = db.execute("SELECT agent_id FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
             if row is None or row["agent_id"] != agent.id:
                 raise NetworkError(f"you don't hold a claim on {fn['name']}")
+            self.store.save_tries()
             db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
             db.execute("UPDATE functions SET abandons=abandons+1 WHERE id=?", (fn["id"],))
             if notes.strip():
@@ -1090,6 +1093,7 @@ class Network:
         keeps it off those functions (SELF_RELEASE_WINDOW). Returns the functions released."""
         now, freed = time.time(), []
         with self.store.tx() as db:
+            self.store.save_tries()
             own = {r["id"] for r in db.execute(MACHINE_AGENT_IDS, MACHINE_AGENTS)}
             for aid in agent_ids:
                 rows = db.execute("SELECT f.id, f.project_id, f.name FROM claims c JOIN functions f ON f.id=c.function_id "
@@ -1136,7 +1140,7 @@ class Network:
                          f"(each compile_and_diff renews it)")
         if fn["status"] != "matched":
             lines.append(move_on_brief(fn))
-            lines += tried_brief(fn)
+            lines += tried_brief(self.store.counted(fn))
         if fn["status"] == "matched":
             lines += [f"MATCHED by {self._agent_name(fn['matched_agent_id'])} {_ago(fn['matched_at'])}:",
                       "```c", fn["matched_source"].strip(), "```"]
@@ -1145,8 +1149,8 @@ class Network:
         if fn["status"] != "matched":
             if fn["best_source"]:
                 lines += ["", f"### Best attempt so far: score {fn['best_score']} by "
-                              f"{self._agent_name(fn['best_agent_id'])} ({fn['attempts']} attempts total) — "
-                              f"start from this", "```c", fn["best_source"].strip(), "```"]
+                              f"{self._agent_name(fn['best_agent_id'])} "
+                              f"({self.store.counted(fn)['attempts']} attempts total) — start from this", "```c", fn["best_source"].strip(), "```"]
             elif fn["seed"]:
                 lines += ["", "### Machine draft (m2c): its control flow and arithmetic are usually right, its types "
                               "and names usually wrong. Start from it and fix those", "```c", fn["seed"].strip(), "```"]
@@ -1233,7 +1237,7 @@ class Network:
             d = scoring.DiffResult(0 if verdict else max(1, d.score), d.max_score, d.rows, verdict)
         matched_now = d.bytes_match and not scratch
         last = self.store.one("SELECT score FROM attempts WHERE function_id=? AND agent_id=? AND score IS NOT NULL "
-                              "ORDER BY id DESC LIMIT 1", fn["id"], agent.id)
+                              "ORDER BY id DESC LIMIT 1", fn["id"], agent.id, tries=True)
         self._record(fn, agent, d.score, source, ctx["version"], matched=matched_now)
         self.keep_diff(agent.id, fn["id"], d.rows)
 
@@ -1309,12 +1313,12 @@ class Network:
         if claim is not None:
             start = claim["claimed_at"] or 0
             rows = self.store.all("SELECT score FROM attempts WHERE function_id=? AND agent_id=? AND created_at >= ? "
-                                  "ORDER BY id", function_id, agent_id, start)
+                                  "ORDER BY id", function_id, agent_id, start, tries=True)
             scores = [r["score"] for r in rows]
         else:
             start = None
             rows = self.store.all(f"SELECT score FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC "
-                                  f"LIMIT {STALL_LOOKBACK}", function_id, agent_id)
+                                  f"LIMIT {STALL_LOOKBACK}", function_id, agent_id, tries=True)
             scores = [r["score"] for r in reversed(rows)]
         return {"claimed_at": start, "compiles": len(scores), "no_better": _no_better(scores),
                 "no_gain": _no_gain(scores), "after": after,
@@ -1398,10 +1402,21 @@ class Network:
     def _record(self, fn, agent: Agent, score: int | None, source: str, ctx_version: int, matched: bool = False,
                 compiled: bool | None = None, via: str = "agent", best: bool = True):
         """An attempt. `best`: False for one whose code can't stay in the source (it breaks matched neighbours), so
-        it never becomes the best that briefs offer and a release puts back."""
+        it never becomes the best that briefs offer and a release puts back.
+
+        One that gains nothing is only kept in memory (Store.keep_try) until something is saved anyway: a try that
+        gains, a claim taken or released, the app quitting. Not autopilot's or the permuters' own: a draft they
+        judged isn't tried again, after a crash either."""
         now = time.time()
         compiled = score is not None if compiled is None else compiled
         with self.store.tx() as db:
+            if not matched and agent.name not in MACHINE_AGENTS and len(self.store.unsaved) < UNSAVED_TRIES:
+                row = db.execute("SELECT status, best_score FROM functions WHERE id=?", (fn["id"],)).fetchone()
+                if row is not None and not (score is not None and best and row["status"] == "open"
+                                            and (row["best_score"] is None or row["best_score"] > score)):
+                    self.store.keep_try(fn["id"], agent.id, score, int(compiled), ctx_version, source, now, via)
+                    return
+            self.store.save_tries()  # (first: ids are in the order of the tries)
             db.execute("INSERT INTO attempts(function_id,agent_id,score,compiled,context_version,source,created_at,via) "
                        "VALUES(?,?,?,?,?,?,?,?)", (fn["id"], agent.id, score, compiled, ctx_version, source, now, via))
             db.execute("UPDATE functions SET attempts=attempts+1,last_checked=? WHERE id=?", (now, fn["id"]))
@@ -1579,6 +1594,7 @@ class Network:
         """Delete a project and everything recorded for it. Returns how many functions it had."""
         proj = self._project(slug)
         with self.store.tx() as db:
+            self.store.save_tries()  # (function ids are reused: a later project must not get this one's)
             ids = [r["id"] for r in db.execute("SELECT id FROM functions WHERE project_id=?", (proj["id"],))]
             # compiler_tests too: function ids are reused, so a later project would show this one's comparison
             for table in ("claims", "attempts", "compiler_tests"):

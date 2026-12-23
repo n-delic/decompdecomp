@@ -359,7 +359,8 @@ def test_a_change_that_breaks_a_neighbour_still_says_how_close_the_function_came
     assert "base itself came out at" in out and "score" in out and "TARGET" in out, out  # its own result and diff
     assert path.read_text() == before and _status(net, slug, "twice") == "matched"
     fn = net._function("base", slug)
-    last = net.store.one("SELECT score, compiled FROM attempts WHERE function_id=? ORDER BY id DESC LIMIT 1", fn["id"])
+    last = net.store.one("SELECT score, compiled FROM attempts WHERE function_id=? ORDER BY id DESC LIMIT 1", fn["id"],
+                         tries=True)
     assert last["compiled"] and last["score"] and last["score"] > 0
     assert fn["best_source"] is None or "x * 5" not in fn["best_source"]
 

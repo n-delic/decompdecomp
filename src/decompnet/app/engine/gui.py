@@ -85,6 +85,7 @@ class GuiMixin:
         cfg = self.cfg(proj)
         agg = self.store.one(f"SELECT {PROGRESS_COLUMNS}, SUM(attempts) AS attempts "
                              f"FROM functions WHERE project_id=? AND {IN_BUILD}", proj["id"])
+        compiles = (agg["attempts"] or 0) + self.unsaved_tries(proj["id"])
         # a project made with a compiler decompdecomp doesn't have still opens: the page says so, and its Settings
         # let the user pick one that's here (#118)
         compiler_id = cfg["compiler"]["toolchain"]
@@ -105,7 +106,7 @@ class GuiMixin:
                                      for t in console.installable_compilers() if toolchains.installed(t) is None]},
             "functions": agg["total"] or 0, "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
             "matched_bytes": agg["matched_bytes"] or 0, "set_aside": agg["set_aside"] or 0,
-            "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": agg["attempts"] or 0,
+            "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": compiles,
             "context_version": self._context(proj["id"])["version"],
             "folder": proj["root"],
             "export": cfg.get("export"),
@@ -169,25 +170,39 @@ class GuiMixin:
             return {"role": "host", "members": self.rooms[slug].members()}
         return None
 
+    def unsaved_tries(self, project_id: int) -> int:
+        """How many of a project's tries are only in memory (Store.keep_try), which functions.attempts leaves out."""
+        counts = self.store.unsaved_counts()
+        if not counts:
+            return 0
+        # (safe from SQL injection: only a constant and question marks go into the text, the ids are bound as values)
+        return sum(counts[r["id"]][0] for r in self.store.all(
+            f"SELECT id FROM functions WHERE project_id=? AND {IN_BUILD} AND id IN ({','.join('?' * len(counts))})",
+            project_id, *counts))
+
     def function_map(self, slug: str) -> list[dict]:
         """Every function of the project for the map and the list; not one gone from the build (network.IN_BUILD: a
         piece joined to its function, kept for its attempts and notes), which the totals leave out too."""
         proj = self._project(slug, sync=False)
         rows = self.store.all(
-            "SELECT f.name, f.vram, f.size, f.n_insns, f.status, f.best_score, f.attempts, f.unit, f.matched_at, f.meta, "
+            "SELECT f.id, f.name, f.vram, f.size, f.n_insns, f.status, f.best_score, f.attempts, f.unit, "
+            "f.matched_at, f.meta, "
             "f.last_checked, f.last_improved, "
             "f.readable, "
             "a.name AS agent, m.name AS matched_by FROM functions f LEFT JOIN claims c ON c.function_id=f.id "
             "LEFT JOIN agents a ON a.id=c.agent_id LEFT JOIN agents m ON m.id=f.matched_agent_id "
             f"WHERE f.project_id=? AND f.{IN_BUILD} ORDER BY f.vram, f.unit, f.id", proj["id"])
+        unsaved = self.store.unsaved_counts()
         link = self.links.get(slug)
         # who works on what in the room: by address, or by name in a git project (its functions have no addresses)
         key = (lambda r: r["name"]) if link is not None and link.fork else (lambda r: r["vram"])
         remote = {key(c): "@" + c["agent"] for c in (link.claims if link is not None else [])}
         return [{"name": r["name"], "vram": r["vram"], "size": r["size"], "insns": r["n_insns"], "unit": r["unit"],
-                 "last_checked": r["last_checked"], "last_improved": r["last_improved"],
+                 "last_checked": unsaved.get(r["id"], (0, r["last_checked"]))[1],
+                 "last_improved": r["last_improved"],
                  "status": r["status"] if r["status"] in ("matched", "asm") else "working" if (r["agent"] or key(r) in remote) else "open",
-                 "best": r["best_score"], "attempts": r["attempts"], "agent": r["agent"] or remote.get(key(r)),
+                 "best": r["best_score"], "attempts": r["attempts"] + unsaved.get(r["id"], (0,))[0],
+                 "agent": r["agent"] or remote.get(key(r)),
                  "matched_at": r["matched_at"], "matched_by": r["matched_by"],
                  "not_c": r["status"] == "asm" and '"not_c"' in (r["meta"] or ""),
                  "polished": r["status"] == "matched" and bool(r["readable"])} for r in rows]
@@ -242,7 +257,7 @@ class GuiMixin:
         fn = self._function(name, slug)
         proj = self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
         latest = self.store.one("SELECT source FROM attempts WHERE function_id=? AND source IS NOT NULL "
-                                "ORDER BY id DESC LIMIT 1", fn["id"])
+                                "ORDER BY id DESC LIMIT 1", fn["id"], tries=True)
         picks = [("matched", fn["matched_source"]), ("best", fn["best_source"]),
                  ("latest", latest["source"] if latest else None)]
         if which == "latest":
@@ -280,9 +295,9 @@ class GuiMixin:
         proj = self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
         attempts = self.store.all(
             "SELECT t.score, t.created_at, a.name AS agent FROM attempts t LEFT JOIN agents a ON a.id=t.agent_id "
-            "WHERE t.function_id=? ORDER BY t.id", fn["id"])
+            "WHERE t.function_id=? ORDER BY t.id", fn["id"], tries=True)
         latest = self.store.one("SELECT source, score FROM attempts WHERE function_id=? AND source IS NOT NULL "
-                                "ORDER BY id DESC LIMIT 1", fn["id"])
+                                "ORDER BY id DESC LIMIT 1", fn["id"], tries=True)
         notes = self.store.all("SELECT n.text, n.created_at, a.name AS agent FROM notes n LEFT JOIN agents a "
                                f"ON a.id=n.agent_id WHERE n.function_id=? ORDER BY n.id DESC LIMIT {FUNCTION_NOTES}", fn["id"])
         x = self.xrefs(proj)
@@ -312,7 +327,8 @@ class GuiMixin:
         now = time.time()
         rows = self.store.all(
             "SELECT a.name AS agent, COUNT(t.id) AS compiles, MAX(t.created_at) AS last FROM attempts t "
-            "JOIN functions f ON f.id=t.function_id JOIN agents a ON a.id=t.agent_id WHERE f.project_id=? GROUP BY a.id", pid)
+            "JOIN functions f ON f.id=t.function_id JOIN agents a ON a.id=t.agent_id WHERE f.project_id=? GROUP BY a.id",
+            pid, tries=True)
         matched = {r["agent"]: r["n"] for r in self.store.all(
             "SELECT a.name AS agent, COUNT(*) AS n FROM functions f JOIN agents a ON a.id=f.matched_agent_id "
             "WHERE f.project_id=? AND f.status='matched' GROUP BY a.id", pid)}
@@ -325,7 +341,7 @@ class GuiMixin:
                                 pid, now - 86400):
             per_hour[23 - min(23, max(0, int((now - r["matched_at"]) // 3600)))] += 1  # (one matched since `now`: this hour)
         compiles = self.store.one("SELECT COUNT(*) AS n FROM attempts t JOIN functions f ON f.id=t.function_id "
-                                  "WHERE f.project_id=? AND t.created_at > ?", pid, now - 3600)["n"]
+                                  "WHERE f.project_id=? AND t.created_at > ?", pid, now - 3600, tries=True)["n"]
         return {"agents": board[:24], "matches_per_hour": per_hour, "compiles_last_hour": compiles}
 
     def live(self, slug: str, since_event: int = 0, since_attempt: int = 0) -> dict:
@@ -341,17 +357,18 @@ class GuiMixin:
         attempts = self.store.all(
             "SELECT t.id, t.score, t.compiled, t.created_at, f.name AS function, f.n_insns, a.name AS agent "
             "FROM attempts t JOIN functions f ON f.id=t.function_id LEFT JOIN agents a ON a.id=t.agent_id "
-            f"WHERE f.project_id=? AND t.id>? ORDER BY t.id DESC LIMIT {LIVE_ATTEMPTS}", proj["id"], since_attempt)
+            f"WHERE f.project_id=? AND t.id>? ORDER BY t.id DESC LIMIT {LIVE_ATTEMPTS}", proj["id"],
+            since_attempt, tries=True)
         claims = self.store.all(
-            "SELECT f.name, f.n_insns, f.best_score, f.attempts, a.name AS agent, c.claimed_at FROM claims c "
+            "SELECT f.id, f.name, f.n_insns, f.best_score, f.attempts, a.name AS agent, c.claimed_at FROM claims c "
             "JOIN functions f ON f.id=c.function_id JOIN agents a ON a.id=c.agent_id WHERE f.project_id=?", proj["id"])
-        claims = [dict(c) for c in claims]
+        claims = [self.store.counted(c) for c in claims]
         if slug in self.links:
             for c in self.links[slug].claims:
-                row = self.store.one("SELECT name, n_insns, best_score, attempts FROM functions WHERE project_id=? AND vram=?",
+                row = self.store.one("SELECT id, name, n_insns, best_score, attempts FROM functions WHERE project_id=? AND vram=?",
                                      proj["id"], c["vram"])
                 if row:
-                    claims.append(dict(row) | {"agent": "@" + c["agent"], "claimed_at": None})
+                    claims.append(self.store.counted(row) | {"agent": "@" + c["agent"], "claimed_at": None})
         # (`cut`: more attempts than it sends, so the map's counts need the whole map again)
         return {"events": [dict(e) for e in reversed(events)], "attempts": [dict(t) for t in reversed(attempts)],
                 "cut": len(attempts) == LIVE_ATTEMPTS, "claims": claims, "overview": self.overview(slug)}

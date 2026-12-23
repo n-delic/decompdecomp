@@ -948,11 +948,12 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
     if not plans:
         return
     with net.store.tx() as db:
+        net.store.save_tries()  # (the tails' tries move to the joined function, counts too: read here, not in the plan)
         for head, tails, joined, target in plans:
-            db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+? "
-                       "WHERE id=?",
+            db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+"
+                       f"(SELECT SUM(attempts) FROM functions WHERE id IN ({','.join('?' * len(tails))})) WHERE id=?",
                        (joined.size, console.function_insns(joined), target.code, json.dumps(target.to_json()),
-                        console.function_asm(joined), sum(tail["attempts"] or 0 for tail in tails), head["id"]))
+                        console.function_asm(joined), *(tail["id"] for tail in tails), head["id"]))
             moved = 0
             for tail in tails:
                 moved += db.execute("UPDATE attempts SET function_id=? WHERE function_id=?",
