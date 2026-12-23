@@ -431,9 +431,38 @@ def _callee_units(net, proj, fn, source, asm, rows):
     return [unit(_sources(group) + [source], fn['name']) for group in groups]
 
 
+_MULTIPLY = re.compile(r'mul\.[sd]$')
+
+
+def leading_multiply(net, proj, fn, asm) -> bool:
+    """Whether the target starts with a float multiply built by a GNU assembler (not IDO's). KMC's gas puts the
+    VR4300 workaround's `nop` before a `mul.s` whose previous instruction it does not know, which is only the first of
+    an object: a function compiled alone gets one its original file, with a function in front, never had."""
+    from ..project import compiler_for
+    ops = _mnemonics(asm)
+    if not ops or not _MULTIPLY.match(ops[0]) or dict(proj).get('arch') != 'mips' or fn['vram'] is None:
+        return False
+    own = compiler_for(net.cfg(proj), fn['vram'], fn)
+    return not own.get('cmd') and not str(own.get('toolchain') or '').startswith('ido-')
+
+
+def nearest_predecessor(net, proj, fn):
+    """The function ending where `fn` starts, with its matched C or else its saved best (only the assembler's view of
+    its last instruction matters here, not its bytes), or None."""
+    rows = net.project_store(proj['id']).all(
+        'SELECT name,vram,size,status,matched_source,best_source FROM functions WHERE project_id=? AND vram<? '
+        'AND vram>=? ORDER BY vram DESC LIMIT ?', proj['id'], fn['vram'], fn['vram'] - 0x4000, 1)
+    if not rows or rows[0]['vram'] + rows[0]['size'] != fn['vram']:
+        return None
+    row = dict(rows[0])
+    text = row.get('matched_source') or row.get('best_source')
+    return {**row, 'matched_source': text} if text and find(text, row['name']) else None
+
+
 def variants(net, proj, fn, source, asm, rows=()):
     """[(family, unit)] with matched predecessors in front of `source`: a called one where the diff `rows` show a global
-    saved over its call, and the last one, two and three before a dead epilogue. `asm` is the target's text
+    saved over its call, the nearest (matched or not) before a leading float multiply (leading_multiply), and the last
+    one, two and three before a dead epilogue. `asm` is the target's text
     (repair_asm.current)."""
     if not find(source, fn['name']):
         return []
@@ -445,6 +474,10 @@ def variants(net, proj, fn, source, asm, rows=()):
             out.append((FAMILY, text))
     for text in _callee_units(net, proj, fn, source, asm, rows):
         add(text)
+    # A 15-instruction vector length of an N64 game (KMC GCC 2.7.2) was one leading `nop` off alone and exact with its
+    # neighbour's C in front, though that neighbour was still open.
+    if leading_multiply(net, proj, fn, asm) and (before := nearest_predecessor(net, proj, fn)):
+        add(unit([before['matched_source'], source], fn['name']))
     end = epilogue_at(asm)
     if end is None:
         return out

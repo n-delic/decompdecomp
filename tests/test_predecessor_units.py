@@ -303,3 +303,32 @@ def test_the_called_predecessor_stands_in_front_for_an_ido_o2_static(monkeypatch
     assert pu.variants(net, proj, fn, source, CALL_ASM) == []
     own['flags'] = ['-O1']
     assert pu.variants(net, proj, fn, source, CALL_ASM, RELOAD) == []
+
+
+MUL_ASM = 'glabel vec2Length\n  mul.s $f12, $f12, $f12\n  nop\n  mul.s $f14, $f14, $f14\n  add.s $f12, $f12, $f14\n  j sqrtf\n   nop\n'
+
+
+def test_a_leading_float_multiply_takes_the_nearest_predecessor_even_open(monkeypatch):
+    """A KMC vector length was one leading `nop` off alone (gas's VR4300 workaround before an object's first `mul.s`)
+    and exact with its neighbour's saved C in front, though that neighbour was still open."""
+    from types import SimpleNamespace
+
+    from decompnet import project
+    rows = [{'name': 'len3', 'vram': 0x800C880C, 'size': 0x50, 'status': 'open', 'matched_source': None,
+             'best_source': 'f32 len3(f32 x, f32 y, f32 z) {\n    return x;\n}\n'}]
+    store = SimpleNamespace(all=lambda sql, *args: rows)
+    net = SimpleNamespace(project_store=lambda pid: store, cfg=lambda proj: {})
+    own = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2']}
+    monkeypatch.setattr(project, 'compiler_for', lambda *a: own)
+    fn = {'name': 'vec2Length', 'vram': 0x800C885C}
+    source = 'f32 vec2Length(f32 x, f32 z) {\n    return sqrtf(x * x + z * z);\n}\n'
+    proj = {'id': 1, 'arch': 'mips'}
+    units = [text for _, text in pu.variants(net, proj, fn, source, MUL_ASM)]
+    assert len(units) == 1 and units[0].index('f32 len3(') < units[0].index('f32 vec2Length(')
+    # not after another first instruction, not under IDO, not across a gap
+    assert pu.variants(net, proj, fn, source, MUL_ASM.replace('mul.s $f12, $f12, $f12\n  nop\n', 'lwc1 $f4, 0($a0)\n')) == []
+    own['toolchain'] = 'ido-5.3'
+    assert pu.variants(net, proj, fn, source, MUL_ASM) == []
+    own['toolchain'] = 'gcc-2.7.2-kmc'
+    rows[0]['size'] = 0x40
+    assert pu.variants(net, proj, fn, source, MUL_ASM) == []
