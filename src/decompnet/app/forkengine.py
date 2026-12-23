@@ -93,12 +93,16 @@ def _strip_comments(code: str) -> str:
     return _REGVAR.sub(" ", _LINKAGE_DECL.sub(" ", re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)))
 
 
+def _as_written(text: str) -> bytes:
+    return text.replace("\n", os.linesep).encode("utf-8")  # as text mode writes it
+
+
 def _rewrite(path: Path, text: str) -> None:
     """`path.write_text(text, encoding="utf-8")`, the same bytes, writing only from the first 4 KB block that differs.
     A compile writes the agent's version of a unit's source and an undo writes the original back: a dtk unit can be
     a megabyte, and only the part from the changed function on is new. An unchanged file is only touched, so a build
     still sees it as new."""
-    data = text.replace("\n", os.linesep).encode("utf-8")  # as text mode writes it
+    data = _as_written(text)
     try:
         with open(path, "r+b") as f:
             old = f.read()
@@ -113,6 +117,27 @@ def _rewrite(path: Path, text: str) -> None:
             f.truncate()
     except FileNotFoundError:
         path.write_bytes(data)
+
+
+def _holds(path: Path, text: str) -> bool:
+    """Whether the file is what `_rewrite(path, text)` left. Asked after a build: a write that didn't land and an editor
+    that saved its own copy meanwhile were both judged, recorded and committed as the agent's code."""
+    try:
+        return path.read_bytes() == _as_written(text)
+    except OSError:
+        return False
+
+
+def _overwritten(path: Path, rel: str, what: str) -> NetworkError:
+    """The refusal when the file doesn't hold what was written to it. It isn't put back: what's in it now is somebody
+    else's work. Touched, so the caller's build makes its object from what it holds now."""
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+    return NetworkError(f"{rel} doesn't have {what} in it: something else (an editor, a build step) changed the file "
+                        "while it was built. Nothing was recorded, and the file stays as it is now: read it, then send "
+                        "yours again.")
 
 
 def _config_stamp(root: Path, globs: tuple[str, ...]) -> tuple | None:
@@ -3378,7 +3403,33 @@ class ForkEngine:
             if base is not before and (span := self._find(after, names)[1]) and self._hidden(fp, after, span[0]):
                 after = base.rstrip("\n") + "\n\n" + placed  # (its neighbours are parked too: after them all)
         after = _with_includes(after, includes, prelude)
+        if comment:
+            # only the comment touching the definition is placed: one with a blank line or a declaration in between was
+            # dropped without a word, and the database kept what the decomp didn't have
+            have = {ln.strip() for ln in after.splitlines()}
+            lost = [ln.strip() for part in (source[:span[0]], source[span[1]:])
+                    for ln, c in zip(part.splitlines(), csource._blank(part).splitlines())
+                    if ln.strip() and not c.strip() and ln.strip() not in have
+                    and csource.marker_above(ln, len(ln)) == len(ln)]  # (a reccmp annotation is the file's to have)
+            if lost:
+                raise NetworkError(f"this comment wouldn't reach {unit.source}:\n" + "\n".join(lost[:6]) + "\nPut it "
+                                   f"right above {fn['name']}'s definition, with nothing in between (no blank line, "
+                                   "declaration, #pragma or annotation), and send it again. Nothing was compiled.")
         return code, after, path, before
+
+    def _left_out(self, proj, fp: ForkProject, unit, path: Path, after: str, code: str) -> bool:
+        """Whether the build never reads `code`, which is in the unit's file as `after` has it. Under `#ifdef _WIN32` the
+        app can't tell, and a rewrite put there "still matched" by the definition in the `#else`. The build says: with an
+        `#error` on the code it fails, unless it leaves the code out. Two more builds, only for code under such an #if."""
+        code = code.rstrip("\n")
+        if any(self._surely_compiled(fp, after, m.start()) for m in re.finditer(re.escape(code), after)):
+            return False
+        _rewrite(path, after.replace(code, "#error is this compiled?\n" + code))
+        try:
+            return self._build_unit(proj, fp, unit)[0]
+        finally:
+            _rewrite(path, after)
+            self._build_unit(proj, fp, unit)
 
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
                  quiet: int | None = None, comment: bool = False) -> dict:
@@ -3491,6 +3542,11 @@ class ForkEngine:
                     self._keep_scores(proj, unit, before, scores)
 
             ok, log = self._build_unit(proj, fp, unit)
+            if not _holds(path, after):
+                unname()
+                refusal = _overwritten(path, unit.source, f"{fn['name']}'s new code")
+                self._build_unit(proj, fp, unit)
+                raise refusal
             if not ok and (broken := fp.build_problem()) is not None:
                 # the build itself is broken, not the agent's code: nothing recorded or counted, and the project
                 # is set up again in the background (one project spent five compiles on a build.ninja whose python
@@ -3550,6 +3606,14 @@ class ForkEngine:
                 stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
                 return {"text": remembered(text, own) + stall, "score": None, "held_score": own, "matched": False,
                         "broken": broken}
+            if d.matched and self._left_out(proj, fp, unit, path, after, code):
+                undo()
+                if quiet is None:
+                    self.net._record(fn, agent, None, code, 0, compiled=True)
+                stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
+                return {"text": f"❌ NOT COMPILED (your change was undone): your code went into an `#if` branch of "
+                                f"{unit.source} that the build leaves out, and what matches is the file's other "
+                                f"definition of {fn['name']}. Change that one, with edit_file.{stall}", "score": None, "matched": False}
             if linked and d.matched and not (ok := self._verify(proj, fp))[0]:
                 undo()
                 if quiet is None:
@@ -4435,6 +4499,11 @@ class ForkEngine:
             after: dict[str, dict | None] = {}
             for u in units:
                 ok, log = self._build_unit(proj, fp, u)
+                if not _holds(p, updated):
+                    refusal = _overwritten(p, rel, "your edit")
+                    for each in units:
+                        self._build_unit(proj, fp, each)
+                    raise refusal
                 if not ok:
                     if bases[u.name][1]:
                         undo()
@@ -4497,6 +4566,10 @@ class ForkEngine:
 
             failed_after: list[str] = []
             _, log = self._build_all(proj, fp, failed=failed_after)
+            if not _holds(p, updated):
+                refusal = _overwritten(p, rel, "your edit")
+                self._build_all(proj, fp)
+                raise refusal
             broken_after = fp.failed_units(failed_after)
             newly = sorted(broken_after - broken_before)
             if not newly and game_ok and not (ok := fp.verify())[0]:

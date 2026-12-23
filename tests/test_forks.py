@@ -8,6 +8,7 @@ builds it and has an agent work through the guarded tools.
 import dataclasses
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -566,6 +567,118 @@ def test_a_source_is_rewritten_from_its_first_change_only(tmp_path, monkeypatch)
         assert not written and p.stat().st_mtime > 1
     forkengine._rewrite(tmp_path / "new.c", "int x;\n")
     assert (tmp_path / "new.c").read_text() == "int x;\n"
+
+
+TRIPLE = "int triple(int x) {\n    return x * 3;\n}\n"
+TIDIER = "int triple(int value) {\n    return value * 3;\n}\n"
+
+
+@pytest.fixture
+def tripled(tmp_path, monkeypatch):
+    """A project whose one function matches, with a stand-in build (no compiler): its object is what the source has
+    outside `#ifdef _WIN32`, an `#error` in that fails it, and `triple` matches while something there is times 3."""
+    from decompnet.forks import objdiff
+    from decompnet.forks.project import ForkProject, Unit
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "src").mkdir(parents=True)
+    (root / "include").mkdir()
+    (root / "include" / "a.h").write_text("extern int a;\n")
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    path = root / "src" / "a.c"
+    path.write_text(TRIPLE)
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "platform": "n64", "ready": True}, "x")
+    obj = root / "a.o"
+    unit, commits = Unit("a", None, obj, "src/a.c", False, None), []
+
+    def build(self, *args, **kwargs):
+        text = re.sub(r"#ifdef _WIN32\n.*?#else\n(.*?)#endif\n", r"\1", path.read_text(), flags=re.S)
+        obj.write_text(text)
+        return "#error" not in text, "#error"
+
+    def scores():
+        return {"triple": 100.0 if "* 3;" in obj.read_text() else 50.0}
+
+    monkeypatch.setattr(ForkProject, "report", lambda self: {"units": [{"name": "a", "functions": [
+        {"name": "triple", "size": "8", "fuzzy_match_percent": 100.0}]}]})
+    monkeypatch.setattr(ForkProject, "units", lambda self: [unit])
+    monkeypatch.setattr(ForkProject, "units_for", lambda self, rel: [unit] if rel == unit.source else [])
+    monkeypatch.setattr(ForkProject, "unit", lambda self, name: unit)
+    monkeypatch.setattr(ForkProject, "linkable", lambda self: False)
+    monkeypatch.setattr(ForkProject, "build_problem", lambda self: None)
+    monkeypatch.setattr(ForkProject, "build_unit", build)
+    monkeypatch.setattr(ForkProject, "build_units", lambda self, units: [build(self) for _ in units])
+    monkeypatch.setattr(ForkProject, "build_all", build)
+    monkeypatch.setattr(ForkProject, "diff", lambda self, u, symbol: objdiff.FunctionDiff(
+        "triple", scores()["triple"], [], 8, scores(), [], {}))
+    monkeypatch.setattr(ForkProject, "git", lambda self, *args: commits.append(args) or (True, ""))
+    net.forks.sync("p", log=lambda *_: None)
+    commits.clear()
+    agent, _ = net.local_agent("claude-1")
+    assert net._function("triple", "p")["status"] == "matched"
+    return net, agent, path, commits
+
+
+def _attempts(net):
+    return net.store.one("SELECT COUNT(*) AS n FROM attempts")["n"]
+
+
+@pytest.mark.parametrize("theirs", [None, TRIPLE + "/* typed in an editor */\n"], ids=["lost", "editor"])
+@pytest.mark.parametrize("how", ["compile", "polish", "source", "header"])
+def test_code_that_isnt_in_the_file_after_its_build_is_refused(tripled, monkeypatch, how, theirs):
+    """A write that didn't land (`theirs` None), or an editor's save over it while it was built, was judged as the
+    agent's code: the file's old code matched, so the result said "still matches" and the database kept code the file
+    never had. It's refused, nothing is recorded or committed, and an editor's text isn't written over."""
+    from decompnet.app import forkengine
+
+    net, agent, path, commits = tripled
+    if how == "header":
+        path = path.parent.parent / "include" / "a.h"
+    before, write = path.read_text(), forkengine._rewrite
+    monkeypatch.setattr(forkengine, "_rewrite", lambda p, text: write(p, theirs) if theirs else None)
+    with pytest.raises(NetworkError, match=path.name + " doesn't have"):
+        if how == "compile":
+            net.attempt(agent, "triple", TIDIER, "p")
+        elif how == "polish":
+            net.readability.submit(agent, "p", "triple", "// Three times value.\n" + TIDIER)
+        elif how == "source":
+            net.forks.edit_file(agent, "p", "src/a.c", "int x", "int y")
+        else:
+            net.forks.edit_file(agent, "p", "include/a.h", "int a", "int b")
+    assert path.read_text() == (theirs or before)
+    fn = net._function("triple", "p")
+    assert not commits and not _attempts(net) and not fn["readable"] and "value" not in (fn["matched_source"] or "")
+
+
+def test_a_match_of_a_definition_the_build_leaves_out_is_refused(tripled):
+    """`#ifdef _WIN32` may or may not be taken, as far as the app can tell: a rewrite went into the first branch, the
+    build compiled the `#else`, and it "still matched". The build itself says which one it reads."""
+    net, agent, path, commits = tripled
+    both = "#ifdef _WIN32\n" + TRIPLE.replace("3", "4") + "#else\n" + TRIPLE + "#endif\n"
+    path.write_text(both)
+    res = net.attempt(agent, "triple", TIDIER, "p")
+    assert not res["matched"] and "NOT COMPILED" in res["text"], res["text"]
+    assert path.read_text() == both and not commits
+    # the same doubt about code the build does read: kept, with no trace of the question
+    path.write_text("#ifndef _WIN32\n" + TRIPLE + "#endif\n")
+    res = net.attempt(agent, "triple", TIDIER, "p")
+    assert res["matched"] and commits, res["text"]
+    assert path.read_text() == "#ifndef _WIN32\n" + TIDIER + "#endif\n"
+
+
+@pytest.mark.parametrize("sent", ["// Three times value.\n\n" + TIDIER, "// Three times value.\nextern int b;\n" + TIDIER,
+                                  TIDIER + "// Three times value.\n"], ids=["blank line", "declaration", "below"])
+def test_a_polished_comment_that_wouldnt_reach_the_file_is_refused(tripled, sent):
+    """Only the comment touching the definition goes into the file: with a blank line between, it was dropped without a
+    word, and the function counted as readable with a comment only the database had."""
+    net, agent, path, commits = tripled
+    with pytest.raises(NetworkError, match="Three times value"):
+        net.readability.submit(agent, "p", "triple", sent)
+    assert path.read_text() == TRIPLE and not commits and not net._function("triple", "p")["readable"]
+    kept = "// Three times value.\n" + TIDIER
+    assert "readable now" in net.readability.submit(agent, "p", "triple", "// FUNCTION: 0x401000\n" + kept)
+    assert path.read_text() == kept
 
 
 @pytest.mark.skipif(toolchains.installed("m2c") is None, reason="needs m2c")
