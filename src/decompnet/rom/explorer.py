@@ -87,8 +87,11 @@ def _clue(image, offset, budget):
                             reason='The block decodes to the size its header declares.')
             if kind in ('image','audio') and name!='Ogg container':
                 from .asset_formats import MAX_BYTES, AssetError, identify
-                if not budget[1]:return None
-                budget[1]-=1
+                # A JPEG check only walks its markers, so it takes nothing from the budget for decodes: a game with
+                # thousands of JPEG backgrounds left 15 MB of them unknown after the first 256.
+                if name!='JPEG image':
+                    if not budget[1]:return None
+                    budget[1]-=1
                 try:
                     info=identify(image[offset:offset+MAX_BYTES])
                     clue.update(preview_settings=dict(format='auto',source='rom',offset=offset),

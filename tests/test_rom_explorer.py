@@ -1289,3 +1289,13 @@ def test_a_mio0_block_is_measured_by_decoding_it():
     report = analyse(image, [], [], [])
     row = next(r for r in report['regions'] if r['start'] == 0)
     assert (row['kind'], row['confidence'], row['size']) == ('compressed', 'validated', len(block))
+
+
+def test_jpeg_pictures_take_nothing_from_the_media_probe_budget():
+    """A game with thousands of JPEG backgrounds stopped being read after the first 256."""
+    def segment(marker, payload):
+        return bytes((0xff, marker)) + struct.pack('>H', len(payload) + 2) + payload
+    picture = (b'\xff\xd8' + segment(0xc0, struct.pack('>BHH', 8, 8, 8) + bytes((1, 1, 0x11, 0)))
+               + segment(0xda, bytes((1, 1, 0, 0, 63, 0))) + b'\x12\x34\xff\xd9')
+    report = analyse(picture * 300, [], [], [])
+    assert sum(r['kind'] == 'image' for r in report['regions']) == 300
