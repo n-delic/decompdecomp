@@ -26,12 +26,14 @@ import uuid
 from pathlib import Path
 
 from .hostenv import NO_WINDOW
+from .linuxvm_worker import FULL
 
 IMAGE = 'python:3.12-slim@sha256:12316debbfb86890f6b2d825820612741ba527ad5a44e3902759141d572bfe8f'
 INSTALL = 'Install Colima and the Docker CLI (`brew install colima docker`), then choose Prepare Linux runner in Compilers & tools.'
 _tools_lock = threading.Lock()
 _setup_lock = threading.Lock()
-_prepared: set[tuple[str, str]] = set()
+_prepared: dict[tuple[str, str], float] = {}  # (profile, snapshot) -> when this process last marked it used
+TOUCH_EVERY = 600  # seconds between marks of a snapshot in use: well inside the worker's KEEP_FOR, so none is evicted
 _status: tuple[bool, str, float] | None = None
 _status_lock = threading.Lock()
 _worked = False  # the runner answered once in this process: a failed check after that may be a blip
@@ -343,16 +345,30 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
     cache = (profile(), key)
     with _tools_lock:
         if cache in _prepared:
-            return paths
+            if time.monotonic() - _prepared[cache] < TOUCH_EVERY:
+                return paths
+            # Mark it used, so another app's prepare doesn't evict it; it was evicted if this finds it gone.
+            name = 'decomp-tools-' + uuid.uuid4().hex
+            if _invoke([*_container(name, write_tools=True), 'touch', key], b'', 30, name).returncode == 0:
+                _prepared[cache] = time.monotonic()
+                return paths
+            del _prepared[cache]
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode='w:gz', compresslevel=1) as archive:
             for index, directory in enumerate(directories):
                 archive.add(directory.resolve(), arcname=str(index), filter=lambda info: None if '__pycache__' in Path(info.name).parts else info)
         name = 'decomp-tools-' + uuid.uuid4().hex
-        result = _invoke([*_container(name, write_tools=True), 'prepare', key, runtime], stream.getvalue(), 120, name)
+        # The snapshots this process uses stay; older ones go when the volume needs room (linuxvm_worker.evict).
+        keep = ','.join(sorted(k for p, k in _prepared if p == cache[0]))
+        result = _invoke([*_container(name, write_tools=True), 'prepare', key, runtime, keep], stream.getvalue(), 120, name)
+        if result.returncode == FULL:
+            raise VMError(result.stderr.decode(errors='replace').strip() + ' Try again once other compiles finish; '
+                          'or, with nothing compiling, remove its compiler copies (docker --host unix://'
+                          f'{Path.home()}/.colima/{profile()}/docker.sock volume rm {_volume()}): '
+                          'decompdecomp copies each compiler in again when it is next used.')
         if result.returncode:
             raise VMError('Could not prepare the guest compiler cache.\n' + result.stderr.decode(errors='replace')[-2000:])
-        _prepared.add(cache)
+        _prepared[cache] = time.monotonic()
     return paths
 
 

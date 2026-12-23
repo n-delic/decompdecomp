@@ -14,10 +14,22 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 MAX_FILE = 64 << 20
 MAX_TOTAL = 128 << 20
+# The tools volume is the VM's 12 GB disk, and every change to a compiler's manifest or driver (or to this worker)
+# publishes a new snapshot beside the old ones: 166 of them filled it, and no IDO could install. A snapshot nobody
+# used for an hour goes, oldest first, when a new one needs the room. The host marks the snapshots it uses at least
+# every TOUCH_EVERY seconds (linuxvm.prepare_tools), so one that another app's compile reads is never that old.
+KEEP_FOR = 3600
+SPARE = 256 << 20  # left free beyond the new snapshot, for the temporary copies hydrating makes
+FULL = 3  # the exit status of a prepare that found the volume full of snapshots in use
+
+
+class VolumeFull(Exception):
+    pass
 
 
 def work_path(root: Path, name: str) -> Path:
@@ -149,13 +161,68 @@ def hydrate(stage: Path, final: Path, runtime_index: str) -> None:
     stage.chmod(0o755)
 
 
-def prepare(key: str, runtime_index: str, root: Path = Path('/tools')) -> None:
+def _writable(tree: Path) -> None:
+    """Snapshots are made read-only for the jobs; the prepare container drops every capability, so even root needs
+    write permission on a folder to remove what is in it."""
+    for path in [tree, *tree.rglob('*')]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(path.stat().st_mode | 0o700)
+
+
+def _snapshots(root: Path, keep: set[str], now: float) -> list[tuple[float, Path]]:
+    """What may go, with when it was last used: published snapshots and stages a stopped prepare left behind, none
+    used within KEEP_FOR, none the host is using. Anything else in the volume is left alone."""
+    found = []
+    for entry in root.iterdir():
+        if entry.is_symlink() or not entry.is_dir() or entry.name in keep:
+            continue
+        if entry.name.startswith('stage-'):
+            used = entry.stat().st_mtime
+        elif len(entry.name) == 32 and all(c in '0123456789abcdef' for c in entry.name) and (entry / '.ready').is_file():
+            used = (entry / '.ready').stat().st_mtime
+        else:
+            continue
+        if now - used >= KEEP_FOR:
+            found.append((used, entry))
+    return sorted(found)
+
+
+def evict(root: Path, keep: set[str], needed: int, now: float | None = None) -> list[str]:
+    """Free `needed` bytes by removing the least recently used snapshots; returns their names. A snapshot is renamed
+    to a stage first, so no job ever finds a half-removed one ready, and a removal cut short is finished later."""
+    removed = []
+    for _, entry in _snapshots(root, keep, time.time() if now is None else now):
+        if shutil.disk_usage(root).free >= needed:
+            break
+        target = entry if entry.name.startswith('stage-') else root / ('stage-evicted-' + entry.name)
+        try:
+            if target != entry:
+                entry.rename(target)
+            _writable(target)
+            shutil.rmtree(target)
+        except OSError:
+            continue  # another app's prepare removed it first
+        removed.append(entry.name)
+    if shutil.disk_usage(root).free < needed:
+        raise VolumeFull(f'The Linux compiler VM has no room for this compiler: it needs {needed >> 20} MB and '
+                         f'{shutil.disk_usage(root).free >> 20} MB are free, and every compiler copy in it was used '
+                         'in the last hour.')
+    return removed
+
+
+def prepare(key: str, runtime_index: str, root: Path = Path('/tools'), keep: tuple[str, ...] = ()) -> None:
     final = root / key
     if (final / '.ready').is_file():
+        touch(key, root)
         return
+    payload = sys.stdin.buffer.read()
+    with tarfile.open(fileobj=io.BytesIO(payload), mode='r:*') as archive:
+        size = sum(member.size for member in archive.getmembers())
+    # Hydrating unpacks the packs' archives beside them before removing them: three times the files covers it.
+    evict(root, {key, *keep}, 3 * size + SPARE)
     stage = Path(tempfile.mkdtemp(prefix='stage-', dir=root))
     try:
-        with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read()), mode='r:*') as archive:
+        with tarfile.open(fileobj=io.BytesIO(payload), mode='r:*') as archive:
             archive.extractall(stage, filter='data')
         hydrate(stage, final, runtime_index)
         (stage / '.ready').touch()
@@ -169,6 +236,15 @@ def prepare(key: str, runtime_index: str, root: Path = Path('/tools')) -> None:
     finally:
         if stage.exists():
             shutil.rmtree(stage)
+
+
+def touch(key: str, root: Path = Path('/tools')) -> bool:
+    """Mark a snapshot used, so another app's eviction leaves it; False when it is gone and must be prepared again."""
+    try:
+        os.utime(root / key / '.ready')
+    except OSError:
+        return False
+    return True
 
 
 def child_limits():
@@ -224,8 +300,14 @@ def main():
         hydrate(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
         return
     if len(sys.argv) > 1 and sys.argv[1] == 'prepare':
-        prepare(sys.argv[2], sys.argv[3])
+        try:
+            prepare(sys.argv[2], sys.argv[3], keep=tuple(filter(None, sys.argv[4].split(','))) if len(sys.argv) > 4 else ())
+        except VolumeFull as error:
+            print(error, file=sys.stderr)
+            sys.exit(FULL)
         return
+    if len(sys.argv) > 1 and sys.argv[1] == 'touch':
+        sys.exit(0 if touch(sys.argv[2]) else 1)
     try:
         result = compile_job(json.load(sys.stdin))
     except Exception as error:

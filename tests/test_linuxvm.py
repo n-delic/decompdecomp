@@ -24,7 +24,7 @@ def vm(monkeypatch, tmp_path):
     monkeypatch.setattr(linuxvm, 'executable', lambda name: '/usr/bin/' + name)
     monkeypatch.setattr(linuxvm, '_status', None)
     monkeypatch.setattr(linuxvm, '_worked', False)
-    monkeypatch.setattr(linuxvm, '_prepared', set())
+    monkeypatch.setattr(linuxvm, '_prepared', {})
     monkeypatch.setenv('DECOMP_LINUX_VM_PROFILE', 'test-compilers')
     monkeypatch.setenv('DECOMPNET_TOOLCHAINS', str(tmp_path / 'toolchains'))
     return tmp_path
@@ -355,6 +355,79 @@ def test_guest_cache_wraps_compiler_but_never_the_runtime_library(vm, monkeypatc
     (root / 'testkey/keep').write_text('active snapshot')
     linuxvm_worker.prepare('testkey', '1', root)
     assert (root / 'testkey/keep').read_text() == 'active snapshot'
+
+
+def _snapshot(root, key, used, size=1000):
+    import os
+
+    (root / key / '0').mkdir(parents=True)
+    (root / key / '0/cc').write_bytes(b'x' * size)
+    (root / key / '.ready').touch()
+    os.utime(root / key / '.ready', (used, used))
+    (root / key / '0').chmod(0o555)  # as hydrate leaves it
+
+
+def test_a_full_volume_evicts_the_oldest_snapshots_nobody_uses(vm, monkeypatch):
+    """166 old snapshots filled the VM's 12 GB volume and no IDO could install: a new one makes room by removing
+    the least recently used, never one this app uses or another app used within the hour."""
+    from collections import namedtuple
+    from types import SimpleNamespace
+
+    root = vm / 'tools'
+    root.mkdir()
+    now = 10_000_000
+    old, older, recent, mine = 'a' * 32, 'b' * 32, 'c' * 32, 'd' * 32
+    _snapshot(root, old, now - 7200)
+    _snapshot(root, older, now - 9000)
+    _snapshot(root, recent, now - 60)
+    _snapshot(root, mine, now - 99999)
+    (root / 'unknown').mkdir()
+    (root / 'stage-left').mkdir()
+    import os
+    os.utime(root / 'stage-left', (now - 99999, now - 99999))
+    usage = namedtuple('usage', 'total used free')
+    monkeypatch.setattr(linuxvm_worker.shutil, 'disk_usage',
+                        lambda path: usage(0, 0, 100 * (4 - sum(1 for e in root.iterdir() if len(e.name) == 32))))
+    # Enough room after two: the stage a stopped prepare left and the least recently used snapshot go first.
+    assert linuxvm_worker.evict(root, {mine}, 100, now) == ['stage-left', older]
+    assert {e.name for e in root.iterdir()} == {old, recent, mine, 'unknown'}
+    with pytest.raises(linuxvm_worker.VolumeFull, match='used in the last hour'):
+        linuxvm_worker.evict(root, {mine}, 400, now)
+    assert {e.name for e in root.iterdir()} == {recent, mine, 'unknown'}
+    # A prepare finding its snapshot ready only marks it used.
+    monkeypatch.setattr(linuxvm_worker.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(b'')))
+    linuxvm_worker.prepare(mine, '', root)
+    assert (root / mine / '.ready').stat().st_mtime > now
+    assert linuxvm_worker.touch(recent, root) and not linuxvm_worker.touch(old, root)
+
+
+def test_the_host_keeps_marks_and_reports_a_full_volume(vm, monkeypatch):
+    (vm / toolchains.MANIFEST).write_text('{}')
+    monkeypatch.setattr(linuxvm, 'status', lambda: (True, ''))
+    calls, answers = [], []
+    def invoke(argv, payload, timeout, name):
+        calls.append(argv[argv.index('python3') + 3:])
+        return answers.pop(0)
+    monkeypatch.setattr(linuxvm, '_invoke', invoke)
+    clock = [1000.0]
+    monkeypatch.setattr(linuxvm.time, 'monotonic', lambda: clock[0])
+    linuxvm._prepared[(linuxvm.profile(), 'e' * 32)] = 1000.0
+    answers.append(subprocess.CompletedProcess([], 0, b'', b''))
+    linuxvm.prepare_tools((vm,))
+    key = calls[0][1]
+    assert calls[0][0] == 'prepare' and calls[0][3] == 'e' * 32  # the snapshots this app uses are kept
+    linuxvm.prepare_tools((vm,))
+    assert len(calls) == 1
+    # Every TOUCH_EVERY it marks the snapshot used again; if another app evicted it, it is prepared again.
+    clock[0] += linuxvm.TOUCH_EVERY
+    answers += [subprocess.CompletedProcess([], 1, b'', b''), subprocess.CompletedProcess([], 0, b'', b'')]
+    linuxvm.prepare_tools((vm,))
+    assert calls[1] == ['touch', key] and calls[2][:2] == ['prepare', key]
+    linuxvm._prepared.clear()
+    answers.append(subprocess.CompletedProcess([], linuxvm.FULL, b'', b'The Linux compiler VM has no room.'))
+    with pytest.raises(linuxvm.VMError, match='no room.*Try again once other compiles finish.*volume rm'):
+        linuxvm.prepare_tools((vm,))
+    assert not linuxvm._prepared
 
 
 def test_proxy_installer_preserves_case_colliding_archive_without_extracting(vm, monkeypatch):
