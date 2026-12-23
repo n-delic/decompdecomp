@@ -52,6 +52,7 @@ def test_the_app_judges_same_file_cross_file_and_import_calls(ps4_demo, tmp_path
                 for section in elf.iter_sections() if section['sh_type'] == 'SHT_RELA'
                 for r in section.iter_relocations()]
     assert (callee, 2 if same_file else 4, -4) in call_relocs(raw.read_bytes())
-    assert (callee, 2, -4) in call_relocs(unit.base.read_bytes())
-    assert not any(kind == 4 for _, kind, _ in call_relocs(unit.base.read_bytes()))
+    judged = net.forks.work(slug)[1].unit(unit.name).base.read_bytes()  # (built in the project's copy)
+    assert (callee, 2, -4) in call_relocs(judged)
+    assert not any(kind == 4 for _, kind, _ in call_relocs(judged))
     assert net._function(caller, slug)['vram'] == built['symbols'][caller]

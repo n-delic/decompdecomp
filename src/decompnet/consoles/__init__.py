@@ -486,7 +486,7 @@ class Console:
     names_structors = False
 
     # a game started from scratch builds in a copy in the temp folder (ForkProject.working_copy): its build reads only
-    # the folders copied there (forks/project.py: COPIED) and orig/
+    # what's copied or linked there (forks/project.py: COPIED, LINKED, SPLIT)
     builds_in_temp = False
     # its symbols may name a CodeWarrior this-adjust thunk, @N@<mangled member>, which no source spells (rename_symbol)
     thunk_names = False

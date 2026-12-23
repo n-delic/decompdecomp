@@ -37,6 +37,7 @@ class PS4(Console):
     m2c = ""  # m2c reads MIPS only
     ram = (0x0, 0x40000000)  # the image is linked at 0 and loaded wherever; words this low read as addresses
     demo = "demo-ps4"
+    builds_in_temp = True
     demo_tools = ("clang-5.0.2", "objdiff-cli")
     compiler_family = ""  # decomp-permuter has no clang weights; use its supported base set
 
