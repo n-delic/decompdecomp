@@ -511,16 +511,22 @@ def _asm_upto(text: str, size: int) -> str:
 
 
 def _asm_split(text: str, code: bytes, off: int, thumb: bool, new_name: str) -> tuple[str, str]:
-    """Split luvdis assembly at byte offset `off`, counting instructions and .byte/.word data."""
-    lines = text.splitlines()
+    """Split luvdis assembly at byte offset `off`, counting instructions and .byte/.word data.
+
+    A second function reached only through a pointer is `.byte` rows luvdis never read as code, after the first one's
+    `.4byte` pool: the pool counts four bytes a word, a row is cut where `off` falls inside it, and a part that is only
+    bytes is written out as instructions."""
+    lines = _rows_cut(text.splitlines(), code, off, thumb)
     consumed, cut = 0, None
     for i, line in enumerate(lines):
-        stripped = line.strip()
+        stripped = re.sub(r"^_[0-9A-F]{8}:", "", line.strip()).strip()
         if not stripped or stripped.startswith(("@", "#", "/*")) or stripped.endswith(":") or "_func_start" in stripped:
             continue
         if stripped.startswith(".byte"):
             size = len(re.findall(r"0x[0-9A-Fa-f]{2}", stripped))
-        elif stripped.startswith((".short", ".hword")):
+        elif stripped.startswith(".4byte"):
+            size = 4
+        elif stripped.startswith((".short", ".hword", ".2byte")):
             size = 2 * len(re.findall(r"0x[0-9A-Fa-f]+", stripped))
         elif stripped.startswith(".word"):
             size = 4 * len(re.findall(r"0x[0-9A-Fa-f]+", stripped))
@@ -537,7 +543,60 @@ def _asm_split(text: str, code: bytes, off: int, thumb: bool, new_name: str) -> 
     head = "\n".join(lines[:cut]).rstrip()
     tail = "\n".join(lines[cut:])
     macro = "thumb_func_start" if thumb else "arm_func_start"
+    if thumb and lines[cut].strip().startswith(".byte") and (read := _thumb_listing(code[off:])):
+        return head, f"\t{macro} {new_name}\n{new_name}:\n{read}"
     return head, f"\t{macro} {new_name}\n{tail}"
+
+
+def _rows_cut(lines: list[str], code: bytes, off: int, thumb: bool) -> list[str]:
+    """`lines` with the `.byte` row that holds offset `off` written as two, so a cut can fall there."""
+    consumed = 0
+    for i, line in enumerate(lines):
+        stripped = re.sub(r"^_[0-9A-F]{8}:", "", line.strip()).strip()
+        if not stripped or stripped.startswith(("@", "#", "/*")) or stripped.endswith(":") or "_func_start" in stripped:
+            continue
+        if stripped.startswith(".byte"):
+            values = re.findall(r"0x[0-9A-Fa-f]{2}", stripped)
+            if consumed < off < consumed + len(values):
+                head = line[:line.index(".byte")] + ".byte " + ", ".join(values[:off - consumed])
+                return [*lines[:i], head, "\t.byte " + ", ".join(values[off - consumed:]), *lines[i + 1:]]
+            size = len(values)
+        elif stripped.startswith(".4byte") or stripped.startswith(".word"):
+            size = 4
+        elif stripped.startswith((".short", ".hword", ".2byte")):
+            size = 2
+        else:
+            size = 2 if thumb and thumb_bl_dest(code, consumed, 0) is None else 4
+        consumed += size
+    return lines
+
+
+def _thumb_listing(code: bytes) -> str | None:
+    """A short Thumb function luvdis left as bytes, as instructions with labels, or None when it isn't one: every
+    word to its last return decodes, has no literal pool or call, and is followed only by padding."""
+    md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
+    decoded, pos, targets, end = [], 0, set(), None
+    for ins in md.disasm(code, 0):
+        if ins.address != pos or ins.mnemonic in ("bl", "blx") or "[pc" in ins.op_str:
+            return None
+        if ins.mnemonic.startswith("b") and ins.mnemonic not in ("bx", "bic", "bics") and ins.op_str.startswith("#"):
+            targets.add(int(ins.op_str[1:], 0))
+        decoded.append((pos, f"{ins.mnemonic} {ins.op_str}".strip()))
+        pos += ins.size
+        returns = ins.mnemonic == "bx" or ins.mnemonic == "pop" and "pc" in ins.op_str
+        if returns and all(t < pos for t in targets):
+            end = pos
+            break
+    if end is None or code[end:].strip(b"\0") or any(t not in {at for at, _ in decoded} for t in targets):
+        return None
+    out = []
+    for at, text in decoded:
+        if at in targets:
+            out.append(f".Lcut_{at:X}:")
+        if text.startswith("b") and "#" in text and int(text.split("#")[1], 0) in targets:
+            text = f"{text.split()[0]} .Lcut_{int(text.split('#')[1], 0):X}"
+        out.append(f"\t{text}")
+    return "\n".join(out)
 
 
 def split_function(row, at: int, new_name: str) -> tuple[GbaFunction, GbaFunction]:

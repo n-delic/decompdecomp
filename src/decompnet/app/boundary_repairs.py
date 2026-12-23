@@ -132,7 +132,8 @@ def _layout_rows(net, proj):
 def _supported(net, slug):
     net._rom_only(slug,'boundary repair')
     proj=net.project_row(slug)
-    if proj['arch']!='mips':raise NetworkError('Boundary repairs currently support mapped MIPS ROM projects. Other processors need an extent adapter.')
+    if proj['arch']!='mips':raise NetworkError('Boundary repairs currently support mapped MIPS ROM projects. Other processors need an extent '
+                                               'adapter. To cut a second function off the end of one, use split_function(function, at).')
     return proj
 
 
