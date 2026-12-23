@@ -893,6 +893,15 @@ def test_linux_arm_builds_kmc_and_ido_natively():
         assert toolchains.get(f"ido-{version}").parts_for("linux-x86_64")[0]["url"].endswith("-linux.tar.gz")
 
 
+def test_linux_arm_builds_the_reconstructed_sn_compiler_natively():
+    """The reconstructed SN 2.7.2 (970404) takes the Mac source build on Linux Arm too, with its Python assembler
+    wrapper, so an SN game on that build can use an Arm VM (docs/learnings/finding/sn64-native-linux-arm.md)."""
+    sn = toolchains.get("sn-n64-272-970404")
+    assert [p["build"] for p in sn.parts_for("linux-aarch64")] == ["sn64-gcc"]
+    assert sn.parts_for("linux-x86_64")[0]["url"].endswith("-linux.tar.gz")
+    assert all(toolchains.get(t).parts_for("linux-aarch64") for t in ("modern-asn64", "binutils-mips"))
+
+
 @pytest.mark.skipif(not all(shutil.which(t) for t in ("make", "gcc", "g++")), reason="needs make, gcc and g++")
 def test_ido_recomp_build_copies_the_flat_folder_of_programs(tmp_path):
     source = tmp_path / "ido-static-recomp-1.2"

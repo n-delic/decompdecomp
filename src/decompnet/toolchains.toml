@@ -2265,7 +2265,7 @@ description = "Reproduces SN assembler expansion and scheduling before the pinne
 url = "https://raw.githubusercontent.com/RocketRet/modern-asn64/20d21729ce6a2e7bc8a4a91ec9505cab0d6e50f9/modern-asn64.py"
 sha256 = "7e6815e2c2c0ae0b4581ace1c5adab3d1d567f0fc729f674fc52bdd77e2240bc"
 binary = "modern-asn64.py"
-platforms = ["linux-x86_64", "macos-x86_64", "macos-arm64"]
+platforms = ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-arm64"]
 
 
 ["sn-n64-272-970404"]
@@ -2276,7 +2276,7 @@ platform = "N64"
 arch = "mips"
 license = "GPL-2.0-or-later"
 source = "decompals/SN64-gcc 2c037f330a99b514e5b53c66f1c63f90d8a15302"
-description = "Reconstructed SN compiler, with modern-asn64 compatibility assembly. Native source build on macOS."
+description = "Reconstructed SN compiler, with modern-asn64 compatibility assembly. Native source build on macOS and Linux Arm."
 requires = ["modern-asn64", "binutils-mips"]
 driver = "consoles/n64/sn64.py"
 pass_dumps = true  # its cc1 takes -da through the driver and writes the pass dumps beside the preprocessed input
@@ -2294,7 +2294,7 @@ subdir = "SN64-gcc-2c037f330a99b514e5b53c66f1c63f90d8a15302/2.7.2-970404"
 build = "sn64-gcc"
 # 2: the 64-bit host fixes (variadic prototypes, CONST_DOUBLE copies): installs built before them are rebuilt
 recipe = 2
-platforms = ["macos-x86_64", "macos-arm64"]
+platforms = ["macos-x86_64", "macos-arm64", "linux-aarch64"]
 
 ["sn-n64-272-0001-as0004"]
 family = "gcc"
