@@ -1098,9 +1098,11 @@ static INSN: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new(
 static GLABEL: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
 static LABEL: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
 static LOCAL_REF: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
+static BRANCH: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
+static FUNC_REF: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
 static META_COLUMNS: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
 static ADDRESS_COLUMN: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
-const LOCAL_NAME: &str = r"\.?L([0-9A-F]{8})(?:_(?:overlay_[0-9]{3}|ovl_[0-9]{2,3}))?";
+const LOCAL_NAME: &str = r"\.?L([0-9A-F]{8})(?:_[a-z][a-z0-9]*(?:_[A-Za-z0-9]+)*)?"; // (split.py _LOCAL_NAME)
 
 /// Python's str.splitlines (what the engine splits assembly with).
 fn splitlines(text: &str) -> Vec<&str> {
@@ -1159,6 +1161,9 @@ fn draft_asm(text: &str, name: &str, vram: Option<i64>) -> Option<String> {
     let glabel = pattern(&GLABEL, r"^\s*glabel\s+(\S+)");
     let label = pattern(&LABEL, &format!(r"^\s*(?:jlabel\s+)?({LOCAL_NAME}):?\s*$"));
     let local_ref = pattern(&LOCAL_REF, &format!(r"(?<![\w.$]){LOCAL_NAME}(?![\w.$])"));
+    // (`_BRANCH` is matched from the start in Python; branches and jumps, not the linking ones)
+    let branch = pattern(&BRANCH, r"^(?:b(?!\w*al)\w*|j)$");
+    let func_ref = pattern(&FUNC_REF, r"(?<![\w.$])func_([0-9A-Fa-f]{8})(?:_[a-z][a-z0-9_]*)?(?![\w.$])");
     let address_of = |line: &str| -> Option<Option<i64>> {
         match insn.captures(line).ok()? {
             Some(c) => Some(Some(i64::from_str_radix(c.get(2)?.as_str(), 16).ok()?)),
@@ -1200,7 +1205,7 @@ fn draft_asm(text: &str, name: &str, vram: Option<i64>) -> Option<String> {
         let rename = fancy_regex::Regex::new(&format!(r"(?<![\w.]){}(?!\w)", fancy_regex::escape(&entry))).ok()?;
         text = rename.replace_all(&text, fancy_regex::NoExpand(name)).into_owned();
     }
-    let lines = splitlines(&text);
+    let mut lines: Vec<String> = splitlines(&text).into_iter().map(String::from).collect();
     let mut defined = HashSet::new();
     for line in &lines {
         if let Some(c) = label.captures(line).ok()? {
@@ -1225,6 +1230,51 @@ fn draft_asm(text: &str, name: &str, vram: Option<i64>) -> Option<String> {
     for (l, address) in missing {
         by_address.entry(address).or_default().push(l);
     }
+    // A branch to an address inside this function that is named like a function (`func_80105044`) gets the local
+    // label too. It is a line of its own: without it the pages here were numbered differently from the app's, and a
+    // helper reading on from one side's "Next page" on the other never saw a line.
+    let mut own = HashSet::new();
+    let mut entry_names = HashSet::from([name.to_string()]);
+    for line in &lines {
+        if let Some(address) = address_of(line)? {
+            own.insert(address);
+        }
+        if let Some(c) = glabel.captures(line).ok()? {
+            entry_names.insert(c.get(1)?.as_str().to_string());
+        }
+    }
+    for line in &mut lines {
+        let Some(c) = insn.captures(line).ok()? else { continue };
+        if !branch.is_match(c.get(4)?.as_str()).ok()? {
+            continue;
+        }
+        let operands = c.get(5)?.as_str();
+        let mut local = String::with_capacity(operands.len());
+        let mut last = 0;
+        for found in func_ref.captures_iter(operands) {
+            let found = found.ok()?;
+            let whole = found.get(0)?;
+            let address = i64::from_str_radix(found.get(1)?.as_str(), 16).ok()?;
+            if entry_names.contains(whole.as_str()) || !own.contains(&address) {
+                continue;
+            }
+            let target = format!(".L{address:08X}");
+            if !defined.contains(&target) {
+                let labels = by_address.entry(address).or_default();
+                if !labels.contains(&target) {
+                    labels.push(target.clone());
+                }
+            }
+            local.push_str(&operands[last..whole.start()]);
+            local.push_str(&target);
+            last = whole.end();
+        }
+        if last > 0 {
+            local.push_str(&operands[last..]);
+            let rewritten = format!("{}{local}", &line[..c.get(5)?.start()]);
+            *line = rewritten;
+        }
+    }
     let mut out = Vec::new();
     for line in &lines {
         if let Some(address) = address_of(line)? {
@@ -1233,7 +1283,7 @@ fn draft_asm(text: &str, name: &str, vram: Option<i64>) -> Option<String> {
                 out.extend(labels.into_iter().map(|l| format!("{l}:")));
             }
         }
-        out.push(line.to_string());
+        out.push(line.clone());
     }
     Some(out.join("\n") + if text.ends_with('\n') { "\n" } else { "" })
 }

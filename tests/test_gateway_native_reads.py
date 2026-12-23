@@ -1,6 +1,7 @@
 """get_assembly, get_context and guide answered by the MCP gateway itself (gateway/src/native.rs), byte for byte as
 the app's endpoint answers them, and left to the app where its memory decides the answer."""
 import json
+import re
 import time
 
 import pytest
@@ -109,3 +110,38 @@ def test_a_name_the_app_would_resolve_goes_to_the_app(game_with_code):
     from_gateway = call(s.gateway.url, s.token, "get_assembly", {"function": "0x80001000"})
     assert s.reached == ["get_assembly"]
     assert from_gateway == call(s.app, s.token, "get_assembly", {"function": "0x80001000"})
+
+
+# Branches to addresses inside the function that the import named as functions: both sides give each a local label, a
+# line of its own.
+BRANCHES_INTO_ITSELF = "glabel f\n" + "".join(
+    f"/* {0x1000 + i * 4:X} {0x80001000 + i * 4:08X} 00000000 */  "
+    + (f"beqz      $v0, func_{0x80001000 + (i + 6) * 4:08X}" if i in (3, 40) else f"addiu     $v0, $v0, {i}")
+    + "\n" for i in range(90)) + ("/* 2000 80002000 00000000 */  j         .L80001100_raw_slot_03\n"
+                                  "/* 2004 80002004 00000000 */   nop\nendlabel f\n")
+
+
+def test_pages_from_the_gateway_and_the_app_number_the_same_lines(game_with_code):
+    """A page is answered by either side (the app takes the focused mismatch view, and everything while a project is
+    busy), so a helper reading on from "Next page" must find the same line at the same number: the gateway lacked the
+    labels, and a line went missing where one side's page met the other's."""
+    s = game_with_code
+    with s.net.store.tx() as db:
+        db.execute("UPDATE functions SET asm=? WHERE name='f'", (BRANCHES_INTO_ITSELF,))
+
+    def page(url, start):
+        args = {"function": "f", "start": start, "limit": 20, "focus": "page"}
+        head, body = call(url, s.token, "get_assembly", args)["result"]["content"][0]["text"].split("\n", 1)
+        following = re.search(r"start=(\d+),", head)
+        return body.split("\n"), int(following[1]) if following else None
+
+    whole = call(s.app, s.token, "get_assembly", {"function": "f", "start": 0, "limit": 200})["result"]["content"][0]["text"]
+    whole = whole.split("\n")[1:]
+    assert ".L80001024:" in whole and ".L800010B8:" in whole and ".L80001100_raw_slot_03:" in whole
+    for lanes in ((s.app, s.gateway.url), (s.gateway.url, s.app)):
+        seen, start, turn = [], 0, 0
+        while start is not None:
+            lines, start = page(lanes[turn % 2], start)
+            seen += lines
+            turn += 1
+        assert seen == whole
