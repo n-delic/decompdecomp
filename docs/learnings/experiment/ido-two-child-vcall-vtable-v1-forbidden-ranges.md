@@ -19,6 +19,9 @@ and every spelling here puts it in `$v0`. Six register rows, score 30. The two s
 
 The source change, and the measured result before and after (scores, the judge used):
 
+Solved later (30 -> 0): an empty `if (r) {}` on the second sub-object call's result in each guarded block, with the
+first sub-object call typed void; see `finding/ido-empty-if-on-call-result-makes-v0-busy.md`.
+
 No match. How to read why, which is what was learned: the ido-7.1-listing build prints, per live range, the registers
 uopt may not use (`forbidden: [..]`, from fixed-register uses in the range's blocks: `$a0`/`$a1` call arguments, `$v0`
 a call result consumed or the return value live through the block) and the ranges it interferes with
