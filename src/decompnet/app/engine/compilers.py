@@ -69,9 +69,12 @@ FLAG_EXTRAS = {"gcc": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-sche
                "mwcps2": (), "snc": ("-Xsched=0",),  # SNC's instruction scheduling off
                # agbcc (GCC 2.95 for the GBA) refuses the usual scheduling switches; -fprologue-bugfix is its own
                "agbcc": ("-fno-strength-reduce", "-fno-expensive-optimizations",
-                         "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fprologue-bugfix"),
+                         "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fno-cse-skip-blocks", "-fno-cse-follow-jumps",
+                         "-fprologue-bugfix"),
+               # (each CSE option alone too: a GBA function matched with -fno-cse-skip-blocks only, 15 -> 0)
                "old_agbcc": ("-fno-strength-reduce", "-fno-expensive-optimizations",
-                             "-fno-cse-follow-jumps -fno-cse-skip-blocks"),  # it refuses -fprologue-bugfix
+                             "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fno-cse-skip-blocks",
+                             "-fno-cse-follow-jumps"),  # it refuses -fprologue-bugfix
                # ARM code: with or without the APCS frame, and its two instruction schedulers (which it does have)
                "agbcc_arm": ("-fomit-frame-pointer", "-fno-schedule-insns", "-fno-schedule-insns2",
                              "-fno-strength-reduce", "-fno-expensive-optimizations")}

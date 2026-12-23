@@ -2406,7 +2406,7 @@ class Search(Permuter):
 
     @deep_compilation.prepared
     def _score(self, agent, proj, fn, source, best, fork):
-        from . import deep_profiles
+        from . import agbcc_probes, deep_profiles
         if self.measuring_baseline or not hasattr(self, 'compiler_profiles') or fork or (current_trial() or {}).get('exact_only'):
             return self._score_current(agent, proj, fn, source, best, fork)
         own = compiler_for(self.net.cfg(proj), fn['vram'], fn)
@@ -2418,6 +2418,8 @@ class Search(Permuter):
                 measured = self._score_current(agent, proj, fn, source, best, fork)
                 if measured is not None:
                     score = measured
+                    if agbcc_probes.probe_child(self, agent, proj, fn, own, source, measured, best):
+                        measured = 0  # a near miss of a GBA function, exact under its other compiler or level
                     best = min(best, measured)
             else:
                 measured = deep_profiles.probe(self, agent, proj, fn, source, profile)

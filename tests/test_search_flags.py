@@ -62,6 +62,14 @@ def test_a_project_with_the_wrong_flags_hears_which_ones_match(built, tmp_path):
         net.search_flags(agent, slug, "func_800007D0")
 
 
+@pytest.mark.parametrize("toolchain", ["agbcc", "old_agbcc"])
+def test_agbcc_tries_each_cse_option_alone(toolchain):
+    net = RomNetwork(":memory:", ".")
+    variants = net.flag_variants(toolchain, ["-mthumb-interwork", "-O2"])
+    assert ["-mthumb-interwork", "-O2", "-fno-cse-skip-blocks"] in variants
+    assert ["-mthumb-interwork", "-O2", "-fno-cse-follow-jumps"] in variants
+
+
 @pytest.mark.parametrize("toolchain", ["agbcc", "old_agbcc", "agbcc-own-0123abcd"])
 def test_agbcc_gets_only_flags_it_accepts(toolchain):
     """The generic GCC list asked agbcc for scheduling switches it refuses; a user's own build gets the same list."""
