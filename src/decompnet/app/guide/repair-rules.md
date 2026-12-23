@@ -133,7 +133,11 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   function, or a 64-bit one with `"kind": "int64"`; `"kind": "byte_array"` asks for `extern u8 name[];` above it), `never_written_through` (`{"never_written_through": "g"}`: the named
   group is a pointer the body only reads through, never writing its pointee or handing its value on, as adding `const`
   to it needs), `never_read_after` (`{"never_read_after": "g"}`: the local the group names is not read after the site
-  before it is assigned again, so its assignment can go; a site in a loop or before a `goto` or label is refused) and `asm_matches`. (Library releases before `group_differs`, `never_written_through` or `never_read_after` refuse a rule that
+  before it is assigned again, so its assignment can go; a site in a loop or before a `goto` or label is refused),
+  `group_compares` (`{"group_compares": {"group": "k", "op": ">=", "than": "n"}}`, or `">"`: both groups captured
+  integer literals and `k` is at least, or above, `n`, as when a `while (j != k)` left at `j >= n` is a `for` skipping
+  `k` only then), `group_lacks` (`{"group_lacks": {"group": "body", "word": "continue"}}`: the captured text never says
+  the word) and `asm_matches`. (Library releases before `group_differs`, `never_written_through`, `never_read_after`, `group_compares` or `group_lacks` refuse a rule that
   has them.)
 - `{"asm_matches": "..."}` takes a site only when the target's assembly agrees with it: a multi-line regular expression
   on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
