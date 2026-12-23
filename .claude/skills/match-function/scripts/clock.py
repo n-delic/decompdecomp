@@ -7,7 +7,8 @@ judged score of this agent's below everything the function had before it (the sa
 every earlier attempt by anyone). Scores tried only in the isolated judge don't count: submit each new best to the app
 (`compile_and_diff`), which also keeps it safe.
 
-    clock.py HOLDER                         the session setup.py made (/tmp/dd-HOLDER/connection.json)
+    clock.py HOLDER                         the session setup.py made (dd-HOLDER/connection.json under
+                                            $DD_SESSIONS_DIR, else /tmp)
     clock.py --slug S --function F --agent NAME --since UNIX_TIME [--home DIR]
 
 Prints the minutes worked, the minutes since the last improvement, the best, and the verdict: "keep going" or
@@ -21,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import judge  # noqa: E402
+import setup  # noqa: E402  (where the session folders are)
 
 HANDOFF_MINUTES = 45
 
@@ -51,7 +53,7 @@ def clock(scores, agent, started, now=None, minutes=HANDOFF_MINUTES):
 
 
 def session(holder):
-    info = json.loads((Path(f"/tmp/dd-{holder}") / "connection.json").read_text())
+    info = setup.read_session(setup.session_dir(setup.holder_name(holder)))
     return info["home"], info["slug"], info["function"], info.get("connection_name") or holder, info.get("started")
 
 
