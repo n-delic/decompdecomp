@@ -14,7 +14,13 @@ five open functions of a GBA game."""
 import re
 
 _AUTO = re.compile(r'\b(?:func|D)_[0-9A-F]{8}\b')
+# data the split filed as another symbol plus an offset: `%lo(D_80022B20 + 0x204)` is what the C calls D_80022D24
+_OFFSET = re.compile(r'%(hi|lo)\((?:func|D)_([0-9A-F]{8}) \+ (0x[0-9A-Fa-f]+|\d+)\)')
 _CALL = re.compile(r'^(\s*bl\s+)(\w+)', re.M)
+
+
+def _address_name(match) -> str:
+    return f'D_{int(match[2], 16) + int(match[3], 0):08X}'
 
 
 def renames(net, proj, asm: str) -> dict:
@@ -25,7 +31,8 @@ def renames(net, proj, asm: str) -> dict:
     found = {}
     rename = getattr(net, 'rename_tokens', None)
     if rename is not None:
-        found = {token: now for token in set(_AUTO.findall(asm)) if (now := rename(proj, token)) != token}
+        tokens = set(_AUTO.findall(asm)) | {_address_name(m) for m in _OFFSET.finditer(asm)}
+        found = {token: now for token in tokens if (now := rename(proj, token)) != token}
     console = getattr(net, 'console', None)
     if console is not None:
         respelled = console(proj).draft_call_names(asm, lambda address: net.symbols(proj['id']).name_at(address))
@@ -37,8 +44,8 @@ def renames(net, proj, asm: str) -> dict:
 
 def apply(asm: str, names: dict, source: str) -> str:
     """`asm` with each of `names` under the name `source` reads it by; unchanged otherwise."""
-    if not asm or not names:
-        return asm or ''
+    if not asm:
+        return ''
     words = set(re.findall(r'\b[A-Za-z_]\w*', source or ''))
     # a source still written with the old name keeps it
     spelled = {token: now for token, now in names.items()
@@ -48,7 +55,13 @@ def apply(asm: str, names: dict, source: str) -> str:
         asm = _AUTO.sub(lambda m: spelled.get(m[0], m[0]), asm)
     if calls:
         asm = _CALL.sub(lambda m: m[1] + calls.get(m[2], m[2]), asm)
-    return asm
+
+    def named(match):
+        # only when the source declares or reads that address by name: a rule's `%lo\(name\)` guard then fires
+        target = _address_name(match)
+        spelled = next((word for word in (names.get(target), target) if word in words), None)
+        return f'%{match[1]}({spelled})' if spelled else match[0]
+    return _OFFSET.sub(named, asm)
 
 
 def current(net, proj, asm: str, source: str) -> str:

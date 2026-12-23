@@ -102,3 +102,12 @@ def test_canonical_assembly_names_every_current_target_without_a_source():
     assert 'jal        sprintf' in out and 'jal        strcmp' in out and '%lo(sBusy)' in out
     assert 'jal        func_80045398' in out
     assert repair_asm.canonical(object(), {}, ASM) == ASM
+
+
+def test_data_filed_as_a_neighbour_plus_an_offset_is_named_as_the_source_names_it():
+    """The split spelled D_80022D24 as `D_80022B20 + 0x204`, so a rule guarded on `%lo(name)` never fired."""
+    asm = 'lui $v0, %hi(D_80022B20 + 0x204)\n lbu $v0, %lo(D_80022B20 + 0x204)($v0)\n lw $a0, %lo(D_8006DF00 + 96)($a0)\n'
+    out = repair_asm.current(Net(), {}, asm, 'extern u8 D_80022D24; void f(void) { sBusy = D_80022D24; }')
+    assert '%hi(D_80022D24)' in out and '%lo(D_80022D24)($v0)' in out
+    assert '%lo(sBusy)($a0)' in out  # a renamed one, by its new name
+    assert repair_asm.current(Net(), {}, asm, 'void f(void) {}') == asm
