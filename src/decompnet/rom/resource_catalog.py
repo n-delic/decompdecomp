@@ -1,4 +1,4 @@
-"""Portable font recognition and bounded text/pointer inspection for every console."""
+"""Portable font and embedded ELF recognition, and bounded text/pointer inspection for every console."""
 import re
 import struct
 
@@ -25,6 +25,22 @@ def font(data,start):
     return dict(width=width,height=height,glyphs=count,glyph_bytes=size,header=header,size=extent)
 
 
+def elf_extent(data,start):
+    """The size of the 32-bit ELF file at `start`, read from its own section and program headers, or None."""
+    head=data[start:start+52]
+    if len(head)<52 or head[:4]!=b'\x7fELF' or head[4]!=1 or head[5] not in (1,2) or head[6]!=1:return None
+    order='<' if head[5]==1 else '>'
+    version,_,phoff,shoff,_,ehsize,phentsize,phnum,shentsize,shnum=struct.unpack_from(order+'IIIIIHHHHH',head,20)
+    if version!=1 or ehsize!=52 or shentsize!=40 or not 1<shnum<4096 or shoff<52 or (phnum and phentsize!=32):return None
+    end=shoff+shnum*40
+    if phnum:end=max(end,phoff+phnum*32)
+    if start+end>len(data):return None
+    for i in range(shnum):
+        _,kind,_,_,offset,size=struct.unpack_from(order+'6I',data,start+shoff+i*40)
+        if kind not in (0,8):end=max(end,offset+size)  # SHT_NULL and SHT_NOBITS hold no bytes in the file
+    return end if start+end<=len(data) else None
+
+
 def regions(image,*,check=lambda:None):
     result=[]
     for i,match in enumerate(re.finditer(rb'\x72\xb5\x4a\x86',image)):
@@ -35,6 +51,13 @@ def regions(image,*,check=lambda:None):
                                label='PSF bitmap font',confidence='validated',resource_fields=info,
                                reason='Validated PSF header and complete glyph bitmap extent. Character mapping and runtime use are not established.',
                                preview_settings=dict(format='auto',source='rom',offset=offset)))
+    # A program or module left inside the image. At offset 0 the image is that file, and the split maps it.
+    for i,match in enumerate(re.finditer(rb'\x7fELF\x01[\x01\x02]\x01',image)):
+        if i>=16384:break
+        check();offset=match.start()
+        if offset and (size:=elf_extent(image,offset)):
+            result.append(dict(offset=offset,size=size,kind='container',label='ELF file',confidence='validated',
+                               reason='Its header, program headers and section table give the whole file\'s extent.'))
     return result
 
 

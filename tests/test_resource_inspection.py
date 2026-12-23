@@ -162,3 +162,18 @@ def test_portable_font_inspection_reaches_each_rom_adapter(project,platform):  #
     row=next(r for r in report['regions'] if r['kind']=='font')
     result=rom_explorer.asset_preview(net,'game',dict(region=row['id'],image_hash=report['image_hash'],options=dict(offset=row['start'])))
     assert result['font_atlas']['glyphs'][0]['index']==0
+
+
+@pytest.mark.parametrize('order,endian', [('<', 1), ('>', 2)])
+def test_embedded_elf_extent_comes_from_its_section_table(order, endian):
+    head = b'\x7fELF' + bytes((1, endian, 1)) + bytes(9)
+    head += struct.pack(order+'HHIIIIIHHHHHH', 1, 8, 1, 0, 0, 64, 0, 52, 0, 0, 40, 3, 2)
+    body = head.ljust(64, b'\0')
+    body += bytes(40) + struct.pack(order+'10I', 0, 1, 0, 0, 200, 40, 0, 0, 4, 0)
+    body += struct.pack(order+'10I', 0, 8, 0, 0, 240, 4096, 0, 0, 4, 0)  # NOBITS takes no room
+    elf = body.ljust(240, b'\x11')
+    image = bytes(32) + elf + bytes(64)
+    (row,) = resource_catalog.regions(image)
+    assert (row['offset'], row['size'], row['kind']) == (32, 240, 'container')
+    assert not resource_catalog.regions(elf + bytes(64))  # the image itself
+    assert not resource_catalog.regions(image[:200])  # cut short
