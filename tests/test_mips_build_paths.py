@@ -1341,3 +1341,24 @@ def test_kmc_named_folder_without_version_evidence_is_not_replaced(tmp_path, mon
     monkeypatch.setattr(buildtools.toolchains, "require", lambda tid: pytest.fail("unknown compiler build"))
     buildtools._provide_compiler_dirs(SimpleNamespace(root=root))
     assert not (root / "tools/gcc-kmc").exists()
+
+
+def test_a_tools_kmc_folder_the_projects_setup_script_downloads_is_filled_with_the_installed_compiler(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import buildtools
+
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    for name in ("gcc", "cc1", "as"):
+        (installed / name).write_text(name)
+    root = tmp_path / "project"
+    (root / "tools").mkdir(parents=True)
+    (root / "Makefile").write_text("KMC_DIR := tools/kmc\nCC := COMPILER_PATH=$(KMC_DIR) $(KMC_DIR)/gcc\n")
+    monkeypatch.setattr(buildtools.toolchains, "installed", lambda tid: {"id": tid} if tid == "gcc-2.7.2-kmc" else None)
+    monkeypatch.setattr(buildtools.toolchains, "require", lambda tid: installed)
+    buildtools._provide_compiler_dirs(SimpleNamespace(root=root))
+    assert not (root / "tools/kmc").exists()  # nothing says which build the folder holds
+    (root / "tools/setup.sh").write_text("curl https://example.invalid/mips-gcc-2.7.2/gcc.tar.gz | tar xz -C kmc\n")
+    buildtools._provide_compiler_dirs(SimpleNamespace(root=root))
+    buildtools._provide_compiler_dirs(SimpleNamespace(root=root))
+    assert not (root / "tools/kmc").is_symlink()
+    assert {p.name: p.read_text() for p in (root / "tools/kmc").iterdir()} == {"gcc": "gcc", "cc1": "cc1", "as": "as"}

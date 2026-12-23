@@ -57,11 +57,11 @@ def _run(args: list[str], cwd: Path, timeout: float = 600) -> str:
 
 
 def _run_compatible(args: list[str], cwd: Path, timeout: float = 600) -> str:
-    """Retry objdiff's section-address error using temporary views of relocatable MIPS objects."""
+    """Retry objdiff's section-bounds errors using temporary views of relocatable MIPS objects."""
     try:
         return _run(args, cwd=cwd, timeout=timeout)
     except ObjdiffError as error:
-        if "Symbol address out of section bounds" not in str(error):
+        if not re.search(r"(address|size) out of section bounds", str(error)):
             raise
         original_error = error
     from .objdiff_mips import view

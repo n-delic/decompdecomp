@@ -156,6 +156,19 @@ def _provide_compiler_dirs(project) -> None:
         for name in set(re.findall(r"(?:\btools|\$\(TOOLS(?:_DIR)?\))/(gcc[_-]2\.7\.2)/(?!macos|\$\(DETECTED_OS\))",
                                    texts)):
             wanted.append((f"tools/{name}", "gcc-2.7.2-kmc"))
+    # tools/kmc (`KMC_DIR := tools/kmc`): KMC's GCC and assembler, which the project's `tools/setup.sh` would download
+    # as Linux programs. A folder of its own, filled with links below: a `/tools/kmc/` ignore rule misses a folder link
+    if (re.search(r"(?:\btools|\$\(TOOLS(?:_DIR)?\))/kmc(?![\w.-]|/[$\d])", texts)
+            and toolchains.installed("gcc-2.7.2-kmc") is not None):
+        try:
+            download = (project.root / "tools/setup.sh").read_text(errors="replace", encoding="utf-8")
+        except OSError:
+            download = ""
+        target = project.root / "tools/kmc"
+        if "mips-gcc-2.7.2" in texts + download and (project.root / "tools").is_dir():
+            if not target.exists() and not target.is_symlink():
+                target.mkdir()
+            wanted.append(("tools/kmc", "gcc-2.7.2-kmc"))
     # tools/build/cc/<compiler>: where a project's `install_compilers.sh` unpacks the compilers it would download
     # (Paper Mario's: its own GCC 2.8.1, KMC's 2.7.2, EGCS, IDO 5.3), as empty folders the installed ones fill
     for name, tid in (("gcc2.7.2", "gcc-2.7.2-kmc"), ("gcc", "gcc-2.8.1-pm"), ("egcs", "gcc-egcs-2.91.66"),

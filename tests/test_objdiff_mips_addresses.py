@@ -94,3 +94,33 @@ def test_section_error_without_a_supported_object_is_preserved(monkeypatch, tmp_
     with pytest.raises(objdiff.ObjdiffError, match='Symbol address out of section bounds'):
         objdiff._run_compatible(['diff', '-1', str(path)], cwd=tmp_path)
     assert len(calls) == 1
+
+
+def test_a_symbol_past_the_end_of_its_section_is_shortened_in_the_view(addressed_object, tmp_path):
+    """A project's own tool can cut the zero padding off .rodata inside its last array (a public N64 decomp)."""
+    tools = toolchains.binary('binutils-mips').parent
+    source = tmp_path / 'long.s'
+    source.write_text('''.set noreorder
+.text
+.globl demo
+demo:
+  jr $31
+  nop
+.section .rodata
+.globl zeros
+.type zeros, @object
+zeros:
+.word 0
+.size zeros, 20
+''')
+    path = tmp_path / 'long.o'
+    subprocess.run([str(tools / 'mips-ps2-decompals-as'), '-32', '-EB', '-o', str(path), str(source)], check=True)
+    original = path.read_bytes()
+    with pytest.raises(objdiff.ObjdiffError, match='size out of section bounds'):
+        objdiff._run(['diff', '-1', str(path), '-o', '/dev/null'], cwd=tmp_path)
+    assert objdiff.diff(path, path, 'demo', cwd=tmp_path).matched
+    assert path.read_bytes() == original
+    with view(path, tmp_path, {}).open('rb') as f:
+        elf = ELFFile(f)
+        symbol = elf.get_section_by_name('.symtab').get_symbol_by_name('zeros')[0]
+        assert symbol['st_size'] == elf.get_section_by_name('.rodata')['sh_size']
