@@ -312,6 +312,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **One missing `lw` of a spilled value just after a store to it (ours reuses the spill register):** reload inherits a
   stored spill until a label; write the `if` before the reload as an `if`/`else` whose `else` starts the use
   (`default_expression_into_then`; docs/learnings/function/spilled-limit-reload-after-else-label.md).
+- **KMC GCC 2.7.2, a straight-line float matrix leaf (cofactors, inverse) whose m2c draft is 60 `spXX` and 70 `temp_*` locals:** write it from
+  the maths, `f32 m00 = m[0]; ...` for every input (a store through the output makes GCC forget fields read in place), one statement a
+  store, the statements in the order of their lowest spill slot, not of the `swc1`s (50867 -> 0 at the first compile;
+  docs/learnings/function/kmc-cofactor-matrix-input-locals-column-stores.md).
 - **IDO, a float leaf that spills loaded fields to unnamed slots and multiplies right after the `lwc1` (a determinant, a long sum of
   products), stuck in the thousands under `-O1`:** it is `-O2 -mips2`, and the sum is one statement per term started from zero,
   `det = 0.0f; det += a * e * i; det -= ...;` (the single `return` 1997, without the zero 42, with it 0; decomp-repair
