@@ -242,6 +242,18 @@ class NintendoDS(Console):
         scratch.set_file_compiler(fp.root, manifest["version"], source, compiler, manifest.get("compiler", self.usual))
         return scratch.compilers_file(fp.root, manifest["version"]).relative_to(fp.root).as_posix()
 
+    def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
+        """ds-decomp's symbols.txt and delinks.txt: a unit has nothing from them but its target object. In a project
+        decompdecomp made, file_compilers.json and what the build writes from these too."""
+        from . import scratch
+
+        files = {p.relative_to(fp.root).as_posix() for name in ("symbols.txt", "delinks.txt")
+                 for p in (fp.root / "config").rglob(name)}
+        if self.file_compiler(fp, unit.source) is not None:
+            compilers = scratch.compilers_file(fp.root, fp.manifest["version"])
+            files |= {compilers.relative_to(fp.root).as_posix(), "build.ninja", "objdiff.json"}
+        return files, None
+
     def file_ranges(self, fp) -> dict[str, list[tuple[int, int]]]:
         from . import scratch
 

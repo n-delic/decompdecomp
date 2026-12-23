@@ -3582,6 +3582,10 @@ class ForkEngine:
                 return {"text": text + stall, "score": score, "matched": False, "percent": pct}
             self._keep_scores(proj, unit, after, d.unit_scores)
             self._hold(fn, code if d.literals else None)
+            if renamed and (matched or not was_matched):  # (kept) its row has the name now, not at the next sync: until
+                with self.net.store.tx() as db:  # then nothing found the definition by it (function_brief, unmatch)
+                    db.execute("UPDATE functions SET meta=json_set(COALESCE(meta, '{}'), '$.real', ?) WHERE id=?",
+                               (structor, fn["id"]))
             if was_matched:  # a rewrite of a matched function must keep matching
                 if quiet is None:  # a polishing helper's compiles count too (not as a match)
                     self.net._record(fn, agent, score, code, 0)

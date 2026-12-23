@@ -159,6 +159,11 @@ class GameCube(Console):
         scratch.set_file_compiler(fp.root, fp.src_dir(), source, compiler, own)
         return "configure.py"
 
+    def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
+        """dtk's symbols.txt and splits.txt: a unit has nothing from them but its target object."""
+        return {p.relative_to(fp.root).as_posix() for name in ("symbols.txt", "splits.txt")
+                for p in (fp.root / "config").rglob(name)}, None
+
     def file_ranges(self, fp) -> dict[str, list[tuple[int, int]]]:
         """Where each source file's code is, from the program's and its modules' splits.txt (Settings switches the
         files whose code is in an address range)."""

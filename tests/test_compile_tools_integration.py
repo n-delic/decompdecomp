@@ -116,3 +116,33 @@ def test_each_project_demo_dispatches_briefs_patches_and_reversible_recipes(patc
     result = tools.call(net, agent, slug, 'try_recipes', args | {'apply': True})
     assert 'Applying absolute value' in result, result
     assert net._function(name, slug)['status'] == 'matched'
+
+
+def test_a_rename_between_the_brief_and_the_patch_leaves_the_revision_good(patch_demo):
+    """#393, with the real build: another function renamed, and another file built with flags of its own, after the
+    brief; then a constructor, found by the name its first compile gave it before any sync read it."""
+    console, net, slug, symbols = patch_demo
+    if not console.names_structors:
+        pytest.skip("only Visual C++ projects keep real names and flags in config files of the whole project")
+    agent, _ = net.local_agent('rename-' + console.id)
+    name, correct = _function(net, slug, symbols, 'clamp_s32')
+    net.attempt(agent, name, correct, slug)
+    proj, fp, _ = net.forks.get(slug)
+    unit = fp.unit(net._function(name, slug)['unit'])
+    calls = json.dumps([fn['relocs'] for fn in console.shared_inputs(fp, unit)[1][1]])
+    rows = [r['name'] for r in net.store.all('SELECT name FROM functions WHERE unit=? ORDER BY vram', unit.name)]
+    net.forks.split_file(None, slug, unit.source, rows.pop(), 'src/auto/rest.cpp')
+    uncalled = next(r for r in rows if r != name and r not in calls)
+    revision = compile_tools.snapshot(net.forks, slug, name)[2]
+    net.forks.rename_symbol(None, slug, re.search('func_[0-9A-F]+', uncalled)[0], 'UpdateTown')
+    console.set_file_flags(fp, 'src/auto/rest.cpp', ['/Oy-'])
+    assert net.forks._build_all(proj, fp)[0]
+    old = correct[correct.index('{'):]
+    result = compile_tools.compile_patch(net, agent, slug, name, revision, [{'old': old, 'new': '{ ' + old[1:]}])
+    assert 'revision:' in result
+    path = fp.root / unit.source
+    path.write_text('struct CFoo { int x; ~CFoo(); };\n' + path.read_text())
+    other = next(r for r in rows if r not in (name, uncalled))
+    result = net.attempt(agent, other, 'CFoo::~CFoo() {\n    x = 1;\n}\n', slug)
+    assert result['score'], result['text']  # (kept, not a match)
+    assert 'CFoo::~CFoo() {' in compile_tools.brief(net, agent, slug, other)

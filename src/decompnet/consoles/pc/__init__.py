@@ -423,6 +423,26 @@ class WindowsPC(Console):
         scratch.set_file_flags(fp.root, version, source, flags)
         return scratch.flags_file(fp.root, version).relative_to(fp.root).as_posix()
 
+    def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
+        """functions.json (this unit's functions in it, and the real names of what they refer to: names.py pairs a call
+        by them, a constructor's too, which no caller's source spells), file_compilers.json and file_flags.json, and
+        what configure.py writes from them. In a game built with link-time code generation, other units' harness files
+        too: a unit links with harness/<unit>.*.cpp only (tools/ltcg.py)."""
+        import json
+
+        config = fp.root / "config" / (fp.manifest or {}).get("version", "")
+        if not (config / "functions.json").is_file():
+            return set(), None
+        info = json.loads((config / "functions.json").read_text(encoding="utf-8"))
+        units, names = info.pop("units"), info.pop("names", None) or {}
+        functions = units.pop(unit.name, [])
+        keys = {_address_key(r[2]) for fn in functions for r in fn["relocs"] if r[2]}
+        harness = {p for p in (fp.root / "harness").rglob("*.cpp")
+                   if p.relative_to(fp.root / "harness").as_posix().split(".")[0] in units}  # (the other units')
+        files = {p.relative_to(fp.root).as_posix() for p in harness | {
+            config / name for name in ("functions.json", "file_compilers.json", "file_flags.json")}}
+        return files | {"build.ninja", "objdiff.json"}, [info, functions, {k: names[k] for k in keys if k in names}]
+
     def flag_variants(self, flags: list[str], fp=None, source: str = "", named: str = "") -> list[list[str]]:
         """Every flag of the file's Visual C++ that changes code, for the program's target (clflags.py): the agent's
         `named` ones (checked against that list), else one choice changed at a time. Without a project: 6.0's, x86."""
