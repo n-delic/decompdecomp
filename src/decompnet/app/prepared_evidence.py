@@ -250,7 +250,7 @@ def promote_measured(net, proj, fn, source, header, settings, agent, expected, *
 
 def _promote_measured(net, proj, fn, source, header, settings, agent, expected, *, preserve_exact=False):
     """Recompile under frozen inputs; only an explicit ROM byte/data verdict wins."""
-    from .compiler_context import acceptable, single_source
+    from .compiler_context import acceptable, single_source, unit_problem
     if not net.is_rom(proj) or net.fork_slug(proj['slug']):
         raise NetworkError('Automatic prepared bundles require a local ROM project.')
     current=net._function(fn['name'],proj['slug']);fresh=net.project_row(proj['slug'])
@@ -269,7 +269,7 @@ def _promote_measured(net, proj, fn, source, header, settings, agent, expected, 
             result=net._compile(private,header,source,current)
     if not result.ok or not acceptable(net,proj,fn,result.obj):
         from .preparation_diagnostics import compile_error
-        detail=compile_error(net,fn,getattr(result,'log','No compiler diagnostic was returned.')) if not result.ok else 'Additional function definitions remain; a separately verified compiler context is required.'
+        detail=compile_error(net,fn,getattr(result,'log','No compiler diagnostic was returned.')) if not result.ok else 'Additional function definitions remain; a separately verified compiler context is required.' + unit_problem(net,fresh,current,result.obj)
         raise NetworkError('Automatic bundle recheck did not compile as one function. '+detail)
     candidate,verdict,problems=net._evaluate(current,fresh,result.obj)
     if candidate is None or verdict is not True:

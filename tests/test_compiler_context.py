@@ -156,3 +156,16 @@ def test_pending_rename_keeps_independently_verified_auxiliary_address(monkeypat
     assert calls==['helper','entry'] and original['name']=='old_helper'
     net._sym_override={}
     assert predecessor_context.named_row(net,p,'helper') is None
+
+
+def test_a_caller_spelled_by_address_after_a_rename_is_that_function(monkeypatch):
+    net,p,rows,found,calls=setup(monkeypatch)
+    rows['_Printf']=rows.pop('entry')
+    found['func_80001010']=found.pop('entry')
+    stored=[dict(rows['_Printf'],name='_Printf')]
+    net.store.all=lambda sql,pid,vram:[r for r in stored if r['vram']==vram]
+    assert context.private_unit(net,p,rows['helper'],b'obj')['context_functions']==['func_80001010']
+    assert calls==['helper','func_80001010']
+    found['func_80009999']=found.pop('func_80001010')
+    assert context.private_unit(net,p,rows['helper'],b'obj') is None
+    assert 'not a function of this project: func_80009999' in context.unit_problem(net,p,rows['helper'],b'obj')

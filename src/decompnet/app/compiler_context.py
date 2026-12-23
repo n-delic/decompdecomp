@@ -63,6 +63,26 @@ def private_unit(net, proj, fn, obj):
             'message':'Exact entry and independently verified compiler unit; matching-only extraction is required. Auxiliary entries are context, not newly published matches.'}
 
 
+def unit_problem(net, proj, fn, obj) -> str:
+    """Which of a refused unit's other bodies keep it from being accepted, for the message."""
+    found = _function_symbols(ELFFile(BytesIO(obj)))
+    unknown, sizes, others = [], [], []
+    for name, (_, _, length) in sorted(found.items()):
+        if name == fn['name']:
+            continue
+        row = predecessor_context.named_row(net, proj, name)
+        if row is None:
+            unknown.append(name)
+        elif row['size'] != length:
+            sizes.append(f"{name} ({length} bytes, the game's is {row['size']})")
+        else:
+            others.append(name)
+    parts = ([f"not a function of this project: {', '.join(unknown)}"] if unknown else []) \
+        + ([f"wrong size: {', '.join(sizes)}"] if sizes else []) \
+        + ([f"each must be exact at its own address, in one run: {', '.join(others)}"] if others and not (unknown or sizes) else [])
+    return f" Other bodies in the object, {'; '.join(parts)}." if parts else ''
+
+
 def acceptable(net, proj, fn, obj):
     from ..rom.export import _single_definition
     return _single_definition(obj,fn['name']) or bool(verified(net,proj,fn,obj))

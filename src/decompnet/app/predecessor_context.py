@@ -4,6 +4,7 @@ An IDO entry can contain internal alignment directives. Compiling its real,
 already-matched predecessors reproduces the placement; only the freshly judged
 entry is exported, using the existing matching-only extraction path.
 """
+import re
 from io import BytesIO
 
 from elftools.elf.elffile import ELFFile
@@ -20,10 +21,20 @@ def entries(obj):
     return _function_symbols(ELFFile(BytesIO(obj)))
 
 
+_ADDRESS_NAME = re.compile(r'func_([0-9A-Fa-f]{8})')
+
+
 def named_row(net, proj, name):
     row = net.project_store(proj['id']).one('SELECT * FROM functions WHERE project_id=? AND name=?', proj['id'], name)
     if row is not None:
         return row
+    # A function the project has since renamed, spelled by its address as its assembly label still is: the linker
+    # looks the body up by the object's own name, so the row keeps it. Only the one function starting there.
+    if match := _ADDRESS_NAME.fullmatch(name):
+        rows = net.project_store(proj['id']).all('SELECT * FROM functions WHERE project_id=? AND vram=? LIMIT 2',
+                                                 proj['id'], int(match[1], 16))
+        if len(rows) == 1:
+            return dict(rows[0], name=name)
     # A rename regression judges proposed names before committing them to the database.
     # Resolve only through that trial table; ordinary unknown names remain unknown.
     trial = getattr(net, '_sym_override', {}).get(proj['id'])
