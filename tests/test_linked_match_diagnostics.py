@@ -26,6 +26,12 @@ def test_jump_table_diff_has_case_numbers_and_keeps_fallback_for_ambiguous_table
                     {'table':addr,'case':3,'target':two,'candidate':one}]
     assert '2 | 0x80001028 | 0x80001030' in candidate_diagnostics.text({'jump_tables':rows})
     assert not switch_tables.differences(net,proj,dict(fn,asm=asm.replace('jr $v0','jr $v1')),result)
+    # other instructions still differ: rows only while both tables go to the same addresses (the labels are exchanged)
+    result.instructions_exact = False
+    assert switch_tables.differences(net,proj,fn,result) == rows
+    result.data_mismatches = [DataMismatch(addr,target,pack([two+4,one,two]),frozenset({0,4,8}))]
+    assert not switch_tables.differences(net,proj,fn,result)
+    result.instructions_exact = True
     result.data_mismatches = [DataMismatch(addr,target,candidate,frozenset({0,8}))]
     assert not switch_tables.differences(net,proj,fn,result)
 

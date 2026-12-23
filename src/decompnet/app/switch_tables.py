@@ -151,8 +151,13 @@ def _dispatch(asm, hit):
 
 
 def differences(net, proj, fn, result):
-    """Resolve case numbers only when linked code and both table layouts agree."""
-    if not result.instructions_exact or not result.data_mismatches:
+    """Resolve case numbers only when both table layouts agree.
+
+    With other instructions still differing, a row is only meaningful when the candidate's table goes to the same set of
+    addresses as the target's: its arms then sit where the target's do and only the case labels are exchanged (#488b: an
+    inverted case set in a loop scores the same relabelled, so no search finds it by score).
+    """
+    if not result.data_mismatches:
         return []
     target_tables = tables(net, proj, fn, diagnostic=True)
     order = 'big' if proj['big_endian'] else 'little'
@@ -167,6 +172,9 @@ def differences(net, proj, fn, result):
         if (len(mismatch.target) < size or offsets != mismatch.code_pointer_offsets
                 or mismatch.target[size:] != mismatch.candidate[size:]
                 or mismatch.target[:size] != b''.join(value.to_bytes(4, order) for value in targets)):
+            continue
+        compiled = {int.from_bytes(mismatch.candidate[at:at+4], order) for at in range(0, size, 4)}
+        if not result.instructions_exact and compiled != set(targets):
             continue
         for index, target in enumerate(targets):
             candidate = int.from_bytes(mismatch.candidate[4*index:4*(index+1)], order)
