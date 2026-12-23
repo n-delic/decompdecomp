@@ -57,6 +57,7 @@ GAME_ID_CHARS = 6  # GP6E01: game, region, maker
 TITLE_START, TITLE_END = 0x20, 0x400
 # a program (DOL): 7 text and 11 data sections, as three tables of 18 words (file offsets, addresses, sizes)
 DOL_SECTIONS = 18
+DOL_TEXT_SECTIONS = 7  # the first of them; the rest are data
 DOL_TABLE_BYTES = DOL_SECTIONS * 4
 DOL_OFFSETS_AT, DOL_ADDRESSES_AT, DOL_SIZES_AT = 0, DOL_TABLE_BYTES, 2 * DOL_TABLE_BYTES
 DOL_ENTRY_AT = 0xE0
@@ -592,6 +593,45 @@ def _section_name(root: Path, game_id: str, index: int) -> str:
     return _splits_section(root, game_id, index) or ".text"
 
 
+def _is_function_list(dol: bytes, end: int) -> bool:
+    """Whether the program's last section before address `end` is what CodeWarrior links as .ctors: addresses of
+    code, then only nulls."""
+    sections = list(zip(*_dol_tables(dol)))
+    code = [(start, start + size) for _, start, size in sections[:DOL_TEXT_SECTIONS]]
+    _, offset, size = max(((start, offset, size) for offset, start, size in sections if size and start < end),
+                          default=(0, 0, 0))
+    words = struct.unpack_from(f">{size // 4}I", dol, offset)
+    listed = words[:words.index(0)] if 0 in words else words
+    return bool(words) and not any(words[len(listed):]) and all(any(lo <= w < hi for lo, hi in code) for w in listed)
+
+
+def _name_ctors_dtors(root: Path, game_id: str, dol: bytes, log_tail: str) -> list[str] | None:
+    """dtk calls the program's first list of functions .ctors and its second .dtors. When the real .ctors ends in more
+    than one null it isn't taken for a list, so .dtors gets its name: the first analysis then labels one address both
+    _dtors and _ctors, the next reads only the second of them back, and stops at a cyclic link order (#316). Give the
+    section with the _dtors label its name, and .ctors to the one before it when it's a list of functions, as
+    CodeWarrior's layout has them, and let dtk analyse the program again (its symbols name sections, so they start
+    over). Returns the names given; None when that isn't what's wrong."""
+    config = root / "config" / game_id
+    lines, names = _splits_sections(config / "splits.txt")
+    if _CYCLE not in log_tail or not _DOL_ERROR.search(log_tail) or ".dtors" in names or names.count(".ctors") != 1:
+        return None
+    symbols = config / "symbols.txt"
+    label = re.search(r"^_dtors = \.ctors:0x([0-9A-Fa-f]{8});", _read(symbols) if symbols.exists() else "", re.M)
+    if not label:
+        return None
+    at = names.index(".ctors")
+    named = {at: ".dtors"}
+    if at and _is_function_list(dol, int(label.group(1), 16)):
+        named[at - 1] = ".ctors"
+    for i, name in named.items():
+        align = re.search(r"align:\d+", lines[i])
+        lines[i] = f"\t{name:<11} type:rodata" + (f" {align.group(0)}" if align else "")
+    (config / "splits.txt").write_text("Sections:\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    symbols.unlink()
+    return [named[i] for i in sorted(named)]
+
+
 def _unique_in(path: Path) -> list[str]:
     lines, names = _splits_sections(path)
     if not lines:
@@ -688,6 +728,29 @@ def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
         lines.append(f"fn_{start:08X} = {section}:0x{start:08X}; // type:function {size}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return f"0x{start:08X}"
+
+
+_CYCLE = "Cyclic dependency encountered while resolving link order"
+_LINK_ORDER_LINE = re.compile(r"Adding dependency |Skipping split |[._][cd]tors\b|^Failed: |" + _CYCLE)
+
+
+def _explain_cycle(root: Path, game_id: str, log_tail: str, log) -> None:
+    """dtk couldn't put the program's files in one order (#316). Its error names the files of the cycle, not the
+    sections that disagree: only its debug log has those. Analyse once more with it, and keep what it says of the link
+    order as link-order.txt beside the files it read, which the app keeps of a failed import. Not the whole log: that
+    also prints the game's strings."""
+    if _CYCLE not in log_tail:
+        return
+    log("asking decomp-toolkit which sections disagree")
+    try:
+        res = subprocess.run(capped([_dtk(), "-L", "debug", "--no-color", "dol", "split", "--no-update",
+                                     f"config/{game_id}/config.yml", f"build/{game_id}"]), cwd=root, capture_output=True,
+                             text=True, timeout=DTK_SECONDS, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        lines = [re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in (res.stdout + res.stderr).splitlines()]
+        (root / "config" / game_id / "link-order.txt").write_text(
+            "".join(f"{ln}\n" for ln in lines if _LINK_ORDER_LINE.search(ln)), encoding="utf-8")
+    except (OSError, subprocess.SubprocessError) as e:  # (the import's own error is the one to show)
+        log(f"decomp-toolkit didn't say: {e}")
 
 
 _MISSING_FUNCTION = re.compile(r"Failed to find function symbol @ (\d+):0x([0-9A-Fa-f]{8})")
@@ -905,6 +968,8 @@ write_asm: true
             log(f"code at {hint} is hand-written, with branch targets of its own: analysing again")
         elif (renamed := _unique_sections(root, gid)):
             log(f"the program has sections of its own (named {', '.join(renamed)} here): analysing again")
+        elif (named := _name_ctors_dtors(root, gid, info["dol"], tail)):
+            log(f"decomp-toolkit took the program's .dtors section for .ctors: named {' and '.join(named)}, analysing again")
         elif (named := _standard_module_sections(root, gid)):
             log(f"named module sections decomp-toolkit couldn't ({', '.join(named[:4])}{', ...' if len(named) > 4 else ''}): "
                 "analysing again")
@@ -935,6 +1000,7 @@ write_asm: true
         ok, tail = _build(fp, log)
         diff = None if ok else differing_files(root, gid, tail)
     if not ok and diff is None:
+        _explain_cycle(root, gid, tail, log)
         raise ForkError(f"the first build failed:\n{tail[-1500:]}")
     if diff:  # decompiling works per function; the whole game doesn't rebuild into its bytes yet (link order...)
         log(f"note: {len(diff)} of the game's files don't rebuild byte for byte yet ({', '.join(diff[:5])}"
@@ -945,6 +1011,7 @@ write_asm: true
     log(f"{len(sources)} source files for agents to write into")
     ok, tail = _build(fp, log)
     if not ok and (differing_files(root, gid, tail) is None or not diff):
+        _explain_cycle(root, gid, tail, log)
         raise ForkError(f"the project didn't rebuild the game identically after adding source files:\n{tail[-1500:]}")
     rebuild = {"identical": True, "detail": "identical"} if ok else {
         "identical": False, "detail": f"{len(diff)} files differ: {', '.join(diff[:8])}{', ...' if len(diff) > 8 else ''}"}

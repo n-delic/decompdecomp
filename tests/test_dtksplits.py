@@ -607,3 +607,102 @@ def test_forkengine_split_file_supports_renamed_text_sections(tmp_path):
     assert "fn_80005E60" in (tmp_path / "src" / "auto" / "text_80005E60.c").read_text(encoding="utf-8")
     assert "fn_80005E60" not in src_old.read_text(encoding="utf-8")
     assert 'Object(NonMatching, "auto/text_80005E60.c")' in (tmp_path / "configure.py").read_text(encoding="utf-8")
+
+
+def test_a_cyclic_link_order_has_dtk_say_which_sections_disagree(tmp_path, monkeypatch):
+    """#316: dtk's error names the files of the cycle, its debug log the sections they come from. Only for that error,
+    without writing over the files it reads, and without the game's strings, which that log also has."""
+    import subprocess
+
+    from decompnet.consoles.gc_wii import scratch
+
+    (tmp_path / "config" / "GABC01").mkdir(parents=True)
+    kept = tmp_path / "config" / "GABC01" / "link-order.txt"
+    ran, logged = [], []
+    edge = "DEBUG resolve_link_order: Adding dependency auto_fini_text3 (0x8005A024) -> auto_chain_text3_1 (0x8005A028)"
+    cycle = "    Cyclic dependency encountered while resolving link order: auto_chain_text3_1 -> auto_fini_text3"
+    said = f"DEBUG Found string 'a line of the game's' @ lbl_80200000\n\x1b[2m{edge}\x1b[0m\n INFO Rebuilding\n{cycle}\n"
+
+    def run(cmd, **kwargs):
+        ran.append((cmd, kwargs["cwd"]))
+        return subprocess.CompletedProcess(cmd, 1, "", said)
+
+    monkeypatch.setattr(scratch, "_dtk", lambda: "dtk")
+    monkeypatch.setattr(scratch, "capped", lambda cmd: cmd)
+    monkeypatch.setattr(scratch.subprocess, "run", run)
+    scratch._explain_cycle(tmp_path, "GABC01", "    Multiple sections with name .text", logged.append)
+    assert ran == [] and logged == [] and not kept.exists()
+    scratch._explain_cycle(tmp_path, "GABC01", f"Caused by:\n{cycle}\nninja: error", logged.append)
+    assert ran == [(["dtk", "-L", "debug", "--no-color", "dol", "split", "--no-update", "config/GABC01/config.yml",
+                     "build/GABC01"], tmp_path)]
+    assert kept.read_text(encoding="utf-8") == f"{edge}\n{cycle}\n"
+
+    def stuck(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, 600)
+
+    monkeypatch.setattr(scratch.subprocess, "run", stuck)  # the import's own error still follows
+    scratch._explain_cycle(tmp_path, "GABC01", cycle, logged.append)
+    assert "didn't say" in logged[-1]
+
+
+CYCLE = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n    Cyclic dependency encountered while "
+         "resolving link order: auto_fini_text3 -> auto_chain_text3_1\nninja: error")
+
+
+def _dol(sections: list[tuple[int, int, bytes]]) -> bytes:
+    """A program with these sections: (its place in the header's tables, 0-6 for code, its address, its bytes)."""
+    head, blob = bytearray(0x100), b""
+    for i, address, data in sections:
+        for table, value in enumerate((0x100 + len(blob), address, len(data))):
+            struct.pack_into(">I", head, table * 72 + 4 * i, value)
+        blob += data
+    return bytes(head) + blob
+
+
+def _mislabelled(tmp_path, ctors: bytes, label: str = "_dtors = .ctors:0x8005C3A0; // type:label scope:global"):
+    """What the first analysis leaves of a program whose .dtors dtk calls .ctors: (its config folder, the program)."""
+    config = tmp_path / "config" / "GABC01"
+    config.mkdir(parents=True)
+    (config / "splits.txt").write_text(
+        "Sections:\n\t.init       type:code align:4\n\t.text3      type:code align:8\n\t.rodata4    type:data align:8\n"
+        "\t.ctors      type:rodata align:4\n\t.rodata     type:rodata align:32\n", encoding="utf-8")
+    (config / "symbols.txt").write_text(
+        f"{label}\n_ctors = .ctors:0x8005C3A0; // type:label scope:global\n", encoding="utf-8")
+    dtors = struct.pack(">4I", 0x8004D614, 0x8004FC44, 0x8004D614, 0)
+    return config, _dol([(0, 0x80003100, bytes(32)), (1, 0x8004D000, bytes(0x4000)), (7, 0x8005C360, ctors),
+                         (8, 0x8005C3A0, dtors), (9, 0x80060A40, bytes(32))])
+
+
+def test_a_dtors_section_dtk_calls_ctors_gets_its_name(tmp_path):
+    """#316: a program whose .ctors ends in several nulls. dtk takes the next list of functions, .dtors, for .ctors,
+    writes _dtors and _ctors at one address, and can't order the files when it reads them back. Both sections get their
+    names and the symbols start over; the same cycle again isn't repaired again."""
+    from decompnet.consoles.gc_wii.scratch import _name_ctors_dtors
+
+    config, dol = _mislabelled(tmp_path, struct.pack(">8I", 0x8004FC80, 0x8004D700, *[0] * 6))
+    assert _name_ctors_dtors(tmp_path, "GABC01", dol, "    Multiple sections with name .text") is None
+    assert (config / "symbols.txt").exists()
+    assert _name_ctors_dtors(tmp_path, "GABC01", dol, CYCLE) == [".ctors", ".dtors"]
+    assert (config / "splits.txt").read_text(encoding="utf-8") == (
+        "Sections:\n\t.init       type:code align:4\n\t.text3      type:code align:8\n\t.ctors      type:rodata align:8\n"
+        "\t.dtors      type:rodata align:4\n\t.rodata     type:rodata align:32\n")
+    assert not (config / "symbols.txt").exists()
+    assert _name_ctors_dtors(tmp_path, "GABC01", dol, CYCLE) is None
+
+
+def test_only_a_list_of_functions_before_dtors_is_named_ctors(tmp_path):
+    from decompnet.consoles.gc_wii.scratch import _name_ctors_dtors
+
+    for i, data in enumerate((struct.pack(">4I", 0x8004FC80, 0, 1, 0), struct.pack(">4I", 0x8004FC80, 0x3F800000, 0, 0))):
+        config, dol = _mislabelled(tmp_path / str(i), data)
+        assert _name_ctors_dtors(tmp_path / str(i), "GABC01", dol, CYCLE) == [".dtors"]
+        assert "\t.rodata4    type:data align:8\n\t.dtors " in (config / "splits.txt").read_text(encoding="utf-8")
+
+
+def test_a_cycle_in_a_program_whose_ctors_are_ctors_is_left_alone(tmp_path):
+    from decompnet.consoles.gc_wii.scratch import _name_ctors_dtors
+
+    config, dol = _mislabelled(tmp_path, bytes(32), label="_dtors = .rodata:0x80060A40; // type:label scope:global")
+    before = (config / "splits.txt").read_text(encoding="utf-8")
+    assert _name_ctors_dtors(tmp_path, "GABC01", dol, CYCLE) is None
+    assert (config / "splits.txt").read_text(encoding="utf-8") == before and (config / "symbols.txt").exists()
