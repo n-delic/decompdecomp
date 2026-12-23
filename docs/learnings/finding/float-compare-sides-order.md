@@ -30,3 +30,8 @@ Still open at 120: sched2 hoists the `lui/addiu` of a function address into the 
 target keeps it after the next `lhu`; statement order, extern types, locals, volatile and -g variants did not move it.
 
 One function; the swap's effect is observed, not a controlled regression test beyond the library's unit tests.
+
+A second function (216 instructions, a two-direction slide with a clamped step), same compiler, matched by the judge:
+the profile lacked `-g` (saved C 1400; 470 with `-g` alone), and one `float_compare_sides_swap` step under `-g` took
+the saved C from 470 to 0 in `prove_chain.py`. The sides that decided it were written in the order the target loads
+them: `y >= limit`, not `limit <= y`. Without the `-g` profile the library's children never reach it.
