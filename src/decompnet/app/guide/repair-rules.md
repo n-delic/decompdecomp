@@ -120,14 +120,17 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
 - `id` and every family are lower-case names. A rule is saved as `<id>.json`; adding the same id again replaces it, which
   is how you correct one. An id of a rule the library ships is refused.
 - `gate` (optional) makes the rule do nothing unless the target's assembly has one of the listed instructions.
-- `sites`: `match` is a Python regular expression (multi-line) run with comments and strings blanked, on the part `"in"`
-  names: the function's `body` (the default), its `signature` (the parameter list), the `declarations` before its
+- `sites` (at most 10, each with at most 4 `where` guards): `match` is a Python regular expression (multi-line) run
+  with comments and strings blanked, on the part `"in"` names: the function's `body` (the default), its `signature` (the parameter list), the `declarations` before its
   definition (externs, prototypes), its `return_type` (the definition up to its name), or `helpers` (the bodies of the
   `static` or `inline` functions of the file that it calls). Library releases before a place refuse a rule that names it.
   In `match`, `@IDENT@` is a C identifier, `@INTEGER@` an integer type, `@PARENS@`
   one balanced parenthesised group (without `;{}`) and `@BODY@` what stands between a block's braces, its own blocks
-  included (`\\{(?P<body>@BODY@)\\}`), both up to ten deep. Each `{group}` in `replace` is that group's text
-  (`{group:strip}` without surrounding blanks). A later site never takes text an earlier site took. `where` guards:
+  included (`\\{(?P<body>@BODY@)\\}`), both up to ten deep. `@PARAM0@` to `@PARAM9@`, in `match` and in `replace`, is the
+  name of the function's own parameter of that number (0 is the first), so a rule can ask for "the first parameter"
+  whatever the draft calls it; a site naming a parameter the function lacks, or has with no name, matches nothing. The
+  token is not read in a `where` pattern: capture it (`(?P<p>@PARAM0@)`) and write `{p}` there. Each `{group}` in
+  `replace` is that group's text (`{group:strip}` without surrounding blanks). A later site never takes text an earlier site took. `where` guards:
   `group_equals_any`, `group_differs` (`{"group": "g1", "from": ["g2"]}`: the text of `g1` is none of the others',
   as in "the two operands are not the same variable"), `declared_type` (the named group is declared an integer in the
   function, or a 64-bit one with `"kind": "int64"`; `"kind": "byte_array"` asks for `extern u8 name[];` above it), `never_written_through` (`{"never_written_through": "g"}`: the named
@@ -139,6 +142,14 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   `k` only then), `group_lacks` (`{"group_lacks": {"group": "body", "word": "continue"}}`: the captured text never says
   the word) and `asm_matches`. (Library releases before `group_differs`, `never_written_through`, `never_read_after`, `group_compares` or `group_lacks` refuse a rule that
   has them.)
+- `{"declared_as": {"group": "v", "type": "f32 \\[3\\]"}}` takes a site only when the name the group captured is declared
+  with that type, in the function (its parameters too) or else in the file before it. `type` is a regular expression for
+  all of the declaration with the name taken out: the base type, a space, then its stars and dimensions (`s32`, `u8 \\*`,
+  `unsigned int \\*`, `u8 \\[\\]`); storage words such as `extern` and `const` are left out of it.
+- `{"body_before": {"has": "..."}}` or `{"body_before": {"lacks": "..."}}` looks for a multi-line regular expression in
+  the function's body from its opening brace up to the site, and `body_through` in the body up to the site's end, the
+  site included. `{group}` in it is the text the site captured, as in `asm_matches`. `lacks` does not look at what the
+  rule's earlier sites took. `{"body_before": {"lacks": "\\breturn\\b"}}` is "nothing returns before here".
 - `{"asm_matches": "..."}` takes a site only when the target's assembly agrees with it: a multi-line regular expression
   on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
   the text the site captured. `"^addiu (?P<r>\\$\\w+), \\$\\w+, %lo\\({sym}\\)\\naddiu \\$\\w+, (?P=r), {k}$"` asks for
@@ -151,7 +162,8 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   `prepend_unless_declared`, is the text of the `(?P<name>...)` group of the site's `asm_matches` pattern. With
   `"unnamed_in_body": "name"` beside `asm_matches`, the first match of the target whose `name` the function never
   mentions is taken (`rules/inserted_volatile_read_lhu.json` in the library inserts a discarded volatile read of such a
-  global). (Library releases before this refuse a rule that has either.)
+  global). (Library releases before this refuse a rule that has either.) `{asm:name:f32}` writes a captured word as the
+  float it is (`0x41800000` as `16.0f`), and the site is left alone when the word is an infinity or not a number.
 - A body site with `"row_table": {"table": "t", "row": "k", "element": "c"}` (`element` optional: the type of a cast
   the read goes through) is one read of a flat table at `row * K`: the table's `extern T NAME[];` becomes `NAME[][K]`,
   only when every mention of the table is such a read at one stride and the shared header does not name it
@@ -163,6 +175,13 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   ending in `;`; the same text is declared once however many matches make it, and a child of one site carries only that
   site's line (`rules/repeated_offset_address_head_local.json` in the library). (Library releases before this refuse a
   rule that has it.)
+- A site with `"companion": true` only edits beside another site: a rule whose companions alone matched makes no child
+  (`void *arg0` in the signature becoming `u8 *arg0` because a body site steps it).
+- A site with `"must_vanish": ["t"]` names locals the rule takes apart: there is no child while the function still uses
+  one of them, outside its declaration, after every edit. A rule with a `companion` or a `must_vanish` site has no
+  `children.each`. (Library releases before `declared_as`, `body_before`, `body_through`, `companion`,
+  `must_vanish` or a ninth and tenth site refuse a rule that has them; those before the parameter tokens never match
+  one, and those before `{asm:name:f32}` write it into the C as it stands.)
 - `children.all` is one child with every site rewritten; `children.each` adds one child per site. With
   `"require_all_sites": true` there is no child unless every site made an edit, so half a rewrite is never offered.
   (Library releases before these keys, tokens or kinds refuse a rule that has them.)
