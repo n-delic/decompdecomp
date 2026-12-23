@@ -457,3 +457,26 @@ def test_a_stop_of_drafts_under_other_profiles_lasts_until_the_project_is_opened
     activity.touch('p')
     drafter._resume_profiles('p', other)
     assert other.profiles_stop.is_set()
+
+
+# `lw $t0,0($a0); addu $t1,$t0,$t0`: a loaded value used at once, so the target is -mips2
+MIPS2_TARGET = bytes.fromhex('8c880000 01084821 03e00008 00000000'.replace(' ', ''))
+IDO = {'toolchain': 'ido-5.3', 'flags': ['-O1', '-mips1']}
+
+
+def test_a_pair_under_an_instruction_set_the_target_refutes_is_planned_under_the_one_it_shows():
+    three = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips3', '-32']}
+    plan = profile_drafts.plan('mips', IDO, used((three, 9)), MIPS2_TARGET)
+    assert keys(plan) == [('ido-5.3', '-O2 -mips2 -32')]
+    ranged = {**IDO, 'flags': ['-O1', '-mips3']}  # a function that is -mips3 itself keeps it
+    assert keys(profile_drafts.plan('mips', ranged, used((three, 9)), bytes(16))) == [('ido-5.3', '-O2 -mips3 -32')]
+
+
+def test_a_refuted_kept_attempt_is_not_repaired_there_and_the_draft_is_repaired_under_the_shown_set(monkeypatch):
+    lead = {'score': 50, 'source': 'K', 'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips3']}
+    net, store, held, judged, kept = arrange(monkeypatch, {('-mips2', 'D'): 900, ('-mips2', 'F'): 950, ('-mips2', 'E'): 0},
+                                             prior=lead, children={'D': ['E']})
+    monkeypatch.setattr('decompnet.project.compiler_for', lambda cfg, vram, fn=None: IDO)
+    fn = {**FN, 'target': MIPS2_TARGET}
+    assert profile_drafts.run_one(net, None, PROJ, fn, used(({**IDO, 'flags': ['-O2', '-mips2']}, 40))) == 'matched'
+    assert ('-mips3', 'K') not in judged and ('-mips2', 'E') in judged

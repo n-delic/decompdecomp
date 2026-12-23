@@ -55,6 +55,22 @@ def ido_isa(toolchain: str, flags, words) -> list[str] | None:
     return None if isa is None or isa in flags else [isa if f in ('-mips1', '-mips2') else f for f in flags]
 
 
+def ido_refuted_isa(own_flags, toolchain: str, flags, words) -> list[str] | None:
+    """`flags` in the instruction set the target shows, when they name one it refutes, else None: ido_isa's `-mips1` or
+    `-mips2`, and a `-mips3` on a function whose own flags don't name it, over a target that shows one of the two and has
+    no doubleword instruction. A kept attempt under `-O2 -mips3` at 6,687 was advised for a week to a function that was
+    exact, from its machine draft and one rewrite, under `-O2 -mips2`."""
+    from ..arch.mips_profile_evidence import has_doubleword, mips_isa
+    flags = flags.split() if isinstance(flags, str) else list(flags)
+    if (shown := ido_isa(toolchain, flags, words)) is not None:
+        return shown
+    own = own_flags.split() if isinstance(own_flags, str) else list(own_flags or ())
+    if family(toolchain) != 'ido' or '-mips3' not in flags or '-mips3' in own or not words or has_doubleword(words) \
+            or (isa := mips_isa(words)) is None:
+        return None
+    return [isa if f == '-mips3' else f for f in flags]
+
+
 def ido_unshown_isa(toolchain: str, flags, words) -> list[str] | None:
     """IDO flags with the other of `-mips1` and `-mips2`, when the target's code shows neither: the two assemblers order
     some instructions differently, so a function can be exact only under the one its profile doesn't name, with nothing

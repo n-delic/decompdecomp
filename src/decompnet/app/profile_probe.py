@@ -826,7 +826,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
                     matched = True
                     return True
                 if kept_score is not None:
-                    scores.append({**item, 'score': kept_score, 'source': kept_attempt['source']})
+                    scores.append({**item, 'score': kept_score, 'source': kept_attempt['source'], 'kept': True})
             if draft and search.limit - search.tested >= RESERVE:
                 # the machine draft under the same profile: a sweep of one KMC game's open functions found 26 of the 64
                 # that score at most half as much under -O1 through their draft, not their saved C
@@ -964,20 +964,29 @@ ADOPT_COMPILES = 2  # apply_function_compiler's rejudge of the saved C and the r
 
 
 def adoption(scores, best_score) -> dict | None:
-    """The neighbours' profile to adopt for this function: the one most of its nearest matched neighbours were built
-    with, when the saved C itself (not the draft, not a kept attempt) scores strictly better under it than under the
-    function's own settings. None otherwise. Decided from scores only: no compile."""
+    """The profile to adopt for this function: the one most of its nearest matched neighbours were built with, when the
+    saved C itself (not the draft, not a kept attempt) scores strictly better under it than under the function's own
+    settings; else another -O level of its compiler (with the instruction set the target shows) under which some text
+    scores under half the saved best, when the saved C is strictly better there too. A function of -O1 whose target was
+    plainly -O2 kept 30 searches at -O1 (23873) while C of 1840 at -O2 was only noted. None otherwise. Decided from
+    scores only: no compile."""
     if best_score is None:
         return None
-    mine = [s for s in scores if s.get('family') == 'neighbours' and s.get('score') is not None
-            and not s.get('draft') and not s.get('source')]
-    best = min(mine, key=lambda s: s['score'], default=None)
-    return best if best is not None and 0 < best['score'] < best_score else None
+
+    def saved(entries):
+        mine = [s for s in entries if s.get('score') is not None and not s.get('draft') and not s.get('source')]
+        best = min(mine, key=lambda s: s['score'], default=None)
+        return best if best is not None and 0 < best['score'] < best_score else None
+    if found := saved([s for s in scores if s.get('family') == 'neighbours']):
+        return found
+    levels = [s for s in scores if s.get('family') == 'level' and s.get('score') is not None]
+    far = min((s for s in levels if 0 < s['score'] * 2 < best_score), key=lambda s: s['score'], default=None)
+    return far and saved([s for s in levels if key(s) == key(far)])
 
 
 def adopt_neighbours(search, agent, proj, fn, scores) -> dict | None:
-    """Switch this one function to the profile its matched neighbours use when its saved C scores strictly better
-    under it. An N64 KMC game's matched functions were built `-g` (its nop and delay-slot scheduling), and five hand
+    """Switch this one function to the profile `adoption` picks, the neighbours' or a far closer level.
+    An N64 KMC game's matched functions were built `-g` (its nop and delay-slot scheduling), and five hand
     matches in a row began with an agent switching one function to it: the same C went 4945 -> 2425 and 3695 -> 2485,
     and one function had 61 attempts at 4381 that scored 3516 under `-g`. The probe found each and only left a note,
     so the drafts and the Deep Permuter kept scoring under the wrong profile.
@@ -1035,7 +1044,7 @@ def diagnose(search, agent, proj, fn, source, own, scores, complete, *, lead=(),
     record = {'own_score': fn['best_score'], 'draft_own_score': draft_own, 'probes': stored_probes, 'complete': complete,
               'lead': bool(lead), 'searched': False,
               'best': best and {**{k: best[k] for k in ('toolchain', 'flags', 'family', 'score')},
-                                **{k: True for k in ('draft', 'plain') if best.get(k)}}}
+                                **{k: True for k in ('draft', 'plain', 'kept') if best.get(k)}}}
     if complete and not any(s['score'] == 0 for s in scores):
         adopted = adopt_neighbours(search, agent, proj, fn, scores)
         if adopted:
@@ -1053,10 +1062,11 @@ def diagnose(search, agent, proj, fn, source, own, scores, complete, *, lead=(),
             return record
     settings = f"{best['toolchain']} {' '.join(best['flags'])}"
     which = 'the machine draft (get_function section=draft)' if best.get('draft') else \
-        'this saved C with its do-while fences opened and its scaffolding stripped' if best.get('plain') else 'this saved C'
+        'this saved C with its do-while fences opened and its scaffolding stripped' if best.get('plain') else \
+        'the attempt kept under another profile' if best.get('kept') else 'this saved C'
     against = (f"{draft_own} under its own settings (the saved C: {fn['best_score']})"
                if best.get('draft') and draft_own is not None and best['score'] > fn['best_score'] * NOTE_AT else
-               f"{'the saved C scores ' if best.get('draft') or best.get('plain') else ''}{fn['best_score']} under its own settings")
+               f"{'the saved C scores ' if best.get('draft') or best.get('plain') or best.get('kept') else ''}{fn['best_score']} under its own settings")
     line = (f"Profile probe: {which} scores {best['score']} under {settings} ({best['why']}), "
             f"{against}; not exact. Nothing was changed.")
     search.log(f"{fn['name']}: {line}")

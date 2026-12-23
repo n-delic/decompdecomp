@@ -57,12 +57,14 @@ import hashlib
 import json
 import logging
 
+from ..arch.mips_profile_evidence import words_of
 from . import (
     comparison_leads,
     deep_permuter,
     deep_profiles,
     fp_fingerprints,
     neighbour_levels,
+    opt_levels,
     profile_attempts,
     profile_detection,
     project_activity,
@@ -130,7 +132,6 @@ def _fp_variant(arch, profile, code, big_endian) -> list[str] | None:
 
 def library_profiles(net, proj, fn, own) -> list[dict]:
     """The installed profiles the console's SDK library was built with, when `fn` is library code."""
-    from ..arch.mips_profile_evidence import words_of
     from . import profile_probe
     row = dict(fn)
     big = bool(proj["big_endian"]) if "big_endian" in proj.keys() else True
@@ -148,11 +149,15 @@ def plan(arch, own, used, code, big_endian=True, near=(), level=None, lead=None,
     whether or not it is among the most used: the profile the compiler comparison scored the function's C best under.
     `library` (library_profiles): what the SDK library was built with, for a library function, before the used ones."""
     seen, out = {key(own)}, []
+    words = words_of(bytes(code or b""), big_endian) if arch == "mips" else []
 
     def add(profile, why):
+        # a pair under an instruction set the target refutes is judged under the one it shows instead
+        flags = opt_levels.ido_refuted_isa(own["flags"], profile["toolchain"], profile["flags"], words) or profile["flags"]
+        profile = {**profile, "flags": list(flags)}
         if key(profile) not in seen:
             seen.add(key(profile))
-            out.append({"toolchain": profile["toolchain"], "flags": list(profile["flags"]), "why": why})
+            out.append({"toolchain": profile["toolchain"], "flags": profile["flags"], "why": why})
     if level is not None:
         add(level["profile"], f"{level['count']} of its {level['of']} nearest matched neighbours use {level['level']}")
     for profile in library:
@@ -287,13 +292,22 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
         return "done"
     if not net.permuter._hold(agent, fn, count_turn=False, seconds=HOLD_SECONDS):
         return "busy"
-    best = level_best = None
+    best = level_best = draft_best = None
+    # (the target shows another instruction set than the function's own flags: its machine draft is repaired too)
+    words = words_of(bytes(fn["target"] or b""), big) if arch == "mips" else []
+    refuted = bool(opt_levels.ido_isa(own["toolchain"], own["flags"], words))
+    # a kept attempt under a set the target refutes is only a text to judge under the profiles that fit
+    stray = bool(prior and opt_levels.ido_refuted_isa(own["flags"], prior["toolchain"], prior["flags"], words))
     try:
         candidates = texts(net, proj, fn)
+        if stray and prior["source"].strip() and prior["source"].strip() not in {text.strip() for _, text in candidates}:
+            candidates.append(("kept attempt", prior["source"]))
+        usable = None if stray else prior
         if not candidates:  # (a draft or saved C changes the marker, and then it is looked at again)
             _record(net, proj, fn, profiles, "nothing", None, prior)
             return "skip"
         repairs = neighbour_levels.CLOSE_BUDGET  # (the level's or the closer profile's: one of them, at its largest allowance)
+        repairs *= 2 if refuted else 1
         search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs + 1,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
@@ -316,21 +330,26 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                         return "matched"
                     if score is not None and (best is None or score < best["score"]):
                         best = {**profile, "score": score, "text": which, "source": text}
+                    if (which.endswith("draft") and score is not None
+                            and (draft_best is None or score < draft_best["score"])):
+                        draft_best = {**profile, "score": score, "text": which, "source": text}
                     if (probe_level and score is not None and key(profile) == key(probe_level["profile"])
                             and (level_best is None or score < level_best["score"])):
                         level_best = {**profile, "score": score, "text": which, "source": text}
-            if (probe_level and prior and key(prior) == key(probe_level["profile"]) and prior["source"].strip()
-                    and (level_best is None or prior["score"] < level_best["score"])):
-                level_best = {**probe_level["profile"], "score": prior["score"], "text": "kept attempt",
-                              "source": prior["source"]}
+            if (probe_level and usable and key(usable) == key(probe_level["profile"]) and usable["source"].strip()
+                    and (level_best is None or usable["score"] < level_best["score"])):
+                level_best = {**probe_level["profile"], "score": usable["score"], "text": "kept attempt",
+                              "source": usable["source"]}
             beats = level_best is not None and (fn["best_score"] is None or level_best["score"] < fn["best_score"])
             closest = best
-            if prior and prior["source"].strip() and (closest is None or prior["score"] < closest["score"]):
-                closest = {"toolchain": prior["toolchain"], "flags": list(prior["flags"]), "score": prior["score"],
-                           "text": "kept attempt", "source": prior["source"]}
+            if usable and usable["source"].strip() and (closest is None or usable["score"] < closest["score"]):
+                closest = {"toolchain": usable["toolchain"], "flags": list(usable["flags"]), "score": usable["score"],
+                           "text": "kept attempt", "source": usable["source"]}
+            repaired = None  # the text a repair below started from
             if level_best is not None and (found or beats):  # (the closest draft at the neighbours' level, repaired under it)
                 found = probe_level
                 level = found["profile"]
+                repaired = level_best["source"]
                 score, text = neighbour_levels.repair(
                     search, agent, proj, fn, level, level_best["source"], level_best["score"],
                     lambda child: deep_profiles.probe(search, agent, proj, fn, child, level, scored=True,
@@ -347,6 +366,7 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                                                                 or closest["score"] < fn["best_score"]):
                 # (closer under another profile than under its own: repaired under that profile, as a level's draft is)
                 other = {"toolchain": closest["toolchain"], "flags": list(closest["flags"])}
+                repaired = closest["source"]
                 score, text = neighbour_levels.repair(
                     search, agent, proj, fn, other, closest["source"], closest["score"],
                     lambda child: deep_profiles.probe(search, agent, proj, fn, child, other, scored=True,
@@ -357,6 +377,19 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                     return "matched"
                 if text != closest["source"] and score is not None and (best is None or score < best["score"]):
                     best = {**other, "score": score, "text": "repaired " + closest["text"], "source": text}
+            if refuted and draft_best is not None and draft_best["source"] != repaired:
+                # a draft far behind the closest text under the right set can still be the one a rewrite finishes
+                shown = {"toolchain": draft_best["toolchain"], "flags": list(draft_best["flags"])}
+                score, text = neighbour_levels.repair(
+                    search, agent, proj, fn, shown, draft_best["source"], draft_best["score"],
+                    lambda child: deep_profiles.probe(search, agent, proj, fn, child, shown, scored=True,
+                                                      review_variants=False))
+                if score == 0:
+                    _record(net, proj, fn, profiles, "matched",
+                            {**shown, "score": 0, "text": "repaired " + draft_best["text"]}, prior)
+                    return "matched"
+                if score is not None and (best is None or score < best["score"]):
+                    best = {**shown, "score": score, "text": "repaired " + draft_best["text"], "source": text}
     except deep_permuter.SearchLimit as error:
         if str(error).startswith(WAITING):  # (the exact pair is on the project page: judging on would only repeat it)
             _record(net, proj, fn, profiles, "waiting", None, prior)

@@ -1421,7 +1421,7 @@ def test_a_kept_attempt_is_judged_under_the_instruction_set_the_target_shows(mon
     def probe(search_, agent, proj, fn, source, profile, **kw):
         search_.tested += 1
         asked.append((source, profile['flags']))
-        return 100
+        return 300  # (not under half the saved best: nothing to adopt)
     monkeypatch.setattr(deep_profiles, 'probe', probe)
     profile_probe.run(search, None, PROJ, FN, 'C', climb=False)
     assert (('KEPT', ['-O2', '-mips2']) in asked) is judged
@@ -1447,3 +1447,11 @@ def test_a_mips3_ido_profile_is_tried_at_mips2_when_no_instruction_is_64_bit():
         assert opt_levels.ido_unshown_isa('ido-5.3', flags, [bnel, wide]) is None
     assert opt_levels.ido_unshown_isa('gcc-2.7.2-kmc', flags, [bnel, 0]) is None
     assert opt_levels.ido_isa('ido-5.3', flags, [bnel, 0]) is None
+
+
+def test_a_level_far_closer_than_the_saved_best_is_adopted_for_the_saved_c():
+    level = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips2'], 'family': 'level', 'why': 'w'}
+    scores = [{**level, 'score': 17952}, {**level, 'score': 1840, 'source': 'kept', 'kept': True}]
+    assert profile_probe.adoption(scores, 23873) == scores[0]
+    assert profile_probe.adoption([{**level, 'score': 17952}], 23873) is None  # not far enough closer
+    assert profile_probe.adoption([{**level, 'score': 30000}, scores[1]], 23873) is None  # the saved C is no better

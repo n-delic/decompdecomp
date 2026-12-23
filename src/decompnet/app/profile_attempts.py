@@ -98,7 +98,8 @@ def _shown_flags(net, proj, fn, item) -> list[str] | None:
     from . import opt_levels
     try:
         words = words_of(bytes(fn["target"] or b""), bool(dict(proj).get("big_endian", True)))
-        return opt_levels.ido_isa(item["toolchain"], item["flags"], words)
+        own = compiler_for(net.cfg(proj), fn["vram"], fn).get("flags") if not _fork(net, proj) else item["flags"]
+        return opt_levels.ido_refuted_isa(own, item["toolchain"], item["flags"], words)
     except Exception:  # noqa: BLE001 - it only adds advice
         return None
 
@@ -108,7 +109,7 @@ def _how(net, proj, fn, item) -> str:
     name, tool, flags = fn["name"], item["toolchain"], " ".join(item["flags"])
     switched = _shown_flags(net, proj, fn, item)
     if switched:
-        note = (f"The target's loads show the other MIPS instruction set than these flags name: use "
+        note = (f"The target's loads show another MIPS instruction set than these flags name: use "
                 f"{' '.join(switched)}. ")
         return note + _how(net, proj, fn, {**item, "flags": switched})
     if _fork(net, proj):
