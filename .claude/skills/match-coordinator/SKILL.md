@@ -27,7 +27,10 @@ around it.
    scores won't agree with the agents' local judge until they restart it and run Check again. Never restart it
    yourself.
 3. Start the pool: one background Agent per matcher, each with the brief below, and a builder when the repair list has
-   requests nobody is building ("The builder brief").
+   requests nobody is building ("The builder brief"). Start every worker, replacements too, as a subagent inside your
+   own session (the Agent tool), never as a session or thread of its own (`start_session`, T3 Code's `delegate_task`):
+   each of those stays in the user's sidebar, and one long run left more than 200. If your host can only start separate
+   sessions, archive each one once you have checked its result.
 
 ## The matcher brief (keep it short; the skill holds the rules)
 
