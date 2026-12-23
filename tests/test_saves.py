@@ -14,7 +14,7 @@ from decompnet.consoles.gba import split as gba_split
 from decompnet.network import NetworkError
 from decompnet.rom.split import Segment, SplitResult
 
-from .test_app_engine import CLAMP
+from .test_app_engine import CLAMP, DAMAGE
 from .test_gba import _header
 from .test_rom import ROM, built  # noqa: F401  (fixture that builds the demo ROM)
 
@@ -111,6 +111,28 @@ def test_a_saved_project_comes_back_on_another_computer(worked, tmp_path):
     assert fresh._function(other, out["slug"])["best_source"]
     assert any("clamps" in r["text"] for r in fresh.store.all("SELECT text FROM notes"))
     assert fresh.store.one("SELECT COUNT(*) AS n FROM claims")["n"] == 0  # nothing left claimed
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_restore_keeps_the_names_given_to_data(built, tmp_path, split):  # noqa: F811
+    """A save's names came back only where a function starts, so a match whose C names a global was lost. With no
+    split or function renamed either, the names weren't looked at: the layout was already the import's."""
+    net = RomNetwork(tmp_path / "one.db", tmp_path / "one")
+    slug = net.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("claude-opus-5.5-1")
+    if split:
+        net.split_function(agent, slug, "func_800007C4", "0x800007D0")
+    assert net.compile_and_diff(agent, "func_80000808", DAMAGE, slug).startswith("✅ MATCH")
+    assert net.rename_symbol(agent, slug, "D_8004AE34", "g_player").startswith("✅")
+    assert net.rename_symbol(agent, slug, "D_800082B0", "g_named").startswith("✅")
+    saves.save(net, slug, tmp_path / "save")
+
+    fresh = RomNetwork(tmp_path / "two.db", tmp_path / "two")
+    out = saves.restore(fresh, str(tmp_path / "save"), ROM, log=lambda *_: None)
+    assert (out["matched"], out["lost"]) == (1, [])
+    assert "g_player.hp" in fresh._function("func_80000808", out["slug"])["matched_source"]
+    symbols = "SELECT name, address, size, kind FROM symbols WHERE kind!='func' ORDER BY address"
+    assert [tuple(r) for r in fresh.store.all(symbols)] == [tuple(r) for r in net.store.all(symbols)]
 
 
 def test_a_new_restore_adopts_saved_settings_over_fresh_import_defaults(tmp_path, monkeypatch):
