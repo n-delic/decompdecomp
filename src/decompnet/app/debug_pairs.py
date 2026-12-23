@@ -23,7 +23,9 @@ log = logging.getLogger("decompdecomp")
 VOID_RULE = 'rule:valueless_return_void'
 # What the target's `-g` marks call for, run on the saved C. The library's first ones gate themselves further.
 LIBRARY = ('debug_nop_line_layout', 'rule:debug_statement_run_line_join', 'ido_same_line_block_collapse',
-           'rule:condition_field_pointer_local_before_if')
+           'rule:condition_field_pointer_local_before_if',
+           # `x = a * b / c` as `x = a * b; x /= c`: a `nop` before the `mul.s` that only -g and the split give together
+           'compound_operand_split')
 PACKAGE = ('reload_temp_inline', 'join_tail_arm_inline', 'debug_assembler_layout')
 PER_FAMILY = 8
 MAX_PAIRS = 32

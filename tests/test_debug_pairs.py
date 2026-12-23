@@ -133,3 +133,10 @@ def test_the_pairs_alone_do_not_sweep_the_flags(library):
     before = len(calls)
     preflight.run(net, proj, fn)  # the full sweep keeps the pairs' verdicts
     assert not any(source != SAVED for _, source in calls[before:])
+
+
+def test_the_compound_operand_split_is_paired_with_g(library):
+    library['compound_operand_split'] = ['split']
+    net = SimpleNamespace(debug_flag_variants=VARIANTS)
+    pairs = debug_pairs.probes(net, {'arch': 'mips'}, function(best_source='short f(void) {}', asm=PADDED), OWN, '')
+    assert (['-O2', '-g'], 'split') in pairs

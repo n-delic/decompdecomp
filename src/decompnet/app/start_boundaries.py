@@ -172,6 +172,21 @@ def _dead_word(words, i, k, base):
     return None
 
 
+def _filler(words):
+    """How many leading words are a 0xFFFFFFFF fill and its nops, before the frame the function makes and gives back;
+    else 0. Such a fill kept a function on an aligned address at 1050 for hundreds of hours: the start is aligned either
+    way, and a store is never "dead" to `_dead_word`."""
+    if words[0] != 0xFFFFFFFF:
+        return 0
+    count = 1
+    while count < len(words) and words[count] == 0:
+        count += 1
+    step = _sp_step(words[count]) if count < len(words) else None
+    if count > 4 or step is None or step >= 0 or all(_sp_step(w) != -step for w in words[count + 1:]):
+        return 0
+    return count
+
+
 def find(entries, *, big_endian=True):
     """{function name: Finding} for every unmatched entry whose first word(s) look like padding or dead code."""
     entries = sorted((e for e in entries if len(e.code) >= 4), key=lambda e: e.vram)
@@ -196,6 +211,13 @@ def find(entries, *, big_endian=True):
         looped = any(_branch_target(w, e.vram + 4 * i) == e.vram for i, w in enumerate(words))
         if entered or looped:
             continue  # something enters at the first word: it is the function's own
+        if filler := _filler(words):
+            if e.vram + 4 * filler not in starts:
+                found[e.name] = Finding(e.name, e.vram, filler, 'tentative', ['dead'], [{'address': e.vram, 'text': (
+                    f'The word at 0x{e.vram:08X} is 0xFFFFFFFF (read as `sd $ra, -1($ra)`, which would fault) and is '
+                    f'followed only by nops up to the frame-making `addiu $sp` at 0x{e.vram + 4 * filler:08X}: fill, not '
+                    'code.')}])
+            continue
         hits = [k for k in range(1, MAX_WORDS + 1) if pointed.get(e.vram + 4 * k, set()) - {e.name}]
         if hits:
             k = hits[0]

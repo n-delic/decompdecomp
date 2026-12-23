@@ -198,3 +198,11 @@ def test_the_suggestion_record_has_suggest_boundarys_shape_and_changes_nothing(g
     assert boundary_investigations.suggestions(net, 'game', {**packet, 'function': 'caller'}) == []
     assert [dict(r) for r in net.project_store(1).all('SELECT * FROM functions ORDER BY id')] == before
     assert not net.project_store(1).all("SELECT 1 FROM settings WHERE key LIKE 'boundary-suggestion:%'")
+
+
+def test_an_all_ones_fill_before_an_aligned_entry_is_not_the_functions():
+    frame = body()
+    padded = entry('f', 0x80001000, [0xFFFFFFFF, 0, 0, 0, *frame])
+    found = sb.find([padded])['f']
+    assert found.skip == 4 and found.start == 0x80001010 and found.confidence == 'tentative'
+    assert not sb.find([entry('g', 0x80001000, [0xFFFFFFFF, 0, *frame[1:]])])  # no frame after the fill
