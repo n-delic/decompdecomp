@@ -208,6 +208,13 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   before this refuse a rule that asks.)
 - A site with `"companion": true` only edits beside another site: a rule whose companions alone matched makes no child
   (`void *arg0` in the signature becoming `u8 *arg0` because a body site steps it).
+- A body site with `"spare_local": {"as": "n", "type": "s32|u32|int"}` is lent a local the function already has and no
+  longer needs there, as the group `n` for `replace` and the guards: `"replace": "{lead}{n} = {load};\n{lead}{f}({a}{n});"`
+  stages a call's argument in it. `type` is `declared_as`'s spelling. The local is declared at the head of the function, the
+  site never mentions it, nothing reads it afterwards before it is set again (`never_read_after`), its address is never
+  taken, and one the function already uses is preferred. A site with no such local is left alone. Use it where a new
+  local (`declare`) would add a stack home the target has not (`rules/ido_global_load_argument_spare_local.json`).
+- The guard `{"inside_loop": true}` takes a body site only in the braces of a `for`, `while` or `do`.
 - A site with `"must_vanish": ["t"]` names locals the rule takes apart: there is no child while the function still uses
   one of them, outside its declaration, after every edit. A rule with a `companion` or a `must_vanish` site has no
   `children.each`. (Library releases before `declared_as`, `body_before`, `body_through`, `companion`,
@@ -216,6 +223,11 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
 - `children.all` is one child with every site rewritten; `children.each` adds one child per site. With
   `"require_all_sites": true` there is no child unless every site made an edit, so half a rewrite is never offered.
   (Library releases before these keys, tokens or kinds refuse a rule that has them.)
+- `"children": {"cross": {"family": "f", "max": 16}}` is one child for each choice of one edit of every site (at most 24),
+  for halves that are each worse alone when one of them can stand at many places: an empty block at any point of a loop,
+  with one of two equal literals written unsigned (`rules/ido_loop_block_split_unshared_constant.json`). The first
+  site's edits are the outer loop. It needs two sites or more, and no `@SAME:`, `{same:}`, `row_table` or `must_vanish`.
+  (Library releases before `spare_local`, `inside_loop` or `children.cross` refuse a rule that has them.)
 - Escape every backslash in the JSON string (`\\s`, `\\t`, `\\(`). A pattern that repeats a repeated group, like `(a+)+`,
   is refused, and so is one over 2,000 characters.
 

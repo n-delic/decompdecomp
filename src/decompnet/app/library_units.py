@@ -18,6 +18,11 @@ function itself is not) is tried the same way from the files of its nearest dete
 linker keeps a file's functions together. Each function of such a file that compiles to its size, under the file's own
 level (`file_level`), is judged as the open function; `named_unit` names the globals by the same pairing as the calls.
 
+A matched caller's saved C often is that unit already: at -O3 a function only matches with its file around it, so the
+whole file was saved with it, the open helper's body included. That text is judged first, as it stands and under the
+caller's own profile (`saved_units`): a rate helper of the envelope mixer waited for an agent while its C was in its
+matched caller.
+
 The library's file calls the helper by its own name, which the project doesn't know (`func_80001000`). Every static
 function the callers share is tried under the project's name; the judge says which one it is, usually the only one.
 """
@@ -209,6 +214,37 @@ def evidence(net, proj, fn) -> list[str]:
     return out
 
 
+def saved_units(net, proj, fn) -> list[tuple[str, dict]]:
+    """[(unit, profile)] of the matched callers whose saved C defines other functions beside the caller, one of them
+    static: the whole text, under the profile that caller matched with. Whether the open function is one of those
+    bodies (under whatever name the text gives it) is `named_unit`'s to pair and the judge's to say."""
+    from ..port.csource import items
+    from ..project import compiler_for
+    from . import call_evidence
+    from .profile_detection import _profile
+    rows, _ = call_evidence._caller_rows(net, proj, fn)
+    out = []
+    for row in rows:
+        text = row['matched_source'] if row['status'] == 'matched' else None
+        if not text or row['name'] == fn['name']:
+            continue
+        defined = {name: static for _, name, static in items(text) if name}
+        # (a static function declared so by its prototype alone is static too: the library's files often do that)
+        static = any(defined.values()) or any(
+            re.search(rf'\bstatic\b[^;{{}}()=]*\b{re.escape(name)}\s*\(', text) for name in defined)
+        if len(defined) < 2 or not static:
+            continue
+        own = compiler_for(net.cfg(proj), row['vram'], row)
+        if own.get('cmd') or not own.get('toolchain') or not _ready(own['toolchain']):
+            continue
+        unit = (text, _profile(own))
+        if unit not in out:
+            out.append(unit)
+        if len(out) == MAX_CALLERS:
+            break
+    return out
+
+
 def profiles(own) -> list[dict]:
     """IDO at -O3: the function's own flags with that level (no -g, which turns it off), its own compiler first. A game
     built with another compiler still links the library SGI built, so it gets IDO's usual flags.
@@ -226,9 +262,10 @@ def profiles(own) -> list[dict]:
 
 
 def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:
-    """[(unit, profile)] to judge for an open function, [] for nearly all of them (most have no such callers). With no
-    detected or matched caller to build a unit around, the library's own file of the nearest detected neighbours is
-    tried instead (`neighbour_trials`)."""
+    """[(unit, profile)] to judge for an open function, [] for nearly all of them (most have no such callers): the
+    matched callers' own saved units (`saved_units`), then the units built around the callers' C. With no detected or
+    matched caller to build a unit around, the library's own file of the nearest detected neighbours is tried instead
+    (`neighbour_trials`)."""
     from decomprepair import registry
 
     from .compiler_context import MAX_CODE
@@ -236,9 +273,10 @@ def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:
     # (a unit from the callers' own file is only limited by what the judge takes; guesses from neighbours are smaller)
     if 'arch' not in proj.keys() or proj['arch'] != 'mips' or size > MAX_CODE // 4:
         return []
+    saved = saved_units(net, proj, fn)
     under = profiles(own)
     if not under:
-        return []
+        return saved
     units = []
     if available():
         for text in evidence(net, proj, fn):
@@ -246,9 +284,9 @@ def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:
                 if unit not in units:
                     units.append(unit)
     if units:
-        return [(unit, profile) for profile in under for unit in units]
-    if size > MAX_INSNS:
-        return []
+        return saved + [(unit, profile) for profile in under for unit in units]
+    if saved or size > MAX_INSNS:
+        return saved
     return neighbour_trials(net, proj, fn, header)
 
 
@@ -358,7 +396,10 @@ def _jal_targets(net, row, obj, found, name):
         if reloc.type != R_MIPS_26 or at + 4 > len(target):
             continue
         symbol = reloc.symbol
-        if symbol not in found:   # a call to a static function is a reloc against its section: the offset is in the word
+        if symbol not in found:
+            if symbol and not symbol.startswith('.'):
+                continue   # a function the unit only calls (`_callee_names`)
+            # a call to a static function is a reloc against its section: the offset is in the word
             offset = (int.from_bytes(body.code[at:at + 4], 'big' if body.big_endian else 'little') & 0x3FFFFFF) << 2
             symbol = next((n for n, (_, start, _) in found.items() if start == offset), None)
         if symbol is None:
@@ -366,6 +407,35 @@ def _jal_targets(net, row, obj, found, name):
         word = int.from_bytes(target[at:at + 4], 'big' if body.big_endian else 'little')
         pairs.append((symbol, ((row['vram'] + at) & 0xF0000000) | (word & 0x3FFFFFF) << 2))
     return pairs
+
+
+def _callee_names(net, proj, row, obj, name, found) -> dict[str, str]:
+    """{the unit's name: the project's name} for each function the unit's body `name` calls and doesn't define, when
+    the game's own copy (`row`) calls another address there than the name means. A saved unit keeps the names of the
+    game it was reused from for what its own function never calls (`func_800765F8` where this game has
+    `func_80059078`), and that alone refused the whole unit. Only for a body of the game's own size: in another one
+    the calls don't stand in the same places."""
+    from ..elfobj import extract_function
+    body = extract_function(obj, name)
+    target = net._rom_target(row).code
+    if body is None or len(body.code) != len(target):
+        return {}
+    order, out = 'big' if body.big_endian else 'little', {}
+    for reloc in body.relocs:
+        at, symbol = reloc.offset, reloc.symbol
+        if reloc.type != R_MIPS_26 or not symbol or symbol.startswith('.') or symbol in found or at + 4 > len(target):
+            continue
+        word = int.from_bytes(target[at:at + 4], order)
+        if word >> 26 != 3:   # no `jal` there: not the same code
+            return {}
+        address = ((row['vram'] + at) & 0xF0000000) | (word & 0x3FFFFFF) << 2
+        table = net.symbols(proj['id'])
+        if table.resolve(symbol) == address:
+            continue
+        project, offset = table.name_at(address)
+        if offset or out.setdefault(symbol, project) != project:
+            return {}   # an address with no name of its own, or one name for two functions
+    return out
 
 
 def _data_names(net, proj, row, obj, name, names) -> dict[str, str]:
@@ -414,7 +484,9 @@ def named_unit(net, proj, fn, unit, profile, header) -> str:
     except (ToolchainError, OSError):
         return unit
     store = net.project_store(proj['id'])
-    rows = {name: row for name in found if (row := predecessor_context.named_row(net, proj, name)) is not None}
+    # (a name that means a function of another size here was left by the game the unit was reused from: paired below)
+    rows = {name: row for name in found if (row := predecessor_context.named_row(net, proj, name)) is not None
+            and row['size'] == found[name][2]}
     renames, queue = {}, list(rows)
     while queue:
         name = queue.pop()
@@ -429,8 +501,9 @@ def named_unit(net, proj, fn, unit, profile, header) -> str:
             queue.append(symbol)
     for name, row in rows.items():
         try:
-            renames.update({k: v for k, v in _data_names(net, proj, row, result.obj, name, found).items()
-                            if k not in renames})
+            for names in (_data_names(net, proj, row, result.obj, name, found),
+                          _callee_names(net, proj, row, result.obj, name, found)):
+                renames.update({k: v for k, v in names.items() if k not in renames})
         except (OSError, KeyError, ValueError):
             continue
     return rename_identifiers(unit, renames) if renames else unit

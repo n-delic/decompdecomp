@@ -174,6 +174,7 @@ def test_the_probe_judges_the_units_before_its_finished_mark(monkeypatch):
 def test_an_installed_library_without_the_repair_is_asked_nothing(monkeypatch):
     monkeypatch.setattr(library_units, 'available', lambda: False)
     monkeypatch.setattr(library_units, 'evidence', lambda *a: pytest.fail('no repair would read it'))
+    monkeypatch.setattr(library_units, 'saved_units', lambda *a: [])
     monkeypatch.setattr(library_units, 'neighbour_trials', lambda *a: [])
     assert library_units.trials(None, PROJ, FN, 'C', '', OWN) == []
 
@@ -355,6 +356,7 @@ def test_a_callers_own_file_is_tried_beyond_the_neighbours_size_limit(monkeypatc
     monkeypatch.setattr(library_units, '_ready', lambda toolchain: True)
     monkeypatch.setattr(library_units, 'available', lambda: True)
     monkeypatch.setattr(library_units, 'evidence', lambda net, proj, fn: ['int c(void){}'])
+    monkeypatch.setattr(library_units, 'saved_units', lambda *a: [])
     monkeypatch.setattr(library_units, 'neighbour_trials', lambda *a: pytest.fail('guesses stay small'))
     from decomprepair import registry
     monkeypatch.setattr(registry, 'run', lambda *a, **kw: [('r', 'unit')])
@@ -367,3 +369,57 @@ def test_a_callers_own_file_is_tried_beyond_the_neighbours_size_limit(monkeypatc
 def test_a_static_entrys_exported_caller_is_kept_in_the_guessed_unit():
     assert library_units._exported_callers(ONCE, 'convert') == {'print'}
     assert library_units._exported_callers(ONCE, 'print') == set()
+
+
+SAVED = '''static int func_80001000(int x);
+int alPull(int x) { return func_80001000(x) + func_80001000(x + 1); }
+int func_80001000(int x) { func_80099990(x); return x * 3; }
+'''
+
+
+def test_a_matched_callers_saved_unit_is_judged_first_under_its_own_profile(library, monkeypatch):
+    """Its C holds the open helper already: nothing has to be built, and no agent asked."""
+    monkeypatch.setattr(library_units, 'neighbour_trials', lambda *a: pytest.fail('guesses come last'))
+    monkeypatch.setattr(library_units, 'evidence', lambda *a: [])
+    profile = {'toolchain': 'ido-5.3', 'flags': ['-O3', '-mips2', '-Wab,-r4300_mul']}
+    cfg = {'compiler': {'toolchain': 'ido-7.1', 'flags': ['-O2']},
+           'function_compilers': {'x': {**profile, 'function': 'alPull', 'vram': 0x80002000}}}
+    net = SimpleNamespace(cfg=lambda proj: cfg)
+    pull = {**caller('alPull', 'matched', SAVED), 'vram': 0x80002000}
+    library(pull, {**caller('open', 'open', SAVED), 'vram': 0x80003000},
+            {**caller('single', 'matched', 'int single(int x) { return func_80001000(x); }'), 'vram': 0x80004000},
+            {**caller('exports', 'matched', 'int a(int x) { return x; }\nint exports(int x) { return func_80001000(x); }'),
+             'vram': 0x80005000})
+    assert library_units.trials(net, PROJ, FN, 'C', '', OWN) == [(SAVED, profile)]   # static by its prototype alone
+    monkeypatch.setattr(library_units, 'profiles', lambda own: [])                  # its profile needs no IDO -O3 of ours
+    assert library_units.trials(net, PROJ, FN, 'C', '', OWN) == [(SAVED, profile)]
+    monkeypatch.setattr(library_units, '_ready', lambda toolchain: False)
+    assert library_units.saved_units(net, PROJ, FN) == []
+
+
+def test_a_name_left_by_the_game_a_unit_was_reused_from_takes_this_games(monkeypatch):
+    from decompnet import elfobj
+
+    def jal(address):
+        return (0x0C000000 | address >> 2 & 0x3FFFFFF).to_bytes(4, 'big')
+
+    row = {'name': 'alPull', 'vram': 0x80002000}
+    target = jal(0x80059078) + jal(0x80001000) + jal(0x80003000) + bytes(4)
+    names = {0x80059078: 'func_80059078', 0x80001000: 'func_80001000', 0x80003000: 'alFree'}
+    table = SimpleNamespace(resolve=lambda name: {'func_800765F8': 0x800765F8, 'alFree': 0x80003000}.get(name),
+                            name_at=lambda address: (names[address], 0) if address in names else ('func_80002000', 8))
+    net = SimpleNamespace(symbols=lambda pid: table, _rom_target=lambda r: SimpleNamespace(code=target))
+    relocs = [elfobj.Reloc(0, 4, 'func_800765F8', 0), elfobj.Reloc(4, 4, '.text', 0), elfobj.Reloc(8, 4, 'alFree', 0)]
+    body = SimpleNamespace(code=bytes(16), relocs=relocs, big_endian=True)
+    monkeypatch.setattr(elfobj, 'extract_function', lambda obj, name: body)
+    ask = lambda: library_units._callee_names(net, {'id': 1}, row, b'o', 'alPull', {'alPull': (1, 0, 16)})  # noqa: E731
+    assert ask() == {'func_800765F8': 'func_80059078'}
+    body.code = bytes(12)            # another size: its calls stand elsewhere
+    assert ask() == {}
+    body.code, target = bytes(16), bytes(16)   # no `jal` in the game's copy there
+    assert ask() == {}
+    target = jal(0x80002008) + jal(0x80001000) + jal(0x80003000) + bytes(4)   # inside a function: no name to take
+    assert ask() == {}
+    # a function the unit only calls is no static of it, whatever stands at offset 0
+    assert ('func_800765F8', 0x80059078) not in library_units._jal_targets(net, row, b'o', {'helper': (1, 0, 8)}, 'alPull')
+    assert all(symbol == 'helper' for symbol, _ in library_units._jal_targets(net, row, b'o', {'helper': (1, 0, 8)}, 'alPull'))
