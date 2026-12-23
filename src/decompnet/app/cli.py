@@ -939,6 +939,40 @@ def sync_cmd(args) -> int:
         return 1
 
 
+def reimport_cmd(args) -> int:
+    """Reimport a project's game (`decomp reimport`), as the project settings' Reimport game button does: the running
+    app splits the game again and keeps the matches whose code is unchanged (asked as the window asks, server.json's
+    secret, as `decomp commit`). Without --game it reads the original saved in the project's folder, as the button
+    does when that file still checks out; a reimport already running is followed rather than started twice."""
+    import urllib.parse
+    running = _running_app()
+    if running is None:
+        print(f"{edition.NAME} isn't running for {home_dir()}: start it (`decomp`) first", file=sys.stderr)
+        return 1
+    try:
+        state = _ask(running, "/api/reimport?" + urllib.parse.urlencode({"slug": args.project}))
+        if state.get("state") == "running" and state.get("job"):
+            print("a reimport of this project is already running; following it")
+            job_id = state["job"]
+        else:
+            if not args.game and not state.get("available"):
+                raise SystemExit(state.get("reason") or "the project's saved original can't be used: give the game with --game")
+            body = {"slug": args.project}
+            if args.game:
+                body["path"] = str(Path(args.game).expanduser().resolve())
+            job_id = _ask(running, "/api/reimport", body)["job"]
+        job = _follow(running, job_id)
+        if job.get("state") != "done":
+            raise SystemExit(f"Reimport failed: {job.get('error') or job.get('state')}")
+        result = job.get("result") or {}
+        if "functions" in result:
+            print(f"reimported {args.project}: {result['functions']} functions, {result.get('matched') or 0} matched")
+        return 0
+    except SystemExit as stop:
+        print(stop, file=sys.stderr)
+        return 1
+
+
 def auto_commit_cmd(args) -> int:
     """Turn a project's automatic match commits on (bound to a checkout) or off, as its checkbox does."""
     running = _running_app()
@@ -1387,6 +1421,9 @@ def main(argv: list[str] | None = None) -> int:
     sy.add_argument("project", help="the project's slug")
     sy.add_argument("--folder", default="", help="the repository checkout (default: automatic commits', else the last sync's)")
     sy.add_argument("--push", action="store_true", help="push the repository and its ByteMatch report afterwards")
+    ri = sub.add_parser("reimport", help="split a project's game again and keep its matches (the running app does it)")
+    ri.add_argument("project", help="the project's slug")
+    ri.add_argument("--game", default="", help="the game file to reimport (default: the original saved in the project's folder)")
     ac = sub.add_parser("auto-commit", help="turn a project's automatic match commits on or off (the running app does it)")
     ac.add_argument("project", help="the project's slug")
     ac.add_argument("--folder", default="", help="the Git checkout to commit matches into")
@@ -1485,7 +1522,7 @@ def main(argv: list[str] | None = None) -> int:
     limits.no_core_dumps()
     return {"setup": setup, "stop": stop, "diagnostics": diagnostics_cmd, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
             "agents": agents_cmd, "commit": repository_cmd, "push": repository_cmd,
-            "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd, "room": room_cmd,
+            "pull": pull_cmd, "sync": sync_cmd, "reimport": reimport_cmd, "auto-commit": auto_commit_cmd, "room": room_cmd,
             "set-aside": set_aside_cmd, "boundary": boundary_cmd, "deep-pass": deep_pass_cmd, "work": work_cmd,
             "install-info": install_info, "hosted-export": hosted_export,
             "judge-worker": judge_worker, "hosted-link": hosted_link,
