@@ -504,6 +504,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   (docs/learnings/function/ido-o2-epi-sync-domain-guard-from-m2c-draft.md). Once one of the three is matched, write the others from its
   C (the DMA 0 at once); a draft that already reads a record type needs `ido_epi_sync_domain_guard_member` (5290 -> 0;
   docs/learnings/function/ido-o2-epi-sync-dma-from-record-draft.md).
+- **IDO `-O2`, register rows only, a record pointer in `$v1` where the target has `$t0` and every `$tN` after it one too low:** the last
+  read in the run goes through its owner, `v = cell->mesh->vtx;` after `mesh = cell->mesh;` (240 -> 115), a local holds the element's
+  address, not the table's base (5), and a float divisor is read in place (0). Then try `ido-5.3` again: at 240 it scored the same as 7.1
+  (decomp-repair #5093's rules, docs/learnings/function/ido-o2-plane-height-owner-reread-element-pointer.md).
 - **IDO `-O2`, a constant two expressions share is in `$v1` where the target has `$t6` and a `move $at, $t6` after a division's
   overflow check:** m2c spread a product out, `(x * -0x100) + 0x1F400`; write `(500 - x) * 256` (165 -> 0; decomp-repair
   `scaled_difference_numerator_factored`). A target with `bnel`/`bgezl` is `-mips2`, whatever flags the brief's neighbours line
