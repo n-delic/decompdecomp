@@ -947,3 +947,79 @@ def test_a_moved_name_the_header_declared_is_declared_again():
     own = 'extern u16 func_80001000;\nvoid f(void) { func_80001000 = 1; }'
     assert _preserve_moved_references(own, {'func_80001000': 0x80001000}, SymbolTable(), header=header) == \
         'extern u16 reimport_ref_80001000;\nvoid f(void) { reimport_ref_80001000 = 1; }'
+
+
+@pytest.mark.parametrize('paired', [True, False])
+def test_reimport_pairs_by_rom_offset_when_a_new_program_shares_the_old_addresses(tmp_path, monkeypatch, paired):
+    """A new analysis that only appends a program linked at the same addresses leaves a bare address ambiguous: the
+    old function is still paired by its unchanged bytes at its ROM offset, and keeps its C."""
+    import hashlib
+
+    root = tmp_path / 'game'
+    root.mkdir()
+    original = bytes(16)
+    old_image = original + bytes.fromhex('24020001') + bytes(12)
+    new_image = old_image + bytes.fromhex('24030003') + bytes(12)
+    (root / 'rom.z64').write_bytes(original)
+    (root / 'rom.unpacked.z64').write_bytes(old_image)
+    net = RomNetwork(tmp_path / 'app.db', tmp_path)
+    cfg = {'kind': 'rom', 'platform': 'n64', 'big_endian': True,
+           'rom': {'file': 'rom.unpacked.z64', 'program': 'rom.z64', 'sha1': hashlib.sha1(original).hexdigest(),
+                   'analysis_sha1': hashlib.sha1(old_image).hexdigest()},
+           'segments': [], 'compiler': {'toolchain': 'ido-7.1', 'flags': ['-O2']}}
+    source = 'int kept(void) { return 1; }'
+    with net.store.tx() as db:
+        pid = db.execute('INSERT INTO projects(slug,name,root,arch,config) VALUES(?,?,?,?,?)',
+                         ('game', 'Game', str(root), 'mips', json.dumps(cfg))).lastrowid
+        fid = db.execute('INSERT INTO functions(project_id,name,size,n_insns,target,relocs,status,matched_source,vram,rom_offset,unit) '
+                         'VALUES(?,?,?,?,?,?,?,?,?,?,?)', (pid, 'kept', 4, 1, bytes.fromhex('24020001'), '[]',
+                          'matched', source, 0x80401000, 16, 'private_source')).lastrowid
+
+    class TestConsole(Console):
+        id = 'n64'
+        name = 'Nintendo 64'
+        arch = 'mips'
+
+        def read_game(self, file, name):
+            return Picked('n64', original, 'rom.z64', {'title': 'Game', 'size': len(original), 'game_code': 'DEMO',
+                          'region': 'Test', 'compiler_guess': 'IDO', 'sha1': hashlib.sha1(original).hexdigest()}, True)
+
+        def debug_info(self, program, known):
+            return None
+
+        def default_compiler(self, info, guess):
+            return 'ido-7.1'
+
+        def default_flags(self, toolchain, gp):
+            return []
+
+        def after_import(self, net, slug, chosen, log):
+            pass
+
+        def target_from_split(self, fn, resolve, big_endian, gp):
+            from decompnet.rom.match import RomTarget
+            return RomTarget(fn.name, fn.vram, fn.lines[0].word.to_bytes(4, 'big'), [], True, 0)
+
+    console = TestConsole()
+    monkeypatch.setattr('decompnet.app.engine.importing.consoles.identify', lambda _: console)
+    net.console = lambda _: console
+    # the first program's code word changes when `paired` is False: nothing proves it is the old function
+    first = 0x24020001 if paired else 0x24020009
+    boot = split.RomFunction('prog_0_entry', 0x80401000, 16, 'prog_0', [split.AsmLine(16, 0x80401000, first, 'addiu', 'v0, zero, 1')], root / 'a.s')
+    game = split.RomFunction('prog_1_entry', 0x80401000, 32, 'prog_1', [split.AsmLine(32, 0x80401000, 0x24030003, 'addiu', 'v1, zero, 3')], root / 'b.s')
+
+    def fake_split(work, *a, **kw):
+        (work / 'rom.unpacked.z64').write_bytes(new_image)
+        return split.SplitResult([boot, game], [], [split.Segment('prog_0', 16, 32, 0x80401000),
+                                                    split.Segment('prog_1', 32, 48, 0x80401000)], {}, None, '', '',
+                                 image='rom.unpacked.z64')
+
+    monkeypatch.setattr(split, 'split_rom', fake_split)
+    net.attempt = lambda agent, name, code, slug: {'matched': True}
+    net.reimport_rom('game', root / 'rom.z64', confirmed=True, log=lambda _: None)
+    row = net.store.one('SELECT name, status, matched_source, vram, rom_offset FROM functions WHERE id=?', fid)
+    if paired:
+        assert (row['status'], row['matched_source'], row['vram'], row['rom_offset']) == ('matched', source, 0x80401000, 16)
+    else:
+        assert row is None or row['status'] != 'matched' or row['rom_offset'] != 16
+        assert source in ' '.join(r['text'] for r in net.store.all('SELECT text FROM notes WHERE project_id=?', pid))

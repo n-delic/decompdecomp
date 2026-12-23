@@ -433,7 +433,10 @@ class ImportMixin:
         retained_reimport_snapshot = None
         compatible_analysis = reimport is not None and _same_or_extended_analysis(reimport, rom, analysis_sha1)
         old_verified_analysis = None
-        if reimport is not None and not compatible_analysis:
+        old_analysis_sha1 = json.loads(reimport['config']).get('rom', {}).get('analysis_sha1') if reimport is not None else None
+        if reimport is not None and (not compatible_analysis or old_analysis_sha1 != analysis_sha1):
+            # (also for an analysis that only appended programs: its old functions keep their ROM offsets, which
+            # pair them when programs share addresses, as two programs linked at one address do)
             old_verified_analysis = _verified_original_analysis(reimport, picked)
         if compatible_analysis:
             old_rows = self.project_store(reimport['id']).all(
