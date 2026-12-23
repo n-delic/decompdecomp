@@ -443,12 +443,16 @@ def _keep_rules(source: Path, pin: dict) -> None:
 
 
 def use_shipped_rules() -> None:
-    """Point the library at the pinned release's rules (DECOMP_REPAIR_SHIPPED_RULES), for this process and those it starts. A
-    folder the user named stays, and a library of the user's own runs on the rules compiled into it."""
+    """Point the library at the pinned release's rules (DECOMP_REPAIR_SHIPPED_RULES), for this process and those it starts:
+    with the newer releases' rules this engine reads, once some were taken (app/rule_updates.py). A folder the user named
+    stays, and a library of the user's own runs on the rules compiled into it."""
+    from . import rule_updates
     pin = repair_library_pin()
     if pin is None:
         return
     folder = _rules_folder(pin)
+    if rule_updates.enabled() and rule_updates.live_folder(pin).is_dir():
+        folder = rule_updates.live_folder(pin)
     given = os.environ.get(SHIPPED_RULES)
     if given and Path(given).parent != folder.parent:
         return
@@ -665,9 +669,11 @@ class RepairLibrary:
         self.thread.start()
 
     def _run(self) -> None:
+        from . import rule_updates
         wait = self.delay
         while not self.stopping.wait(wait):
             self._check()
+            rule_updates.maybe_refresh()
             wait = PIN_CHECK_SECONDS
 
     def _check(self) -> None:

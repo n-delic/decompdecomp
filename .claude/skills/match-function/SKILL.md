@@ -19,7 +19,8 @@ description: Match one or a batch of open functions by hand against the running 
   merged decomp-repair PR (nothing is compiled for one), and puts every other repair on the repair list
   (`scripts/repair_queue.py add`), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow. **Stop at the
   merged decomp-repair PR:** don't wait for its release and don't run `tools/pin_library.sh`; the user moves the pin
-  later. Name the rule or family that still needs pinning in your report.
+  later. Name the rule or family that still needs pinning in your report. A JSON rule the pinned engine reads needs no
+  pin: a running app takes it from the library's next release by itself (`app/rule_updates.py`).
 - **A matching session compiles no Rust: no `cargo`, no `rustc`, no `warm_repair.sh claim`.** Matching is light, so any
   number of sessions may run; building repairs is what loads the machine, so it has its own limit, its own queue and its
   own agents ("Building a queued repair", step 5). If you were started to build repairs, you are a builder: go there.
@@ -1559,7 +1560,8 @@ When the user asks to match a batch of open functions that survived the Deep Per
    score and key insight) plus the 3-5 reusable `decomp-repair` repairs they teach (each marked rule, rule plus engine capability, or module with its reason), and wait for user approval
    if requested.
 3. **Land repairs in one PR:** Add all new JSON rules in a single `decomp-repair` PR and merge it; a repair that needs Rust goes on the repair list (step 5). Don't wait
-   for the release or bump the pin: the user moves the pin later; name the families that need it in your report.
+   for the release or bump the pin: a running app takes JSON rules its engine reads from the release by itself; the user
+   moves the pin later for engine changes and modules; name the families that need that in your report.
 4. **Batch-submit to the running app:** Start one lightweight holder (`setup.py <slug> <first_func> --no-sync --holder batch-sub`),
    loop `mcp.py <holder> claim_function` + `mcp.py <holder> suggest` (with the exact `compiler`, `flags`, and `source`)
    for all N functions, then `setup.py stop <holder>` and remove any temporary worktrees.

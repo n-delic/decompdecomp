@@ -26,11 +26,20 @@ RULE_CALL = 'library_registry.run_rule'  # generation_calls.CALLS: how the local
 _RULES = [None, []]  # (what the rule folders were, the rules the Rust library listed then)
 
 
+def _changed(folder):
+    try:
+        return os.stat(folder).st_mtime_ns if folder else None
+    except OSError:
+        return None
+
+
 def library_rules():
     """The pinned Rust library's JSON rules that the installed package's registry does not list (`decompnet.repairs._registry`
     repairs, whose `variants` asks the library), or [] without a built library. Read again when a rule file changes."""
     from decomprepair import rules
-    key = (rules.signature(), os.environ.get('DECOMP_REPAIR_SHIPPED_RULES'), os.environ.get(rules.ENVIRONMENT))
+    shipped = os.environ.get('DECOMP_REPAIR_SHIPPED_RULES')
+    # (its time too: newer releases' rules arrive in that same folder, app/rule_updates.py)
+    key = (rules.signature(), shipped, _changed(shipped), os.environ.get(rules.ENVIRONMENT))
     if _RULES[0] != key:
         try:
             from ..repairs import _registry as rust

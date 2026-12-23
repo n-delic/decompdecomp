@@ -221,7 +221,10 @@ example, `app/guide/repair-rules.md` explains the keys) that the library's regis
 moves into the library by copying its file to `rules/`, and nothing else: no Rust to edit, no cargo build or
 test (the match-function skill, step 5, "Checking a rule"); an engine change or a module is compiled and tested. Nor does
 taking a release that changed only rules compile anything: the app keeps the library it built from the same Rust source and
-reads the release's rules from files (`app/native_library.py`, `use_shipped_rules`). Matching agents compile no Rust; a
+reads the release's rules from files (`app/native_library.py`, `use_shipped_rules`). A running app
+doesn't even wait for the pin for those: every half hour it takes the newest release's new and changed rules that its
+pinned engine reads (`app/rule_updates.py`; `DECOMP_RULE_UPDATES=0` turns it off). So a rule that needs an engine change
+must use something the older engine refuses (a new key or guard), or say in its PR why running it there is harmless. Matching agents compile no Rust; a
 repair that needs it goes on the machine's list (`repair_queue.py`) for a builder, and builds queue under a limit of their
 own (`warm_repair.sh`), so matching needs none.
 
