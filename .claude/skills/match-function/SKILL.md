@@ -404,6 +404,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   `addiu $a3, $sp, K` in branch slots, where ours steps a pointer to an end address:** the element is `*(&buf[0] + i)` or `p[i]` on a pointer
   local, not `buf[i]` (1540 -> 0; decomp-repair `accumulated_element_address_sum`, from m2c's draft
   `m2c_frame_bytes_or_unrolled_for`; docs/learnings/function/ido-o2-buffer-element-address-sum-keeps-counter.md).
+- **IDO `-O2`, `$v1`/`$t0` where the target has `$t0`/`$t1` for values kept across a call whose result is switched on (every `$tN` after one too low),
+  spill slots 8 bytes off, no `andi` anywhere:** the callee returns `u16` (287 -> 29); then its result in an `s32` local with an abs written as a ternary in
+  the comparison, and zero stores as one chain (0). A lower score at `-O3` was a dead end (decomp-repair `switch_subject_callee_u16`,
+  `switch_call_local_float_abs_ternary`, docs/learnings/function/ido-o2-switched-result-u16-callee.md).
 - **IDO `-O2`, a callback table's pointer in `$v1` and its scaled index copied to `$a0` (`move $a0, $t0; beqz $v1; jalr $v1`) where ours has
   `$v0` and `$v1`:** no function pointer local: `if (T[r.type] != NULL) { T[r.type](p); }`, at every callback at once (90 -> 0). `$v0` left
   out after a call whose result is unused means a callee that returns a value, even if its own C is `void` (decomp-repair
