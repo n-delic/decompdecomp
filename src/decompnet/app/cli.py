@@ -977,6 +977,62 @@ def room_cmd(args) -> int:
     return 0
 
 
+def _work_matches(item: dict, args) -> bool:
+    """Whether a Background work row is one `decomp work` was asked about: every filter given must hold."""
+    if args.kind and item.get("kind") != args.kind:
+        return False
+    if args.project and item.get("project") != args.project:
+        return False
+    text = f"{item.get('title', '')} {item.get('detail', '')}".lower()
+    if args.match and args.match.lower() not in text:
+        return False
+    # --deep reads the row's kind and title only: an agent's detail may mention a permuter without being one.
+    if args.deep and not (item.get("kind") == "permuter"
+                          or (item.get("kind") in ("purpose", "job")
+                              and ("permut" in str(item.get("title")).lower() or str(item.get("title")) == "offload"))):
+        return False
+    return True
+
+
+def work_cmd(args) -> int:
+    """The Background work list (what the sidebar's Background work view shows) from the command line: list its rows, or
+    stop the ones a filter picks, as that view's Stop buttons do. Stopping needs a filter, so a bare `work stop`
+    never stops everything; --dry-run says which rows it would stop."""
+    running = _running_app()
+    if running is None:
+        print(f"{edition.NAME} isn't running for {home_dir()}: start it (`decomp`) first", file=sys.stderr)
+        return 1
+    try:
+        rows = [i for i in _ask(running, "/api/background-work", timeout=120).get("items", []) if _work_matches(i, args)]
+        if args.action == "list":
+            for i in rows:
+                print(f"{i.get('kind')}\t{i.get('key')}\t{i.get('project') or '-'}\t{i.get('state')}\t"
+                      f"{'stoppable' if i.get('stoppable') else 'not stoppable'}\t{i.get('title')}: {i.get('detail')}")
+            if not rows:
+                print("no background work matches")
+            return 0
+        if not (args.kind or args.project or args.match or args.deep):
+            print("say what to stop: --deep, --kind, --project or --match (`decomp work list` shows the rows)", file=sys.stderr)
+            return 1
+        rows = [i for i in rows if i.get("stoppable")]
+        for i in rows:
+            label = f"{i.get('kind')} {i.get('title')} ({i.get('project') or 'no project'}, {i.get('key')})"
+            if args.dry_run:
+                print(f"would stop {label}")
+                continue
+            try:
+                _ask(running, "/api/background-work", {"kind": i["kind"], "key": i["key"]})
+                print(f"stopped {label}")
+            except SystemExit as refused:  # one that already finished must not keep the rest running
+                print(f"{label}: {refused}", file=sys.stderr)
+        if not rows:
+            print("nothing stoppable matches")
+    except SystemExit as stopped:
+        print(stopped, file=sys.stderr)
+        return 1
+    return 0
+
+
 def _parse_addr(value: str | None) -> int | None:
     if value is None or not str(value).strip():
         return None
@@ -1354,6 +1410,13 @@ def main(argv: list[str] | None = None) -> int:
     bd.add_argument("--entry", default="", help="next function hex entry address (for split_gap, or alias for --start)")
     bd.add_argument("--note", default="", help="evidence note recorded in repair history")
     bd.add_argument("--dry-run", action="store_true", help="preview only; do not apply")
+    wk = sub.add_parser("work", help="list or stop the running app's Background work (the sidebar's Background work view)")
+    wk.add_argument("action", choices=("list", "stop"))
+    wk.add_argument("--kind", default="", help="only rows of this kind (permuter, purpose, job, drafter, twins, agent, ...)")
+    wk.add_argument("--project", default="", help="only this project's rows (its slug)")
+    wk.add_argument("--match", default="", help="only rows whose title or detail contains this text")
+    wk.add_argument("--deep", action="store_true", help="only Deep Permuter searches: background permuters and permutation, offload jobs")
+    wk.add_argument("--dry-run", action="store_true", help="with stop: say what it would stop")
     dp = sub.add_parser("deep-pass", help="start, stop or check a project's deep pass (the running app does it)")
     dp_sub = dp.add_subparsers(dest="action", required=True)
     dp_start = dp_sub.add_parser("start", help="start the deep pass, as Run deep pass does")
@@ -1423,7 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
     return {"setup": setup, "stop": stop, "diagnostics": diagnostics_cmd, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
             "agents": agents_cmd, "commit": repository_cmd, "push": repository_cmd,
             "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd, "room": room_cmd,
-            "set-aside": set_aside_cmd, "boundary": boundary_cmd, "deep-pass": deep_pass_cmd,
+            "set-aside": set_aside_cmd, "boundary": boundary_cmd, "deep-pass": deep_pass_cmd, "work": work_cmd,
             "install-info": install_info, "hosted-export": hosted_export,
             "judge-worker": judge_worker, "hosted-link": hosted_link,
             "hosted-publish": hosted_publish, "lend-pair": lend_pair}.get(args.cmd, run)(args)
