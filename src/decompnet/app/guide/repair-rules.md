@@ -172,6 +172,9 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   record the local or global `p` is or points at declares `m` with that type. It is false when the record's definition is
   in neither the file nor its header. (Library releases before `nearest`, `member_offset` or `member_declared_as` refuse a
   rule that has them.)
+- `{"derives_from": {"group": "class", "base": "(?P<base>\\w+)"}}` is a C++ class or struct the file declares with a base: `base` must
+  match the first base's name, and `{type_of:base}` writes it (`rules/derived_pointer_copy_from_base_local.json`). (Library
+  releases before this refuse a rule that has it.)
 - `{"asm_matches": "..."}` takes a site only when the target's assembly agrees with it: a multi-line regular expression
   on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
   the text the site captured. `"^addiu (?P<r>\\$\\w+), \\$\\w+, %lo\\({sym}\\)\\naddiu \\$\\w+, (?P=r), {k}$"` asks for
