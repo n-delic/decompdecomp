@@ -1817,6 +1817,14 @@ available; clients reconnect when the host and endpoint return.
 The sharing dialog remembers the address, port and connection type on this computer for new rooms,
 even when closed before sharing. Existing rooms keep their own saved settings.
 
+**Share with your own computers.** With Tailscale running, **Decompile together → Share with my computers** opens a
+private room at this computer's tailnet address in one click. On another computer signed in to the same Tailscale
+account, **Join room…** lists it under "One of your computers is sharing" (the app asks each online computer of the
+account for its open rooms at `/collab/mine`): pick it and the invite link, your name and, when that computer already
+has a project of the game, its copy are filled in. Only a computer that `tailscale whois` shows is on the same account,
+and only on a tailnet address, gets the list; a tunnel never does, and other people's computers and the LAN still need
+the invite link. The game is checked the same way as for any member: it has to be this computer's own copy.
+
 Agent creation in **Add agents** is a background job. Its progress bar, elapsed time and log distinguish
 request acceptance, project/model checks, project preparation, identity reservation and worker launch.
 Closing/reopening the popover retains the in-progress view during the same page session; duplicate

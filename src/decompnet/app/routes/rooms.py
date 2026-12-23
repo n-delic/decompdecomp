@@ -18,7 +18,7 @@ from starlette.responses import JSONResponse, Response
 
 from ... import hostenv
 from ...network import NetworkError
-from .. import collab
+from .. import collab, room_peers
 from ..support import MAX_DISC
 from . import App
 
@@ -53,7 +53,7 @@ def register(app: App) -> None:
                 port = sock.getsockname()[1]
         # The Windows app runs under pythonw, where stdout is None; Uvicorn's default formatter calls stdout.isatty().
         # The app's file logger already records room-server errors, so this server needs no terminal logging.
-        server = uvicorn.Server(uvicorn.Config(collab.host_app(net, net.rooms), host=host, port=port, log_level="warning",
+        server = uvicorn.Server(uvicorn.Config(collab.host_app(net, net.rooms, own_computers=bool(public_port)), host=host, port=port, log_level="warning",
                                                log_config=None, access_log=False))
         threading.Thread(target=server.run, daemon=True, name=f"collab-{port}").start()
         for _ in range(100):
@@ -144,6 +144,16 @@ def register(app: App) -> None:
             return await (app.ui_call or call)(snapshot)
         except (NetworkError, OSError) as error:
             return fail(error)
+
+    @mcp.custom_route("/api/collab/mine", methods=["GET"])
+    async def api_collab_mine(request: Request) -> Response:
+        """Rooms your other computers on the tailnet are sharing, for the Join dialog's "My computers" list."""
+        if (bad := guard(request)):
+            return bad
+        def look():
+            with net.progress.view():
+                return room_peers.mine(net)
+        return JSONResponse(await call(look))
 
     @mcp.custom_route('/api/collab/matches', methods=['GET','POST'])
     async def api_room_matches(request: Request) -> Response:

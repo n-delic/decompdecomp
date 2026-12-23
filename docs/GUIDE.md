@@ -228,6 +228,7 @@ of the game.
 | :-- | :-- |
 | **Access** | A private room needs the invite link. A public room needs only the address. You can approve each new member. |
 | **Address** | A free Cloudflare quick tunnel, or your own address: LAN, Tailscale or a server. A room on your own address keeps its link after a restart. |
+| **Your own computers** | **Share with my computers** opens a private room at your tailnet address. Your other computers on the same Tailscale account list it in **Join room…**, with no link to paste. |
 | **Host controls** | See who is online, let people in, remove members, make a new invite link, stop sharing. |
 | **Load on the host** | Members compile their own attempts. The host compiles only to verify matches. |
 | **Projects** | ROM projects, GameCube, Wii and PC projects from scratch, and forks of public decomps. |

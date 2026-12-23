@@ -59,14 +59,9 @@ def accepting(address: str) -> bool:
         return False
 
 
-def peers(probe=accepting) -> dict:
-    """The online computers signed in to this computer's Tailscale account, for the Lend computers dropdown:
-    {"tailscale": whether Tailscale answered, "peers": [{"name", "address", "os", "accepting"}]}, those accepting
-    helpers first. Phones and offline computers are left out; `accepting` is a quick look at whether the computer
-    runs a lending server (so it is False for one that is online but not accepting helpers)."""
-    status = collab.tailscale_status()
-    if status is None:
-        return {"tailscale": False, "peers": []}
+def own_computers(status: dict) -> list[dict]:
+    """The online computers signed in to the same Tailscale account as this one, phones left out:
+    [{"name", "address" (its tailnet name), "os"}] from a `tailscale status --json` answer."""
     mine = (status.get("Self") or {}).get("UserID")
     found = []
     for peer in (status.get("Peer") or {}).values():
@@ -75,6 +70,18 @@ def peers(probe=accepting) -> dict:
                 or str(peer.get("OS", "")).lower() in PHONES):
             continue
         found.append({"name": dns.split(".")[0], "address": dns, "os": peer.get("OS", "")})
+    return found
+
+
+def peers(probe=accepting) -> dict:
+    """The online computers signed in to this computer's Tailscale account, for the Lend computers dropdown:
+    {"tailscale": whether Tailscale answered, "peers": [{"name", "address", "os", "accepting"}]}, those accepting
+    helpers first. Phones and offline computers are left out; `accepting` is a quick look at whether the computer
+    runs a lending server (so it is False for one that is online but not accepting helpers)."""
+    status = collab.tailscale_status()
+    if status is None:
+        return {"tailscale": False, "peers": []}
+    found = own_computers(status)
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
         for item, yes in zip(found, pool.map(lambda item: probe(f"http://{item['address']}:{PORT}"), found)):
             item["accepting"] = bool(yes)

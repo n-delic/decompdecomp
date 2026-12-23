@@ -1,0 +1,78 @@
+"""Rooms your own computers are sharing, for the Join dialog's "My computers" list (docs/FEATURES.md, "Share with
+your own computers").
+
+A computer that shares a room at its tailnet address answers /collab/mine (collab.host_app) for any computer signed in
+to the same Tailscale account, with the room and its invite. This module asks each of this computer's online peers, so
+the Join dialog can offer "Game, on studio" instead of an invite link to paste. The game still has to be this
+computer's own copy of exactly the host's, checked when joining, so nothing about the game travels.
+"""
+from __future__ import annotations
+
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+
+from . import collab, forkroom, lend
+
+ROOM_PORT = 6481  # where a room shared at a tailnet address listens unless the host chose another
+PROBE_SECONDS = 1.5
+
+
+def ask(address: str) -> list[dict]:
+    """The rooms the computer at `address` shares with its own account's computers, or [] when it shares none,
+    isn't running decompdecomp or won't say."""
+    try:
+        reply = httpx.get(f"http://{address}:{ROOM_PORT}/collab/mine", timeout=PROBE_SECONDS)
+        rooms = reply.json().get("rooms") if reply.status_code == 200 else []
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return []
+    return [r for r in rooms or [] if isinstance(r, dict) and r.get("room") and r.get("invite") and r.get("address")]
+
+
+def local_games(net) -> dict[str, dict]:
+    """sha1 -> {"slug", "rooms": the rooms that project is already joined to} for this computer's projects, read
+    without opening any project that isn't open already (a game this computer has is joined without choosing a file)."""
+    found: dict[str, dict] = {}
+    for row in net.store.all("SELECT id, slug FROM projects"):
+        cfg = net.peek_project(row["id"], "SELECT config FROM projects WHERE id=?", row["id"])
+        cfg = json.loads(cfg["config"]) if cfg else {}
+        if sha1 := forkroom.project_identity(cfg):
+            item = found.setdefault(sha1, {"slug": row["slug"], "rooms": set()})
+            if room := (cfg.get("link") or {}).get("room"):
+                item["rooms"].add(room)
+    return found
+
+
+def suggested_name(self_name: str) -> str:
+    """This computer's tailnet name as a member name (letters, digits, - and _, at most 24)."""
+    return re.sub(r"[^A-Za-z0-9_-]", "-", self_name.split(".")[0])[:24].strip("-")
+
+
+def mine(net, status: dict | None = None, ask=ask) -> dict:
+    """{"tailscale": whether Tailscale answered, "name": a member name for this computer, "computers": [{"name",
+    "rooms": [{"room", "title", "game_code", "kind", "functions", "matched", "link", "have", "joined"}]}]} for
+    each online computer of this Tailscale account that shares a room. `have` is this computer's own project of
+    that game (its copy is used, so no file is asked for); `joined`: this computer is already in that room."""
+    status = collab.tailscale_status() if status is None else status
+    if status is None:
+        return {"tailscale": False, "name": "", "computers": []}
+    found = lend.own_computers(status)
+    games = local_games(net) if found else {}
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
+        answers = list(pool.map(lambda computer: ask(computer["address"]), found))
+    computers = []
+    for computer, rooms in zip(found, answers):
+        out = []
+        for r in rooms:
+            mine_ = games.get(r.get("sha1") or "")
+            out.append({k: r.get(k) for k in ("room", "title", "game_code", "region", "kind", "functions", "matched")}
+                       | {"link": f"{r['address']}/join/{r['invite']}#room={r['room']}",
+                          "have": mine_["slug"] if mine_ else None,
+                          "joined": bool(mine_ and r["room"] in mine_["rooms"])})
+        if out:
+            computers.append({"name": computer["name"], "rooms": out})
+    computers.sort(key=lambda c: c["name"])
+    return {"tailscale": True, "name": suggested_name(((status.get("Self") or {}).get("DNSName") or "").rstrip(".")),
+            "computers": computers}

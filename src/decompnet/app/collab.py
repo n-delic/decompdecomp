@@ -438,8 +438,10 @@ class Room:
         return out
 
 
-def host_app(net, rooms: dict[str, Room]) -> Starlette:
-    """The public side of a shared project, served through the tunnel."""
+def host_app(net, rooms: dict[str, Room], own_computers: bool = False) -> Starlette:
+    """The public side of a shared project, served through the tunnel. `own_computers`: also answer
+    /collab/mine for computers signed in to this computer's own Tailscale account (only the server that listens
+    on the network sets it: behind a tunnel every caller looks local, so a tunnel never lists anything)."""
 
     def room_for(request: Request) -> Room:
         if getattr(net, "shutting_down", False):
@@ -634,7 +636,31 @@ def host_app(net, rooms: dict[str, Room]) -> Starlette:
                        (json.dumps(children), room.proj['id']))
         return {"ok": True}
 
+    def mine(request: Request):
+        """The open rooms reachable at an address of this computer's, with their invites, for another computer of the
+        same Tailscale account: the invite link they would otherwise be sent."""
+        if not own_computers or not same_account(request.client.host if request.client else ""):
+            return JSONResponse({"error": "this list is only for your own computers on the tailnet"}, status_code=403)
+        found = []
+        for room in list(rooms.values()):
+            c = room.cfg.get("collab") or {}
+            if not c.get("open") or c.get("mode") != "address" or not c.get("address"):
+                continue
+            code = "open" if c.get("visibility") == "public" else c.get("code", "")
+            try:
+                info = hello(room, None, {"invite": code})
+            except NetworkError:
+                continue
+            found.append({k: info.get(k) for k in ("room", "kind", "title", "game_code", "region", "sha1",
+                                                   "functions", "matched", "members")}
+                         | {"address": c["address"].rstrip("/"), "invite": code})
+        return JSONResponse({"rooms": found}, headers={"Cache-Control": "no-store"})
+
+    async def mine_endpoint(request: Request):
+        return await anyio.to_thread.run_sync(mine, request)
+
     routes = [
+        Route("/collab/mine", mine_endpoint),
         Route("/collab/hello", endpoint(hello, auth=False)),
         Route("/collab/join", endpoint(join, auth=False), methods=["POST"]),
         Route("/collab/state", endpoint(state)),
@@ -1683,6 +1709,36 @@ def tailscale_owner() -> str | None:
     each of your other computers), or None when it isn't known."""
     me = ((tailscale_status() or {}).get("Self") or {})
     return str(me["UserID"]) if me.get("UserID") else None
+
+
+_accounts: dict[str, tuple[float, bool]] = {}
+
+
+def same_account(ip: str) -> bool:
+    """Whether `ip` is another computer signed in to this computer's own Tailscale account: it must be a tailnet
+    address, and `tailscale whois` must name the account this computer is signed in to. Cached for a minute."""
+    import ipaddress
+
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if not (addr in ipaddress.ip_network("100.64.0.0/10") or addr in ipaddress.ip_network("fd7a:115c:a1e0::/48")):
+        return False
+    at, known = _accounts.get(ip, (0.0, False))
+    if time.time() - at < 60:
+        return known
+    ts, owner, ok = tailscale_program(), tailscale_owner(), False
+    if ts and owner:
+        try:
+            res = subprocess.run([ts, "whois", "--json", ip], capture_output=True, text=True, timeout=5,
+                                 encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+            who = (json.loads(res.stdout).get("UserProfile") or {}).get("ID")
+            ok = who is not None and str(who) == owner
+        except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+            ok = False
+    _accounts[ip] = (time.time(), ok)
+    return ok
 
 
 def _local_addresses() -> list[dict]:

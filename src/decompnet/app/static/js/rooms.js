@@ -235,6 +235,7 @@ function renderHost(box, info) {
       info = {...info, mode: saved.mode === "address" ? "address" : info.mode,
         address: typeof saved.address === "string" ? saved.address : "", port: saved.port || info.port};
     }
+    const tailnetAddress = (info.addresses || []).find((a) => /^Tailscale/.test(a.label));
     const sugg = (info.addresses || []).map((a) => `<button type="button" class="chip" data-addr="${esc(a.address)}">${esc(a.label)}: <span>${esc(a.address)}</span></button>`).join("");
     setHtml(box, `${teamJoinHtml()}${intro}${info.was_sharing ? `<div class="notice"><span>${info.changing_address ? "Choose a reachable fixed address. The room stays online while you edit; members and the invite will be kept." : info.restore_error ? `Automatic room restore failed: ${esc(info.restore_error)}. Retry below; members and the invite are kept.` : "This saved room is not online. Reopen it below; members and the invite are kept."}</span></div>` : ""}
       <div class="setup-group"><h3>How teammates reach this computer</h3>
@@ -244,7 +245,7 @@ function renderHost(box, info) {
           <label class="field"><span>The address teammates use (the room listens on port <input id="addrPort" class="mono port" type="number" value="${info.port || ROOM_PORT}">)</span><input id="addrIn" class="mono" placeholder="http://192.168.1.20:6481" value="${esc(info.address || "")}"></label>
           <div class="chips">${sugg}</div></div></div>
       ${opts(info)}
-      <div class="row"><button class="ghost" data-room-matches>Review pending matches</button><button class="primary" id="startShare" type="button">${info.changing_address ? "Use this address" : "Start sharing"}</button>${info.changing_address ? `<button class="ghost" id="cancelAddress" type="button">Keep current link</button>` : ""}</div><pre class="joblog" id="shareLog" hidden></pre>`);
+      <div class="row"><button class="ghost" data-room-matches>Review pending matches</button><button class="primary" id="startShare" type="button">${info.changing_address ? "Use this address" : "Start sharing"}</button>${tailnetAddress && !info.changing_address ? `<button class="ghost" id="shareMine" type="button" title="Opens the room at ${esc(tailnetAddress.address)}. Your other computers on this Tailscale account list it under Join → one of your computers, with no invite link to send.">Share with my computers</button>` : ""}${info.changing_address ? `<button class="ghost" id="cancelAddress" type="button">Keep current link</button>` : ""}</div><pre class="joblog" id="shareLog" hidden></pre>`);
     wireRoomMatchReview(box);
     wireTeamJoin(box);
     if (info.changing_address) box.querySelector('#cancelAddress').onclick = async () => {
@@ -255,6 +256,16 @@ function renderHost(box, info) {
     box.querySelectorAll("[data-addr]").forEach((b) => { b.onclick = () => { box.querySelector("#addrIn").value = b.dataset.addr; rememberRoomAddress(box); }; });
     ["#addrIn", "#addrPort"].forEach((id) => { box.querySelector(id).oninput = () => rememberRoomAddress(box); });
     box.querySelectorAll("[data-vis]").forEach((b) => { b.onclick = () => box.querySelectorAll("[data-vis]").forEach((x) => x.classList.toggle("on", x === b)); });
+    const shareMine = box.querySelector("#shareMine");
+    if (shareMine) shareMine.onclick = () => {  // the usual case in one click: a private room at this computer's tailnet address
+      box.querySelector('[name="mode"][value="address"]').checked = true;
+      box.querySelector("#addrBox").hidden = false;
+      box.querySelector("#addrIn").value = tailnetAddress.address;
+      box.querySelector("#addrPort").value = ROOM_PORT;
+      box.querySelectorAll("[data-vis]").forEach((x) => x.classList.toggle("on", x.dataset.vis === "private"));
+      rememberRoomAddress(box);
+      box.querySelector("#startShare").click();
+    };
     box.querySelector("#startShare").onclick = async () => {
       const mode = box.querySelector('[name="mode"]:checked')?.value || "tunnel";
       const visibility = box.querySelector("[data-vis].on")?.dataset.vis || "private";
@@ -374,6 +385,8 @@ function joinProblem({ link, name, copy, own }) {
 function openJoin(project = null) {
   project = typeof project === "string" ? project : null;
   const body = dialog("Join a team's room", `<p class="muted">${project ? "Using the game copy already stored in your current project. Paste the invite link or public room address; decompdecomp will check your game matches the host's." : "Paste the invite link (or a public room's address), then pick <b>your own copy</b> of the same game. decompdecomp checks it's identical to the host's; your copy itself is never sent."}</p>
+    <div id="jMine" hidden><label class="field"><span>One of your computers is sharing</span><select id="jMineRoom"></select></label>
+      <p class="muted small" id="jMineNote"></p></div>
     <label class="field"><span>Invite link</span><input id="jLink" class="mono" placeholder="https://….trycloudflare.com/join/…"></label>
     <label class="field"><span>Your name in the room</span><input id="jName" maxlength="24" placeholder="e.g. alex"></label>
     <label class="field" ${project ? "hidden" : ""}><span>Your copy of the game: its path on this computer (it's read where it is)</span><span class="pick-row"><input id="jPath" class="mono" placeholder="/home/you/games/game.iso"><button class="ghost small-btn" type="button" data-pick="file" data-for="jPath" data-title="Your copy of the game">Choose…</button></span></label>
@@ -381,12 +394,13 @@ function openJoin(project = null) {
     <p class="muted small">A GameCube, Wii or PC project comes with its whole source tree from the host, and is then built here with your copy and your compilers: the first time takes a few minutes.</p>
     <p class="muted small">If you have saved work, the host checks it before sharing it. This can take a few minutes; progress below shows the current stage and function.</p>
     <div class="row"><button class="primary" id="jGo" type="button" disabled>Join</button><span class="muted small" id="jWhy"></span></div><pre class="joblog" id="jLog" hidden></pre>`);
-  const fields = () => ({ link: $("jLink").value, name: $("jName").value, copy: project || $("jPath").value.trim(), own: $("jOwn").checked });
+  let mineProject = null;  // your own project of the game a picked room is for: its copy is used, so no file is asked for
+  const fields = () => ({ link: $("jLink").value, name: $("jName").value, copy: project || mineProject || $("jPath").value.trim(), own: $("jOwn").checked });
   // the sentence waits until something is typed: a fresh dialog shouldn't open on a complaint
   const check = () => { const f = fields(), why = joinProblem(f); $("jGo").disabled = !!why; $("jWhy").textContent = f.link.trim() || f.name ? why : ""; };
   body.querySelectorAll("input").forEach((el) => { el.oninput = check; el.onchange = check; });
   body.querySelector("#jGo").onclick = async () => {
-    const existingProject = typeof project === "string" ? project : null;
+    const existingProject = (typeof project === "string" ? project : null) || mineProject;
     const path = $("jPath").value.trim();
     if (joinProblem(fields())) return check();
     const log = body.querySelector("#jLog");
@@ -404,6 +418,31 @@ function openJoin(project = null) {
       location.hash = `#/p/${res.slug}`;
       toast("Joined the room.", "match");
     } catch (e) { showJobError(log, e.message); } finally { finish(); if ($("jLog") === log) check(); }
+  };
+  loadMyComputers(body, project, (room, name, have) => {
+    $("jLink").value = room ? room.link : "";
+    mineProject = room && !project ? have : null;
+    $("jPath").closest("label").hidden = !!(project || mineProject);
+    if (room && !$("jName").value) $("jName").value = name;
+    check();
+  });
+}
+
+/* The Join dialog's "one of your computers is sharing" list: the rooms your other computers on the tailnet share, so
+   there is no invite link to paste (collab.mine). Hidden when Tailscale isn't running or none of them shares one. */
+async function loadMyComputers(body, project, choose) {
+  let found;
+  try { found = await api("/api/collab/mine"); } catch { return; }
+  if (!found.tailscale || !body.isConnected) return;
+  const rooms = found.computers.flatMap((c) => c.rooms.map((r) => ({ ...r, computer: c.name })));
+  const box = body.querySelector("#jMine"), pick = body.querySelector("#jMineRoom"), note = body.querySelector("#jMineNote");
+  if (!rooms.length) return;
+  pick.innerHTML = `<option value="">Choose a room…</option>` + rooms.map((r, i) => `<option value="${i}" ${r.joined ? "disabled" : ""}>${esc(r.title || r.room)} · on ${esc(r.computer)}${r.joined ? " (you're already in)" : ""}</option>`).join("");
+  box.hidden = false;
+  pick.onchange = () => {
+    const room = rooms[Number(pick.value)];
+    note.textContent = !room ? "" : room.have && !project ? "You already have this game here, so its copy is used." : "";
+    choose(room || null, found.name, room ? room.have : null);
   };
 }
 
