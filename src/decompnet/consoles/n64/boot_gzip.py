@@ -347,8 +347,8 @@ def add(config, workdir, image, rom, boot_ranges, log):
                          [start + data_start, 'data', f'{name}_early_data'], [start + code_resume, 'c', name]]
             else:
                 parts = [[start, 'data', f'{name}_startup_data'], [start + boot_chunked_bits.code_start(vram, text), 'c', name]]
-        elif rnx and any(vram == p[0] for p in rnx):
-            parts = [[start, 'data', f'{name}_startup_data'], [start + boot_rnx.CODE_START, 'c', name]]
+        elif rnx and any(vram == p[0] and len(text) == len(p[1]) for p in rnx):
+            parts = [[start, 'data', f'{name}_startup_data'], [start + boot_rnx.code_start(text), 'c', name]]
         elif byte_lz and any(vram == p[0] for p in byte_lz):
             parts = [[start, 'data', f'{name}_startup_data'], [start + 64, 'c', name]]
         elif two_bit_start:
