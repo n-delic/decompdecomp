@@ -150,6 +150,19 @@ A rule is a JSON object. This is the library's own `abs_idiom` rule, four sites 
   the function's body from its opening brace up to the site, and `body_through` in the body up to the site's end, the
   site included. `{group}` in it is the text the site captured, as in `asm_matches`. `lacks` does not look at what the
   rule's earlier sites took. `{"body_before": {"lacks": "\\breturn\\b"}}` is "nothing returns before here".
+- A body site with `"nearest": "^[ \\t]*{v} = (?P<load>[^;=]+);"` reads the statement that gave a local its value: a
+  multi-line regular expression whose last match before the site lends the site its named groups, for `replace`, the
+  guards and the other keys (`{group}` in it is the text the site captured; its own group names must be new). The match
+  counts only when every path to the site passed it: not in a block that has closed since, no label between, and nothing
+  it captured assigned since. A site without such a match is left alone.
+- `{"member_offset": {"record": "t", "member": "f", "from": "k", "offset": "x"}}` holds when the literal `x` captured is
+  the literal `k` plus the place of member `f` in the record type `t` (a `typedef struct` of the file or its header):
+  `*(f32 *)(o + 0xF0)` is the `x` of the record at `o + 0xC0`. With `"type": "g"` the type `g` captured must also be the
+  member's own (`rules/biased_record_view_member_update.json` uses both keys).
+- `{"member_declared_as": {"base": "p", "member": "m", "type": "u8 \\[[^\\]]*\\]"}}` is `declared_as` for a member: the
+  record the local or global `p` is or points at declares `m` with that type. It is false when the record's definition is
+  in neither the file nor its header. (Library releases before `nearest`, `member_offset` or `member_declared_as` refuse a
+  rule that has them.)
 - `{"asm_matches": "..."}` takes a site only when the target's assembly agrees with it: a multi-line regular expression
   on the target's code, one instruction a line with single spaces (`addiu $t6, $t6, %lo(D_80012340)`), where `{group}` is
   the text the site captured. `"^addiu (?P<r>\\$\\w+), \\$\\w+, %lo\\({sym}\\)\\naddiu \\$\\w+, (?P=r), {k}$"` asks for
