@@ -20,3 +20,9 @@ Controlled, from the m2c draft after the address symbols and the `resolve_entry`
 
 Failed without effect on the two last rows: a `do { } while (0)` between the load and the add, a `u32` pointer
 variable, a temporary for the offset, ternaries, declaration order (all 720 orders).
+
+A second function, 34 instructions (resolve a handle, call a test with the parameter, compare a 24-bit field of the
+resolved record with the parameter's, call once): the same two edits, 45 -> 0, with a braced helper `if` and a last
+`if` guarding one call without braces, which the rule did not take until decomp-repair #4919. A `do { } while (0)`
+around the helper's base read scored 60 here (45 without), and the `u32` bit-fields' compare needs `(u32)` on one
+side (`bhs`; without it they promote to `int` and compare signed).
