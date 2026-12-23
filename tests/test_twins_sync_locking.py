@@ -188,3 +188,53 @@ def test_batched_twin_indexing_chunks_writes_and_skips_unchanged(tmp_path, monke
     tx_calls = 0
     net.twins.index_function(proj, fids[0])
     assert tx_calls == 0
+
+
+def _after_match_worker(monkeypatch, pairs):
+    from decompnet.app import twins
+
+    sleeps = []
+    monkeypatch.setattr(twins.time, 'sleep', sleeps.append)
+    monkeypatch.setattr('decompnet.app.workers.lower_priority', lambda: None)
+    monkeypatch.setattr('decompnet.app.maintenance.slot', lambda: nullcontext())
+    monkeypatch.setattr('decompnet.app.maintenance.checkpoint', lambda: None)
+    monkeypatch.setattr('decompnet.app.similar_matches.after_match', lambda *a: 0)
+    class InlineThread:
+        def __init__(self, *, target, **kwargs):self.target = target
+        def start(self):self.target()
+    monkeypatch.setattr(twins.threading, 'Thread', InlineThread)
+    net = SimpleNamespace(links={}, store=SimpleNamespace(_local=threading.local()))
+    worker = twins.Twins(net)
+    monkeypatch.setattr(worker, 'pairs', pairs)
+    return worker, sleeps
+
+
+def test_a_failed_after_match_batch_is_tried_again(monkeypatch):
+    """A same-game twin with identical bytes waited hours for the next full pass: its donor's after-match batch failed
+    once (a timed-out shared wait for the fingerprints) and was dropped."""
+    from decompnet.app import twins
+
+    batches = []
+    def pairs(proj, batch):
+        batches.append(set(batch))
+        if len(batches) == 1:
+            raise TimeoutError('Shared metadata wait timed out: key=twin-prints')
+        return []
+    worker, sleeps = _after_match_worker(monkeypatch, pairs)
+    worker.after_match({'id': 1, 'slug': 'game'}, 7)
+    assert batches == [{7}, {7}]
+    assert sleeps[1] == twins.AFTER_MATCH_BACKOFF  # a pause before the retry
+    assert 1 not in worker._busy and not worker._queue.get(1)
+
+
+def test_an_after_match_batch_that_keeps_failing_is_left_for_the_full_pass(monkeypatch):
+    from decompnet.app import twins
+
+    batches = []
+    def pairs(proj, batch):
+        batches.append(set(batch))
+        raise TimeoutError('Shared metadata wait timed out')
+    worker, _ = _after_match_worker(monkeypatch, pairs)
+    worker.after_match({'id': 1, 'slug': 'game'}, 7)
+    assert len(batches) == twins.AFTER_MATCH_RETRIES + 1
+    assert 1 not in worker._busy and not worker._queue.get(1)

@@ -61,6 +61,8 @@ LABELS_BACK, LABEL_REACH = 64, 0x10000  # rom_renames looks this many labels dow
 SQL_CHUNK = 500  # ids per IN (...): under SQLite's limit of variables in one statement
 PRINTS_OF_LIMIT = 256  # functions whose fingerprints are made on their own (Twins.prints_of); more: the whole set
 WHY_CHARS = 300  # how much of a compiler's message a miss keeps
+AFTER_MATCH_RETRIES = 3  # times a failed after-match batch is put back before it waits for the next full pass
+AFTER_MATCH_BACKOFF = 30  # seconds before the retry, times the failures so far (at most 5 minutes)
 UNDECLARED_RETRIES = 4  # names a fork twin's file declares later, declared and built again, at most
 _GENERATED = ("__dt__", "__ct__", "__sinit", "__vt__")  # C++ code the compiler writes: nothing to copy
 
@@ -2297,9 +2299,10 @@ class Twins:
         def work() -> None:
             from .workers import lower_priority
             lower_priority()
+            failures = 0
             try:
                 while True:
-                    time.sleep(2)
+                    time.sleep(2 if not failures else min(AFTER_MATCH_BACKOFF * failures, 300))
                     with self._lock:
                         batch = self._queue.pop(proj["id"], set())
                         if not batch:
@@ -2316,11 +2319,28 @@ class Twins:
                                 self.run(proj["slug"], only=batch)
                                 # Leave the full pass's ordering in place while it is still running.
                                 self.update_boosts(proj, pending=self._full_running(proj["slug"]))
+                            failures = 0
                             # and their look-alikes: the donor's C with their names, constants and its profile
-                            from . import similar_matches
-                            similar_matches.after_match(self, proj, batch)
+                            # (their own trials are cached as misses; a failure here does not retry the twins)
+                            try:
+                                from . import similar_matches
+                                similar_matches.after_match(self, proj, batch)
+                            except Exception as e:
+                                log.info("look-alikes after a match: %s", e)
                     except Exception as e:
-                        log.info("twins after a match: %s", e)
+                        # A failed batch used to be gone until the next full pass: a twin with identical bytes and
+                        # relocations waited three hours under load (a timed-out shared wait for the fingerprints
+                        # is the likely failure). Put it back and try again after a pause, a few times.
+                        failures += 1
+                        if failures <= AFTER_MATCH_RETRIES:
+                            log.warning("twins after a match (%s, %d functions), trying again: %s",
+                                        proj["slug"], len(batch), e)
+                            with self._lock:
+                                self._queue[proj["id"]].update(batch)
+                        else:
+                            log.warning("twins after a match (%s): %d functions left for the next full pass: %s",
+                                        proj["slug"], len(batch), e)
+                            failures = 0
             finally:
                 with self._lock:
                     self._busy.discard(proj["id"])
