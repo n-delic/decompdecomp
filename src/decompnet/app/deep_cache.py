@@ -22,6 +22,7 @@ import weakref
 from pathlib import Path
 
 from ..hostenv import NO_WINDOW
+from . import deep_memory
 
 log = logging.getLogger("decompdecomp")
 
@@ -103,6 +104,7 @@ class Cache:
             self.process = subprocess.Popen([str(exe), 'deep-cache', '--db', self.path], stdin=subprocess.PIPE,
                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
                                             creationflags=NO_WINDOW)
+            deep_memory.watch(self.process)
         except OSError as error:
             log.warning('The deep search cache could not start (%s); deep searches compile every candidate.', error)
             self.failed_at = time.monotonic()

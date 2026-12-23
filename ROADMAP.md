@@ -3582,6 +3582,8 @@ adaptive routing. Configured queues do not batch unfiltered neighbours.
 - **macOS signed/notarized** distribution and a menu bar tray icon.
 - **macOS CPU and file-size caps** for compiler processes (Linux uses prlimit; macOS has the memory watchdog,
   `limits.CompilerMemoryWatchdog`).
+- **A Deep Permuter memory ceiling on Windows**: its search processes are held to half the computer's RAM together on
+  macOS and Linux (`app/deep_memory.py`); Windows has no process-memory reader there yet.
 - **Windows memory caps** for compilers and project builds: the Job Object each one already runs in (`limits.attach_job`,
   which stops the whole tree at the time limit) can also cap its memory, as Linux's scopes and macOS's watchdog do.
 

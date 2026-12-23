@@ -31,10 +31,10 @@ import time
 from collections import deque
 from pathlib import Path
 
-from .. import permuter_claims
+from .. import limits, permuter_claims
 from ..hostenv import NO_WINDOW
 from ..network import Network, NetworkError
-from . import error_reports, lane_status, process_names
+from . import deep_memory, error_reports, lane_status, process_names
 
 log = logging.getLogger("decompdecomp")
 
@@ -656,6 +656,7 @@ class _Child:
                                             encoding='utf-8', bufsize=1, env=environment, creationflags=NO_WINDOW)
         except OSError as error:
             raise Unavailable(f'the Rust search could not start ({error})') from error
+        deep_memory.watch(self.process)
         self.events, self.errors = queue.Queue(), deque(maxlen=12)
         _readers(self.process, self.events, self.errors)
 
@@ -812,6 +813,7 @@ class LaneServer:
         self.process = subprocess.Popen([process_names.rust(exe, LANES_SUBCOMMAND, self.owner), LANES_SUBCOMMAND], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1,
                                         env=environment, creationflags=NO_WINDOW)
+        deep_memory.watch(self.process)
         self.lock = threading.Lock()
         self._write_lock = threading.Lock()  # stdin I/O only — never acquired by `_out`, preventing AB-BA pipe deadlocks
         self.ident = 0
@@ -1775,6 +1777,10 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
             if state['done'] is None:
                 code = process.wait()
                 tail = '; '.join(errors) or 'no output'
+                if limits.killed_for_memory(code):
+                    # not Unavailable: the Python search would make the same candidates again
+                    raise NetworkError('The search process was stopped for using too much memory (the Deep Permuter may use '
+                                       'half of this computer\'s). This function was not finished; the others carry on.')
                 raise Unavailable(f'the Rust search stopped unexpectedly (exit {code}: {tail})')
             return
         kind = event.get('type')

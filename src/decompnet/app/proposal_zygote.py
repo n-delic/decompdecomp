@@ -62,6 +62,8 @@ def address():
         process = subprocess.Popen([process_names.python('deep-proposals'), '-m', 'decompnet.app.proposal_zygote', path],
                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                    env={**os.environ, 'DECOMP_PROPOSAL_WORKER': '1'}, start_new_session=True)
+        from . import deep_memory
+        deep_memory.watch(process)
         _owned = (process, path)
         return path
 

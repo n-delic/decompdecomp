@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import limits
 from ..hostenv import NO_WINDOW, stop_process_tree
 from ..network import NetworkError
-from . import process_names
+from . import deep_memory, process_names
 from .proposal_crashes import Crashes
 from .purpose_work import Executor
 
@@ -47,6 +47,7 @@ class Worker:
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=NO_WINDOW,
                 env={**os.environ,'DECOMP_PROPOSAL_WORKER':'1','DECOMP_PROPOSAL_STAGE_FILE':self.stage_file},
                 start_new_session=os.name!='nt')
+        deep_memory.watch(self.process)
         self.lines = queue.Queue(maxsize=1)
         self.closed = threading.Event()
         self.errors = deque(maxlen=30)  # the worker's last words, for when it stops unexpectedly

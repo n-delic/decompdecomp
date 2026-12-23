@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from .. import permuter_claims
 from ..hostenv import NO_WINDOW, stop_process_tree
 from ..network import NetworkError
-from . import edition, process_names, workers
+from . import deep_memory, edition, process_names, workers
 
 log = logging.getLogger("decompdecomp")
 # Shared modules can be imported lazily after an update. Replace the child when
@@ -38,7 +38,7 @@ WATCHED = ("read_cache.py", "metadata_rows.py", "function_rows.py", "candidate_s
            "app/target_guard_width_diff_repairs.py", "app/target_guard_width_repairs.py",
            "app/target_edge_diff_repairs.py", "app/target_edge_repairs.py",
            "app/target_schedule_diff_repairs.py", "app/target_schedule_repairs.py",
-           "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py", "app/library_sweep.py", "app/rust_permuter.py")
+           "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py", "app/library_sweep.py", "app/rust_permuter.py", "app/deep_memory.py")
 POLL_SECONDS = 1
 STOP_SECONDS = 5
 STATUS_WAIT = 0.25  # how long a status read waits for the lock before it answers with the last status
@@ -332,7 +332,7 @@ class PermuterWorker:
             process = subprocess.Popen([process_names.python("permuter-worker"), "-m", "decompnet.app.permuter_worker", "--child", db, home],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                        bufsize=0, creationflags=NO_WINDOW, start_new_session=os.name != "nt")
-        self._process = process
+        self._process = deep_memory.watch(process)
         self._idle_since = None
         if not self._watch_started:
             self._watch_started = True

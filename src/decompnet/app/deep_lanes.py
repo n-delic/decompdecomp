@@ -35,7 +35,7 @@ from pathlib import Path
 
 from ..hostenv import NO_WINDOW
 from ..network import NetworkError
-from . import deep_throughput, process_names
+from . import deep_memory, deep_throughput, process_names
 
 log = logging.getLogger('decompdecomp')
 METRIC_SECONDS = .5  # how often a child reports its compile counters (the pass's live rates)
@@ -133,6 +133,7 @@ class Lane:
             # of the app's processor than everything else together on a pass with 288 search threads.
             self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                             env=child_env, creationflags=NO_WINDOW)
+        deep_memory.watch(self.process)
         self.messages = queue.Queue()  # (messages for no subscribed turn)
         self.turns = {}  # ident -> the queue of that turn's messages (a coordinator runs several turns at once)
         self.lock = threading.Lock()

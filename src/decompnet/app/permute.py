@@ -47,7 +47,16 @@ from ..network import NetworkError
 from ..permuter import MUTATIONS, mutate
 from ..project import compiler_for
 from ..repair_feedback import trial as repair_trial
-from . import deep_line_order, draft_repairs, float_literal_words, local_claims, repair_asm, switch_tables, workers
+from . import (
+    deep_line_order,
+    deep_memory,
+    draft_repairs,
+    float_literal_words,
+    local_claims,
+    repair_asm,
+    switch_tables,
+    workers,
+)
 from .lost_labels import lost_labels
 from .trial_bookkeeping import buffered
 
@@ -257,6 +266,7 @@ class Generator:
         self.proc = subprocess.Popen(argv or generator_argv(slug), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL,
                                      creationflags=NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+        deep_memory.watch(self.proc)
         # Windows select() accepts sockets only. A reader thread also gives pipe reads a deadline there.
         self._closed = threading.Event()
         self._lines = queue.Queue(maxsize=32)
