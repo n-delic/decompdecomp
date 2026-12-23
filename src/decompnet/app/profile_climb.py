@@ -202,9 +202,12 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
 
     A target with a mark of `-g` (debug_pairs.wants_g) gets a chain under the function's own settings with -g first,
     however far off the C is, unless it scores worse there: -g alone can change nothing (776 with and without it on one
-    N64 function) and be what three ordinary repairs need to be exact."""
+    N64 function) and be what three ordinary repairs need to be exact.
+
+    Before them, a target ending in the dead epilogue of an infinite loop is judged once behind its matched predecessors
+    under the profile those were matched with, when it isn't the function's own (predecessor_units.profiled)."""
     from ..project import compiler_for
-    from . import debug_pairs, deep_profiles, profile_probe
+    from . import debug_pairs, deep_profiles, predecessor_units, profile_probe
     from .profile_detection import NEAR_MAX
 
     if not own_score:
@@ -214,6 +217,7 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
         own = compiler_for(cfg, fn['vram'], fn)
         if own.get('cmd'):
             return False
+        units = predecessor_units.profiled(search.net, proj, fn, source, dict(fn).get('asm'))
         flags = debug_pairs.debug_flags(search.net, own) if debug_pairs.wants_g(dict(fn).get('asm')) else None
         debug = {'toolchain': own['toolchain'], 'flags': flags} if flags else None
         profiles = [debug] if debug else []
@@ -222,6 +226,12 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
         header = search.net._context(proj['id'], fn['unit'])['header'] if profiles else ''
     except Exception:  # noqa: BLE001 - this is one more lead: without the project's records there is none
         return False
+    for text, profile in units:
+        check()
+        if search.tested >= search.limit:
+            break
+        if deep_profiles.probe(search, agent, proj, fn, text, profile) == 0:
+            return True
     plain = profile_probe.plain_form(source, fn['name'], header) if profiles else None
     for profile in profiles:
         check()

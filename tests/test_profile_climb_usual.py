@@ -73,6 +73,19 @@ def test_no_chain_with_g_where_the_c_scores_worse_with_it(monkeypatch):
     assert [source for _, source in search.judged] == ['A']  # (measured once; the usual profiles are a near-match's)
 
 
+def test_the_units_behind_its_predecessors_are_judged_under_their_profile_first(monkeypatch):
+    setup(monkeypatch, {})
+    usual(monkeypatch, [OTHER], None)
+    monkeypatch.setattr('decompnet.app.predecessor_units.profiled', lambda *a: [('near', OTHER), ('file', OTHER)])
+    probed = []
+    monkeypatch.setattr('decompnet.app.deep_profiles.probe',
+                        lambda search, agent, proj, fn, source, profile: probed.append((source, profile)) or (
+                            0 if source == 'file' else None))
+    search = Search({'A': 100})
+    assert explore(search, 100) is True
+    assert probed == [('near', OTHER), ('file', OTHER)] and not search.judged
+
+
 def test_the_first_moves_share_of_the_time_ends_the_chain_not_the_search(monkeypatch):
     setup(monkeypatch, {})
     usual(monkeypatch, [OTHER], None)

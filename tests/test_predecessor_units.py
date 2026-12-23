@@ -332,3 +332,27 @@ def test_a_leading_float_multiply_takes_the_nearest_predecessor_even_open(monkey
     own['toolchain'] = 'gcc-2.7.2-kmc'
     rows[0]['size'] = 0x40
     assert pu.variants(net, proj, fn, source, MUL_ASM) == []
+
+
+def test_a_unit_is_offered_under_the_profile_its_predecessors_were_matched_with(monkeypatch):
+    """Two threads behind functions matched only under ido-5.3 could not be linked under the project's ido-7.1."""
+    from decompnet import project
+    rows = [_row('first', 0x80001000, 0x80, source=A), _row('second', 0x80001080, 0x80, source=B)]
+    own = {'toolchain': 'ido-7.1', 'flags': ['-O2', '-woff', '649']}
+    profiles = {'entry': own, 'first': {'toolchain': 'ido-5.3', 'flags': ['-O2']}, 'second': own}
+    monkeypatch.setattr(project, 'compiler_for', lambda cfg, vram, row: profiles[row['name']])
+    net = _Net(rows)
+    net.cfg = lambda proj: {}
+    fn, proj = {'name': 'entry', 'vram': 0x80001100}, {'id': 1, 'arch': 'mips'}
+    (text, profile), = pu.profiled(net, proj, fn, C, LOOP_ASM)
+    assert profile == {'toolchain': 'ido-5.3', 'flags': ['-O2']} and 'void first(u8 *arg0)' in text
+    # the same compiler with its warnings silenced is the same profile
+    profiles['second'] = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-woff', '649']}
+    assert len(pu.profiled(net, proj, fn, C, LOOP_ASM)) == 2
+    # two other profiles in one unit: neither is the file's
+    profiles['second'] = {'toolchain': 'ido-5.3', 'flags': ['-O1']}
+    assert [p['flags'] for _, p in pu.profiled(net, proj, fn, C, LOOP_ASM)] == [['-O1']]
+    # nothing where every predecessor has the entry's own, or without the dead epilogue
+    assert pu.profiled(net, proj, fn, C, PLAIN_ASM) == []
+    profiles.update(first=own, second=own)
+    assert pu.profiled(net, proj, fn, C, LOOP_ASM) == []

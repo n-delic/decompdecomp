@@ -459,6 +459,50 @@ def nearest_predecessor(net, proj, fn):
     return {**row, 'matched_source': text} if text and find(text, row['name']) else None
 
 
+def _placed(net, proj, fn, asm):
+    """The predecessors before a dead epilogue, as (chain, counts): how many of the nearest to put in front, those that
+    start the unit where the file started first."""
+    end = epilogue_at(asm)
+    chain = predecessors(net, proj, fn) if end is not None else []
+    phase = (fn['vram'] + 4 * end) % 32 if chain else 0
+    aligned = [count for count in range(1, len(chain) + 1) if chain[-count]['vram'] % 32 == phase]
+    return chain, aligned + [count for count in range(1, min(len(chain), NEAREST) + 1) if count not in aligned]
+
+
+def profiled(net, proj, fn, source, asm):
+    """[(unit, profile)]: the units before a dead epilogue that hold a predecessor matched under a profile of its own,
+    with that profile. A predecessor is linked exact with the entry, so under the entry's profile such a unit can never
+    be. Two threads of an N64 game (43 and 61 instructions) stood at 100 and 140 under the project's ido-7.1 behind two
+    functions matched only under ido-5.3, and were exact under it. A unit whose predecessors have two profiles other
+    than the entry's says nothing about its file, so it is left out."""
+    from ..project import compiler_for
+    from .similar_matches import codegen_key
+    if not find(source, fn['name']) or epilogue_at(asm) is None:
+        return []
+
+    def flags_of(profile):
+        flags = profile.get('flags') or []
+        return flags.split() if isinstance(flags, str) else list(flags)
+
+    def key(profile):  # (two of those threads' neighbours were saved with `-woff`, which only silences warnings, and two without)
+        return codegen_key({**profile, 'flags': flags_of(profile)})
+    cfg = net.cfg(proj)
+    own = compiler_for(cfg, fn['vram'], fn)
+    if own.get('cmd'):
+        return []
+    chain, counts = _placed(net, proj, fn, asm)
+    profiles = [compiler_for(cfg, row['vram'], row) for row in chain]
+    out = []
+    for count in counts:
+        others = {key(profile): profile for profile in profiles[-count:] if key(profile) != key(own)}
+        if len(others) != 1:
+            continue
+        (other,) = others.values()  # (the nearest predecessor's, of those that compile alike)
+        if text := unit(_sources(chain[-count:]) + [source], fn['name']):
+            out.append((text, {'toolchain': other['toolchain'], 'flags': flags_of(other)}))
+    return out
+
+
 def variants(net, proj, fn, source, asm, rows=()):
     """[(family, unit)] with matched predecessors in front of `source`: a called one where the diff `rows` show a global
     saved over its call, the nearest (matched or not) before a leading float multiply (leading_multiply), and the last
@@ -478,13 +522,7 @@ def variants(net, proj, fn, source, asm, rows=()):
     # neighbour's C in front, though that neighbour was still open.
     if leading_multiply(net, proj, fn, asm) and (before := nearest_predecessor(net, proj, fn)):
         add(unit([before['matched_source'], source], fn['name']))
-    end = epilogue_at(asm)
-    if end is None:
-        return out
-    chain = predecessors(net, proj, fn)
-    phase = (fn['vram'] + 4 * end) % 32 if chain else 0
-    aligned = [count for count in range(1, len(chain) + 1) if chain[-count]['vram'] % 32 == phase]
-    nearest = [count for count in range(1, min(len(chain), NEAREST) + 1) if count not in aligned]
-    for count in aligned + nearest:
+    chain, counts = _placed(net, proj, fn, asm)
+    for count in counts:
         add(unit(_sources(chain[-count:]) + [source], fn['name']))
     return out
