@@ -43,6 +43,7 @@ class NintendoDS(Console):
     m2c = "arm"
     ram = (0x01FF8000, 0x02800000)  # ITCM, main RAM and DTCM, as the ARM9 sees them
     demo = "demo-ds"
+    builds_in_temp = True
     demo_tools = ("mwccarm", "dsd", "arm-gnu", "objdiff-cli", "wibo")
     own_features = frozenset({REBUILD_CHECK})
     usual = "DS/2.0/sp1p5"  # what most of its games were built with: the default until the game says otherwise

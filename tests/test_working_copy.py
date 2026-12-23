@@ -4,13 +4,14 @@ saved and made again. tests/test_tries_in_temp.py has the engine's side, with Vi
 import json
 import os
 import shutil
+import struct
 import threading
 from types import SimpleNamespace
 
 import pytest
 
 from decompnet import compiler
-from decompnet.forks.project import ForkError, ForkProject
+from decompnet.forks.project import ForkError, ForkProject, _in_folder
 
 FILES = {"src/auto/a.cpp": "int a;", "include/common.h": "typedef int s32;", "config/game/functions.json": "{}",
          "tools/configure.py": "", "build.ninja": "rule cl", "objdiff.json": "{}", ".ninja_log": "# ninja log v7",
@@ -195,3 +196,84 @@ def test_a_unit_with_no_object_builds_as_in_the_project(project, engine, monkeyp
     copy = eng.work("game")[1]
     monkeypatch.setattr(ForkProject, "build_units", lambda self, units: [(False, "no object") for _ in units])
     assert eng._build_units({"id": 1}, copy, [SimpleNamespace(base=None)]) == [(False, "no object")]
+
+
+def _deps(*paths, extra=b""):
+    """ninja's .ninja_deps: each path's record, then one saying the first was built from the others."""
+    records = [b"# ninjadeps\n", struct.pack("<I", 4)]
+    for i, path in enumerate(paths):
+        data = path.encode() + bytes(-len(path.encode()) % 4)
+        records.append(struct.pack("<I", len(data) + 4) + data + struct.pack("<I", ~i & 0xFFFFFFFF))
+    ids = struct.pack(f"<Iq{len(paths) - 1}I", 0, 123456789, *range(1, len(paths)))
+    return b"".join(records) + struct.pack("<I", 1 << 31 | len(ids)) + ids + extra
+
+
+@pytest.mark.parametrize("kind", ["ninja's", "the compiler's"])
+def test_a_header_recorded_by_absolute_path_is_the_copys_own(project, kind):
+    """An object built in the project was built from the project's header, by absolute path: in the copy that header
+    never changes, so an edit of the copy's rebuilt nothing."""
+    header = f"{project.root.resolve().as_posix()}/include/common.h"
+    obj, source, depfile = "build/game/src/auto/a.o", "src/auto/a.cpp", "build/game/src/auto/a.d"
+    if kind == "ninja's":
+        (project.root / ".ninja_deps").write_bytes(_deps(obj, source, header, extra=b"\x10\0"))  # (cut short: a crash)
+    else:
+        (project.root / depfile).write_text(f"{obj}: {source} \\\n\t{header}\n")
+    copy, _ = project.working_copy()
+    if kind == "ninja's":
+        assert (copy.root / ".ninja_deps").read_bytes() == _deps(obj, source, f"{copy.root.as_posix()}/include/common.h")
+    else:
+        assert (copy.root / depfile).read_text() == f"{obj}: {source} \\\n\tinclude/common.h\n"
+        assert header in (project.root / depfile).read_text()
+
+
+def test_a_header_recorded_somewhere_else_is_left_out_so_its_object_is_built_again(project):
+    """A project that was moved, or a record of a ninja this doesn't know."""
+    ninja, depfile = project.root / ".ninja_deps", "build/game/src/auto/a.d"
+    (project.root / depfile).write_text("a.o: a.c \\\n\t/old/place/include/common.h\n")
+    for data in (_deps("a.o", "a.c", "/old/place/include/common.h"), _deps("a.o", "a.c").replace(b"\4", b"\5", 1)):
+        ninja.write_bytes(data)
+        copy, _ = project.working_copy()
+        assert not (copy.root / ".ninja_deps").exists() and not (copy.root / depfile).exists()
+        assert ninja.read_bytes() == data and (project.root / depfile).exists()
+        shutil.rmtree(copy.root)
+
+
+def test_a_windows_path_is_known_whatever_its_slashes():
+    root = _in_folder("C:\\Users\\me\\My Game")
+    for path in ("C:/Users/me/My Game/include/common.h", "C:\\Users\\me\\My Game\\include/common.h"):
+        assert root.sub("", path) == "include/common.h"
+    assert root.sub("", "C:/Users/me/My Game 2/include/common.h") == "C:/Users/me/My Game 2/include/common.h"
+
+
+def test_a_build_that_names_the_copy_is_not_saved_in_the_project(project):
+    copy, _ = project.working_copy()
+    (copy.root / "src/auto/a.cpp").write_text("kept")
+    (copy.root / "build.ninja").write_text(f"build build.ninja: configure {copy.root}/tools/configure.py")
+    copy.save(["src/auto/a.cpp"])
+    assert (project.root / "src/auto/a.cpp").read_text() == "kept"
+    assert (project.root / "build.ninja").read_text() == FILES["build.ninja"]
+    (copy.root / "build.ninja").write_text("rule other")
+    copy.save([])
+    assert (project.root / "build.ninja").read_text() == "rule other"
+
+
+@pytest.mark.parametrize("platform, split, game, rebuilt", [
+    ("gc", ("obj", "asm"), "orig/game/sys/main.dol", ("main.dol", "main.elf", "mod/mod.rel")),
+    ("nds", ("delinks",), "extract/baserom.nds", ("game.nds", "arm9.o.xMAP")), ("ps4", ("target",), "orig/game.elf", ())])
+def test_each_consoles_layout(project, platform, split, game, rebuilt):
+    """What its tools split off the original and the game itself are links; the rebuilt game, as big, isn't there."""
+    root, built = project.root, project.root / "build" / "game"
+    for folder in (root / "orig", built / "target"):
+        shutil.rmtree(folder)
+    names = [game, *(f"build/game/{d}/a.o" for d in split)]
+    for name in (*names, "configure.py", *(f"build/game/{r}" for r in rebuilt)):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("the original's")
+    manifest = json.loads((root / ".decomp.wtf.json").read_text())
+    (root / ".decomp.wtf.json").write_text(json.dumps({**manifest, "platform": platform}))
+    assert project.builds_in_copy
+    copy, _ = project.working_copy()
+    for name in names:
+        assert (copy.root / name).samefile(root / name), name
+    assert (copy.root / "configure.py").exists() and not (copy.root / "configure.py").samefile(root / "configure.py")
+    assert not [r for r in rebuilt if (copy.root / "build/game" / r).exists()]

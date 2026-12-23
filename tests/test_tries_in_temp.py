@@ -2,6 +2,7 @@
 files are written only when something is kept. A deep search builds every variant it tries, and each one wrote the source
 file, the object and ninja's log in the project's folder, on the disk."""
 
+import json
 import os
 import re
 import shutil
@@ -11,39 +12,44 @@ from pathlib import Path
 
 import pytest
 
-from decompnet import compiler
+from decompnet import compiler, consoles
 from decompnet.app import compile_tools
-from decompnet.forks import csource
+from decompnet.app.engine import RomNetwork
 from decompnet.forks.project import ForkError, ForkProject
-from tests.test_pc import DEMO, EXE, GAME, MAP, _addresses, _by_address, needs_tools
-
-pytestmark = needs_tools
+from tests.test_consoles import ROOT, _function, _missing
 
 
-@pytest.fixture(scope="module")
-def imported(tmp_path_factory):
-    from decompnet.app.engine import RomNetwork
-
-    if not MAP.exists():
-        subprocess.run([sys.executable, str(DEMO / "build.py")], check=True)
+@pytest.fixture(scope="module", params=["pc", "gc", "nds", "ps4"])  # (the Xbox builds as PC, the Wii as GameCube)
+def imported(request, tmp_path_factory):
+    console = consoles.get(request.param)
+    if missing := _missing(console):
+        pytest.skip(f"{console.name}'s demo needs {', '.join(missing)}")
+    folder = ROOT / "projects" / console.demo
+    key = folder / "build" / "demo.json"
+    if not key.exists():
+        subprocess.run([sys.executable, str(folder / "build.py")], check=True)
+    built = json.loads(key.read_text())
     work = tmp_path_factory.mktemp("tries")
     net = RomNetwork(work / "app.db", work)
-    return net, net.import_rom(EXE, confirmed=True, log=lambda *_: None)
+    return net, net.import_rom(folder / "build" / built["game"], confirmed=True, log=lambda *_: None), console, built["symbols"]
+
+
+def _plain(name: str) -> str:
+    """A function's name as its C has it (a PC function's says its calling convention too)."""
+    return re.sub(r"^[_@]|@\d+$", "", name)
 
 
 class Demo:
     """The demo project, and one of its functions: its C, and two versions with a wrong branch or two more."""
 
-    def __init__(self, net, slug):
-        self.net, self.slug, self.engine = net, slug, net.forks
+    def __init__(self, net, slug, console, symbols):
+        self.net, self.slug, self.engine, self.console = net, slug, net.forks, console
         self.proj = net.project_row(slug)
         self.root = Path(self.proj["root"])
         self.agent = net.local_agent("tries")[0]
-        row = next(r for r in net.store.all("SELECT * FROM functions WHERE project_id=?", self.proj["id"])
-                   if _addresses()["clamp_s32"] in r["name"])
-        self.name, self.unit = row["name"], row["unit"]
+        self.name, self.code = _function(net, slug, symbols, "clamp_s32")
+        self.unit = net._function(self.name, slug)["unit"]
         self.source = ForkProject(self.root).unit(self.unit).source
-        self.code = _by_address()(csource.get(GAME.read_text(), "clamp_s32"))
         self.near = self.code.replace("{", "{ if (lo == 77) return 5;", 1)
         self.far = self.near.replace("{", "{ if (hi == 99) return 6; if (hi == 98) return 7;", 1)
 
@@ -135,12 +141,15 @@ def test_unmatching_writes_the_project_only_when_it_is_kept(demo, monkeypatch):
 def test_trying_compilers_that_do_not_match_writes_nothing_in_the_project(demo):
     row = next(r for r in demo.net.store.all("SELECT * FROM functions WHERE project_id=? AND status='open' ORDER BY id",
                                              demo.proj["id"]) if ForkProject(demo.root).unit(r["unit"]).source)
-    wrong = re.sub(r"\bfunc_[0-9A-F]{8}\b", row["name"].lstrip("_@").split("@")[0], demo.near)
-    other = next(c.id for c in __import__("decompnet.consoles", fromlist=["get"]).get("pc").project_compilers(
-        ForkProject(demo.root)) if c.id != "MSVC/6.0")
+    fp = ForkProject(demo.root)
+    own = demo.console.file_compiler(fp, fp.unit(row["unit"]).source)
+    if own is None:
+        pytest.skip(f"a {demo.console.name} project has one compiler")
+    wrong = demo.near.replace(_plain(demo.name), _plain(row["name"]))
+    other = next(c.id for c in demo.console.project_compilers(fp) if c.id != own)
     start = demo.files()
     said = demo.engine.try_compiler(demo.agent, demo.slug, row["name"], other, source=wrong)
-    assert "stays with MSVC/6.0" in said, said
+    assert f"stays with {own}" in said, said
     assert demo.changed(start) == set()
 
 
@@ -171,7 +180,8 @@ def test_a_kept_header_edit_is_built_at_the_first_start_after_it_and_not_at_the_
 
     def execute(self, cmd, log, *args, **how):
         result = real(self, cmd, log, *args, **how)
-        compiled.extend("copy" if self.home else "project" for line in result[1] if "tools/compile.py" in line)
+        compiled.extend("copy" if self.home else "project" for line in result[1]
+                        if re.search(r"tools/compile\.py|mwcc", line, re.I))  # (what each console's compiler step says)
         return result
     monkeypatch.setattr(ForkProject, "_execute", execute)
     for start in (1, 2):
@@ -196,9 +206,61 @@ def test_a_file_changed_outside_the_app_is_built_as_it_is(demo):
 
 
 def test_the_rebuilt_program_has_what_was_kept(demo):
+    if consoles.REBUILD_CHECK not in demo.console.features:
+        pytest.skip(f"a {demo.console.name} program isn't rebuilt yet")
     demo.attempt(demo.code)
     assert demo.engine.check_rom(demo.slug, log=lambda *_: None)["identical"]
-    assert demo.name.lstrip("_@").split("@")[0] in (next(demo.root.glob("build/*/rebuild.json"))).read_text()
+    if demo.console.id == "pc":
+        assert _plain(demo.name) in (next(demo.root.glob("build/*/rebuild.json"))).read_text()
+
+
+def test_a_header_edit_builds_the_files_the_copy_never_built(demo):
+    """CodeWarrior's objects say the project's headers by absolute path, and a copy starts with those objects: an edit
+    of the copy's header rebuilt none of them, and one that broke every file was kept."""
+    compiler.remove_header_caches()
+    start = demo.files()
+    said = demo.engine.edit_file(demo.agent, demo.slug, "include/common.h", "", "#error no")
+    assert said.startswith("❌"), said
+    assert demo.changed(start) == set()
+
+
+def test_the_project_builds_by_itself_when_its_copy_is_gone(demo):
+    """The copy's build.ninja names its own folder on the DS: saved with a kept try, it left the project a build that
+    stopped at a file that wasn't there any more."""
+    if demo.net._function(demo.name, demo.slug)["status"] == "matched":
+        demo.engine.unmatch(demo.slug, demo.name)
+    copy = demo.engine.work(demo.slug)[1]
+    assert demo.attempt(demo.code)["matched"]
+    compiler.remove_header_caches()
+    assert not copy.root.exists()
+    ok, said = ForkProject(demo.root).build_all()
+    assert ok, said
+
+
+def test_a_file_linked_into_the_game_is_checked_in_the_copy(demo):
+    """GameCube and Wii: the whole game is built and checked for each try on a linked file."""
+    if demo.console.id != "gc":
+        pytest.skip("only a GameCube or Wii project links its files into the game")
+    symbols = json.loads((ROOT / "projects" / demo.console.demo / "build" / "demo.json").read_text())["symbols"]
+    name, code = _function(demo.net, demo.slug, symbols, "checksum_save")  # (one the game calls: linked, it's kept)
+    start = symbols["checksum_save"]
+    end = min(a for a in symbols.values() if a > start)
+    whole = ForkProject(demo.root).unit(demo.net._function(name, demo.slug)["unit"]).source
+    own = f"src/auto/text_{start:08X}.c"
+    assert demo.engine.split_file(demo.agent, demo.slug, whole, f"0x{start:X}").startswith("✅")
+    assert demo.engine.split_file(demo.agent, demo.slug, own, f"0x{end:X}").startswith("✅")
+    attempt = lambda c: demo.engine.attempt(demo.agent, demo.slug, name, c)  # noqa: E731
+    assert attempt(code)["matched"]
+    demo.engine.link(demo.slug, log=lambda *_: None)  # (or the app's own, in the background since the match, did)
+    copy = demo.engine.work(demo.slug)[1]
+    assert copy.home and copy.unit(demo.net._function(name, demo.slug)["unit"]).complete
+    before = demo.files()
+    assert not attempt(code.replace("0x1234", "0x1235"))["matched"]
+    assert demo.engine.edit_file(demo.agent, demo.slug, own, "0x1234", "0x1235").startswith("❌")
+    assert demo.changed(before) == set()
+    assert attempt(code.replace("{", "{ /* tidier */", 1))["matched"]
+    assert demo.changed(before) == {own}
+    assert ForkProject(demo.root).verify()[0]
 
 
 def test_the_copy_is_in_the_compile_folder(demo, tmp_path):
