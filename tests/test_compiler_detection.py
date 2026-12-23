@@ -438,3 +438,30 @@ def test_the_ido_compilers_show_their_own_narrowing(toolchain, in_place):
         pytest.skip(f'{toolchain} is not installed')
     habits = cf.profile_traits(toolchain, ['-O2', '-mips2', '-G', '0', '-non_shared', '-Xcpluscomm', '-Wab,-r4300_mul'])
     assert habits is not None and habits[cf.NARROWED_IN_PLACE] is in_place
+
+
+# A 15-instruction KMC GCC 2.7.2 record clear at -O2: loop.c splits the stepped pointer into two givs (target | ours).
+REDUCED = [('r', 'move $v1, $zero', 'move $a1, $zero'), ('>', '', 'addiu $v1, $a0, 0x154'),
+           ('r', 'addiu $a1, $zero, -1', 'addiu $a2, $zero, -1'), ('i', 'addiu $a0, $a0, 0x154', 'addiu $a0, $a0, 0x150'),
+           ('i', 'sw $zero, 0x10($a0)', 'sw $zero, 0x14($a0)'), ('i', 'sw $zero, -4($a0)', 'sw $zero, ($a0)'),
+           ('>', '', 'addiu $a0, $a0, 0x1c'), ('r', 'sw $a1, ($a0)', 'sw $a2, ($v1)'),
+           ('r', 'addiu $a0, $a0, 0x1c', 'addiu $v1, $v1, 0x1c')]
+
+
+def test_kmc_strength_reduce_probe_adds_the_flag_for_a_split_loop_pointer():
+    from decompnet.app.profile_hypotheses import kmc_priorities, kmc_strength_reduce_probe
+
+    own = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O2']}
+    flags = ['-G0', '-mips3', '-O2', '-fno-strength-reduce']
+    assert kmc_strength_reduce_probe(own, REDUCED) == flags
+    assert tuple(flags) in kmc_priorities(own, '', REDUCED)
+    # already off, named on, another compiler or level: nothing to add
+    assert kmc_strength_reduce_probe(dict(own, flags=flags), REDUCED) is None
+    assert kmc_strength_reduce_probe(dict(own, flags=['-O2', '-fstrength-reduce']), REDUCED) is None
+    assert kmc_strength_reduce_probe(dict(own, toolchain='ido-7.1'), REDUCED) is None
+    assert kmc_strength_reduce_probe(dict(own, flags=['-O1']), REDUCED) is None
+    # only the extra step, only the extra copy, or a step of a stride the target never steps by: not the symptom
+    assert kmc_strength_reduce_probe(own, [row for row in REDUCED if row[2] != 'addiu $v1, $a0, 0x154']) is None
+    assert kmc_strength_reduce_probe(own, [row for row in REDUCED if row[2] != 'addiu $a0, $a0, 0x1c']) is None
+    other_stride = [(m, t, c.replace('0x1c', '0x20') if m == '>' else c) for m, t, c in REDUCED]
+    assert kmc_strength_reduce_probe(own, other_stride) is None

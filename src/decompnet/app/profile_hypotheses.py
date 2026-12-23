@@ -137,6 +137,27 @@ def kmc_expensive_probe(own, rows):
     return None
 
 
+def kmc_strength_reduce_probe(own, rows):
+    """Try `-fno-strength-reduce` when the candidate's loop has a second induction variable the target lacks: an extra
+    pointer copy before the loop (`addiu $v1, $a0, 0x154`) and an extra step of a stride the target's own loop steps by
+    (`addiu $a0, $a0, 0x1c`). loop.c splits one address into two givs at -O2; the target kept a single stepped pointer.
+    A 15-instruction KMC GCC 2.7.2 record clear: every spelling 680 under `-O2`, 20 with the flag (then 0 with a rule).
+    `kmc_variants` only ever removes the flag."""
+    flags = list(own['flags'])
+    option = '-fno-strength-reduce'
+    if (own['toolchain'] != 'gcc-2.7.2-kmc' or '-O2' not in flags
+            or option in flags or '-fstrength-reduce' in flags):
+        return None
+    step = re.compile(r'^addiu\s+(\$\w+),\s*\1,\s*(-?(?:0x)?[0-9a-fA-F]+)$')
+    copy = re.compile(r'^addiu\s+(\$\w+),\s*(\$\w+),\s*(-?(?:0x)?[0-9a-fA-F]+)$')
+    strides = {found[2] for _, target, _ in rows if (found := step.match(target.strip()))}
+    extra = [candidate.strip() for marker, _, candidate in rows if marker == '>']
+    stepped = any((found := step.match(op)) and found[2] in strides for op in extra)
+    copied = any((found := copy.match(op)) and found[1] != found[2] and '$sp' not in (found[1], found[2])
+                 for op in extra)
+    return [*flags, option] if stepped and copied else None
+
+
 def kmc_priorities(own, assembly, rows):
     from .allocation_evidence import diagnose
 
@@ -154,6 +175,8 @@ def kmc_priorities(own, assembly, rows):
         variants.append(skip)
     if expensive := kmc_expensive_probe(own, rows):
         variants.append(expensive)
+    if reduce := kmc_strength_reduce_probe(own, rows):
+        variants.append(reduce)
     if diagnosis['delay_slot'] and any(right.strip() == 'nop' for right in changed):
         variants.append([flag for flag in flags if not re.fullmatch(r'-g[0-3]?', flag)])
     scheduling = kmc_variants(own['toolchain'], flags, single_pass=prologue)
