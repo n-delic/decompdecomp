@@ -333,6 +333,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   list pointer steps in the `for` header after the counter (`count--, s++`). The same statements on separate lines gave 360, on one
   line 0 (from the saved near-match 380 -> 100 -> 20 -> 0; decomp-repair `packet_statements_line_join`,
   `counted_for_cursor_step_to_header`, `parameter_copy_drop`, docs/learnings/function/ido-o2-returned-cursor-packets-one-line.md).
+- **IDO `-O2`, every instruction right but nearly every register one off, in a function that writes packets through a global display-list
+  cursor:** step it with `++` on its own type, `{ Packet *g = cursor++; g->w0 = A; g->w1 = B; }`; `g = cursor; cursor = g + 1;` is the same code with
+  other registers (1171 against 80). Dead locals and empty `if (d) {}` tests that improve such a function stand in for it. Judge under `ido-5.3` too
+  (m2c's draft 2040 -> 0 there; decomp-repair #5098's rules, docs/learnings/function/ido-o2-strip-sender-global-packet-postincrement.md).
 - **IDO `-O2`, a text drawer (glyph lookup, then `0xE4`/`0xE1`/`0xF1` packets on a returned cursor) kept in the thousands under `-O1`:** write it from
   `gSPTextureRectangle` under `-O2 -mips2`: one line a packet on the parameter itself, `_SHIFTL`'s masks even where they change nothing (`(r & 0xFF) << 24`,
   `((s << 5) & 0xFFFF) << 16`), globals by name (no `p = &G`), the string stepped as the parameter (50 at once; then the two stores each arm shares in the other
