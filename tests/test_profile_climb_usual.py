@@ -183,3 +183,24 @@ def test_the_draft_is_left_alone_under_the_functions_own_profile_or_without_one(
 
 
 FLIPPED_OTHER = {'toolchain': 'other', 'flags': ['-O2']}
+
+
+def ido_search(monkeypatch, used, own_score):
+    _, probed = setup(monkeypatch, {'A': [('batch_count', 'B')], 'B': [('packet', 'C')]})
+    usual(monkeypatch, [], None)
+    monkeypatch.setattr('decompnet.project.compiler_for', lambda cfg, vram, fn: {'toolchain': 'ido-7.1', 'flags': ['-O2']})
+    search = Search({'A': 2040, 'B': 80, 'C': 0}, limit=800)
+    monkeypatch.setattr(search.net, 'cfg', lambda proj: {'compiler': {'toolchain': 'ido-7.1', 'flags': ['-O2']}, 'function_compilers': used})
+    return explore(search, own_score), probed, search
+
+
+def test_a_far_draft_gets_a_chain_under_the_other_ido_release(monkeypatch):
+    # 2020 under its own 7.1 and 2040 under 5.3, where the library's rules took it to 0
+    found, probed, _ = ido_search(monkeypatch, {'0x100': {'toolchain': 'ido-5.3', 'flags': ['-O1']}}, 2020)
+    assert found is True
+    assert probed == [('C', {'toolchain': 'ido-5.3', 'flags': ['-O2']})]
+
+
+def test_the_other_ido_release_is_left_alone_where_the_project_never_uses_it(monkeypatch):
+    found, _, search = ido_search(monkeypatch, {}, 2020)
+    assert found is False and not search.judged

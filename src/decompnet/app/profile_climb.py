@@ -28,6 +28,7 @@ CLIMB_SHARE = 4  # at most this fraction of the remaining compile allowance (1/4
 CLIMB_MAX = 400  # ... and never more than this many compiles
 RANDOM_PER_ROUND = 24  # random rewrites tried after each round of local proposals
 CHAIN_SHARE = 2  # a floating-point profile's repair chain may use at most this fraction (1/2) of the climb's compiles
+SIBLING_IDO = {'ido-5.3': 'ido-7.1', 'ido-7.1': 'ido-5.3'}
 CHAIN_STEPS = 4  # ... in at most this many steps of best-child greedy search
 CHAIN_CHILDREN = 100  # ... judging at most this many children a step
 USUAL_NEIGHBOUR = 1  # profiles of matched neighbours given a repair chain although the current C scores worse there
@@ -187,6 +188,17 @@ def usual_profiles(net, proj, cfg, fn, own) -> list[dict]:
     return [{'toolchain': toolchain, 'flags': list(flags)} for toolchain, flags in alike + near + common]
 
 
+def sibling_ido(cfg, own) -> dict | None:
+    """The other IDO release at the function's own flags, when the project builds anything with it: 5.3 for 7.1, 7.1 for 5.3."""
+    from .profile_probe import key
+    toolchain, flags = key(own)
+    sibling = SIBLING_IDO.get(toolchain)
+    used = [cfg.get('compiler') or {}, *(cfg.get('compiler_ranges') or []), *(cfg.get('function_compilers') or {}).values()]
+    if sibling is None or not any(p.get('toolchain') == sibling for p in used):
+        return None
+    return {'toolchain': sibling, 'flags': list(flags)}
+
+
 def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
     """A short repair chain of a near-match under each of the profiles matched functions use, even where the C as it
     stands scores worse than under its own. True when one was exact (handed to deep_profiles.probe).
@@ -203,6 +215,10 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
     A target with a mark of `-g` (debug_pairs.wants_g) gets a chain under the function's own settings with -g first,
     however far off the C is, unless it scores worse there: -g alone can change nothing (776 with and without it on one
     N64 function) and be what three ordinary repairs need to be exact.
+
+    A function built with one IDO release gets a chain under the other, however far off the C is (sibling_ido): the two differ in
+    ways that no draft shows until its loops are right. An N64 triangle-strip sender's draft was 2020 under 7.1 and 2040
+    under 5.3, and four library rules took it to 0 there and to 1605 under 7.1; it stayed open for 44 attempts.
 
     Before them, a target ending in the dead epilogue of an infinite loop is judged once behind its matched predecessors
     under the profile those were matched with, when it isn't the function's own (predecessor_units.profiled)."""
@@ -223,6 +239,11 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
         profiles = [debug] if debug else []
         if own_score <= NEAR_MAX:
             profiles += [p for p in usual_profiles(search.net, proj, cfg, fn, own) if p != debug]
+        sibling = sibling_ido(cfg, own)
+        if sibling in profiles:
+            profiles.remove(sibling)  # (once, without the near-match's limit)
+        if sibling:
+            profiles.append(sibling)
         header = search.net._context(proj['id'], fn['unit'])['header'] if profiles else ''
     except Exception:  # noqa: BLE001 - this is one more lead: without the project's records there is none
         return False
@@ -247,12 +268,12 @@ def explore_usual(search, agent, proj, fn, source, own_score, *, check) -> bool:
             opened = _judge(search, proj, fn, profile, plain)
             if opened is not None and (score is None or opened < score):
                 start, score = plain, opened
-        if score is None or score > (own_score if profile is debug else NEAR_MAX):
+        if score is None or profile is not sibling and score > (own_score if profile is debug else NEAR_MAX):
             continue
         best_source, best = start, score
         if score:
             search.log(f'Repair chain under {key}, '
-                       f"{'whose marks the target shows' if profile is debug else 'which matched functions use'}, from score {score}.")
+                       f"{'whose marks the target shows' if profile is debug else 'the other IDO release' if profile is sibling else 'which matched functions use'}, from score {score}.")
             best_source, best, _ = repair_chain(search, agent, proj, fn, start, score, profile, budget, check,
                                                 header, key,
                                                 opened_first=profile['toolchain'] != own['toolchain'])
