@@ -1,6 +1,7 @@
 """The app compiles the repair library itself: kernels before it is imported, the plain modules in the background.
 
 A fake native_build.py stands in for the library's, so no test compiles anything."""
+import io
 import subprocess
 import sys
 
@@ -168,7 +169,19 @@ def cargo_build(tmp_path, monkeypatch):
             library.write_bytes(b"lib")
         return subprocess.CompletedProcess(argv, code, "", stderr)
 
-    monkeypatch.setattr(native_library.subprocess, "run", run)
+    class Popen:
+        """`_execute`'s process: ended by the time it is asked."""
+        pid, stdout, stderr = 0, io.StringIO(), io.StringIO()
+
+        def __init__(self, argv, **kwargs):
+            self.done = run(argv, **kwargs)
+            self.returncode = self.done.returncode
+
+        def communicate(self, timeout=None):
+            return self.done.stdout, self.done.stderr
+
+    monkeypatch.setattr(native_library.subprocess, "Popen", Popen)
+    monkeypatch.setattr(native_library.limits, "attach_job", lambda proc: None)
     package = tmp_path / "site" / "decomprepair"
     (package / "bin").mkdir(parents=True)
     state["package"] = package
@@ -219,6 +232,6 @@ def test_a_build_that_could_not_start_is_not_remembered(cargo_build, monkeypatch
     def broken(argv, **kwargs):
         raise OSError("no such file")
 
-    monkeypatch.setattr(native_library.subprocess, "run", broken)
+    monkeypatch.setattr(native_library.subprocess, "Popen", broken)
     assert not native_library.ensure_repair_library(cargo_build["package"])
     assert native_library.failed_before(native_library.repair_library_pin()) is None

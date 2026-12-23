@@ -98,14 +98,33 @@ def _execute(command: list[str], seconds: float, jobs: int = 1, env: dict | None
     elif shutil.which("nice"):
         command = ["nice", "-n", "20", *command]
     try:
-        return subprocess.run(limits.capped(command, memory), capture_output=True, text=True, timeout=seconds,
-                              env=dict(os.environ, DECOMPREPAIR_NATIVE_JOBS=str(jobs), **(env or {})), **priority)
-    except subprocess.TimeoutExpired:
-        log.warning("compiling the repair library took more than %d seconds and was stopped", seconds)
-        return subprocess.CompletedProcess(command, TIMED_OUT, "", f"stopped after {seconds:.0f} seconds")
+        # a session of its own: `subprocess.run` stops only cargo at the time limit, and the rustc under it ran on for an
+        # hour holding 11 GB, for a build already given up on
+        proc = subprocess.Popen(limits.capped(command, memory), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=dict(os.environ, DECOMPREPAIR_NATIVE_JOBS=str(jobs), **(env or {})),
+                                start_new_session=True, **priority)
     except (OSError, subprocess.SubprocessError) as error:
         log.warning("compiling the repair library failed: %s", error)
         return None
+    ended = False
+    try:
+        limits.attach_job(proc)
+        out, err = proc.communicate(timeout=seconds)
+        ended = True
+        return subprocess.CompletedProcess(command, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        log.warning("compiling the repair library took more than %d seconds and was stopped", seconds)
+        return subprocess.CompletedProcess(command, TIMED_OUT, "", f"stopped after {seconds:.0f} seconds")
+    finally:
+        if not ended:  # the time limit, or Ctrl-C: everything the step started stops with it
+            limits.stop_group(proc)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        limits.release_job(proc)
+        for pipe in (proc.stdout, proc.stderr):
+            pipe.close()
 
 
 TIMED_OUT = 124  # _execute's returncode for a step stopped at its time limit (timeout(1)'s)
@@ -195,6 +214,95 @@ def repair_build_jobs(memory: int) -> int | None:
     if memory >= REPAIR_LIBRARY_PEAK:
         return None
     return 2 if memory >= 8 << 30 else 1
+
+
+# One queue for every compile of the library on this machine: the app's own and the ones in the agents' build slots
+# (warm_repair.sh's rustc wrapper, which takes the same tokens the same way). A token is a folder holding its holder's pid.
+# Four compiles at once took 34 GB on a 16 GB Mac, swapped for over an hour each and ran it out of memory.
+COMPILE_MEMORY = 16 << 30        # the machine's memory per compile at once (one peaks at about 11.3 GB)
+COMPILES_AT_ONCE = 2             # the default of DECOMP_REPAIR_RUSTC_MAX
+QUEUE_SECONDS = 1800             # how long a build behind the app waits for its turn, before RETRY_SECONDS
+FOREGROUND_QUEUE_SECONDS = 300   # and one somebody is waiting for: `uv sync`, a restart
+_queued = threading.Event()      # a build is waiting for its turn (Background work says so)
+
+
+def compile_tokens() -> int:
+    """How many compiles of the library this machine runs at once: DECOMP_REPAIR_RUSTC_MAX, never more than its memory holds."""
+    fits = max(1, (limits._total_memory() + (2 << 30)) // COMPILE_MEMORY)  # (Linux reports a little less than is fitted)
+    wanted = os.environ.get("DECOMP_REPAIR_RUSTC_MAX", "")
+    return min(fits, int(wanted) if wanted.isdigit() and int(wanted) else COMPILES_AT_ONCE)
+
+
+def _token_folder() -> Path:
+    given = os.environ.get("DECOMP_REPAIR_TOKENS")
+    return Path(given) if given else Path.home() / ".cache" / "decomp-repair-tokens"
+
+
+def _token_abandoned(token: Path) -> bool:
+    """Whether the process that took `token` is gone (or died before it wrote its pid)."""
+    try:
+        pid = (token / "pid").read_text(encoding="ascii").strip()
+        return not limits._alive(int(pid)) if pid.isdigit() else time.time() - token.stat().st_mtime > 60
+    except FileNotFoundError:
+        try:
+            return time.time() - token.stat().st_mtime > 60
+        except OSError:
+            return False  # given back meanwhile
+    except OSError:
+        return False
+
+
+@contextmanager
+def _compile_turn(seconds: float):
+    """Wait for a turn to compile, at most `seconds`. Yields a function that wraps the command to run in it, or None when no
+    turn came. Windows, and a machine whose token folder can't be written, build without the queue."""
+    folder = _token_folder()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        writable = os.name != "nt" and os.access(folder, os.W_OK)
+    except OSError:
+        writable = False
+    if not writable:
+        yield lambda command: command
+        return
+    owner = f"{os.getpid()}-{time.time_ns()}"
+    deadline, token = time.monotonic() + seconds, None
+    try:
+        while token is None:
+            for number in range(1, compile_tokens() + 1):
+                place = folder / str(number)
+                try:
+                    place.mkdir()
+                except FileExistsError:
+                    if _token_abandoned(place):
+                        shutil.rmtree(place, ignore_errors=True)
+                    continue
+                (place / "pid").write_text(str(os.getpid()), encoding="ascii")
+                (place / "owner").write_text(owner, encoding="ascii")
+                token = place
+                break
+            else:
+                if time.monotonic() >= deadline:
+                    break
+                if not _queued.is_set():
+                    log.info("another compile of the repair library is running; waiting for it")
+                    _queued.set()
+                time.sleep(1)
+    finally:
+        _queued.clear()
+    if token is None:
+        yield None
+        return
+    # The build itself holds the token and gives it back: the app may restart in place (same pid) or end while it compiles.
+    script = 'token=$1; shift; echo $$ >"$token/pid"; "$@"; status=$?; rm -rf "$token"; exit $status'
+    try:
+        yield lambda command: ["/bin/sh", "-c", script, "repair-library-build", str(token), *command]
+    finally:
+        try:
+            if (token / "owner").read_text(encoding="ascii") == owner:  # not somebody else's by now
+                shutil.rmtree(token, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def _failure_key(pin: dict, memory: int, jobs: int | None) -> dict:
@@ -483,10 +591,10 @@ def _place(library: Path, cache: Path, code: str) -> Path:
     return final
 
 
-def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True) -> Path | None:
+def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True, queue: float = QUEUE_SECONDS) -> Path | None:
     """Make the pinned library in `cache` and return its file, or None (the app then keeps what it has): the library of an
     earlier pin when the Rust source is the same, otherwise a cargo build, unless `compile_it` is False. Such a caller never
-    waits for another process's build either: it goes without."""
+    waits for another process's build either: it goes without. `queue`: how long to wait for a turn to compile."""
     import tempfile
     cargo = shutil.which("cargo") if compile_it else None
     if cargo is None and not any((folder / CODE_MARK).is_file() for folder in _ref_folders(cache.parent)):
@@ -535,7 +643,11 @@ def _build_repair_library(pin: dict, cache: Path, compile_it: bool = True) -> Pa
         jobs = repair_build_jobs(memory)
         env = dict(INCREMENTAL_RELEASE, **({"CARGO_BUILD_JOBS": str(jobs)} if jobs else {}))
         built = target / "release" / _rust_lib_name()
-        done = _execute(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2, env=env, memory=memory)
+        with _compile_turn(queue) as in_turn:  # its own time limit starts with its turn
+            if in_turn is None:
+                log.info("not building the repair library now: other compiles of it are still running")
+                return None
+            done = _execute(in_turn(command), REPAIR_LIBRARY_BUILD_SECONDS, jobs=2, env=env, memory=memory)
         if done is None:  # cargo couldn't start: nothing about this machine to remember
             return None
         if done.returncode or not built.is_file():
@@ -582,7 +694,7 @@ def repair_library_outdated(package: Path | None = None) -> bool:
     return current != pin["ref"] or not (package / "bin" / _rust_lib_name()).is_file()
 
 
-def ensure_repair_library(package: Path | None = None, compile_it: bool = True) -> bool:
+def ensure_repair_library(package: Path | None = None, compile_it: bool = True, queue: float = FOREGROUND_QUEUE_SECONDS) -> bool:
     """Make the installed `decomprepair` package run its repairs on the pinned pure-Rust library. True when it does, now or already.
 
     Nothing here is needed for correct results: without cargo, a network, or a package that can be written to, the package keeps the
@@ -610,7 +722,7 @@ def ensure_repair_library(package: Path | None = None, compile_it: bool = True) 
             return False
         if compile_it:
             print("    updating the Rust repair library (compiled only when its Rust code changed)…", flush=True)
-        library = _build_repair_library(pin, cache, compile_it)
+        library = _build_repair_library(pin, cache, compile_it, queue)
         if library is None:
             return False
     return _install(library, package, pin["ref"])
@@ -626,7 +738,7 @@ def build_pinned() -> Path | None:
         return None
     cache = _repair_library_cache(pin)
     library = cache / _rust_lib_name()
-    return library if library.is_file() else _build_repair_library(pin, cache)
+    return library if library.is_file() else _build_repair_library(pin, cache, queue=FOREGROUND_QUEUE_SECONDS)
 
 
 def engine_library(package: Path | None = None) -> Path | None:
@@ -687,7 +799,7 @@ class RepairLibrary:
             if self._failed and self._failed[0] == ref and time.monotonic() - self._failed[1] < RETRY_SECONDS:
                 return
             self.state = "building"
-            if ensure_repair_library():
+            if ensure_repair_library(queue=QUEUE_SECONDS):
                 self.state, self._failed = "installed", None
                 log.info("the Rust repair library %s is installed", ref[:12])
                 return
@@ -701,6 +813,9 @@ class RepairLibrary:
     def snapshot(self) -> dict | None:
         if self.state != "building":
             return None
+        if _queued.is_set():
+            return {"state": "stopping" if self.stopping.is_set() else "waiting",
+                    "detail": "Waiting for another compile of the Rust repair library to finish, then building this one."}
         return {"state": "stopping" if self.stopping.is_set() else "running",
                 "detail": "Building the Rust repair library. Deep searches use Rust again when it is installed."}
 

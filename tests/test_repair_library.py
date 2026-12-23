@@ -79,7 +79,7 @@ def test_a_new_ref_is_built_and_installed_atomically(pin, package, monkeypatch):
     (package / "bin" / nl._rust_lib_name()).write_bytes(b"old")
     (package / "bin" / nl.REPAIR_LIBRARY_MARK).write_text("b" * 40 + "\n")
 
-    def build(given, cache, compile_it):
+    def build(given, cache, compile_it, queue):
         cache.mkdir(parents=True)
         library = cache / nl._rust_lib_name()
         library.write_bytes(b"new")
@@ -180,7 +180,7 @@ def test_the_symlink_member_is_refused(tmp_path):
 
 
 def test_the_background_runner_never_raises_and_reports(pin, package, monkeypatch):
-    monkeypatch.setattr(nl, "ensure_repair_library", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(nl, "ensure_repair_library", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     runner = nl.RepairLibrary(delay=0)
     runner._check()  # a failure is logged, not raised into the thread
     assert runner.state == "" and runner.snapshot() is None
@@ -190,7 +190,7 @@ def test_a_running_app_builds_a_pin_that_changed_under_it(pin, package, monkeypa
     pinned, built = {"ref": REF}, []
     monkeypatch.setattr(nl, "repair_library_pin", lambda: dict(pinned))
 
-    def ensure(*args):
+    def ensure(*args, **kwargs):
         built.append(pinned["ref"])
         (package / "bin" / nl._rust_lib_name()).write_bytes(b"lib")
         (package / "bin" / nl.REPAIR_LIBRARY_MARK).write_text(pinned["ref"] + "\n")
@@ -211,7 +211,7 @@ def test_a_pin_that_did_not_build_waits_before_it_is_tried_again(pin, package, m
     pinned, tried, now = {"ref": REF}, [], [1000.0]
     monkeypatch.setattr(nl, "repair_library_pin", lambda: dict(pinned))
     monkeypatch.setattr(nl, "package_folder", lambda: package)
-    monkeypatch.setattr(nl, "ensure_repair_library", lambda *a: tried.append(pinned["ref"]) or False)
+    monkeypatch.setattr(nl, "ensure_repair_library", lambda *a, **k: tried.append(pinned["ref"]) or False)
     monkeypatch.setattr(nl.time, "monotonic", lambda: now[0])
     runner = nl.RepairLibrary(delay=0)
     runner._check()
@@ -256,7 +256,7 @@ def test_build_pinned_reuses_the_cached_build_and_shares_one_target_folder(tmp_p
     monkeypatch.setattr(n, "repair_library_pin", lambda: pin)
     monkeypatch.setattr(n, "_repair_library_cache", lambda p: tmp_path / "repair-library" / p["ref"])
     built = []
-    monkeypatch.setattr(n, "_build_repair_library", lambda p, cache: built.append(cache) or None)
+    monkeypatch.setattr(n, "_build_repair_library", lambda p, cache, **kwargs: built.append(cache) or None)
     assert n.build_pinned() is None and built == [tmp_path / "repair-library" / "abc"]
     library = tmp_path / "repair-library" / "abc" / n._rust_lib_name()
     library.parent.mkdir(parents=True, exist_ok=True)

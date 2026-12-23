@@ -61,6 +61,9 @@ setup() {
   # therefore goes through rustc-wrapper.sh (written below), which waits for one of $DECOMP_REPAIR_RUSTC_MAX tokens
   # shared by all slots (default: 2) and runs rustc at `nice` $DECOMP_REPAIR_NICE
   # (default 20), so the app and its judge come first. A build that waits for a token simply takes longer.
+  # The tokens are the machine's, in $DECOMP_REPAIR_TOKENS (default ~/.cache/decomp-repair-tokens): the app's own build
+  # of the library takes one too (native_library.py). One compile peaks at about 11 GB, so there is at most one per
+  # 16 GB of memory, whatever $DECOMP_REPAIR_RUSTC_MAX asks for: four at once ran a 16 GB Mac out of memory.
   #
   # Capping how fast a build runs did not cap how much is built: `cargo test --release` with no target compiles the
   # library's unit tests (35 MB of source at release level) and all fifteen integration tests, and seven agents ran
@@ -78,24 +81,32 @@ setup() {
   # slots at once on 7 cores and 20 GB. With a fixed `metadata` per crate (and one for its `--test` build) the cache
   # outlives the bump, and rustc recompiles what changed. This is safe only because the library has no dependencies:
   # two versions of one crate in a build would need different metadata.
-  local cores jobs rustcs wrapper
+  local cores jobs rustcs wrapper fits
   cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)"
   jobs="${DECOMP_REPAIR_BUILD_JOBS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}"
   rustcs="${DECOMP_REPAIR_RUSTC_MAX:-2}"
   wrapper="$SLOTS/.cargo/rustc-wrapper.sh"
-  write_wrapper "$wrapper" "$rustcs" "${DECOMP_REPAIR_NICE:-20}"
+  fits=$(( ($(memory_gb) + 2) / 16 ))   # +2: Linux reports a little less than is fitted
+  write_wrapper "$wrapper" "$rustcs" "${DECOMP_REPAIR_NICE:-20}" "$(( fits > 1 ? fits : 1 ))"
   printf '[build]\njobs = %s\nrustc-wrapper = "%s"\n\n[profile.release]\nincremental = true\n\n[env]\nDECOMP_REPAIR_LOOSE_RULES = "1"\n' "$jobs" "$wrapper" \
     >"$SLOTS/.cargo/config.toml"
   [ -d "$SLOTS/repo.git" ] || git clone -q --bare "$REMOTE" "$SLOTS/repo.git"
   git -C "$SLOTS/repo.git" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
 }
 
-write_wrapper() {  # $1: path, $2: default token count, $3: default niceness; the rustc wrapper every slot build uses
+memory_gb() {  # this machine's memory in GB; 16 when it can't be read
+  local bytes
+  if [ -n "${DECOMP_REPAIR_MEMORY_GB:-}" ]; then echo "$DECOMP_REPAIR_MEMORY_GB"; return; fi
+  bytes="$(sysctl -n hw.memsize 2>/dev/null || awk '/^MemTotal/{printf "%.0f", $2 * 1024}' /proc/meminfo 2>/dev/null || true)"
+  case "$bytes" in ''|*[!0-9]*) echo 16 ;; *) echo $(( bytes / 1073741824 )) ;; esac
+}
+
+write_wrapper() {  # $1: path, $2: default token count, $3: default niceness, $4: the most tokens its memory allows; the rustc wrapper every slot build uses
   local tmp="$1.$$"
   cat >"$tmp" <<EOF
 #!/usr/bin/env bash
 # Written by warm_repair.sh (setup): cargo runs every rustc of a slot build through this. A compile waits for one of
-# \${DECOMP_REPAIR_RUSTC_MAX:-$2} tokens shared by all slots, then runs at nice \${DECOMP_REPAIR_NICE:-$3}.
+# \${DECOMP_REPAIR_RUSTC_MAX:-$2} tokens (at most $4 on this machine) shared by all slots and the app, then runs at nice \${DECOMP_REPAIR_NICE:-$3}.
 # The cap is soft: a token whose holder died is taken back, and two waiters may both reclaim one.
 case " \$* " in *" --crate-name "*) ;; *) exec "\$@" ;; esac   # version and target probes
 case " \$* " in *" --crate-name ___ "*) exec "\$@" ;; esac
@@ -135,8 +146,9 @@ for a in "\$@"; do   # cargo's version-dependent hash out, the crate's own name 
   args+=("\$a")
 done
 max="\${DECOMP_REPAIR_RUSTC_MAX:-$2}"
-dir="$SLOTS/.cargo/rustc-tokens"
-mkdir -p "\$dir"
+[ "\$max" -le $4 ] || max=$4   # one compile takes about 11 GB: more than the memory holds only swap
+dir="\${DECOMP_REPAIR_TOKENS:-\$HOME/.cache/decomp-repair-tokens}"
+if ! mkdir -p "\$dir" 2>/dev/null || [ ! -w "\$dir" ]; then dir="$SLOTS/.cargo/rustc-tokens"; mkdir -p "\$dir"; fi
 got=""
 while [ -z "\$got" ]; do
   for i in \$(seq 1 "\$max"); do
@@ -150,6 +162,7 @@ while [ -z "\$got" ]; do
     fi
   done
   [ -n "\$got" ] || sleep 1
+  if [ -z "\$got" ] && ! kill -0 "\$PPID" 2>/dev/null; then exit 1; fi   # its cargo was stopped: nobody wants this compile
 done
 nice -n "\${DECOMP_REPAIR_NICE:-$3}" "\${args[@]}" <&0 &
 child=\$!

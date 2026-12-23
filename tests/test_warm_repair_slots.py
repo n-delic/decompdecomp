@@ -32,6 +32,8 @@ def env(tmp_path):
     e.update(
         DECOMP_REPAIR_SLOTS=str(tmp_path / "slots"),
         DECOMP_REPAIR_SLOT_MAX="2",
+        DECOMP_REPAIR_TOKENS=str(tmp_path / "tokens"),
+        DECOMP_REPAIR_MEMORY_GB="64",
         DECOMP_REPAIR_REMOTE=str(remote),
         DECOMP_REPAIR_BOOT_EPOCH="1",  # long ago: no claim here predates the boot unless a test says so
         DECOMP_REPAIR_NO_GH="1",
@@ -282,6 +284,7 @@ def test_slot_builds_go_through_a_shared_capped_niced_rustc_wrapper(env, tmp_pat
     fake.write_text(f'#!/bin/sh\necho start >>"{log}"; sleep 0.6; echo end >>"{log}"; exit 3\n')
     fake.chmod(0o755)
     e = dict(env, DECOMP_REPAIR_RUSTC_MAX="2")
+    tokens = Path(env["DECOMP_REPAIR_TOKENS"])
     procs = [subprocess.Popen([str(wrapper), str(fake), "--crate-name", f"c{i}"], env=e) for i in range(4)]
     assert [p.wait(timeout=30) for p in procs] == [3] * 4  # rustc's status comes back
     running = peak = 0
@@ -289,13 +292,28 @@ def test_slot_builds_go_through_a_shared_capped_niced_rustc_wrapper(env, tmp_pat
         running += 1 if line == "start" else -1
         peak = max(peak, running)
     assert peak == 2
-    assert not list((cargo / "rustc-tokens").iterdir())  # every token given back
+    assert not list(tokens.iterdir())  # every token given back
     # Version and target probes never wait for a token.
-    (cargo / "rustc-tokens" / "1").mkdir()
-    (cargo / "rustc-tokens" / "1" / "pid").write_text(str(os.getpid()))
+    (tokens / "1").mkdir()
+    (tokens / "1" / "pid").write_text(str(os.getpid()))
     e["DECOMP_REPAIR_RUSTC_MAX"] = "1"
     probe = subprocess.run([str(wrapper), "echo", "-vV"], env=e, capture_output=True, text=True, timeout=5)
     assert probe.stdout.strip() == "-vV"
+
+
+def test_a_16_gb_machine_compiles_one_at_a_time_whatever_a_session_asks_for(env, tmp_path):
+    """A session that set DECOMP_REPAIR_RUSTC_MAX=3 had three 7 to 9 GB compiles running on a 16 GB Mac."""
+    env["DECOMP_REPAIR_MEMORY_GB"] = "16"
+    run(env, "claim", "feat/a")
+    wrapper = Path(env["DECOMP_REPAIR_SLOTS"]) / ".cargo" / "rustc-wrapper.sh"
+    log = tmp_path / "log"
+    fake = tmp_path / "fake-rustc"
+    fake.write_text(f'#!/bin/sh\necho start >>"{log}"; sleep 0.3; echo end >>"{log}"\n')
+    fake.chmod(0o755)
+    e = dict(env, DECOMP_REPAIR_RUSTC_MAX="3")
+    procs = [subprocess.Popen([str(wrapper), str(fake), "--crate-name", f"c{i}"], env=e) for i in range(3)]
+    assert [p.wait(timeout=30) for p in procs] == [0] * 3
+    assert log.read_text().split() == ["start", "end"] * 3
 
 
 def test_wrapper_keeps_one_incremental_cache_per_crate_across_versions(env, tmp_path):
