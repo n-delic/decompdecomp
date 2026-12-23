@@ -250,6 +250,17 @@ def test_transport_classification_ignores_previous_session_reply(tmp_path,monkey
     assert failure(s,net) is None
 
 
+def test_unavailable_claim_after_working_tools_is_not_a_transport_failure(tmp_path,monkeypatch):
+    from decompnet.app.tool_connections import failure
+    net,manager,s,agent=setup(tmp_path,monkeypatch)
+    manager._session_begin(s)
+    s.usage['tool_calls']=36
+    s.push('text','I released the function; claim_function is unavailable in this session.')
+    assert failure(s,net) is None
+    s.push('text','claim_function timed out (MCP -32001).')
+    assert failure(s,net)
+
+
 def test_repeated_cli_transport_failure_pauses_paid_retries_without_abandon_penalty(tmp_path,monkeypatch):
     net,manager,s,agent=setup(tmp_path,monkeypatch);fn=net.claim_row(agent,'game')
     def run(*a):
