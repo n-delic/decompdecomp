@@ -49,8 +49,10 @@ def _calls(text, name) -> int:
     return len(re.findall(rf'\b{re.escape(name)}\s*\(', _blank(text)))
 
 
-def shared_helpers(text, callers) -> list[str]:
-    """The static functions of `text` that every one of `callers` calls, twice or more in all (one call is inlined)."""
+def shared_helpers(text, callers, minimum=2) -> list[str]:
+    """The static functions of `text` that every one of `callers` calls, `minimum` times or more in all. One call is
+    normally inlined, so it takes two, unless the game itself `jal`s the function (`minimum` 1): IDO does not inline a
+    large helper called once."""
     from ..port.csource import items
     parts = items(text)
     bodies = {name: chunk.split('{', 1)[1] for chunk, name, _ in parts if name in callers}
@@ -60,7 +62,7 @@ def shared_helpers(text, callers) -> list[str]:
     for _, name, static in parts:
         if name and static and name not in out:
             counts = [_calls(body, name) for body in bodies.values()]
-            if all(counts) and sum(counts) >= 2:
+            if all(counts) and sum(counts) >= minimum:
                 out.append(name)
     return out[:MAX_HELPERS]
 
@@ -155,6 +157,28 @@ def _ready(toolchain) -> bool:
     return ready(toolchain)
 
 
+def port_source(proof) -> tuple[str, str] | None:
+    """(ultralib's file, build) a library identity names: recorded with it, or for one the signature table alone set
+    aside (which keeps only the name and the builds' fingerprint), read from the installed ultralib."""
+    from ..port import ultralib
+    found = proof.get('port_source') or {}
+    if found.get('ultralib') and found.get('build'):
+        return found['ultralib'], found['build']
+    name, root = proof.get('name'), ultralib.root()
+    if proof.get('verification_method') != 'sdk-signature' or not name or root is None:
+        return None
+    hit = ultralib.source(name, {'corpora': proof.get('corpora'), 'fingerprint': proof.get('signature')})
+    return (hit[0].relative_to(root).as_posix(), hit[1]) if hit else None
+
+
+def _jals(proj, row, address) -> bool:
+    """Whether the game's own copy of `row` holds a `jal` to `address`."""
+    code = bytes(dict(row).get('target') or b'')
+    order = 'big' if dict(proj).get('big_endian', True) else 'little'
+    word = (0x0C000000 | (address >> 2 & 0x3FFFFFF)).to_bytes(4, order)
+    return any(code[at:at + 4] == word for at in range(0, len(code) - 3, 4))
+
+
 def evidence(net, proj, fn) -> list[str]:
     """The callers' C, one text per static function that could be `fn`, with `fn`'s name on it. [] without evidence:
     a caller nothing knows the C of, callers from two files, or more of them than a unit may hold."""
@@ -163,22 +187,25 @@ def evidence(net, proj, fn) -> list[str]:
     rows, total = call_evidence._caller_rows(net, proj, fn)
     if not rows or total != len(rows) or len(rows) > MAX_CALLERS or any(row['name'] == fn['name'] for row in rows):
         return []
+    minimum = 1 if all(_jals(proj, row, fn['vram']) for row in rows) else 2
     if all(row['status'] == 'matched' and row['matched_source'] for row in rows):
         text = '\n'.join(row['matched_source'] for row in rows)
-        return [text] if _calls(text, fn['name']) >= 2 else []
-    sources = set()
-    for row in rows:
-        found = (json.loads(row['meta'] or '{}').get('verified_assembly') or {}).get('port_source') or {}
-        sources.add((found.get('ultralib'), found.get('build')))
-    if len(sources) != 1 or None in (source := next(iter(sources))):
+        return [text] if _calls(text, fn['name']) >= minimum else []
+    proofs = {row['name']: json.loads(row['meta'] or '{}').get('verified_assembly') or {} for row in rows}
+    sources = {port_source(proof) for proof in proofs.values()}
+    if len(sources) != 1 or (source := next(iter(sources))) is None:
         return []
     text = _preprocessed(str(proj['root']), *source)
     if not text:
         return []
-    callers = {row['name'] for row in rows}
+    # (the file's own names, in case the project calls a caller something else)
+    spelled = {proof.get('name') or name: name for name, proof in proofs.items()}
+    callers = set(spelled)
+    renames = {library: name for library, name in spelled.items() if library != name}
     out = []
     for variant in only_variants(text, callers):
-        out += [rename_identifiers(variant, {helper: fn['name']}) for helper in shared_helpers(variant, callers)]
+        out += [rename_identifiers(variant, {**renames, helper: fn['name']})
+                for helper in shared_helpers(variant, callers, minimum)]
     return out
 
 
@@ -203,7 +230,11 @@ def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:
     detected or matched caller to build a unit around, the library's own file of the nearest detected neighbours is
     tried instead (`neighbour_trials`)."""
     from decomprepair import registry
-    if 'arch' not in proj.keys() or proj['arch'] != 'mips' or (fn['n_insns'] or 0) > MAX_INSNS:
+
+    from .compiler_context import MAX_CODE
+    size = fn['n_insns'] or 0
+    # (a unit from the callers' own file is only limited by what the judge takes; guesses from neighbours are smaller)
+    if 'arch' not in proj.keys() or proj['arch'] != 'mips' or size > MAX_CODE // 4:
         return []
     under = profiles(own)
     if not under:
@@ -216,6 +247,8 @@ def trials(net, proj, fn, source, header, own) -> list[tuple[str, dict]]:
                     units.append(unit)
     if units:
         return [(unit, profile) for profile in under for unit in units]
+    if size > MAX_INSNS:
+        return []
     return neighbour_trials(net, proj, fn, header)
 
 
@@ -243,9 +276,8 @@ def neighbour_files(net, proj, fn) -> list[tuple[str, str]]:
                      proj['id'], vram - NEIGHBOUR_REACH, vram + NEIGHBOUR_REACH, fn['id'])
     found = []
     for row in sorted(rows, key=lambda r: abs(r['vram'] - vram)):
-        port = (json.loads(row['meta'] or '{}').get('verified_assembly') or {}).get('port_source') or {}
-        pair = (port.get('ultralib'), port.get('build'))
-        if None not in pair and pair not in found:
+        pair = port_source(json.loads(row['meta'] or '{}').get('verified_assembly') or {})
+        if pair and pair not in found:
             found.append(pair)
     return found[:MAX_FILES]
 
@@ -261,6 +293,16 @@ def _entry_names(obj, text, size) -> list[str]:
 def _static_entry(text, name) -> str:
     from ..port.csource import items
     return ''.join(_static(chunk) if found == name and not static else chunk for chunk, found, static in items(text))
+
+
+def _exported_callers(text, name) -> set[str]:
+    """The exported functions that call `name` when it is static: without them nothing gives it its registers."""
+    from ..port.csource import items
+    parts = items(text)
+    if not any(found == name and static for _, found, static in parts):
+        return set()
+    return {found for chunk, found, static in parts
+            if found and not static and found != name and _calls(chunk.split('{', 1)[-1], name)}
 
 
 def neighbour_trials(net, proj, fn, header) -> list[tuple[str, dict]]:
@@ -290,7 +332,7 @@ def neighbour_trials(net, proj, fn, header) -> list[tuple[str, dict]]:
             except (ToolchainError, OSError):
                 continue
             for name in names:
-                for variant in only_variants(text, {name}):
+                for variant in only_variants(text, {name} | _exported_callers(text, name)):
                     for unit in (variant, _static_entry(variant, name)):
                         unit = rename_identifiers(unit, {name: fn['name']})
                         if (unit, profile) not in out:

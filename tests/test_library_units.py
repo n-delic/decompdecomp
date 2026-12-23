@@ -313,3 +313,57 @@ def test_the_unit_takes_its_data_names_from_the_pairs_the_game_reads_in_the_same
                                    elfobj.Reloc(8, 6, '.bss', 4), elfobj.Reloc(12, 6, 'unseen', 0)])
     monkeypatch.setattr(elfobj, 'extract_function', lambda obj, name: body)
     assert library_units._data_names(net, {'id': 1}, {}, b'o', 'f', {}) == {'__osPiDevMgr': 'D_80010000'}
+
+
+ONCE = '''static int convert(int x);
+int print(int x) { return convert(x) + 1; }
+static int convert(int x) { return x * 3; }
+'''
+
+
+def _calling(name, *addresses):
+    words = b''.join((0x0C000000 | (a >> 2 & 0x3FFFFFF)).to_bytes(4, 'big') for a in addresses)
+    return {**caller(name), 'target': words}
+
+
+def test_a_large_static_the_game_jals_once_is_built_with_its_caller(library, monkeypatch):
+    """Called once, IDO still doesn't inline a large helper: the target's `jal` says so."""
+    monkeypatch.setattr(library_units, '_preprocessed', lambda *a: ONCE)
+    library(_calling('print', FN['vram']))
+    (unit,) = library_units.evidence(None, PROJ, FN)
+    assert 'static int func_80001000(int x)' in unit and 'int print(int x)' in unit
+    library(_calling('print', FN['vram'] + 4))
+    assert library_units.evidence(None, PROJ, FN) == []
+
+
+def test_a_caller_the_signature_table_named_finds_its_file(library, monkeypatch, tmp_path):
+    from decompnet.port import ultralib
+    monkeypatch.setattr(ultralib, 'root', lambda: tmp_path)
+    monkeypatch.setattr(ultralib, 'source', lambda name, hint: (tmp_path / 'src/libc/x.c', '2.0I/libultra')
+                        if name == 'print' and hint['fingerprint'] == 'abc' else None)
+    asked = []
+    monkeypatch.setattr(library_units, '_preprocessed', lambda folder, path, build: asked.append((path, build)) or ONCE)
+    row = _calling('func_80002000', FN['vram'])  # the project never renamed it
+    row['meta'] = json.dumps({'verified_assembly': {'verification_method': 'sdk-signature', 'name': 'print',
+                                                    'corpora': ['c'], 'signature': 'abc'}})
+    library(row)
+    (unit,) = library_units.evidence(None, PROJ, FN)
+    assert asked == [('src/libc/x.c', '2.0I/libultra')] and 'int func_80002000(int x)' in unit
+
+
+def test_a_callers_own_file_is_tried_beyond_the_neighbours_size_limit(monkeypatch):
+    monkeypatch.setattr(library_units, '_ready', lambda toolchain: True)
+    monkeypatch.setattr(library_units, 'available', lambda: True)
+    monkeypatch.setattr(library_units, 'evidence', lambda net, proj, fn: ['int c(void){}'])
+    monkeypatch.setattr(library_units, 'neighbour_trials', lambda *a: pytest.fail('guesses stay small'))
+    from decomprepair import registry
+    monkeypatch.setattr(registry, 'run', lambda *a, **kw: [('r', 'unit')])
+    fn = {**FN, 'n_insns': 412}
+    assert library_units.trials(None, PROJ, fn, '', '', OWN)[0][0] == 'unit'
+    monkeypatch.setattr(library_units, 'evidence', lambda *a: [])
+    assert library_units.trials(None, PROJ, fn, '', '', OWN) == []
+
+
+def test_a_static_entrys_exported_caller_is_kept_in_the_guessed_unit():
+    assert library_units._exported_callers(ONCE, 'convert') == {'print'}
+    assert library_units._exported_callers(ONCE, 'print') == set()
