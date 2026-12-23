@@ -68,6 +68,19 @@ def run(search, agent, proj, fn, source):
     reasons, votes, read = {}, Counter(), 0
     if detecting:
         chosen, reasons, votes, read = profile_detection.candidates(search.net, proj, fn, chosen)
+    # (a four-entry jump table under an IDO whose cfe tables five: the tables4 profiles, with the C that drops the label
+    # forcing a table under stock IDO; neither alone scores better, and neither profile is automatic: jump_table_profiles)
+    from . import jump_table_profiles
+    own = compiler_for(search.net.cfg(proj), fn['vram'], fn)
+    if tables := jump_table_profiles.pairs(proj, fn, own):
+        search.log('The target dispatches through a four-entry jump table: trying the IDO profiles whose front end '
+                   'tables four cases, with the saved C and without the label that forced a table.')
+        for profile, child in tables:
+            search.check()
+            if spare(search) <= 0:
+                break
+            if deep_profiles.probe(search, agent, proj, fn, child, profile) == 0:
+                return True
     if not chosen:
         return False
     previous, search.phase = search.phase, 'compiler detection' if detecting else 'compiler profile sweep'
