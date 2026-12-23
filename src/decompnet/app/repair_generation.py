@@ -35,6 +35,30 @@ class FamilyTimeout(BaseException):
     can't swallow it."""
 
 
+def _isolated(function, args, kwargs, produced):
+    """Run a stage, adding what it proposes to `produced`, and return that (or a non-generator's own answer).
+
+    A stage that only reads source and raises has no children, and the other families go on: one Python module's
+    ValueError on a condition split over two lines threw away every draft variant of a 700-instruction function and
+    stopped the evidence run with a traceback. A stage that reads the project (an argument with a `store`) still
+    raises: its errors are about the network or the database, which the caller has to hear about."""
+    try:
+        result = function(*args, **kwargs)
+        if not hasattr(result, '__next__'):
+            return result
+        for value in result:
+            produced.append(value)
+    except Exception:
+        if any(hasattr(arg, 'store') for arg in args):
+            raise
+        name = args[1] if len(args) > 1 and isinstance(args[1], str) else '?'
+        if (stage(function), name) not in _REPORTED:
+            _REPORTED.add((stage(function), name))
+            log.warning('Repair family %s raised on %s; the other families go on.', stage(function), name,
+                        exc_info=True)
+    return produced
+
+
 def _bounded(function, args, kwargs):
     """Run a family within the tighter of the worker's family cap and the request budget.
 
@@ -72,7 +96,7 @@ def _bounded(function, args, kwargs):
              and (outer == 0 or outer > maximum))
     if not timed:
         _DEPTH.value = depth+1
-        try:return function(*args, **kwargs)
+        try:return _isolated(function, args, kwargs, [])
         finally:_DEPTH.value = depth
     def expired(*_):
         raise FamilyTimeout
@@ -83,12 +107,7 @@ def _bounded(function, args, kwargs):
     try:
         try:
             signal.setitimer(signal.ITIMER_REAL, maximum)
-            result = function(*args, **kwargs)
-            if not hasattr(result, '__next__'):
-                produced = result  # (a list or other value, returned as it was)
-            else:
-                for value in result:
-                    produced.append(value)
+            produced = _isolated(function, args, kwargs, produced)  # (a list or other value is returned as it was)
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
     except FamilyTimeout:
