@@ -424,11 +424,13 @@ async function showSettingsPage() {
     <div class="field"><span>Appearance</span><div class="seg" id="themeSeg">${THEMES.map(([k, l]) => `<button type="button" data-theme="${k}" class="${theme === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
     <div id="dataDirectories"></div>
     <div id="lendPanel"></div>
+    <div id="ownProjectsPanel"></div>
     <label class="check"><input type="checkbox" id="webInterfaceEnabled"><span><b>Enable web interface</b>: use the full app in a browser while the desktop window stays open.</span></label>
     <div id="webInterfaceDetails" hidden></div>
     <div id="errorReportSetting"></div>`;
   renderDataDirectories();
   renderLend();
+  if (typeof renderOwnProjects === "function") renderOwnProjects();
   renderErrorReportSetting().catch(error => toast(esc(error.message), "err"));
   const renderWebInterface = info => {
     $("webInterfaceEnabled").checked = info.enabled;

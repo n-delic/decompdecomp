@@ -42,6 +42,7 @@ from . import forkroom, room_membership
 
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 MAX_BODY = 2 * 1024 * 1024
+ROOM_PORT = 6481  # where a room shared at an address of your own listens unless the host chose another
 TUNNEL_URL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 # what the host answers someone it hasn't let in; the guest's screen says which (gui.py: the room's state)
 WAITING = "waiting for the host to let you in"
@@ -438,10 +439,12 @@ class Room:
         return out
 
 
-def host_app(net, rooms: dict[str, Room], own_computers: bool = False) -> Starlette:
+def host_app(net, rooms: dict[str, Room], own_computers: bool = False, everything=None, share_room=None) -> Starlette:
     """The public side of a shared project, served through the tunnel. `own_computers`: also answer
     /collab/mine for computers signed in to this computer's own Tailscale account (only the server that listens
-    on the network sets it: behind a tunnel every caller looks local, so a tunnel never lists anything)."""
+    on the network sets it: behind a tunnel every caller looks local, so a tunnel never lists anything).
+    `everything()`: whether those computers may also see every project of this one, not only its open rooms;
+    `share_room(slug)` opens a project's room for them and returns its link (a click on a project that isn't shared yet)."""
 
     def room_for(request: Request) -> Room:
         if getattr(net, "shutting_down", False):
@@ -653,7 +656,10 @@ def host_app(net, rooms: dict[str, Room], own_computers: bool = False) -> Starle
                 continue
             found.append({k: info.get(k) for k in ("room", "kind", "title", "game_code", "region", "sha1",
                                                    "functions", "matched", "members")}
-                         | {"address": c["address"].rstrip("/"), "invite": code})
+                         | {"address": c["address"].rstrip("/"), "invite": code, "shared": True})
+        if everything and everything():
+            listed = {item["room"] for item in found}
+            found.extend(item for item in own_projects(net) if item["room"] not in listed)
         return JSONResponse({"rooms": found}, headers={"Cache-Control": "no-store"})
 
     def game(request: Request):
@@ -671,6 +677,22 @@ def host_app(net, rooms: dict[str, Room], own_computers: bool = False) -> Starle
             return JSONResponse({"error": str(e)}, status_code=400)
         return FileResponse(path, filename=path.name, headers={"Cache-Control": "no-store"})
 
+    def share(request: Request):
+        """Open one of this computer's projects as a room for your own computers (a click on it in their sidebar)."""
+        if (not own_computers or not everything or not everything() or share_room is None
+                or not same_account(request.client.host if request.client else "")):
+            return JSONResponse({"error": "this computer isn't sharing its projects with your other computers"}, status_code=403)
+        slug = request.query_params.get("room", "")
+        if not any(item["room"] == slug for item in own_projects(net)):
+            return JSONResponse({"error": "no such project here, or it can't be shared"}, status_code=400)
+        try:
+            return JSONResponse({"link": share_room(slug)}, headers={"Cache-Control": "no-store"})
+        except NetworkError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def share_endpoint(request: Request):
+        return await anyio.to_thread.run_sync(share, request)
+
     async def game_endpoint(request: Request):
         return await anyio.to_thread.run_sync(game, request)
 
@@ -680,6 +702,7 @@ def host_app(net, rooms: dict[str, Room], own_computers: bool = False) -> Starle
     routes = [
         Route("/collab/mine", mine_endpoint),
         Route("/collab/game", game_endpoint),
+        Route("/collab/share", share_endpoint, methods=["POST"]),
         Route("/collab/hello", endpoint(hello, auth=False)),
         Route("/collab/join", endpoint(join, auth=False), methods=["POST"]),
         Route("/collab/state", endpoint(state)),
@@ -1759,6 +1782,44 @@ def tailscale_owner() -> str | None:
     each of your other computers), or None when it isn't known."""
     me = ((tailscale_status() or {}).get("Self") or {})
     return str(me["UserID"]) if me.get("UserID") else None
+
+
+def own_projects(net) -> list[dict]:
+    """Every project of this computer that another of your computers could join, as /collab/mine lists them:
+    {"room" (the project's slug), "kind", "title", "game_code", "region", "sha1", "functions", "matched", "members",
+    "address": None, "invite": None, "shared": False}. Projects that are themselves joined to someone's room, can't be
+    read, or are source trees not built yet are left out."""
+    found = []
+    with net.summary_batch() as projects:
+        for p in projects:
+            try:
+                s = net.summary(p["slug"])
+                cfg = json.loads((net.peek_project(p["id"], "SELECT config FROM projects WHERE id=?", p["id"]) or {}).get("config") or "{}")
+            except Exception:  # noqa: BLE001  (one project that can't be read doesn't hide the others)
+                continue
+            if (s.get("room") == "guest" or s.get("broken") or s.get("missing") or s.get("progress_error")
+                    or (s.get("kind") == "fork" and not s.get("ready")) or not s.get("functions")):
+                continue
+            rom = s.get("rom") or {}
+            found.append({"room": s["slug"], "kind": s.get("kind") or "rom", "title": s["title"],
+                          "game_code": rom.get("game_code") or "", "region": rom.get("region") or "",
+                          "sha1": forkroom.project_identity(cfg), "functions": s["functions"], "matched": s["matched"],
+                          "members": 0, "address": None, "invite": None, "shared": False})
+    return found
+
+
+def request_share(address: str, room: str, client: httpx.Client | None = None) -> str:
+    """Ask another of your computers (its tailnet name or address, as `address`) to share one of its projects, and
+    return the invite link it made."""
+    http = client or httpx.Client(timeout=httpx.Timeout(60, connect=15))
+    try:
+        r = http.post(f"{address}/collab/share", params={"room": room})
+    except httpx.HTTPError:
+        raise NetworkError("can't reach that computer: is its decompdecomp open and sharing its projects with your computers?") from None
+    data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    if r.status_code != 200 or not data.get("link"):
+        raise NetworkError(data.get("error") or "that computer wouldn't share the project")
+    return data["link"]
 
 
 _accounts: dict[str, tuple[float, bool]] = {}

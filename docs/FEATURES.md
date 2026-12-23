@@ -1831,6 +1831,13 @@ copied from the sharing computer over the tailnet (`/collab/game`, same account 
 host's game and the copy is removed once imported). The project then opens as a normal one here, so its agents,
 matchers and the Deep Permuter run on this computer's processors while the host checks every match.
 
+**Seeing every project, not only the shared ones.** Rooms have to be opened one by one, so Settings has **Projects on your
+other computers → Show my projects to my computers** (off by default). While it is on, your other computers list all of
+this computer's projects (those joined to someone else's room, broken, unbuilt or empty ones are left out) under **Your
+computers** as "not shared yet", and a click there asks this computer to open that project's room (`/collab/share`:
+private, at its tailnet address, so it also appears in its own Decompile together panel) and then joins it as above.
+Nothing is shared until a computer asks for a project; only computers of your own Tailscale account can ask.
+
 Agent creation in **Add agents** is a background job. Its progress bar, elapsed time and log distinguish
 request acceptance, project/model checks, project preparation, identity reservation and worker launch.
 Closing/reopening the popover retains the in-progress view during the same page session; duplicate

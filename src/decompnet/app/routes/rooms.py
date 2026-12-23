@@ -18,7 +18,7 @@ from starlette.responses import JSONResponse, Response
 
 from ... import hostenv
 from ...network import NetworkError
-from .. import collab, room_peers
+from .. import collab, lend, room_peers
 from ..support import MAX_DISC
 from . import App
 
@@ -32,6 +32,19 @@ def register(app: App) -> None:
 
     share = {"servers": {}, "tunnel": None, "links": {}, "restore_errors": {}, "restore_job": None}
     room_lock = threading.RLock()
+
+    def sharing_all() -> bool:
+        """Whether your other computers may list every project of this one (Your computers, "Let my other computers see
+        my projects"), not only the rooms already open."""
+        return bool(settings.data.get("share_all_with_own_computers"))
+
+    def share_with_own(slug: str) -> str:
+        """A click on one of this computer's projects from another of your computers: open its room at this computer's
+        tailnet address (private, no approval: only your own computers get its link) and return the link."""
+        me = collab.tailscale_self()
+        if me is None or not (me[0] or me[1]):
+            raise NetworkError("Tailscale isn't running on this computer")
+        return open_room(slug, "address", f"http://{me[0] or me[1][0]}:{collab.ROOM_PORT}", collab.ROOM_PORT)
 
     def collab_server(public_port: int | None = None) -> int:
         """The room server: on 127.0.0.1 behind a quick tunnel, or on every network interface at `public_port` for
@@ -53,7 +66,8 @@ def register(app: App) -> None:
                 port = sock.getsockname()[1]
         # The Windows app runs under pythonw, where stdout is None; Uvicorn's default formatter calls stdout.isatty().
         # The app's file logger already records room-server errors, so this server needs no terminal logging.
-        server = uvicorn.Server(uvicorn.Config(collab.host_app(net, net.rooms, own_computers=bool(public_port)), host=host, port=port, log_level="warning",
+        server = uvicorn.Server(uvicorn.Config(collab.host_app(net, net.rooms, own_computers=bool(public_port), everything=sharing_all,
+                                               share_room=share_with_own), host=host, port=port, log_level="warning",
                                                log_config=None, access_log=False))
         threading.Thread(target=server.run, daemon=True, name=f"collab-{port}").start()
         for _ in range(100):
@@ -117,6 +131,12 @@ def register(app: App) -> None:
             return {'errors':share['restore_errors']}
         share['restore_job'] = jobs.start('Restore hosted rooms', reopen)
 
+    if sharing_all():  # the server your other computers ask is up again after a restart
+        try:
+            collab_server(collab.ROOM_PORT)
+        except NetworkError as error:
+            jobs.logger.warning("can't share projects with your other computers: %s", error)
+
     @mcp.custom_route("/api/collab", methods=["GET"])
     async def api_collab(request: Request) -> Response:
         if (bad := guard(request)):
@@ -143,6 +163,44 @@ def register(app: App) -> None:
         try:
             return await (app.ui_call or call)(snapshot)
         except (NetworkError, OSError) as error:
+            return fail(error)
+
+    @mcp.custom_route("/api/collab/own", methods=["GET", "POST"])
+    async def api_collab_own(request: Request) -> Response:
+        """Whether your other computers on the tailnet may see all of this computer's projects, and the switch."""
+        if (bad := guard(request, write=request.method == "POST")):
+            return bad
+        try:
+            if request.method == "POST":
+                enabled = bool((await body(request)).get("enabled"))
+                if enabled:
+                    if await call(collab.tailscale_self) is None:
+                        raise NetworkError("Tailscale isn't running on this computer, so there is no tailnet to share on.")
+                    await call(collab_server, collab.ROOM_PORT)  # the server your computers ask (collab.host_app)
+                settings.data["share_all_with_own_computers"] = enabled
+                settings.save()
+            me = await call(collab.tailscale_self)
+            return JSONResponse({"enabled": sharing_all(), "tailscale": me is not None,
+                                 "address": f"{me[0] or me[1][0]}" if me and (me[0] or me[1]) else ""})
+        except NetworkError as error:
+            return fail(error)
+
+    @mcp.custom_route("/api/collab/share-request", methods=["POST"])
+    async def api_collab_share_request(request: Request) -> Response:
+        """Ask one of your other computers to share a project, and get its invite link (the Join dialog, after a
+        click on a project that computer hasn't shared yet)."""
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        computer, room = str(data.get("computer", "")), str(data.get("room", ""))
+        def ask():
+            known = {c["address"] for c in lend.own_computers(collab.tailscale_status() or {})}
+            if computer not in known:
+                raise NetworkError("that isn't one of your online computers on the tailnet")
+            return {"link": collab.request_share(f"http://{computer}:{collab.ROOM_PORT}", room)}
+        try:
+            return JSONResponse(await call(ask))
+        except NetworkError as error:
             return fail(error)
 
     @mcp.custom_route("/api/collab/mine", methods=["GET"])

@@ -147,3 +147,76 @@ def test_a_room_s_game_is_copied_only_to_your_own_computers(tmp_path, monkeypatc
     assert host_client(rooms, own=False).get("/collab/game?room=demo").status_code == 403
     rooms["demo"].cfg["collab"]["open"] = False
     assert host_client(rooms).get("/collab/game?room=demo").status_code == 400  # a closed room sends nothing
+
+
+class FakeNet:
+    """A catalog of projects as /collab/mine reads it (summary_batch, summary, peek_project)."""
+    shutting_down = False
+
+    def __init__(self, summaries):
+        self.items = {s["slug"]: s for s in summaries}
+
+    def overview(self, slug):
+        return {"functions": 10, "matched": 3}
+
+    def summary_batch(self):
+        from contextlib import nullcontext
+        return nullcontext([{"slug": slug, "id": i} for i, slug in enumerate(self.items)])
+
+    def summary(self, slug):
+        return self.items[slug]
+
+    def peek_project(self, pid, sql, *args):
+        return {"config": json.dumps({"rom": {"sha1": f"sha-{pid}"}})}
+
+
+def project(slug, **more):
+    return {"slug": slug, "title": slug.title(), "kind": "rom", "functions": 50, "matched": 5, "room": None,
+            "rom": {"game_code": "NQ", "region": "U"}} | more
+
+
+def test_every_project_is_listed_only_when_the_computer_shows_them_and_a_click_opens_its_room(monkeypatch):
+    net = FakeNet([project("alpha"), project("beta", room="guest"), project("gamma", broken="x"),
+                   project("delta", kind="fork", ready=False), project("empty", functions=0), project("open")])
+    room = FakeRoom("open", {"open": True, "mode": "address", "address": "http://studio:6481", "code": "c"})
+    shown = {"on": False}
+    opened = []
+    monkeypatch.setattr(collab, "same_account", lambda ip: ip == "100.64.0.9")
+
+    def client(ip="100.64.0.9"):
+        app = collab.host_app(net, {"open": room}, own_computers=True, everything=lambda: shown["on"],
+                              share_room=lambda slug: opened.append(slug) or f"http://studio:6481/join/new#room={slug}")
+        return TestClient(app, client=(ip, 5000))
+
+    only = client().get("/collab/mine").json()["rooms"]
+    assert [r["room"] for r in only] == ["open"] and only[0]["shared"] is True  # off: just the open rooms
+    assert client().post("/collab/share?room=alpha").status_code == 403
+    shown["on"] = True
+    everything = client().get("/collab/mine").json()["rooms"]
+    assert [r["room"] for r in everything] == ["open", "alpha"]  # not a joined, broken, unbuilt or empty one
+    alpha = everything[1]
+    assert alpha["shared"] is False and alpha["invite"] is None and alpha["sha1"] == "sha-0" and alpha["title"] == "Alpha"
+    assert client().post("/collab/share?room=alpha").json() == {"link": "http://studio:6481/join/new#room=alpha"}
+    assert opened == ["alpha"]
+    assert client().post("/collab/share?room=beta").status_code == 400  # one that isn't listed can't be opened
+    assert client("100.64.0.77").post("/collab/share?room=alpha").status_code == 403  # someone else's computer
+    assert opened == ["alpha"]
+
+
+def test_a_project_that_is_not_shared_yet_has_no_link_until_its_computer_shares_it():
+    net = SimpleNamespace(store=SimpleNamespace(all=lambda sql: []))
+    rooms = [{"room": "alpha", "title": "Alpha", "sha1": "x", "shared": False, "address": None, "invite": None}]
+    found = room_peers.mine(net, status=status(), ask=lambda address: rooms if address.startswith("studio") else [])
+    (room,) = found["computers"][0]["rooms"]
+    assert room["link"] is None and room["shared"] is False and room["computer_address"] == "studio.tail.ts.net"
+
+
+def test_asking_a_computer_to_share_returns_its_link_or_its_reason(monkeypatch):
+    monkeypatch.setattr(collab, "same_account", lambda ip: True)
+    def ask(everything):
+        app = collab.host_app(FakeNet([project("alpha")]), {}, own_computers=True, everything=lambda: everything,
+                              share_room=lambda slug: f"http://studio:6481/join/c#room={slug}")
+        return collab.request_share("http://studio:6481", "alpha", client=TestClient(app, client=("100.64.0.9", 5)))
+    assert ask(True) == "http://studio:6481/join/c#room=alpha"
+    with pytest.raises(NetworkError, match="isn't sharing its projects"):
+        ask(False)

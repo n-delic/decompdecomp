@@ -440,9 +440,21 @@ async function loadMyComputers(body, project, preselect, choose) {
   if (!rooms.length) return;
   pick.innerHTML = `<option value="">Choose a room…</option>` + rooms.map((r, i) => `<option value="${i}" ${r.joined ? "disabled" : ""}>${esc(r.title || r.room)} · on ${esc(r.computer)}${r.joined ? " (you're already in)" : ""}</option>`).join("");
   box.hidden = false;
-  const first = rooms.findIndex((r) => r.link === preselect && !r.joined);
+  const first = rooms.findIndex((r) => `${r.computer}/${r.room}` === preselect && !r.joined);
+  // a project its computer hasn't shared yet: ask that computer to open its room (it makes the invite link), then go on
+  async function shareFirst(room) {
+    note.textContent = `Asking ${room.computer} to share ${room.title || room.room}…`;
+    pick.disabled = true;
+    try {
+      room.link = (await api("/api/collab/share-request", { method: "POST", body: { computer: room.computer_address, room: room.room } })).link;
+      room.shared = true;
+      if (pick.isConnected) pick.onchange();
+    } catch (e) { note.textContent = e.message; choose(null, found.name, null); }
+    finally { pick.disabled = false; }
+  }
   pick.onchange = () => {
     const room = rooms[Number(pick.value)];
+    if (room && !room.link) { shareFirst(room); return; }
     note.textContent = !room || project ? "" : room.have ? "You already have this game here, so its copy is used."
       : `Your game will be copied from ${room.computer} (your own computer, over your tailnet), so you needn't find a file.`;
     choose(room || null, found.name, room ? room.have : null);

@@ -16,7 +16,7 @@ import httpx
 
 from . import collab, forkroom, lend
 
-ROOM_PORT = 6481  # where a room shared at a tailnet address listens unless the host chose another
+ROOM_PORT = collab.ROOM_PORT
 PROBE_SECONDS = 1.5
 
 
@@ -28,7 +28,8 @@ def ask(address: str) -> list[dict]:
         rooms = reply.json().get("rooms") if reply.status_code == 200 else []
     except (httpx.HTTPError, ValueError, AttributeError):
         return []
-    return [r for r in rooms or [] if isinstance(r, dict) and r.get("room") and r.get("invite") and r.get("address")]
+    return [r for r in rooms or [] if isinstance(r, dict) and r.get("room")
+            and (r.get("shared") is False or (r.get("invite") and r.get("address")))]
 
 
 def local_games(net) -> dict[str, dict]:
@@ -52,7 +53,7 @@ def suggested_name(self_name: str) -> str:
 
 def mine(net, status: dict | None = None, ask=ask) -> dict:
     """{"tailscale": whether Tailscale answered, "name": a member name for this computer, "computers": [{"name",
-    "rooms": [{"room", "title", "game_code", "kind", "functions", "matched", "link", "have", "joined", "project"}]}]} for
+    "rooms": [{"room", "title", "game_code", "kind", "functions", "matched", "shared", "link" (None until the host shares it: collab.request_share), "have", "joined", "project"}]}]} for
     each online computer of this Tailscale account that shares a room. `have` is this computer's own project of
     that game (its copy is used, so no file is asked for); `joined`: this computer is already in that room."""
     status = collab.tailscale_status() if status is None else status
@@ -68,7 +69,8 @@ def mine(net, status: dict | None = None, ask=ask) -> dict:
         for r in rooms:
             mine_ = games.get(r.get("sha1") or "")
             out.append({k: r.get(k) for k in ("room", "title", "game_code", "region", "kind", "functions", "matched")}
-                       | {"link": f"{r['address']}/join/{r['invite']}#room={r['room']}",
+                       | {"shared": bool(r.get("invite")), "computer_address": computer["address"],
+                          "link": f"{r['address']}/join/{r['invite']}#room={r['room']}" if r.get("invite") else None,
                           "have": mine_["slug"] if mine_ else None,
                           "joined": bool(mine_ and r["room"] in mine_["rooms"]),
                           "project": mine_["rooms"].get(r["room"]) if mine_ else None})
