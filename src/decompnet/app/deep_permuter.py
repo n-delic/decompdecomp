@@ -14,7 +14,7 @@ from collections import OrderedDict
 
 from ..network import NetworkError
 from ..project import compiler_for
-from . import permuter_local, workers
+from . import workers
 from .permute import Permuter, State
 
 # Its own worker, not the automatic permuter's "permuter" (network.MACHINE_AGENTS): sharing that name, a claim the
@@ -229,9 +229,11 @@ def _run(net, slug: str, name: str, minutes: int, max_variants: int, log):
             best = search.baseline(agent, proj, fn, net.fork_slug(slug))
             if best > 0:
                 current = net._function(name, slug)
-                for family, candidate in permuter_local.variants(current["best_source"], name):
+                fork = net.fork_slug(slug)
+                for family, candidate in search.hypotheses(current, current["best_source"], search._c_name(fork, current)):
                     log.check_cancel()
-                    score = search._score(agent, proj, current, candidate, best, net.fork_slug(slug))
+                    score = search._score(agent, proj, current, candidate, best, fork)
+                    search.mark_judged(current, candidate)  # (the turns below start with those of the best C: not again)
                     if score is not None and score < best:
                         best = score
                         log(f"Local rewrite {family} improved the saved candidate.")

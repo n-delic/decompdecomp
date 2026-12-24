@@ -233,7 +233,7 @@ def test_published_improvements_continue_within_the_original_budget(tmp_path, mo
 
     monkeypatch.setattr(Permuter,"_score",judge)
     monkeypatch.setattr(deep_permuter.Search,"_permute",turn)
-    monkeypatch.setattr(deep_permuter.permuter_local,"variants",lambda *args:[])
+    monkeypatch.setattr("decompnet.app.permuter_local.variants",lambda *args:[])
     result = deep_permuter.run(net,"game","f",1,3,log)
     assert calls == ["int f(void) { return 1; }","closer","next"]
     assert len(searches) == 2 and searches[0] == searches[1]
@@ -320,6 +320,9 @@ def test_a_project_mode_turn_judges_its_variants(tmp_path, monkeypatch):
             runs.append(unit)
             yield
 
+        def permuter_name(self, fork, name, source):
+            return name
+
     monkeypatch.setattr(net, "forks", Forks(), raising=False)
     monkeypatch.setattr(net, "fork_slug", lambda slug: slug)
     monkeypatch.setattr(permute, "available", lambda: False)  # the simple rewrites: no decomp-permuter needed
@@ -362,7 +365,7 @@ def test_the_automatic_permuters_claim_between_turns_is_waited_out(tmp_path, mon
     automatic, _ = net.local_agent("permuter")
     turns = []
     monkeypatch.setattr(Permuter, "_score", lambda *args: 40)
-    monkeypatch.setattr(deep_permuter.permuter_local, "variants", lambda *args: [])
+    monkeypatch.setattr("decompnet.app.permuter_local.variants", lambda *args: [])
 
     def turn(search, agent, proj, fn, state):
         turns.append(agent.name)
@@ -440,3 +443,21 @@ def test_a_variants_checks_name_the_header_without_reading_it(tmp_path, monkeypa
     net.store._reader().set_trace_callback(None)
     headers = [q for q in seen if "FROM context_versions" in q]
     assert len(headers) == 6 and all(q.startswith("SELECT unit,version FROM") for q in headers), headers
+
+
+def test_a_searchs_turns_dont_judge_its_ordering_hypotheses_again(tmp_path, monkeypatch):
+    """The search tries permuter_local's rewrites first, and so does each of its turns: in a project, where every try
+    is a build (no scope to remember it by), the same few were built again every turn."""
+    from decompnet.app import permute
+
+    source = "void f(Item *p) {\n  p->y = 0;\n  p->x = 0;\n}\n"
+    net = setup(tmp_path)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=?", (source,))
+    judged = []
+    monkeypatch.setattr(permute.Permuter, "_score", lambda self, a, p, f, c, best, fork: judged.append(c) or 40)
+    monkeypatch.setattr(deep_permuter.Search, "input_scope", lambda *args: None)  # as a project's
+    monkeypatch.setattr(permute, "available", lambda: False)
+    monkeypatch.setattr(permute, "mutate", lambda source, rng: None)  # (a turn ends as soon as nothing applies)
+    deep_permuter.run(net, "game", "f", 1, 10, Log())
+    assert judged == [source, "void f(Item *p) {\n  p->x = 0;\n  p->y = 0;\n}\n"]

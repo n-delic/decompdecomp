@@ -919,17 +919,65 @@ def test_a_source_the_project_refuses_is_one_line_in_the_log(tmp_path, caplog, m
     assert net.store.one("SELECT permuted FROM functions WHERE id=1")["permuted"] == permute.MAX_TURNS
 
 
-def test_local_ordering_candidates_precede_random_batches_and_keep_the_judge(monkeypatch):
-    source = 'void f(Item *p) {\n  p->y = 0;\n  p->x = 0;\n}\n'
-    candidate = source.replace('  p->y = 0;\n  p->x = 0;', '  p->x = 0;\n  p->y = 0;')
-    net = FakeNet()
+STORES = "void f(Item *p) {\n  p->y = 0;\n  p->x = 0;\n}\n"
+SWAPPED = "void f(Item *p) {\n  p->x = 0;\n  p->y = 0;\n}\n"
+
+
+def _near_miss(net, source, **columns):
     with net.store.tx() as db:
-        db.execute('UPDATE functions SET best_source=?',(source,))
-    generated = batches(monkeypatch,['unrelated random candidate'])
-    search = ScriptedPermuter(net,{candidate:0})
-    state = State()
-    search._permute(AGENT,net.project_row('game'),net.function(),state)
-    assert search.judged==[candidate]
-    assert state.matched==1 and state.variants==1
-    assert generated==[]
-    assert not net.store.one('SELECT 1 FROM claims')
+        db.execute("UPDATE functions SET best_source=?", (source,))
+    return {**net.function(), **columns}
+
+
+def test_local_ordering_candidates_precede_random_batches_and_keep_the_judge(monkeypatch):
+    net = FakeNet()
+    fn = _near_miss(net, STORES)
+    jobs = batches(monkeypatch, ["unrelated random candidate"])
+    p = ScriptedPermuter(net, {SWAPPED: 0})
+    st = State()
+    p._permute(AGENT, net.project_row("game"), fn, st)
+    assert p.judged == [SWAPPED] and jobs == []
+    assert st.matched == 1 and st.variants == 1
+    assert net.store.one("SELECT 1 FROM claims") is None
+
+
+@pytest.mark.parametrize("verdict", [50, None, "refused"])
+def test_a_later_turn_doesnt_judge_the_same_ordering_candidates_again(monkeypatch, verdict):
+    """They only depend on the C: a turn that improved nothing had the next one compile the same few again, each a
+    second or more under wine. C that improved meanwhile has its own."""
+    from decompnet.network import NetworkError
+
+    net = FakeNet()
+    p = ScriptedPermuter(net, {SWAPPED: NetworkError("one function definition") if verdict == "refused" else verdict})
+    for turn in ("first", "second"):
+        batches(monkeypatch, [turn])
+        p._permute(AGENT, net.project_row("game"), _near_miss(net, STORES), State())
+    assert p.judged == [SWAPPED, "first", "second"]
+    batches(monkeypatch)
+    p._permute(AGENT, net.project_row("game"), _near_miss(net, STORES.replace("p->x", "p->z")), State())
+    assert p.judged[3:] == [SWAPPED.replace("p->x", "p->z")]
+
+
+def test_an_ordering_candidate_a_turn_didnt_reach_is_left_for_the_next(monkeypatch):
+    net = FakeNet()
+    p = ScriptedPermuter(net, {})
+    batches(monkeypatch)
+    monkeypatch.setattr(p, "_turn_deadline", lambda: 0)
+    p._permute(AGENT, net.project_row("game"), _near_miss(net, STORES), State())
+    assert p.judged == [] and [c for _, c in p.hypotheses(net.function(), STORES, "f")] == [SWAPPED]
+
+
+def test_the_ordering_candidates_of_a_project_are_found_by_its_cs_name(monkeypatch):
+    """A PC game's function is its mangled symbol, which no C spells: looked up by it, a method had no candidates."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    net = FakeNet()
+    source = STORES.replace("void f(", "void Item::Reset(")
+    net.fork_slug = lambda slug: slug
+    net.forks = SimpleNamespace(trial_run=lambda proj, unit: nullcontext(), permuter_header=lambda fork, name: HEADER,
+                                permuter_name=lambda fork, name, source: "Item::Reset")
+    p = ScriptedPermuter(net, {})
+    batches(monkeypatch)
+    p._permute(AGENT, net.project_row("game"), _near_miss(net, source, name="?Reset@Item@@QAEXPAU1@@Z"), State())
+    assert p.judged == [SWAPPED.replace("void f(", "void Item::Reset(")]
