@@ -137,7 +137,9 @@ def stage_dir() -> str:
 
 
 def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
-    """Keep a Linux-side copy of the pinned compiler and its dependencies, keyed by their install manifests.
+    """Keep a Linux-side copy of the pinned compiler and its dependencies, keyed by their install manifests; a folder
+    without one (a driver's, a user's own kit) by its files' names, sizes and times. This runs before every compile,
+    so it never reads their contents: a kit can be a whole SDK (#198).
 
     EE-GCC's 32-bit access() cannot find its compiler passes on a Windows drive, even when the source is staged
     in Linux. Copying the toolchain too fixes that. The complete tree is published by rename, so parallel starts
@@ -155,7 +157,9 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
         else:
             for file in sorted(directory.rglob("*")):
                 if file.is_file() and "__pycache__" not in file.parts:
-                    digest.update(str(file.relative_to(directory)).encode() + file.read_bytes())
+                    stat = file.stat()
+                    digest.update(repr((file.relative_to(directory).as_posix(), stat.st_size,
+                                        stat.st_mtime_ns)).encode())
     cache = f"{_cache_directory()}/{digest.hexdigest()[:24]}"
     result = tuple(f"{cache}/{index}" for index in range(len(directories)))
     q = shlex.quote
