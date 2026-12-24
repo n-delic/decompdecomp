@@ -86,7 +86,11 @@ Where to start on a gap:
   unsupported relocations, preserving symbol and original-data verification. Support more NDK versions and
   user-supplied NDKs. Add C++ methods/classes, struct layouts, compiler-map/survey readers,
   automatic piece joining, assembly/kernel-stub classification, ARMv7 permuter weights, cross-game twins and
-  finding better compiler settings from saved C (not yet run on Android).
+  finding better compiler settings from saved C (not yet run on Android). Source splitting (`split_file`) divides a
+  project-mode source file; an Android library is one ROM-mode unit with each function's C kept on its own, so it needs
+  source files first (from the library's `STT_FILE` symbols or debug lines, where it has them), as the other ROM-mode
+  consoles do. Data a stripped library keeps no size for can't be shown to be whole, so C that defines it is refused
+  and has to name it by its address: reading its extent from the code that uses it would lift that.
   These gaps account for the Android column's — entries; this beta does not rebuild a whole app.
 - **Public project build prerequisite hints** run in `ForkProject.run` for public checkouts. The other columns
   describe starting a game from scratch and do not use public-project setup.
