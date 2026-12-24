@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from decompnet import toolchains
+from decompnet import consoles, toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.forks import csource
 from decompnet.hostenv import shown_path
@@ -1748,6 +1748,35 @@ def test_project_briefs_and_compiles_get_the_consoles_processor_observations(for
     finally:
         with net.store.tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_a_fork_pasted_by_address_gets_the_console_its_files_name(tmp_path, monkeypatch):
+    """#246 review: the paste-a-repository dialog sends no platform, so a MIPS decomp forked that way had no console,
+    and none of what its console or processor gives. A new fork records it; one made before is read as it opens."""
+    from decompnet.forks.project import ForkProject
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    (upstream / "game.yaml").write_text("options:\n  platform: psx\nsegments: []\n")
+    (upstream / "Makefile").write_text("all:\n")
+    _git(upstream, "init", "-q", "-b", "main")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-q", "-m", "initial")
+    (tmp_path / "work").mkdir()
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
+    slug = net.forks.clone(str(upstream), platform="", log=lambda *_: None)
+    cfg = json.loads(net.project_row(slug)["config"])
+    assert consoles.of(cfg).arch == "mips" and cfg["platform"] == "ps"
+
+    with net.store.tx() as db:
+        db.execute("UPDATE projects SET config=?", (json.dumps(cfg | {"platform": ""}),))
+    reads, detect = [], ForkProject.detect_platform
+    monkeypatch.setattr(ForkProject, "detect_platform", lambda self: reads.append(1) or detect(self))
+    for _ in range(3):
+        _, fp, found = net.forks.get(slug)
+        assert fp.platform == found["platform"] == "ps"
+    assert len(reads) == 1  # get() runs on every request
 
 
 @needs_tools

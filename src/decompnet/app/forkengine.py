@@ -616,6 +616,7 @@ class ForkEngine:
         self._linking: dict[str, dict] = {}  # slug -> background link run
         self._preflight_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
         self._preflighted: set[int] = set()  # projects checked since the app started (overview's check)
+        self._platforms: dict[int, str] = {}  # project id -> the console read from its files ("": they don't say)
         self._parts: dict[Path, tuple] = {}  # project root -> (its config files' stat, _file_parts' answer)
 
     # ------------------------------------------------------------------ pre-flight
@@ -761,7 +762,18 @@ class ForkEngine:
         if not self.is_fork(proj):
             raise NetworkError(f"{slug} isn't a fork")
         cfg = json.loads(proj["config"])
-        return proj, ForkProject(Path(proj["root"]), cfg.get("platform") or ""), cfg
+        fp = ForkProject(Path(proj["root"]), cfg.get("platform") or "")
+        if not fp.platform and (platform := self._detected_platform(proj["id"], fp)):
+            fp.platform = cfg["platform"] = platform
+        return proj, fp, cfg
+
+    def _detected_platform(self, project_id: int, fp: ForkProject) -> str:
+        """The console of a fork whose settings name none: one pasted by address before clone() looked it up had no
+        processor observations, no drafts and no console name (#246 review). Kept, because get() runs on every request
+        and reading a big Splat config takes seconds; setup() looks again, since it can write that config."""
+        if project_id not in self._platforms:
+            self._platforms[project_id] = fp.detect_platform()
+        return self._platforms[project_id]
 
     def _save_cfg(self, proj, cfg: dict) -> None:
         with self.net.store.tx() as db:
@@ -835,7 +847,8 @@ class ForkEngine:
         kind = fp.kind()
         versions = fp.versions()
         version = version if version in versions else (versions[0] if versions else version)
-        cfg = {"kind": "fork", "repo_url": url, "platform": platform, "version": version, "fork_kind": kind,
+        cfg = {"kind": "fork", "repo_url": url, "platform": platform or fp.detect_platform(), "version": version,
+               "fork_kind": kind,
                "ready": False, "legal": {"basis": "personal-copy", "license": "the project's own license"}}
         self._register(slug, name or url.rstrip("/").split("/")[-1], f"fork of {url}", dest, cfg, f"cloned {url}")
         log(f"cloned into {dest} ({kind} project)")
@@ -947,6 +960,7 @@ class ForkEngine:
         if not fp.needs(cfg.get("version"))["auto"]:
             raise NetworkError("this project has its own setup: follow its README, then click Check again")
         fp.setup(cfg.get("version"), log=log)
+        self._platforms.pop(proj["id"], None)
         return self.check(slug, log=log)
 
     def _match_version(self, proj, fp: ForkProject, cfg: dict, game: Path, log) -> None:
