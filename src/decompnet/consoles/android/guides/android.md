@@ -18,6 +18,11 @@ Thumb-2 branches and MOVW/MOVT pairs. It verifies referenced symbols and locally
 masking relocation bytes. Unknown forms, including TLS, fail explicitly. Report an unsupported form;
 don't substitute numeric addresses to bypass it.
 
+Data you define must be all of the original's: the same bytes, the same pointers and the same size. A stripped
+library doesn't keep a static's size, so the judge refuses a static table there when more data follows it. Then
+declare it instead, by the address the judge names: `extern __attribute__((visibility("hidden"))) const int
+D_00012340[];` gives the same code. A string literal needs no such declaration.
+
 Install Ghidra in Setup for background machine drafts and header-aware redraft. On macOS its bundled
 pinned decompiler source builds locally with Xcode Command Line Tools. Autopilot tries twins, tiny ARM
 instruction shapes and compilable Ghidra drafts, saving exact matches and near misses. A readable draft

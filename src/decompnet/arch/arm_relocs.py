@@ -65,7 +65,7 @@ def data_relocation(kind, *, code, at, pc, target, sym, name, is_section, symbol
         if defined:
             if is_section or symbols.resolve(name) is None:
                 base = (original + relative - addend) & WORD
-            place((sym['st_shndx'], 0 if is_section else sym['st_value']), base)
+            place((sym['st_shndx'], 0 if is_section else sym['st_value']), base, is_section)
         elif base is None:
             problem(f'Unknown symbol {name} in an ARM position-independent reference.')
             return

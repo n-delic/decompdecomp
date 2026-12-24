@@ -6,10 +6,12 @@ slot a call stub uses. This works for renamed symbols through their address, and
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from io import BytesIO
+from itertools import accumulate
 
 import capstone
 from elftools.elf.elffile import ELFFile
@@ -38,6 +40,54 @@ class Image:
     # (#248: a table of zeros matched a table of imports; a correct local pointer beside an import was refused).
     # Kept apart from `slots` (the GOT, and imports), which drafts read as "this address names that symbol".
     dynamic: dict = field(default_factory=dict)
+    # What says where a datum ends (arm_data.py): each sized symbol's (start, end), where any symbol is, and the
+    # sections in memory: (start, end, whether the file holds no bytes for it)
+    sized: set = field(default_factory=set)
+    starts: set = field(default_factory=set)
+    sections: list = field(default_factory=list)
+
+    @cached_property
+    def _slots(self):
+        return sorted(self.dynamic)
+
+    @cached_property
+    def _starts(self):
+        return sorted(self.starts)
+
+    @cached_property
+    def _spans(self):
+        """The sized symbols in order, and the furthest end among each and those before it (one can hold others)."""
+        spans = sorted(self.sized)
+        return spans, list(accumulate((end for _, end in spans), max))
+
+    def slots_in(self, start, end):
+        """The dynamic slots in [start, end): words the loader writes a pointer into."""
+        return self._slots[bisect_left(self._slots, start):bisect_left(self._slots, end)]
+
+    def data_in(self, start, end):
+        """The (start, end) of every sized symbol that has a byte in [start, end)."""
+        spans, reach = self._spans
+        found, i = [], bisect_left(spans, (end,)) - 1
+        while i >= 0 and reach[i] > start:
+            if spans[i][1] > start:
+                found.append(spans[i])
+            i -= 1
+        return found[::-1]
+
+    def blank_after(self, address):
+        """Whether only zeros follow `address`, up to the next symbol or its section's end: whatever a datum that
+        ends there might leave out, it holds nothing."""
+        section = next((s for s in self.sections if s[0] < address <= s[1]), None)
+        if section is None:
+            return False
+        i = bisect_left(self._starts, address)
+        until = min(self._starts[i], section[1]) if i < len(self._starts) else section[1]
+        if self.slots_in(address, until):
+            return False
+        if section[2] or address == until:
+            return True
+        rest = self.read(address, until - address)
+        return rest is not None and not any(rest)
 
     def read(self, address, size):
         for vram, offset, length in self.segments:
@@ -66,7 +116,7 @@ class Image:
                     and ins[2].op_str == 'ip, pc' and ins[3].op_str == 'ip'):
                 immediate = ins[0].operands[1].imm | ins[1].operands[1].imm << 16
                 return ((ins[2].address + 4) & ~3) + immediate & 0xFFFFFFFE
-        if data[:2] == bytes.fromhex('78 47') and data[2:4] in (bytes.fromhex('00 bf'), bytes.fromhex('c0 46')):
+        if data[:4] in _THUMB_TO_ARM:
             dest = arm_b_dest(data, 4, address + 4)
             if dest is not None:
                 return dest
@@ -113,7 +163,8 @@ class Image:
         return value == wanted if value is not None and wanted is not None else original_name == name and value is None
 
 
-_THUMB_TO_ARM = (bytes.fromhex('78 47 c0 46'), bytes.fromhex('78 47 00 bf'))  # bx pc; mov r8, r8 (or nop)
+# bx pc; then mov r8, r8, a nop, or newer ld.bfd's `b .-2`, none of which runs
+_THUMB_TO_ARM = tuple(bytes.fromhex(f'78 47 {after}') for after in ('c0 46', '00 bf', 'fd e7'))
 
 
 def plt_entries(data: bytes, address: int, slots: dict) -> dict[str, list[int]]:
@@ -176,6 +227,13 @@ def image(program: bytes) -> Image:
         if section['sh_type'] in ('SHT_DYNSYM', 'SHT_SYMTAB'):
             for symbol in section.iter_symbols():
                 name, value = symbol.name, symbol['st_value']
+                kind = symbol['st_info']['type']
+                if (isinstance(symbol['st_shndx'], int) and symbol['st_shndx'] and not name.startswith('$')
+                        and kind not in ('STT_SECTION', 'STT_FILE', 'STT_TLS')):  # (a TLS symbol's value is an offset)
+                    start = value & ~1 if kind == 'STT_FUNC' else value
+                    result.starts.add(start)
+                    if symbol['st_size']:
+                        result.sized.add((start, start + symbol['st_size']))
                 if name:
                     result.types[name] = symbol['st_info']['type']
                 if symbol['st_shndx'] == 'SHN_UNDEF':
@@ -195,6 +253,8 @@ def image(program: bytes) -> Image:
                     result.got_base = tag.entry.d_ptr
     result.bss = [(s['sh_addr'], s['sh_addr'] + s['sh_size']) for s in elf.iter_sections()
                   if s['sh_type'] == 'SHT_NOBITS' and s['sh_flags'] & 2]
+    result.sections = [(s['sh_addr'], s['sh_addr'] + s['sh_size'], s['sh_type'] == 'SHT_NOBITS')
+                       for s in elf.iter_sections() if s['sh_flags'] & 2 and not s['sh_flags'] & 0x400]  # not TLS
     got = elf.get_section_by_name('.got')
     # R_ARM_GOT_BREL is based at _GLOBAL_OFFSET_TABLE_, which LLD can place
     # in .got while DT_PLTGOT points at a separate .got.plt.

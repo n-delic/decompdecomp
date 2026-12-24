@@ -189,6 +189,7 @@ def jumps(code: bytes, thumb: bool, at: int) -> list[int]:
 # here the original bytes at each relocation say what the candidate must refer to (a Thumb `bl`'s destination, a
 # literal-pool word), so the target needs no relocation list of its own: only the function's bytes and its mode.
 R_ARM_PC24, R_ARM_ABS32, R_ARM_THM_CALL, R_ARM_CALL, R_ARM_JUMP24, R_ARM_V4BX = 1, 2, 10, 28, 29, 40
+SHF_MERGE = 0x10  # a section of strings or constants of one size, which the linker may merge with others' copies
 
 
 @dataclass
@@ -291,13 +292,17 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
     relocs: list[Reloc] = []
     tcode = target.code
     own: dict[tuple[int, int], int] = {}  # data the candidate defines itself: (section, offset) -> the original's address
+    commons: dict[str, int] = {}  # `int x;` without extern, as older compilers define it: a name and size, no section
+    whole: set[int] = set()  # sections the code refers to by their start: any of their data may be what it reads
     symtab_all = elf.get_section_by_name(".symtab")
 
     def problem(text: str) -> None:
         if text not in problems:
             problems.append(text)
 
-    def place(key: tuple[int, int], original: int) -> None:
+    def place(key: tuple[int, int], original: int, section_start: bool = False) -> None:
+        if section_start:
+            whole.add(key[0])
         if own.setdefault(key, original) != original:
             problem(f"{elf.get_section(key[0]).name}+0x{key[1]:X} is used for two different addresses in the original")
 
@@ -314,6 +319,8 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
                 continue
             sname, sym, is_section = _sym_name(elf, symtab, rel["r_info_sym"])
             relocs.append(Reloc(at, rtype, sname, 0))
+            if sym["st_shndx"] == "SHN_COMMON":
+                commons[sname] = sym["st_size"]
             pc = target.vram + at
             if at + 4 > len(tcode):
                 problem("your function is longer than the original")
@@ -327,8 +334,9 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
             elif rtype == R_ARM_ABS32:
                 addend = int.from_bytes(code[at:at + 4], "little")
                 original = int.from_bytes(tcode[at:at + 4], "little")
-                if _defined(sym) and sym["st_shndx"] == shndx:  # a pointer into this function (a switch's jump table)
-                    inner = (0 if is_section else (sym["st_value"] & ~1)) + addend - start
+                inner = (0 if is_section else (sym["st_value"] & ~1)) + addend - start
+                # a pointer into this function (a switch's jump table); a linked ELF's judge compares what else is there
+                if _defined(sym) and sym["st_shndx"] == shndx and (target.image is None or 0 <= inner < size):
                     if (target.vram + inner) & 0xFFFFFFFF != original & ~1 and (target.vram + inner) != original:
                         problem(f"a pointer to your function +0x{inner:X} where the original points at 0x{original:08X}")
                 elif not _defined(sym) or (not is_section and symbols.resolve(sname) is not None):
@@ -338,12 +346,19 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
                                 f"or gUnknown_03001234), or give that address this name first with rename_symbol.")
                         continue
                     if target.image is not None and _defined(sym):
-                        place((sym["st_shndx"], sym["st_value"] + addend), original)
+                        place((sym["st_shndx"], sym["st_value"]), (original - addend) & 0xFFFFFFFF)
                     expected = target.image.pointer(sname, symbols, addend) if target.image is not None else None
                     if (expected is not None and expected != original) or (expected is None and
                             (base + addend) & 0xFFFFFFFF != original and ((base + addend) | 1) & 0xFFFFFFFF != original):
                         problem(f"a pointer to {sname}{f'+0x{addend:X}' if addend else ''} where the original has "
                                 f"0x{original:08X} ({symbols.label(original)})")
+                elif target.image is not None:  # its own data, placed by its symbol's start or its section's
+                    mergeable = elf.get_section(sym["st_shndx"])["sh_flags"] & SHF_MERGE
+                    if is_section and mergeable:  # the linker places each string or constant on its own
+                        place((sym["st_shndx"], addend), original)
+                    else:
+                        place((sym["st_shndx"], 0 if is_section else sym["st_value"]),
+                              (original - addend) & 0xFFFFFFFF, is_section)
                 else:  # data this function defines itself (a string, a table): the original's copy is at `original`
                     place((sym["st_shndx"], addend + (0 if is_section else sym["st_value"])), original)
                 code[at:at + 4] = tcode[at:at + 4]
@@ -412,7 +427,12 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
             else:
                 problem(f"relocation type {rtype} isn't supported yet")
 
-    _verify_own(elf, symtab_all, name, shndx, start, target, symbols, read, own, problem)
+    if target.image is not None:
+        from .arm_data import verify
+
+        verify(elf, (shndx, start, start + size), target, symbols, own, whole, commons, problem)
+    else:
+        _verify_own(elf, symtab_all, name, shndx, start, target, symbols, read, own, problem)
     placements: dict[str, dict[int, int]] = {}
     for (sec_idx, offset), original in own.items():
         placements.setdefault(elf.get_section(sec_idx).name, {})[offset] = original
@@ -426,7 +446,8 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
                 read, own: dict, problem) -> None:
     """The data the candidate defines itself must be the original's: placed where the original's code points, each
     datum compared up to the next one (after every place is known), pointers inside it (a table of strings)
-    followed to where the original's pointers point."""
+    followed to where the original's pointers point. (A linked ELF says more, its symbols' sizes and its loader's
+    relocations: arm_data.py judges its data.)"""
     data_relocs: dict[int, list] = {}
 
     def relocs_in(sec_idx: int) -> list:
@@ -442,19 +463,15 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
 
     def extent(sec_idx: int, off: int) -> int:
         size = elf.get_section(sec_idx)["sh_size"]
-        sizes = [s["st_size"] for s in symtab.iter_symbols() if s["st_shndx"] == sec_idx
-                 and s["st_value"] == off and s["st_size"] > 0]
         bounds = {s["st_value"] for s in symtab.iter_symbols() if s["st_shndx"] == sec_idx
                   and s["st_info"]["type"] not in ("STT_SECTION", "STT_FILE") and not s.name.startswith("$")}
         bounds |= {o for (i, o) in own if i == sec_idx}
-        return min(next((b for b in sorted(bounds) if b > off), size) - off, min(sizes) if sizes else size)
+        return next((b for b in sorted(bounds) if b > off), size) - off
 
     def pointee(s, value: int) -> tuple[int | None, tuple[int, int] | None]:
         sname = elf.get_section(s["st_shndx"]).name if s["st_info"]["type"] == "STT_SECTION" else s.name
         if not _defined(s) or (s["st_info"]["type"] != "STT_SECTION" and symbols.resolve(sname) is not None):
-            base = (target.image.pointer(sname, symbols) if target.image is not None else None)
-            if base is None:
-                base = symbols.resolve(sname)
+            base = symbols.resolve(sname)
             return (None if base is None else (base + value) & 0xFFFFFFFF), None
         in_sec = value + (0 if s["st_info"]["type"] == "STT_SECTION" else s["st_value"])
         if s["st_shndx"] == fn_shndx:
@@ -463,29 +480,6 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
 
     def in_rom(sec_idx: int) -> bool:
         return elf.get_section(sec_idx)["sh_type"] != "SHT_NOBITS"
-
-    dynamic = target.image.dynamic if target.image is not None else {}
-
-    def slots_in(addr: int, length: int) -> list[int]:
-        """The original's dynamic slots inside [addr, addr + length): words the loader writes a pointer into."""
-        return [a for a in dynamic if addr <= a <= addr + length - 4]
-
-    def slot_label(slot: int) -> str:
-        name, value = dynamic[slot]
-        return name or (symbols.label(value) if value is not None else "a pointer")
-
-    def agrees(slot: int, s, stored: int, dest: int | None) -> bool:
-        """Whether the candidate's pointer (symbol `s`, the word `stored` before relocation, `dest` where it resolves)
-        is the one the original's loader writes into `slot`: the same import with the same addend, or the same
-        address (a Thumb function's low bit aside, which the function's own symbol decides)."""
-        name, value = dynamic[slot]
-        if value is None:
-            original = read(slot, 4)
-            return (s["st_info"]["type"] != "STT_SECTION" and not _defined(s) and s.name == name
-                    and original is not None and int.from_bytes(original, "little") == stored)
-        if dest is None:
-            return False
-        return dest == value or ((dest & ~1) == (value & ~1) and (value & ~1) in target.image.functions)
 
     todo = list(own)
     while todo:  # pointers inside the data lead to more of it
@@ -499,10 +493,7 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
             _, key = pointee(s, int.from_bytes(data[at:at + 4], "little"))
             if key is None or key in own or (word := read(addr + at - off, 4)) is None:
                 continue
-            # where the original's pointer points: the loader's value for a dynamic slot (an ABS32 against a
-            # preemptible symbol leaves 0 in the file), else the file word
-            slot = dynamic.get(addr + at - off)
-            own[key] = slot[1] if slot is not None and slot[1] is not None else int.from_bytes(word, "little")
+            own[key] = int.from_bytes(word, "little")
             todo.append(key)
 
     def next_start(lo: int) -> int | None:
@@ -511,18 +502,6 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
 
     for (sec_idx, off), addr in sorted(own.items()):
         if not in_rom(sec_idx):
-            if target.image is not None:
-                length = extent(sec_idx, off)
-                original = read(addr, length)
-                if original is None:
-                    if not any(lo <= addr and addr + length <= hi for lo, hi in target.image.bss):
-                        problem(f"your zero-initialized data at 0x{addr:08X} cannot be verified in the original")
-                elif original.count(0) != len(original):
-                    problem(f"your zero-initialized data differs from the original's data at 0x{addr:08X}")
-                elif found := slots_in(addr, length):
-                    # zeros in the file, but the loader writes pointers there: `{ 0 }` is not `{ external }`
-                    problem(f"your zero-initialized data at 0x{addr:08X} has no pointer where the original's "
-                            f"loader writes one ({slot_label(found[0])} at 0x{found[0]:08X})")
             continue
         length = extent(sec_idx, off)
         sec = elf.get_section(sec_idx)
@@ -531,7 +510,6 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
             problem(f"your data at {sec.name}+0x{off:X} is outside its section")
             continue
         unplaced = False
-        relocated = set()
         for at, rtype, s in relocs_in(sec_idx):
             at -= off
             if not 0 <= at <= length - 4:
@@ -540,28 +518,9 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
                 problem(f"relocation type {rtype} inside your data cannot be verified yet")
                 unplaced = True
                 break
-            relocated.add(addr + at)
-            stored = int.from_bytes(mine[at:at + 4], "little")
-            dest, key = pointee(s, stored)
+            dest, key = pointee(s, int.from_bytes(mine[at:at + 4], "little"))
             if key is not None:
                 dest = own.get(key)
-            if addr + at in dynamic:
-                # The original's loader writes this word: compare what it resolves to, then take the file's word
-                # (0, an addend or a local address, whatever the linker left for the loader).
-                file_word = read(addr + at, 4)
-                if file_word is None or not agrees(addr + at, s, stored, dest):
-                    problem(f"your pointer at {sec.name}+0x{off + at:X} is not the original's "
-                            f"({slot_label(addr + at)} at 0x{addr + at:08X})")
-                    unplaced = True
-                    break
-                mine[at:at + 4] = file_word
-                continue
-            if (dest is None and not _defined(s) and target.image is not None
-                    and int.from_bytes(mine[at:at + 4], "little") == 0
-                    and target.image.slot_matches(addr + at, s.name, symbols)):
-                original = read(addr + at, 4)
-                if original is not None:
-                    dest = int.from_bytes(original, "little")
             if dest is None:
                 problem(f"can't place a pointer inside your data at {sec.name}+0x{off + at:X}")
                 unplaced = True
@@ -571,13 +530,6 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
                 dest = int.from_bytes(word, "little")  # a Thumb function's address has its low bit set
             mine[at:at + 4] = (dest & 0xFFFFFFFF).to_bytes(4, "little")
         if unplaced:
-            continue
-        # Every word the original's loader writes needs the candidate's own pointer there: the file holds 0 under an
-        # import's slot, so without this a table of zeros would compare equal to a table of imports.
-        missing = [a for a in slots_in(addr, length) if a not in relocated]
-        if missing:
-            problem(f"your {sec.name} data at +0x{missing[0] - addr + off:X} has no pointer where the original's "
-                    f"loader writes one ({slot_label(missing[0])} at 0x{missing[0]:08X})")
             continue
         n = significant(bytes(mine), addr, None, next_start)
         rom = read(addr, n)
