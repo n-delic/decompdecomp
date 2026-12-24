@@ -24,3 +24,11 @@ def test_shift_add_is_local_and_leaves_comments_and_strings_opaque():
 def test_local_probe_count_is_bounded():
     source = 'void f(Item *p) {\n' + ''.join(f'  p->v{i} = 0;\n' for i in range(20)) + '}\n'
     assert len(variants(source, 'f')) == 8
+
+
+def test_a_definition_with_an_attribute_in_front_gets_its_hypotheses():
+    """`static inline __attribute__((always_inline))` or MSVC's `__declspec(...)` before a definition: its parentheses
+    aren't an expression's (another reader of C took them for one, and the function got no hypotheses)."""
+    for head in ('static inline __attribute__((always_inline)) void', '__declspec(noinline) void'):
+        source = f'{head} f(Item *p)\n{{\n    p->y = 0;\n    p->x = 0;\n}}\n'
+        assert any('p->x = 0;\n    p->y = 0;' in c for _, c in variants(source, 'f')), head

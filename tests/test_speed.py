@@ -337,7 +337,7 @@ def test_decomp_permuter_brings_a_near_miss_back_to_a_match(game, name, written,
     proj = net.project_row(slug)
     assert name in [r["name"] for r in net.permuter.candidates(proj)]
     permuter, _ = net.local_agent("permuter")
-    # the library's local hypotheses already match both near misses: without them, the turn shows the generator does
+    # the local ordering hypotheses already match both near misses: without them, the turn shows the generator does
     monkeypatch.setattr(permute.permuter_local, "variants", lambda *a, **k: [])
     batch, batches = permute.Generator.batch, []
     monkeypatch.setattr(permute.Generator, "batch", lambda self, job: batches.append(job) or batch(self, job))
