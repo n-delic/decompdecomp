@@ -1310,12 +1310,12 @@ platforms = ["linux-x86_64", "macos-x86_64", "macos-arm64"]
 
 ["gcc-2.8.1-pm"]
 family = "gcc"
-name = "GCC 2.8.1 (PM matching)"
+name = "GCC 2.8.1 (matching build)"
 platform = "N64"
 arch = "mips"
 license = "GPL-2.0-or-later"
 source = "pmret/gcc-papermario and pmret/binutils-papermario master releases"
-description = "Distinct matching compiler and paired GNU assembler; not an SN64 compiler alias."
+description = "Distinct matching compiler and paired GNU assembler; not an SN64 compiler alias. Its download is a rolling release: if upstream rebuilds it, the checksum stops new installs until decompdecomp updates the pin."
 cc = ["{tc}/gcc", "-B{tc}/", "-c"]
 flags = ["-G0", "-mips3", "-mgp32", "-mfp32", "-O2"]
 cplusplus = true
@@ -1446,7 +1446,7 @@ arch = "mips"
 family = "gcc"
 license = "GPL-2.0-or-later"
 source = "https://github.com/AngheloAlf/egcs_1.1.2-4/releases/download/latest/egcs_1.1.2-4.tar.gz"
-description = "Linux executable pack; Windows through WSL. No native macOS build. Explicit comparison does not establish retail N64 use."
+description = "Linux executable pack; Windows through WSL. No native macOS build. Explicit comparison does not establish retail N64 use. Its download is a rolling release: if upstream rebuilds it, the checksum stops new installs until decompdecomp updates the pin."
 cc = ["{tc}/mips-linux-gcc", "-B{tc}/", "-c"]
 flags = ["-G0", "-mips3", "-mgp32", "-mfp32", "-mcpu=4300", "-O2", "-fno-PIC", "-mno-abicalls"]
 requires = ["runtime-i386"]
@@ -1463,7 +1463,7 @@ arch = "mips"
 family = "gcc"
 license = "GPL-2.0-or-later"
 source = "https://github.com/devwizard64/gcc4.4.0-mips64-elf/releases/download/latest/gcc4.4.0-mips64-elf.tar.gz"
-description = "Linux executable pack; Windows through WSL. No native macOS build. Explicit comparison does not establish retail N64 use."
+description = "Linux executable pack; Windows through WSL. No native macOS build. Explicit comparison does not establish retail N64 use. Its download is a rolling release: if upstream rebuilds it, the checksum stops new installs until decompdecomp updates the pin."
 cc = ["{tc}/bin/mips64-elf-gcc", "-c"]
 flags = ["-G0", "-march=vr4300", "-mabi=32", "-mno-abicalls", "-fno-pic", "-O2"]
 requires = ["runtime-gcc-math"]
@@ -1562,7 +1562,7 @@ platform = "N64"
 arch = "mips"
 license = "proprietary"
 source = "pmret/gcc-papermario and preserved SN64 0001 assembler"
-description = "GCC 2.8.1 PM code generation paired with original SN ASN64 2.56. Tests assembler macro encodings and scheduling independently; not proof of a game's original toolchain."
+description = "The patched GCC 2.8.1 matching build's code generation paired with original SN ASN64 2.56. Tests assembler macro encodings and scheduling independently; not proof of a game's original toolchain. Its download is a rolling release: if upstream rebuilds it, the checksum stops new installs until decompdecomp updates the pin."
 requires = ["sn-n64-272-0001", "wibo", "psyq-obj-parser"]
 driver = "consoles/n64/sn64.py"
 flags = ["-G0", "-mips3", "-mgp32", "-mfp32", "-O2"]

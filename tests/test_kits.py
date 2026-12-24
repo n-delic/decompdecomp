@@ -532,7 +532,8 @@ def test_user_supplied_n64_compiler_is_in_picker_state(tmp_path, monkeypatch):
     row = next(t for t in state['compiler_choices'] if t['id'] == own.id)
     n64 = next(c for c in state['consoles'] if c['id'] == 'n64')
     assert row['kind'] == 'compiler' and row['installed'] and row['supported']
-    assert row['use'] and own.id in {c['id'] for c in n64['compilers']}
+    assert 'your copy' in row['name'] and not row['use']  # (the picker said "your own copy" twice)
+    assert own.id in {c['id'] for c in n64['compilers']}
 
 
 @pytest.mark.parametrize('kit_id,folder', [
@@ -559,7 +560,7 @@ def test_pc_and_xbox_kit_compilers_are_in_picker_state(tmp_path, monkeypatch, ki
                         headers={'User-Agent': window.TOKEN_AGENT + 'picker-secret'})
     state = client.get('/api/state').json()
     row = next(t for t in state['compiler_choices'] if t['id'] == own.id)
-    assert row['name'] == own.name and row['use'] == own.built
+    assert row['name'] == own.name and not row['use']
 
 
 @pytest.mark.parametrize("build,text", [("sn-n64-272-0001", b"2.7.2.SN32.3.7 Build 0001"),

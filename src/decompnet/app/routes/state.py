@@ -55,7 +55,7 @@ def register(app: App) -> None:
                 "toolchains": tcs,
                 "compiler_choices": [{"id": cid, "name": compiler.name, "kind": "compiler",
                                       "license": "proprietary", "installed": True, "supported": True,
-                                      "use": compiler.built}
+                                      "use": ""}  # (the name says which copy it is)
                                      for cid, compiler in own.items()],
                 "agents": manager.detected(), "agents_detecting": manager.detecting(),
                 "bridges_removed": [] if settings.data.get("bridges_removed_seen") else cleanup.report(home),
