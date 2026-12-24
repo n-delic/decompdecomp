@@ -65,22 +65,31 @@ class EditMixin:
 
     def _add_function(self, proj, prev, new, syms: SymbolTable, agent_id: int | None, new_name: str) -> str:
         """Add a function the splitter missed after `prev`; it starts at its own address and mode."""
+        self._insert_function(proj, prev["unit"], new, new_name, syms,
+                              (agent_id, "split", f"{prev['name']} / {new_name}"))
+        return f"✅ new function {new_name} at 0x{new.vram:08X}, {new.size} bytes."
+
+    def _insert_function(self, proj, unit: str, new, name: str, syms: SymbolTable, event: tuple | None = None) -> int:
+        """Store a function the console read from the game's bytes (function_at) as a row and its symbol: an agent's
+        new function (with its event), or a saved one a restore puts back (rooms.py). Returns the row's id."""
         console = self.console(proj)
-        syms.add(Symbol(new_name, new.vram, new.size, "func"))
+        syms.add(Symbol(name, new.vram, new.size, "func"))
         target = self._make_target(proj, new, syms)
         meta = console.function_meta(new)
         with self.store.tx() as db:
-            db.execute("INSERT INTO functions(project_id,name,size,n_insns,target,relocs,asm,seed,unit,vram,rom_offset,"
-                       "status,meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (proj["id"], new_name, new.size, console.function_insns(new), target.code,
-                        json.dumps(target.to_json()), console.function_asm(new), None, prev["unit"], new.vram, new.rom,
-                        console.function_status(new), json.dumps(meta) if meta else None))
+            fid = db.execute(
+                "INSERT INTO functions(project_id,name,size,n_insns,target,relocs,asm,seed,unit,vram,rom_offset,status,"
+                "meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (proj["id"], name, new.size, console.function_insns(new), target.code, json.dumps(target.to_json()),
+                 console.function_asm(new), None, unit, new.vram, new.rom, console.function_status(new),
+                 json.dumps(meta) if meta else None)).lastrowid
             db.execute("INSERT OR REPLACE INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,?)",
-                       (proj["id"], new_name, new.vram, new.size, "func"))
-            self._event(db, proj["id"], agent_id, "split", f"{prev['name']} / {new_name}")
+                       (proj["id"], name, new.vram, new.size, "func"))
+            if event is not None:
+                self._event(db, proj["id"], *event)
         self._xrefs.pop(proj["id"], None)
         self._ops.pop(proj["id"], None)
-        return f"✅ new function {new_name} at 0x{new.vram:08X}, {new.size} bytes."
+        return fid
 
     def _cut(self, proj, fn, addr: int, new_name: str, syms: SymbolTable, agent_id: int | None, kind: str, detail: str,
              tail_meta: dict | None = None):

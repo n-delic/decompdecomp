@@ -1,4 +1,5 @@
-"""Real WinForms/Win32 frame checks in a subprocess. The form is never shown and no app server is started."""
+"""Real WinForms/Win32 frame checks in a subprocess. No app server is started; the restore check uses a DWM-cloaked
+form kept off the taskbar so nothing appears on screen or takes focus."""
 
 import ctypes
 from ctypes import wintypes
@@ -24,9 +25,18 @@ finally:
     tray_icon.Icon.Dispose()
     tray_icon.ContextMenuStrip.Dispose()
     tray_icon.Dispose()
-from System.Drawing import Color, Point, Size  # noqa: E402
+from System.Drawing import Color, Point, Rectangle, Size  # noqa: E402
 from System.Reflection import BindingFlags  # noqa: E402
-from System.Windows.Forms import Button, DockStyle, Form, FormWindowState, Panel, Screen  # noqa: E402
+from System.Windows.Forms import (  # noqa: E402
+    Application,
+    Button,
+    DockStyle,
+    Form,
+    FormStartPosition,
+    FormWindowState,
+    Panel,
+    Screen,
+)
 
 form = Form()
 try:
@@ -171,3 +181,75 @@ try:
     assert closed == [True]
 finally:
     form.Dispose()
+
+# #384: minimizing/restoring or unmaximizing a custom-chrome form must not add WinForms' phantom non-client frame.
+restore_form = Form()
+try:
+    restore_form.ShowInTaskbar = False
+    restore_form.StartPosition = FormStartPosition.Manual
+    work = Screen.PrimaryScreen.WorkingArea
+    snapped = (work.Left + work.Width // 2, work.Top, work.Width // 2, work.Height)
+    restore_form.Bounds = Rectangle(*snapped)
+    restore_content = Panel()
+    restore_content.Dock = DockStyle.Fill
+    restore_form.Controls.Add(restore_content)
+    restore_frame = _install_chrome(SimpleNamespace(native=restore_form))
+    hwnd = wintypes.HWND(restore_form.Handle.ToInt64())
+    dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+    dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    dwmapi.DwmSetWindowAttribute(hwnd, 13, ctypes.byref(ctypes.c_int(1)), 4)  # DWMWA_CLOAK
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+    Application.DoEvents()
+
+    def bounds_of(target):
+        return (target.Left, target.Top, target.Width, target.Height)
+
+    for _ in range(3):
+        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+        Application.DoEvents()
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        Application.DoEvents()
+        assert bounds_of(restore_form) == snapped
+        assert (restore_form.ClientSize.Width, restore_form.ClientSize.Height) == snapped[2:]
+
+    user32.SendMessageW(hwnd, 0x0112, 0xF020, 0)  # SC_MINIMIZE
+    Application.DoEvents()
+    user32.SendMessageW(hwnd, 0x0112, 0xF120, 0)  # SC_RESTORE
+    Application.DoEvents()
+    assert bounds_of(restore_form) == snapped
+
+    restore_form.WindowState = FormWindowState.Minimized
+    Application.DoEvents()
+    restore_form.WindowState = FormWindowState.Normal
+    Application.DoEvents()
+    assert bounds_of(restore_form) == snapped
+
+    restore_form.WindowState = FormWindowState.Maximized
+    Application.DoEvents()
+    restore_form.WindowState = FormWindowState.Normal
+    Application.DoEvents()
+    assert bounds_of(restore_form) == snapped
+
+    restore_form.WindowState = FormWindowState.Maximized
+    Application.DoEvents()
+    user32.ShowWindow(hwnd, 6)
+    Application.DoEvents()
+    user32.ShowWindow(hwnd, 9)
+    Application.DoEvents()
+    assert restore_form.WindowState == FormWindowState.Maximized
+    restore_form.WindowState = FormWindowState.Normal
+    Application.DoEvents()
+    assert bounds_of(restore_form) == snapped
+
+    # An explicit Bounds change while minimized must still apply on restore.
+    moved = (work.Left + 100, work.Top + 80, 900, 640)
+    restore_form.WindowState = FormWindowState.Minimized
+    Application.DoEvents()
+    restore_form.Bounds = Rectangle(*moved)
+    Application.DoEvents()
+    restore_form.WindowState = FormWindowState.Normal
+    Application.DoEvents()
+    assert bounds_of(restore_form) == moved
+finally:
+    restore_form.Dispose()

@@ -13,10 +13,11 @@ import time
 from pathlib import Path
 
 from ... import consoles, scoring, seeds, toolchains
-from ...network import NetworkError
+from ...network import IN_BUILD, PROGRESS_COLUMNS, NetworkError
 from ...project import compiler_for
 from ...rom import Picked, RomError, split
 from ...rom.symbols import AUTO_NAME, Symbol, SymbolTable
+from .. import saves
 from .common import BASE_HEADER, GP_NOTE, data_preview, slugify
 
 # what the first header defines already: the game's typedefs of these names are left out (consoles/ps2/cheader.py)
@@ -64,9 +65,10 @@ class ImportMixin:
         import_options."""
         if not confirmed:
             raise NetworkError("confirm that this is your own legally obtained copy of the game")
-        if isinstance(data, Path) and data.is_dir():  # a game that is a folder (a PC game: its .exe and DLLs)
+        if isinstance(data, Path) and data.is_dir():  # a PC game (its .exe and DLLs), or the folder a game's file is in
             data = consoles.game_in(data)
-            log(f"the game's program in that folder: {data.name}")
+            name = data.name  # (a ROM is titled by its file, not by the folder it's in)
+            log(f"the game's file in that folder: {data.name}")
         console = consoles.identify(data)
         return console.import_game(self, data, toolchain=toolchain, flags=flags, name=name, log=log, scope=scope,
                                    options=options)
@@ -299,6 +301,18 @@ class ImportMixin:
                             (pid, fn.name, fn.size, n_insns, target.code, relocs, asm, None, unit, fn.vram,
                              fn.rom, meta, status))
                     elif same_target:
+                        kept_meta = dict(meta_data)
+                        if old["status"] == "asm" and old["meta"]:
+                            try:
+                                old_meta = json.loads(old["meta"])
+                            except (TypeError, ValueError):
+                                old_meta = {}
+                            if isinstance(old_meta, dict):
+                                # Status stays 'asm' when target bytes match; keep why it was set aside too.
+                                for key in saves.SET_ASIDE_META:
+                                    if key in old_meta:
+                                        kept_meta[key] = old_meta[key]
+                        meta = json.dumps(kept_meta) if kept_meta else None
                         db.execute(
                             "UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,unit=?,vram=?,rom_offset=?,meta=? "
                             "WHERE id=?",
@@ -373,11 +387,14 @@ class ImportMixin:
         picked = console.read_game(data, name)
         log("Game recognized; starting the replacement split.")
         self.import_split(console, picked, reimport_slug=slug, log=log)
-        counts = self.store.one(
-            "SELECT COUNT(*) AS functions, SUM(status='matched') AS matched FROM functions WHERE project_id=?",
-            proj["id"])
-        log(f"Reimport complete: {counts['functions']} functions; {counts['matched'] or 0} still match.")
-        return {"slug": slug, "functions": counts["functions"], "matched": counts["matched"] or 0}
+        counts = self.store.one(f"SELECT {PROGRESS_COLUMNS} FROM functions WHERE project_id=? AND {IN_BUILD}",
+                                proj["id"])
+        total = counts["total"] or 0
+        matched = counts["matched"] or 0
+        set_aside = counts["set_aside"] or 0
+        aside = f" ({set_aside} set aside)" if set_aside else ""
+        log(f"Reimport complete: {total} functions{aside}; {matched} still match.")
+        return {"slug": slug, "functions": total, "matched": matched}
 
     def _debug_types(self, debug, cfg: dict, workdir: Path, log) -> str:
         """The game's own types from its debug information (consoles/ps2/debuginfo.py), for the first header, once

@@ -94,13 +94,15 @@ def split(data, workdir, log=print):
     return SplitResult(clean, list(objects.values()), segments, named, workdir / 'native.json', '', '', 'android', 0, 'game.so')
 
 
-def function_at(data, addr, limit, name):
+def function_at(data, addr, limit, name, exact=False):
+    """A function at `addr`, whose mode and end its own ELF symbol says. With `exact` it runs to `limit` instead (a
+    saved function's end, after an agent joined or cut it), in the same section."""
     elf = image(data)
     for sym in symbols(elf):
         if sym['st_info']['type'] == 'STT_FUNC' and sym['st_value'] & ~1 == addr and sym['st_size']:
             sec = elf.get_section(sym['st_shndx'])
             offset = addr - sec['sh_addr']
-            size = min(sym['st_size'], limit - addr)
+            size = limit - addr if exact else min(sym['st_size'], limit - addr)
             if offset >= 0 and size > 0 and offset + size <= sec['sh_size']:
                 return Function(name, addr, sec['sh_offset'] + offset, sec.data()[offset:offset + size], bool(sym['st_value'] & 1))
     return None

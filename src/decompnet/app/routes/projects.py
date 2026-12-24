@@ -237,6 +237,11 @@ def register(app: App) -> None:
         net.reopen(str(data.get("name", "")), slug)
         return {"ok": True}
 
+    def p_unmatch(slug, request, data):
+        """You remove a matched function's match so it's open again (Network.unmatch / ForkEngine.unmatch)."""
+        net.unmatch(str(data.get("name", "")), slug)
+        return {"ok": True}
+
     def p_instructions(slug, request, data):
         net.set_instructions(slug, str(data.get("text", "")))
         return net.overview(slug)
@@ -353,7 +358,7 @@ def register(app: App) -> None:
         "/api/compiler": (p_compiler, ["POST"]), "/api/export": (p_export, ["POST"]), "/api/open": (p_open, ["POST"]),
         "/api/reimport": (p_reimport, ["POST"]),
         "/api/delete": (p_delete, ["POST"]),
-        "/api/try": (p_try, ["POST"]), "/api/release": (p_release, ["POST"]), "/api/reopen": (p_reopen, ["POST"]), "/api/setaside": (p_set_aside, ["POST"]),
+        "/api/try": (p_try, ["POST"]), "/api/release": (p_release, ["POST"]), "/api/reopen": (p_reopen, ["POST"]), "/api/setaside": (p_set_aside, ["POST"]), "/api/unmatch": (p_unmatch, ["POST"]),
         "/api/recheck": (p_recheck, ["POST"]),
         "/api/autopilot": (p_autopilot, ["POST"]), "/api/instructions": (p_instructions, ["POST"]), "/api/title": (p_title, ["POST"]),
         "/api/deep-permuter": (p_deep_permuter, ["GET", "POST"]),

@@ -40,7 +40,7 @@ class Xdk(Kit):
         at = data.find(b"XAPILIB\0")
         return str(struct.unpack_from("<4H", data, at + 8)[2]) if at >= 0 and at + 16 <= len(data) else None
 
-    def compilers(self, folder: Path) -> list[OwnCompiler]:
+    def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:
         cl = next((c for sub in ("bin/vc71/cl.exe", "bin/vc7/cl.exe") if (c := find(folder, sub)) is not None), None)
         include = find(folder, "include/xtl.h")
         if cl is None or include is None:

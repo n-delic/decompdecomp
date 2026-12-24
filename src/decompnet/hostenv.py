@@ -13,7 +13,7 @@ from pathlib import Path
 KERNEL_RELEASE = Path("/proc/sys/kernel/osrelease")  # "...-microsoft-standard-WSL2" inside WSL
 # 1.0.2 on Windows lived in a WSL distribution of its own; it updates itself into this version, which doesn't run there
 WSL_DISTRO, WSL_USER = "decomp-wtf", "decomp"
-OLD_VERSION_SPEC = "decompnet @ https://github.com/n-delic/decompdecomp/archive/refs/tags/v1.0.2-alpha.tar.gz"
+OLD_VERSION_SPEC = "decompnet @ https://github.com/decompteam/decompdecomp/archive/refs/tags/v1.0.2-alpha.tar.gz"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # background tools must not flash consoles on Windows
 
 

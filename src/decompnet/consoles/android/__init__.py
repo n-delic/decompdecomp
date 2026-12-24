@@ -121,10 +121,10 @@ class Android(ArmConsole):
 
         return cut(row, at, new_name)
 
-    def function_at(self, rom: bytes, addr: int, limit: int, name: str):
+    def function_at(self, rom: bytes, addr: int, limit: int, name: str, exact: bool = False):
         from .elf import function_at
 
-        return function_at(rom, addr, limit, name)
+        return function_at(rom, addr, limit, name, exact)
 
     def join_saved_functions(self, rows, start, end, read):
         from .split import join

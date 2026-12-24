@@ -1,5 +1,6 @@
 """wine: how Linux and macOS run Visual C++ 2017 (wine.py). The parts that need wine itself skip without it."""
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from decompnet import toolchains, wine
+from decompnet.consoles.pc import scratch as scratch_pe
 
 
 @pytest.fixture
@@ -184,6 +186,34 @@ def test_wineboot_runs_under_the_memory_cap(tc_root, monkeypatch, tmp_path):
     assert ran == [["capped", "/opt/wine/bin/wine", "wineboot", "--init"]]
 
 
+def test_two_prepares_at_once_run_wineboot_once(tc_root, monkeypatch, tmp_path):
+    """A 2017 pack's install and an import of a game that builds with a copy wine runs can both make the prefix: the
+    second waits for the first's wineboot (wine._PREPARING) and finds the prefix made, rather than starting a second
+    wineboot on the same empty prefix."""
+    import threading
+
+    ran, booting = [], threading.Event()
+    monkeypatch.setattr(wine, "problem", lambda what="": None)
+    monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
+    monkeypatch.setattr(wine, "server", lambda w: None)
+
+    def run(argv, **kwargs):
+        ran.append(argv)
+        booting.set()
+        time.sleep(0.5)  # (wineboot takes a while: the second prepare starts meanwhile)
+        (tmp_path / "prefix").mkdir(exist_ok=True)
+        (tmp_path / "prefix" / "system.reg").write_text("")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(wine.subprocess, "run", run)
+    first = threading.Thread(target=wine.prepare, kwargs={"log": lambda *_: None, "where": tmp_path / "prefix"})
+    first.start()
+    assert booting.wait(10)
+    assert wine.prepare(log=lambda *_: None, where=tmp_path / "prefix") == tmp_path / "prefix"
+    first.join(10)
+    assert len(ran) == 1
+
+
 def test_the_server_leaves_by_itself_and_when_the_app_quits(tc_root, monkeypatch, tmp_path):
     """Review of #136: `wineserver -p` stayed forever. The build starts it for SERVER_IDLE_SECONDS after its last
     compile (tools/compile.py: wineserver -p600, the routing test in test_pc.py), so it leaves however the app ended
@@ -262,3 +292,27 @@ def test_user_compiler_supplies_wine_build_environment_without_a_pack(tc_root, m
     assert wine.build_env() == expected
     monkeypatch.setattr(wine, "find", lambda: None)
     assert wine.build_env() == {}
+
+
+def test_a_windows_path_is_what_wine_reads():
+    path = Path(scratch_pe.__file__).with_name("project_template") / "tools" / "compile.py"
+    spec = importlib.util.spec_from_file_location("pc_template_compile", path)
+    compile_py = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compile_py)
+    assert compile_py.windows_path("/home/me/Visual C++/Include") == "Z:\\home\\me\\Visual C++\\Include"
+    assert compile_py.windows_path("build/x/y.obj") == "build\\x\\y.obj"
+
+
+def test_wine_is_never_run_without_the_apps_prefix(tmp_path):
+    """compile.py told to run a file through wine with no prefix named would run it in the user's own ~/.wine: it
+    refuses, and says what's missing (wine itself, or the prefix)."""
+    compile_py = Path(scratch_pe.__file__).with_name("project_template") / "tools" / "compile.py"
+    common = ["--config", "c.json", "--compiler", "cl.exe", "--include", "inc", "--output", "x.obj", "--source",
+              "x.cpp", "--wine"]
+    env = {k: v for k, v in os.environ.items() if k not in ("DECOMPNET_WINE", "DECOMPNET_WINE_PREFIX")}
+    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
+                          timeout=30, env={**env, "DECOMPNET_WINE": "/opt/wine/bin/wine"})
+    assert done.returncode == 1 and "DECOMPNET_WINE_PREFIX names no wine prefix" in done.stderr, done.stderr
+    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
+                          timeout=30, env={**env, "PATH": str(tmp_path), "DECOMPNET_WINE_PREFIX": str(tmp_path)})
+    assert done.returncode == 1 and "this computer has no wine" in done.stderr, done.stderr

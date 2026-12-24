@@ -25,6 +25,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Status | recommended | beta | beta | beta | beta | beta | beta | beta · native ARMv7 | beta | beta | beta | beta | the project's own |
 | Start from your own copy | ✓ | ✓ | ✓ | ✓ decrypted EBOOT.ELF | ✓ decrypted ELF | ✓ unencrypted or decrypted program and modules (ISO, CSO, CHD) | ✓ ROM | ✓ APK, XAPK, shared ELF; largest ARMv7 library with sized symbols | ✓ | ✓ | ✓ default.xbe, .xiso or Redump .iso | ✓ | fork by address |
 | Judge | link · compare | link · compare | link · compare | link · compare | objdiff | link · compare | link · compare | link · compare (common PIC/GOT, PLT, Thumb-2; unknown forms refused) | objdiff | objdiff | objdiff | objdiff | objdiff |
+| Compact patches and reversible recipe previews | — | — | — | — | ✓ demo | — | — | — | — test written; needs its tools | — test written; needs its tools | — test written; needs its tools | — test written; needs its tools | shared project engine |
 | Machine drafts (m2c, Ghidra for x86) | ✓ | ✓ | ✓ | — | ✓ Ghidra | ✓ | ✓ (m2c `gba-gcc-c`) | ✓ Ghidra | ✓ | ✓ Ghidra | ✓ Ghidra | — (no assembly to read) | by architecture |
 | Autopilot: free matches from drafts | ✓ | ✓ | ✓ | twins only | — | ✓ | ✓ (demo: 34 matches) | ✓ tiny shapes and compilable Ghidra drafts | ✓ | ✓ exact drafts of tiny shapes (32-bit); Ghidra's made compilable | ✓ as PC | twins only (no drafts yet) | — |
 | Drafts follow the header, made in the background; `redraft` | ✓ | ✓ | ✓ | — | — | ✓ | ✓ (m2c and `redraft`) | ✓ Ghidra | — | ✓ Ghidra's | ✓ Ghidra's | — | — |
@@ -39,11 +40,11 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Kernel stubs set aside and named | — | set aside (BIOS calls) | ✓ | ✓ import stubs (NIDs) and `sc` calls | — | set aside, named by library and NID | set aside (BIOS calls) | — | — | ✓ import thunks | ✓ import thunks, named from the kernel export list | — (BIOS calls set aside, not named) | — |
 | Function-end reports (`report_boundary`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ (2-byte boundaries) | ✓ instruction boundaries, including Thumb-2 | — | ✓ (agents agree, the rebuild checks) | ✓ | — | — |
 | Your own compiler (Setup: another build of one it has) | ✓ | ✓ | ✓ | ✓ your SDK | — | ✓ | ✓ | — | — | ✓ your Visual C++ (x86 and x64 copies): 32-bit and 64-bit games the pack's build doesn't match exactly | ✓ your XDK | — | the project's own build |
-| Compiler ranges and suggestions | ✓ | ✓ | ✓ | ✓ (ps3dev GCC, your SDK's) | — | ✓ | — | ✓ NDK r10e Clang 3.5, GCC 4.8 / 4.9 | from scratch: per source file (`try_compiler`, Settings); else the project's build | per source file (`try_compiler`, Settings) | per source file (`try_compiler`, Settings): Visual C++ 7.0 / 7.1, your XDK's own | from scratch: per source file (`try_compiler`, Settings); else the project's build | the project's build |
-| Flag search (`search_flags`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | — (the project's flags only) | per source file (/Oy- on 32-bit, /O1, /Ob1) | per source file | — (the project's flags only) | the project's build |
+| Compiler ranges and suggestions | ✓ | ✓ | ✓ | ✓ (ps3dev GCC, your SDK's) | — | ✓ | ✓ (agbcc, old_agbcc) | ✓ NDK r10e Clang 3.5, GCC 4.8 / 4.9 | from scratch: per source file (`try_compiler`, Settings); else the project's build | per source file (`try_compiler`, Settings) | per source file (`try_compiler`, Settings): Visual C++ .NET 2002 (7.0) / .NET 2003 (7.1), your XDK's own | from scratch: per source file (`try_compiler`, Settings); else the project's build | the project's build |
+| Flag search (`search_flags`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ (agbcc's and old_agbcc's own flags) | ✓ | — (the project's flags only) | per source file: every Visual C++ flag that changes code, by version (`consoles/pc/clflags.py`), swept or named (`flags=`) | per source file (the PC's catalogue) | — (the project's flags only) | the project's build |
 | Find better compiler settings from saved C | ✓ | ✓ | ✓ | ✓ | — project mode | ✓ | ✓ | — | — project mode | — project mode | — project mode | — project mode | — public builds |
 | Compiler map and the judge's survey | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | ✓ per source file, Rich header | the XDK build's compiler (no Rich header: one per game) | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | — |
-| Range checks: a range applies after its neighbours confirm it | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ from scratch: per source file; else the project's build | ✓ over source files | ✓ | ✓ from scratch: per source file; else the project's build | — |
+| Range checks: a range applies after its neighbours confirm it | ✓ | ✓ | ✓ | — | — | ✓ | ✓ (the judge only) | — | ✓ from scratch: per source file; else the project's build | ✓ over source files | ✓ | ✓ from scratch: per source file; else the project's build | — |
 | C++ classes from the code (`get_class`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | — | ✓ (named by RTTI where the program has it) | ✓ (RTTI where the program has it) | — | — |
 | Struct layouts from loads and stores (`guess_struct`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | — | ✓ | ✓ | — | — |
 | The game's own debug symbols: names, types, prototypes | — | — | ✓ symbol table, STABS, DWARF 1; the compiler of each object file | names (types and prototypes: —) | — | ✓ symbol table, DWARF 1 | — | names only · sized ELF symbols | — | ✓ PDB (Visual C++ 6.0's PDB 2.0, MSF 7.00), linker map, COFF symbols (64-bit games': untested) | — (an XBE has none) | — | — |
@@ -64,7 +65,12 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Rooms: decompile together | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ same native library | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 Where to start on a gap:
-- **PS4**: Linux x86-64 imports decrypted ELF and judges with strict objdiff. Synthetic tests cover leaf functions and same-file, cross-file and import calls, including rejection of incorrect callees and code. The checked rows are covered by the demo conformance tests. Other rows stay “—” until exercised through the real PS4 engine: twins, permuting, polishing, saves/README cards, rooms, shared knowledge, Check again and verdicts need console-specific validation. Autopilot, header-aware drafts, compiler switching/surveys, source splitting, piece joining, class/structure recovery, reimport and whole-game export remain implementation gaps. Encrypted SELF/PKG and PRX modules are unsupported.
+- **PS4**: Linux x86-64 imports decrypted ELF and judges with strict objdiff. Synthetic tests cover leaf functions and same-file,
+  cross-file and import calls, including rejection of incorrect callees and code. The checked rows are covered by the demo
+  conformance tests. Other rows stay “—” until exercised through the real PS4 engine: twins, permuting, polishing,
+  `saves/README` cards, rooms, shared knowledge, Check again and verdicts need console-specific validation. Autopilot,
+  header-aware drafts, compiler switching/surveys, source splitting, piece joining, class/structure recovery, reimport and
+  whole-game export remain implementation gaps. Encrypted SELF/PKG and PRX modules are unsupported.
 - **Long C++ names in exports and Windows paths.** Progress saves shorten source filenames to fit a filesystem
   component, but ROM exports still write the full symbol name (`rom/export_build.py`), and the save change does not
   account for Windows' 260-character path limit. Extend the same safe naming and path handling to exports and check
@@ -98,21 +104,22 @@ Where to start on a gap:
   2012-2013's with 2010's, a 64-bit game with 2017's 64-bit compiler or, for any other build, your own x64 copy: Newer
   Windows games, below, is the plan for the packs' own compilers. A class’s constructors are one real name
   (`CFoo::CFoo`), so of two at two addresses (a copy constructor) only one can be written as a constructor:
-  names.py would need the mangled signature in "names". A
-  game's own DLLs come along when its folder or .exe is given by path; a dropped .exe comes alone (a browser doesn't
-  hand over the folder), a project made before can't take its DLLs in yet (Reimport analyses the programs
-  a project has), a project restored or cloned asks only for the .exe (`ForkProject.needs` names one file: the DLLs go in
-  `orig/` by hand, as its README says), and a game whose .exe can't start (for ARM, mostly /GL, protected) can't start
-  from its DLLs either. Visual C++ 2017 inlines a file's small functions into their callers, defined before them or after: a
-  project's file that holds two of the original's (about 4 KiB of functions each) needs `split_file` where the second
-  starts before its callers match (the guide says so).
+  names.py would need the mangled signature in "names". A game's own DLLs come along when its folder or .exe is
+  given by path; a dropped .exe comes alone (a browser doesn't hand over the folder), a project made before can't take
+  its DLLs in yet (Reimport analyses the programs a project has), a project restored or cloned asks only for the .exe
+  (`ForkProject.needs` names one file: the DLLs go in `orig/` by hand, as its README says), and a game whose .exe
+  can't start (for ARM, a 64-bit game built mostly with /GL, protected) can't start from its DLLs either. Visual C++
+  2017 inlines a file's small functions into their callers, defined before them or after: a project's file that holds
+  two of the original's (about 4 KiB of functions each) needs `split_file` where the second starts before its callers
+  match (the guide says so).
 - **Windows PC debug symbols** (`consoles/pc/debuginfo.py`): Ghidra's function boundaries stay Ghidra's, though a
   PDB gives each function's size; CodeView embedded in the program (NB09, NB11: Visual C++ 4-5 with /PDB:NONE)
   and Visual C++ 4's 16-bit type records aren't read; a class's methods aren't written into its struct (C++ calls a
   method only through a declaration in the class), and optimised code's register locals (2005's S_LOCAL ranges)
   aren't listed. A game's PDB has to be beside its program, or dropped with it, at import: a project made before
   can't take one in yet.
-- **Compiler comparison in project mode** needs a source-file trial and an objdiff-backed apply path for each project console. The current saved-C comparison panel runs on ROM projects, including GBA and PS3.
+- **Compiler comparison in project mode** needs a source-file trial and an objdiff-backed apply path for each project
+  console. The current saved-C comparison panel runs on ROM projects, including GBA and PS3.
 - **Function-end reports** cut MIPS, ARM/Thumb and PPC functions (`engine._cut`) and, in project mode, a console's own
   (`Console.cut_function`: PC's functions.json). DS and GameCube/Wii projects need theirs, so their agents aren't
   offered `report_boundary` yet.
@@ -132,6 +139,33 @@ Where to start on a gap:
   of the project.
 
 ## Recently done
+
+- **PC games built with whole-program optimisation (/GL, /LTCG).** A 32-bit PC game whose compiled files were built
+  with /GL (counted from the Rich header, or said by the import's LTCG question) starts and builds in harness mode
+  as an Xbox LTCG game does: each unit gets a driver skeleton in `harness/`, and builds plain until its driver
+  defines `HarnessEntry`. From then on the unit compiles with /GL and its own Visual C++ flags (/Ob1 unless the file
+  has an /Ob of its own), links with /LTCG through the pack's linker under wine, and its functions are cut out for
+  objdiff (forks/ltcg.py, `tools/ltcg.py`). A game with only a few /GL files starts the same way; a mostly /GL game is
+  no longer refused. Tested on a real 2008 SP1 game: 25 small functions from 9 of its units, picked by hand and none
+  calling another, matched through their harness links; and a synthetic 2005 SP1 /GL program imported and matched
+  end to end.
+
+- **Files split off before split_file kept their flags.** An analysis step (WindowsPC.on_start step 9) reads the
+  frames again, as step 6 did: a file with no entry in file_flags.json whose functions keep an ebp frame gets /Oy- (in
+  practice the files split off before #346), and one whose functions don't say follows the nearest file up its chain
+  of splits that does (the project's Split commits name them). A file with an entry, with matched code or with flags
+  search_flags chose keeps its flags; Xbox projects get the step too. A Reimport reads the frames of the source files
+  it adds, as the import does.
+
+- **decompdecomp on a server: `decomp serve` and its TUI.** A machine with no desktop runs the whole app (the
+  server, the agents, the autopilot, updates) with no window and no tray icon, in the foreground of a terminal
+  (`screen` or `tmux`). In the window's place: a text front end in that terminal (projects, the function map with
+  search, the agents at work and the log; read-only in this first version, docs/TUI.md), and the full GUI in your
+  own browser, paired once by a one-time link through an SSH tunnel. The app still listens on 127.0.0.1 only; a link
+  works once, within 15 minutes, and a session ends with the app. An update restarts it as `decomp serve` again;
+  `kill` or the terminal going away stops it as Quit does. `tests/test_tui.py` runs the TUI against the real app, so
+  an API change that breaks it fails there. Why: long-running agents belong on a machine that stays up, and
+  decompdecomp refused to start without a display.
 
 - **Browse compiler profiles.** Group applied ranges by compiler and arguments, compiler family, or address;
   sort by range count, verification status, compiler name, or address. Expand profiles and the default settings to see function links,
@@ -257,8 +291,9 @@ Where to start on a gap:
 - **Windows PC: the frame pointer, per source file.** About half of a Visual C++ 2010 game's functions keep an ebp
   frame (/Oy-), which no C matched under the project's /O2. The import reads each source file's functions and builds
   the files that keep frames with /Oy- (`config/<version>/file_flags.json`, `scratch.frame_flags`); projects made
-  before get it when the app starts, but for files with matched code. `search_flags` tries a file's flags (/Oy-, /O1,
-  /Ob1) and keeps what matches, as `try_compiler` keeps a compiler.
+  before get it when the app starts, but for files with matched code. `search_flags` tries a file's flags (every
+  Visual C++ flag that changes code, by version and target: `consoles/pc/clflags.py`; one choice changed at a time
+  within a time budget, or the ones an agent names) and keeps what matches, as `try_compiler` keeps a compiler.
 - **Windows PC games bring their own DLLs.** Only the .exe was read, but many games keep much of their code in
   DLLs of their own (#12: a 2010 racing game's .exe is small; an engine and its game logic are two DLLs). Given by
   path, a game's folder or its .exe brings the DLLs beside it (two folders down, not in a launcher's or tool's own folder):
@@ -353,8 +388,11 @@ Where to start on a gap:
   (constructors and destructors paired by their class) or delink.py never reached one. The template's tools have a
   version (`scratch.tools_version`, the manifest's "tools"): a project with another gets them when the app starts
   (`WindowsPC.on_start`, `scratch.write_tools`), keeping its compiler and flags, in one commit and feed line, kept
-  only when the rebuild check stays as it was and tried once per version; agents' sources are never touched. A demo
-  project made by the previous release got them with its rebuild identical.
+  only when the rebuild check stays as it was and every matched function still matches (a unit that didn't build
+  before doesn't count), and tried once per version, unless they were taken back because the project didn't build
+  without them either or objdiff couldn't measure it: then again at the next start. A DS project's tools step
+  checks its matches the same way. Agents' sources are never touched. A demo project made by the previous release
+  got them with its rebuild identical.
 - **Windows PC: `split_file`, and a compiler per source file.** A PC project's source files are runs of about 4 KiB
   of functions, so one can span two of the game's files, or two compilers (a game's Rich header often counts objects
   of Visual C++ 6.0 and 7.1). `split_file` divides one (`WindowsPC.split_source`: a unit of functions.json), kept
@@ -374,9 +412,10 @@ Where to start on a gap:
   the game's own code (the Rich header's compilers, the build its linker shares; without a Rich header, the linker's
   version), how many files were built with whole-program optimisation (/GL), 32 or 64-bit, and the DRM or packer
   its sections show (SteamStub, SecuROM, SafeDisc, StarForce, Themida, VMProtect, Enigma, Denuvo, UPX), only named,
-  never removed. 64-bit programs, mostly-/GL games and wrapped ones aren't started, each with what it means (games
-  built with Visual C++ 2017 and newer were too, until they built with 2017's: see above); a game of a version the
-  packs don't have imports with the nearest they do, told what can't match until its compiler comes.
+  never removed. 64-bit games built mostly with /GL and wrapped ones aren't started, each with what it means (a 32-bit
+  game built mostly with /GL starts in harness mode: item E, Recently done; games built with Visual C++ 2017 and newer
+  were too, until they built with 2017's: see above); a game of a version the packs don't have imports with the
+  nearest they do, told what can't match until its compiler comes.
 - **C++ classes on Windows PC, by their own names.** A program built with `/GR` keeps each polymorphic class's
   name (`.?AVClassName@@`) next to its vtable, through the RTTI Complete Object Locator. decompdecomp reads it:
   `get_class` lists the classes (templates and nested names written as C++), each with its vtable, virtual functions,
@@ -578,7 +617,9 @@ Where to start on a gap:
 - **Better drafts**: m2c drafts every function in the background, from the header declarations its code uses, and
   again when they change; `redraft` runs m2c with an agent's own declarations; methods of known C++ classes are
   drafted as `Class::method`. On GTA San Andreas, 37 of 40 sampled drafts read the header (none did before).
-- **Flag search** (`search_flags`, MIPS): each flag of the compiler changed once, up to 12 builds.
+- **Flag search** (`search_flags`, MIPS): each flag of the compiler changed once, up to 12 builds; an agent can
+  name the ones to try (`flags=`), from that same list. PC and Xbox games started from scratch: per source file,
+  over every Visual C++ flag that changes code, by version and target (`consoles/pc/clflags.py`).
 - **PS2 debug symbols** (#3): names and sizes from the symbol table; from STABS the source files as units,
   prototypes, parameters and locals in the brief, every type and global in the header; the same from the DWARF 1
   CodeWarrior writes (.debug, .line), with the line each function starts on. Big headers: the brief
@@ -589,14 +630,14 @@ Where to start on a gap:
   GBA were public decomps only after the rewrite; PS1 has its package, and GBA's is back with its header check,
   its demo, its splitter, its judge and its export.
 - **macOS app**: a native Cocoa/WKWebView window with the private window user agent,
-  native open/save panels, downloads, Edit/Reload/Quit menus and the page's close confirmation. A uv source
-  installer creates a Finder app in `~/Applications`. Intel and Apple Silicon CI exercise portable regressions
-  and the hidden native window. KMC GCC/binutils require Rosetta on Apple Silicon; unavailable Linux-only
-  compilers remain unavailable. PS1 GCC 2.6.3 builds natively from pinned source on Intel and Apple Silicon Macs
-  with Xcode Command Line Tools; GCC 2.7.2, 2.7.2 CDK and 2.8.1 use pinned native Apple Silicon builds with maspsx;
-  the other PS1 GCCs and EGCS 2.91.66 need Linux, or Windows through WSL 2. The assembler helper uses the app's
-  Python rather than Apple's older system Python. Mac workers use per-thread QoS so they don't lower the whole app's
-  priority.
+  native open/save panels, downloads, Edit/Reload/Quit menus and the page's close confirmation. A uv source installer
+  creates a Finder app in `~/Applications`. Intel and Apple Silicon CI exercise portable regressions and the hidden
+  native window (Intel without the N64 demo's linker: Homebrew builds no Intel bottles). KMC GCC/binutils require
+  Rosetta on Apple Silicon; unavailable Linux-only compilers remain unavailable. PS1 GCC 2.6.3 builds natively from
+  pinned source on Intel and Apple Silicon Macs with Xcode Command Line Tools; GCC 2.7.2, 2.7.2 CDK and 2.8.1 use
+  pinned native Apple Silicon builds with maspsx; the other PS1 GCCs and EGCS 2.91.66 need Linux, or Windows through
+  WSL 2. The assembler helper uses the app's Python rather than Apple's older system Python. Mac workers use
+  per-thread QoS so they don't lower the whole app's priority.
 - **Linux packages**: a `.deb`, an `.rpm` and an AppImage with their own Python, built for each release.
 - **Windows native app**: a WebView2 window, Start menu and desktop shortcuts, and a native tray icon.
   A custom native caption follows the app's theme, with Windows resizing, snapping and drag-to-restore. Scrollbars
@@ -658,10 +699,11 @@ no drafts, and the DS latest/best attempt switch (PR #254). The rest:
   class lines work without a console-specific branch.
 
 - **Check again and Reimport on GameCube/Wii; Reimport on DS** (`Core.recheck`, `Console.on_start`,
-  `Console.reimport`). Check again calls the console's `on_start`; GameCube/Wii keep the default no-op, so they only
-  set aside code no C makes, and `reimports` is PC's alone. Give `consoles/gc_wii/scratch.py` an analysis step like
-  DS's `consoles/nds/recover.py` (dtk's splits and assembly, through `ForkEngine.reanalyse`), then a reimport that
-  runs dtk again and pairs functions by address; DS's reimport runs `dsd` and `recover.py` again.
+  `Console.reimport`). Check again calls the console's `on_start`; GameCube/Wii's only sets aside, once, the library
+  code dtk's signatures name (`GameCube.on_start`), and `reimports` is PC's alone. Give `consoles/gc_wii/scratch.py`
+  an analysis step like DS's `consoles/nds/recover.py` (dtk's splits and assembly, through `ForkEngine.reanalyse`),
+  then a reimport that runs dtk again and pairs functions by address; DS's reimport runs `dsd` and `recover.py`
+  again.
 
 - **Compiler map, survey, range checks and flag search on GameCube, Wii and DS** (`app/filecompilers.py`,
   `app/rangecheck.py`, `ForkEngine.search_flags`). The map and the judge's survey work over source files where
@@ -679,10 +721,12 @@ no drafts, and the DS latest/best attempt switch (PR #254). The rest:
   keeps the split's layout and rebuilds; GameCube/Wii join in `consoles/gc_wii/scratch.py` as DS's does.
 
 - **Kernel and SDK library code set aside and named (N64, GameCube, Wii, DS)** (`Console.sets_aside`,
-  `consoles/*/scratch.py`, `arch/arm.py`). PC and Xbox set aside the code their compiler and libraries generate; these
-  consoles count their SDK's linked-in library code as the game's, and DS's BIOS calls are set aside as assembly
-  without their names. Start with known-library signatures or a hash list (`Console.library_candidate`, `kits/` for
-  SDKs) and name the DS `svc` numbers as PS2's syscalls are (`consoles/ps2/syscalls.py`).
+  `consoles/*/scratch.py`, `arch/arm.py`). PC and Xbox set aside the code their compiler and libraries generate, and
+  GameCube and Wii the library code decomp-toolkit's signatures name (the part its 140 signatures cover,
+  `consoles/gc_wii/dtklib.py`); the rest of their SDK, and everything on N64 and DS, needs signatures or a hash list
+  made from the user's own SDK libraries (`Console.library_candidate`, `kits/` for SDKs). DS's BIOS calls are set aside
+  as assembly without their names; its `svc` numbers would be named as PS2's syscalls are
+  (`consoles/ps2/syscalls.py`).
 
 - **The game's own debug symbols on N64, PS1, GameCube, Wii and DS** (`Console.debug_info`/`debug_of`,
   `consoles/ps2/debuginfo.py`, `consoles/pc/debuginfo.py`). PS2 reads STABS/DWARF 1 and PC its PDB, map and COFF
@@ -734,19 +778,23 @@ real games: a whole one rebuilt from C, then the console's status can say recomm
 
 ### Game Boy Advance from your own copy
 
-ROM mode, as 1.0.2 had it: luvdis (MIT) finds the functions, agbcc (pret's GCC 2.95 rebuild) compiles the C, the
+ROM mode, as 1.0.2 had it: luvdis (MIT) finds the functions, agbcc (pret's GCC 2.95 rebuild, built from source on macOS) compiles the C, the
 ARM/Thumb judge links each candidate at its address and compares the bytes, and the export rebuilds the cartridge.
 The console, its header check, its demo, the luvdis splitter, the ARM/Thumb judge, editing and the export are back
 (`consoles/gba/`, `projects/demo-gba`): the demo imports, all 123 functions are found after splitting/adding the
 merged ones, 107 of the 114 with C match through the engine, and the export rebuilds it byte for byte with 71
 functions as C. What's left:
 
-- **Compilers and ranges.** agbcc's release also has `old_agbcc` and `agbcc_arm`, but the console lists only `agbcc`:
-  selecting them per file and the compiler map/range checks/suggestions (`try_compiler`, `search_flags`) are MIPS
-  only. GBA games built with another of the three need them. The local saved-C compiler comparison works in ROM
+- **Compilers and ranges.** The console lists `agbcc` and `old_agbcc` (some early games, and the SDK's sound
+  engine): `try_compiler`, `search_flags`, the compiler comparison and suggestions can give a function or an address
+  range `old_agbcc`, and the export builds each function with its own. A suggested range is checked on its
+  neighbours with the judge (on the demo, set to `old_agbcc`, an `agbcc` range from one function was confirmed by 7).
+  `search_flags` tries the flags each compiler takes: neither takes GCC's `-fno-schedule-insns` or `-G`, and only
+  `agbcc` has `-fprologue-bugfix`. Still missing: `agbcc_arm` (ARM code) as a selectable compiler, and the compiler
+  map, whose habits that rule a compiler out read MIPS code only. The local saved-C compiler comparison works in ROM
   mode on GBA, but project mode does not yet have this comparison panel.
-- **Free matches.** ARM/Thumb look-alikes and twins, and the permuter's GBA weights (`agbcc` now maps to GCC's
-  weights, but it wasn't run here); twins across games need the per-function Thumb mode too.
+- **Free matches.** ARM/Thumb look-alikes and twins, and the permuter's GBA weights (`agbcc` and `old_agbcc` now map
+  to GCC's weights, but it wasn't run here); twins across games need the per-function Thumb mode too.
 - **Code readers.** C++ classes (`get_class`), struct layouts (`guess_struct`, no `Arch.field_accesses` for ARM) and
   the game's own debug symbols aren't GBA readers yet.
 - **Pieces.** The analyzer finds pieces (`arch.arm.piece`), but ROM projects have no join tool; `report_boundary` and
@@ -780,11 +828,15 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
   /MD from 2015 on; older games doing so (msvcrt.dll, msvcr71...) don't yet. /MD is the whole project's, from the
   program: a DLL of the game's built the other way (/MT where the program has /MD, or the reverse) builds as the
   program does, and its calls into the C runtime may not match; the import says which. Giving each program its
-  own needs per-file flags that a file keeps through split_file (it keeps its compiler, but not its flags: /Oy- is
-  lost the same way).
-- **E, whole-program optimisation.** With /GL the linker generates the code for the whole program, so one file's
-  object says nothing about the program's bytes. Find out whether some functions can be judged by compiling their
-  file with /GL and linking it with /LTCG against stubs; until then a mostly-/GL game isn't started.
+  own needs per-file flags that a file keeps through split_file.
+- **E, whole-program optimisation.** A 32-bit PC game built with /GL no longer is refused: it starts in harness mode
+  (forks/ltcg.py, as Xbox games do), and each unit builds through its driver and /LTCG by Visual C++'s own linker
+  once the driver defines `HarnessEntry`, plain until then. The import asks the user whether the game used /GL
+  (`import_options`), or reads it from the Rich header, which counts the /GL files but doesn't name them: a game with
+  only some gets a driver skeleton for every unit too. What's left: 64-bit games have no harness (its calls and
+  conventions are 32-bit x86's), so one built mostly with /GL is still refused, and in one with only some /GL files
+  those files' functions can't match; the linker runs through wine, whose lack is still found at the first harness
+  build rather than at import.
 - **Visual C++ 2017 on Windows, and /Zi under wine.** On a Windows computer the 2017 pack is untested. Under wine,
   /Zi with /FS fails (C1902: no mspdbsrv), which no project's build uses.
 - **F, 64-bit games, what's left** (64-bit games start: Recently done). Each Visual Studio version's own 64-bit
@@ -927,12 +979,20 @@ Before building it, find out:
 
 The answer goes here: build it, build part of it, or not, and why.
 
+### `decomp serve`: a TUI that acts, and browsers you can unpair
+
+The TUI only reads. Next, in rough order: a function's source, assembly and diff; actions on functions; steering the
+agents; setup and import ([docs/TUI.md](docs/TUI.md#roadmap) has the list). A paired browser stays paired until the
+app stops: a list of the paired browsers, with a way to end one, would suit a server several people log in to.
+
 ## Later
 
+- **Unpairing one browser under `decomp serve`.** A paired browser's session lasts until the app stops; there's
+  no way yet to end one session (a lost laptop) and keep the others.
 - **Padding by processor (x86).** Retiring a pure-padding split head (editing.py `_cut`) asks the processor
   (`arch/`) for its own filler: MIPS zero, ARM/Thumb and PPC nops are now recognised and those padding heads
-  retired. x86's reader exists (`arch/x86.py` — `0xCC`/`0x90` and the standard multi-byte nops) but isn't wired into a split path yet: `_cut` is
-  ROM-only and PC/Xbox are project mode, so x86 padding heads aren't retired.
+  retired. x86's reader exists (`arch/x86.py` — `0xCC`/`0x90` and the standard multi-byte nops) but isn't wired into
+  a split path yet: `_cut` is ROM-only and PC/Xbox are project mode, so x86 padding heads aren't retired.
 - **Better look-alikes.** A second measure (edit distance over opcodes) next to today's, and shared runs of
   instructions, which find inlined helpers and macros. Needs PowerPC and x86 opcode readers.
 - **Decoders for data formats.** Tools that decode N64 display lists, PS2 GS/VIF packets and GameCube GX command
@@ -945,5 +1005,25 @@ The answer goes here: build it, build part of it, or not, and why.
 - **macOS signed/notarized** distribution and a menu bar tray icon.
 - **macOS CPU and file-size caps** for compiler processes (Linux uses prlimit; macOS has the memory watchdog,
   `limits.CompilerMemoryWatchdog`).
+- **Intel Macs no longer supported from August 2027.** GitHub keeps its last Intel Mac runner, `macos-15-intel`,
+  until then ([actions/runner-images#13045](https://github.com/actions/runner-images/issues/13045)), and Homebrew
+  stopped building Intel bottles in September 2026. Then the Intel job leaves `check.yml`'s matrix and the README and
+  guide drop Intel Macs; until then CI runs the Intel tests without the N64 demo's linker, so those skip.
 - **Windows memory caps** for compilers and project builds: the Job Object each one already runs in (`limits.attach_job`,
   which stops the whole tree at the time limit) can also cap its memory, as Linux's scopes and macOS's watchdog do.
+
+### Compact patches and recipe previews
+
+`function_brief`, `compile_patch` and `try_recipes` use the shared project engine
+([tool guide](docs/COMPILE_PATCHES.md)). Synthetic PS4 checks exercise patches,
+reversible exact previews, ordinary-judge publication and matched neighbors: that is
+the one column run so far. GC/Wii, PC, Xbox and DS are offered the same tools through
+the same engine, and `tests/test_compile_tools_integration.py` runs them on
+`demo-gc`, `demo-pc`, `demo-xbox` and `demo-ds`, but it skips without those consoles'
+pinned compilers (MWCC, Visual C++, the XDK, CodeWarrior for DS) and has not run yet.
+Run it once on a machine that has them and tick the columns that pass (Wii goes with
+GameCube: it shares its project engine). Public decomps use their existing
+source-tree build. ROM-mode
+transactions need an adapter for saved candidates and the original linked-byte
+judge, so these tools are not offered there yet. Architecture-specific presets,
+absent definitions and durable background recipe jobs are follow-up work.

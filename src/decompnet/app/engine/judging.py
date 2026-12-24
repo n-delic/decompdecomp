@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from ... import consoles, scoring
-from ...network import MACHINE_AGENTS, WAITING, Agent, Network, NetworkError, stall_line
+from ...network import LIMIT_EXEMPT, MACHINE_AGENTS, WAITING, Agent, Network, NetworkError, compile_limit, stall_line
 from ...rom.symbols import SymbolTable
 from .common import _AUTO_TOKEN, BATCH_INSNS
+
+_judging = threading.local()  # this thread's judging: whether it holds a unit lock (holding_unit)
 
 # Releases with no compile pushed back per claim with the full advice; then the agent is told to stop (_push_back)
 UNCOMPILED_PUSH_BACKS = 2
@@ -127,17 +130,34 @@ class JudgeMixin:
             out.append(f"### {name}\n{res['text']}")
         return f"{matched} of {len(names)} matched.\n\n" + "\n\n".join(out)
 
-    def _yield_autopilot(self, function: str | None, project: str | None) -> None:
-        """The autopilot holds a function only while its draft compiles: an agent that wants it waits for that."""
+    def _autopilot_holds(self, function: str | None, project: str | None) -> bool:
+        """Whether the autopilot holds the function now: it does only while its draft compiles."""
         if not function:
-            return
+            return False
         try:
             fid = self._function(function, project)["id"]
         except NetworkError:
+            return False
+        held = self.store.one("SELECT a.name FROM claims c JOIN agents a ON a.id=c.agent_id WHERE c.function_id=?", fid)
+        return held is not None and held["name"] == "autopilot"
+
+    @contextmanager
+    def holding_unit(self):
+        """The caller holds the function's unit lock (compile_tools._locked_for_judging): the autopilot's draft builds
+        under it, so _yield_autopilot doesn't wait for a draft that can't build until the caller lets go."""
+        was = getattr(_judging, "holding_unit", False)
+        _judging.holding_unit = True
+        try:
+            yield
+        finally:
+            _judging.holding_unit = was
+
+    def _yield_autopilot(self, function: str | None, project: str | None) -> None:
+        """The autopilot holds a function only while its draft compiles: an agent that wants it waits for that."""
+        if getattr(_judging, "holding_unit", False):
             return
         for _ in range(100):
-            held = self.store.one("SELECT a.name FROM claims c JOIN agents a ON a.id=c.agent_id WHERE c.function_id=?", fid)
-            if not held or held["name"] != "autopilot":
+            if not self._autopilot_holds(function, project):
                 return
             time.sleep(0.2)
 
@@ -159,6 +179,8 @@ class JudgeMixin:
 
     def _attempt(self, agent: Agent, function: str, source: str, project: str | None = None) -> dict:
         self._yield_autopilot(function, project)
+        if (over := self._over_compile_limit(agent, function, project)):
+            return {"text": over, "score": None, "matched": False}
         if (fork := self.fork_slug(project)):
             return self.forks.attempt(agent, fork, function, source)
         link = self._link(project)
@@ -177,6 +199,29 @@ class JudgeMixin:
         elif before is None or res["score"] < before:
             threading.Thread(target=lambda: self._report(link, agent, name, source, res["score"]), daemon=True).start()
         return res
+
+    def _over_compile_limit(self, agent: Agent, function: str, project: str | None) -> str | None:
+        """Why a compile is refused: the agent's claim on the function already had its compile_limit of compiles
+        without a better score (twice the move-on number, in a row or not), ROM and project mode alike. The move-on
+        number counts them in a row, so a better score now and then started it again, and an agent could keep going
+        past it: one spent a user's 5-hour plan limit on one function (#286). A compile that beats the claim's best
+        doesn't count. None: the compile goes ahead (no claim, not open, or LIMIT_EXEMPT: decompdecomp's own workers
+        and you in the GUI)."""
+        if agent.name in LIMIT_EXEMPT:
+            return None
+        try:
+            fn = self._function(function, project)
+        except NetworkError:
+            return None  # the compile path says what's wrong with the name
+        with self.store.tx() as db:  # a claim past its time holds nothing: the compile claims the function afresh
+            self._expire_claims(db)
+        progress = self.claim_progress(agent, fn) if fn["status"] == "open" else None
+        if progress is None or progress["no_gain"] < compile_limit(progress["after"]):
+            return None
+        return (f"Not compiled: {progress['no_gain']} of your {progress['compiles']} compiles of {fn['name']} since "
+                f"you claimed it didn't beat your best before them. That's twice its move-on number "
+                f"({progress['after']}), the most one claim gets. Call release_function now with notes (what you "
+                "tried, what's left; your best attempt is kept), then claim the next function.")
 
     @staticmethod
     def _report(link, agent, name, source, score) -> None:
@@ -297,6 +342,8 @@ class JudgeMixin:
         n, streak, after = progress["compiles"], progress["no_better"], progress["after"]
         if n and streak >= after:
             return None  # compile_and_diff said to move on
+        if progress["no_gain"] >= compile_limit(after):
+            return None  # compile_and_diff won't take another compile of it (_over_compile_limit)
         pushed = self.store.one("SELECT COUNT(*) AS n FROM events WHERE agent_id=? AND kind='release_pushed' AND "
                                 "detail=? AND created_at >= ?", agent.id, fn["name"], progress["claimed_at"])["n"]
         if n and pushed:
@@ -379,13 +426,22 @@ class JudgeMixin:
     def claim_row(self, agent: Agent, project: str | None = None, function: str | None = None, strategy: str = "easiest"):
         if function is None and project:  # a starred function goes first on ROM and fork projects alike
             proj = self._project(project)
-            for name in self.cfg(proj).get("priority", []):
-                row = self.store.one("SELECT f.id, f.status FROM functions f WHERE f.project_id=? AND f.name=?", proj["id"], name)
-                held = self.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id "
-                                      "WHERE c.agent_id=? AND f.status='open'", agent.id)  # #283: dead claims don't count
-                if row and row["status"] == "open" and not held and not self.store.one(
-                        "SELECT 1 FROM claims WHERE function_id=?", row["id"]):
-                    function = name
-                    break
+            prio = self.cfg(proj).get("priority", [])
+            if prio and not self.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id "
+                                           "WHERE c.agent_id=? AND f.status='open'", agent.id):  # #283: dead claims don't count
+                with self.store.tx() as db:
+                    cutoff = self._own_release_cutoff(db, agent.id, time.time())
+                for name in prio:
+                    row = self.store.one(
+                        "SELECT f.id, f.status, f.size FROM functions f WHERE f.project_id=? AND f.name=? "
+                        "AND (f.size IS NULL OR f.size > 0) "
+                        "AND f.name NOT IN (SELECT detail FROM events WHERE project_id=? AND agent_id=? "
+                        "                   AND kind='release' AND created_at > ?) "
+                        "AND json_extract(f.meta, '$.not_c.' || json_quote(?)) IS NULL",
+                        proj["id"], name, proj["id"], agent.id, cutoff, agent.name)
+                    if row and row["status"] == "open" and not self.store.one(
+                            "SELECT 1 FROM claims WHERE function_id=?", row["id"]):
+                        function = name
+                        break
         self._yield_autopilot(function, project)
         return Network.claim_row(self, agent, project, function, strategy)

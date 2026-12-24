@@ -5,6 +5,7 @@ its members, joining a friend's room, reconnecting and leaving.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import threading
@@ -18,7 +19,7 @@ from starlette.responses import JSONResponse, Response
 
 from ... import hostenv
 from ...network import NetworkError
-from .. import collab
+from .. import cli, collab
 from ..support import MAX_DISC
 from . import App
 
@@ -31,6 +32,7 @@ def register(app: App) -> None:
     # The tunnel only ever reaches this separate little server, never the GUI or the MCP endpoint above.
 
     share = {"servers": {}, "tunnel": None, "links": {}}
+    servers_lock = threading.Lock()
 
     def collab_server(public_port: int | None = None) -> int:
         """The room server: on 127.0.0.1 behind a quick tunnel, or on every network interface at `public_port` for
@@ -41,8 +43,9 @@ def register(app: App) -> None:
         import uvicorn
 
         key = ("0.0.0.0", public_port) if public_port else ("127.0.0.1", None)
-        if key in share["servers"]:
-            return share["servers"][key][1]
+        with servers_lock:
+            if key in share["servers"]:
+                return share["servers"][key][1]
         host = key[0]
         if public_port:
             port = public_port
@@ -52,18 +55,33 @@ def register(app: App) -> None:
                 port = sock.getsockname()[1]
         # The Windows app runs under pythonw, where stdout is None; Uvicorn's default formatter calls stdout.isatty().
         # The app's file logger already records room-server errors, so this server needs no terminal logging.
-        server = uvicorn.Server(uvicorn.Config(collab.host_app(net, net.rooms), host=host, port=port, log_level="warning",
-                                               log_config=None, access_log=False))
-        threading.Thread(target=server.run, daemon=True, name=f"collab-{port}").start()
+        server = uvicorn.Server(cli.server_config(collab.host_app(net, net.rooms), host=host, port=port,
+                                                  log_level="warning", timeout_graceful_shutdown=None))
+        stopped = threading.Event()
+
+        def serve_room() -> None:
+            try:
+                cli.run_server(server)
+            except BaseException:  # daemon thread under pythonw (no stderr): keep room-server crashes in the app log (#361)
+                logging.getLogger("decompdecomp").exception("the room server stopped (port %d)", port)
+            else:
+                if not getattr(server, "should_exit", False):
+                    logging.getLogger("decompdecomp").error("the room server stopped unexpectedly (port %d)", port)
+            finally:
+                stopped.set()
+                with servers_lock:
+                    if share["servers"].get(key) == (server, port):
+                        share["servers"].pop(key, None)
+
+        threading.Thread(target=serve_room, daemon=True, name=f"collab-{port}").start()
         for _ in range(100):
-            if server.started:
-                break
-            if getattr(server, "should_exit", False):
+            if server.started or stopped.is_set() or getattr(server, "should_exit", False):
                 break
             time.sleep(0.05)
-        if not server.started:
-            raise NetworkError(f"couldn't open port {port} for the room (is something else using it?)")
-        share["servers"][key] = (server, port)
+        with servers_lock:
+            if not server.started or stopped.is_set():
+                raise NetworkError(f"couldn't open port {port} for the room (is something else using it?)")
+            share["servers"][key] = (server, port)
         return port
 
     def open_room(slug: str, mode: str, address: str = "", port: int = 0, log=print, keep: bool = False) -> str:

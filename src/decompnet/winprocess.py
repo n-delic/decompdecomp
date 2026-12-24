@@ -8,6 +8,7 @@ Only app/agents.py uses this module, and only on Windows.
 from __future__ import annotations
 
 import ctypes
+import os
 from ctypes import wintypes
 
 TH32CS_SNAPPROCESS = 0x00000002
@@ -24,6 +25,9 @@ class PROCESSENTRY32W(ctypes.Structure):
 
 def terminate_tree(pid: int) -> None:
     """End a process and its existing descendants when a helper was started outside one of our jobs."""
+    own_pid = os.getpid()
+    if pid <= 0 or pid == own_pid:
+        return
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
     kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -48,12 +52,16 @@ def terminate_tree(pid: int) -> None:
     finally:
         kernel.CloseHandle(snapshot)
 
-    descendants, pending = [], [pid]
+    descendants, pending, seen = [], [pid], {pid, own_pid}
     while pending:
         parent = pending.pop()
-        children = parents.get(parent, [])
-        descendants.extend(children)
-        pending.extend(children)
+        for child in parents.get(parent, ()):
+            # #319: Windows reuses PIDs without reparenting orphans, so th32ParentProcessID -> th32ProcessID can cycle.
+            if child <= 0 or child in seen:
+                continue
+            seen.add(child)
+            descendants.append(child)
+            pending.append(child)
     for process_id in reversed([*descendants, pid]):
         handle = kernel.OpenProcess(PROCESS_TERMINATE, False, process_id)
         if handle:

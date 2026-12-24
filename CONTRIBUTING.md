@@ -13,7 +13,7 @@ Before you attach a log (`~/Decomp/.decomp/logs/decomp.log`), read it, and cut o
 
 ## Reporting a bug
 
-[Open an issue](https://github.com/n-delic/decompdecomp/issues/new/choose) with the bug report form. It asks for
+[Open an issue](https://github.com/decompteam/decompdecomp/issues/new/choose) with the bug report form. It asks for
 your version, your system, the console and compiler, what you did, what you expected and what happened, and the part
 of the log around it, if it helps (see above). Your answers label the issue (its console and system).
 
@@ -24,9 +24,10 @@ The name of the game is fine to mention. Many bugs only show up on one game, and
 decompdecomp is Python 3.12+, managed with [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/n-delic/decompdecomp && cd decompdecomp
+git clone https://github.com/decompteam/decompdecomp && cd decompdecomp
 uv sync
 uv run decomp                 # the development copy, in its own window (projects in ~/Decomp-dev, or $DECOMP_HOME)
+uv run decomp serve           # the same with no window: the TUI here, the GUI paired to a browser (docs/TUI.md)
 uv run pytest -q              # the tests
 uv run pytest tests/test_ps2.py -q   # one file
 uv run ruff check src tests projects   # the linter
@@ -52,6 +53,10 @@ out. Read them first.** In short:
 - Don't add a dependency for a few lines. capstone, pyelftools and httpx are already there.
 - Errors shown to users or agents are sentences they can act on.
 - `uv run ruff check src tests projects` passes. There's no formatter: don't reformat code you didn't change.
+- **The TUI reads the API.** `decomp serve`'s terminal front end (`src/decompnet/app/tui`) is a client of the
+  `/api/` routes, and `tests/test_tui.py` runs it against the real app. If your change to a route fails that test,
+  update the TUI where it uses what changed (`tui/client.py`'s `READS` lists every field it reads) in the same pull
+  request. [docs/TUI.md](docs/TUI.md) says how the TUI works inside.
 
 Some things we won't merge:
 
@@ -236,10 +241,14 @@ Example: PC has Visual C++ 6.0 to 2010, and you want Visual C++ 2012 (11.0).
    first Windows function it doesn't have and names it (2010's compiler needed `msvcp100.dll` beside it; 2005's and
    later linkers stop at `lstrcmpiW` in wibo 1.2.0). A Linux compiler needs nothing; a 32-bit one may need
    `requires = ["runtime-i386"]`.
-4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. A ROM console's compilers are its
-   `compilers` tuple: `Compiler(id, name, built, guess)` (see `consoles/ps2/__init__.py`).
+4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. The app names it by its product
+   (`pack_name` in `kits/visualcpp.py`), so its version must be in `VISUAL_STUDIO` there, or in `PACK_VERSIONS` when a
+   Rich header calls it something else (14.16 is 14.1); without either, decompdecomp stops with a `KeyError` as it
+   starts. A ROM console's compilers are its `compilers` tuple: `Compiler(id, name, built, guess)` (see
+   `consoles/ps2/__init__.py`).
 5. **Which game used it.** PC reads the program's Rich header: `RICH_COMPILERS` in `consoles/pc/scratch.py`
-   already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates. `RICH_BUILDS`
+   already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates (`RELEASES` and
+   `VISUAL_STUDIO` are in `kits/visualcpp.py`, which names a copy of the user's own by them too). `RICH_BUILDS`
    gives each compiler of the packs by the build its `cl.exe` says: once 11.0's is there, a game built with that
    build builds with it (another build of 11.0 with the closest), and `Build.cannot_match` stops saying it can't
    match. A PS2 program's `.comment` note says its GCC: `_GCC` in `consoles/ps2/elf.py`, and the
@@ -268,27 +277,31 @@ records the folder, and reads it there. Nothing of it is copied, downloaded or p
 2. **Its parts**, each optional: `locate(folder)` (the copy a folder is or holds, when its layouts are more than
    `files` inside `places`: `kits/visualcpp.py` knows VC98, VC and `VC/Tools/MSVC/<version>`), `build(folder)` (which
    build the copy is, read from its files: the XDK's from its libraries, Visual C++'s from c2.dll's version
-   resource, `kits.file_version`), `compilers(folder)` (`OwnCompiler`: a version name, the compiler, its headers,
-   what runs it: wibo, wine or nothing, and its exact `build`) and `known_files` + `known` (the SHA-256 of a file
-   each build has, so Setup says "verified": a kit isn't pinned, this is how users know their copy is the one the
-   games were built with). Hashes are facts and may be shipped; the files never.
-   **Several copies.** Setup records any number of copies of a kit (a manifest's `folders`; `Remove` forgets one, the
+   resource, `kits.file_version`), `compilers(folder, taken)` (`OwnCompiler`: a version name, the compiler, its
+   headers, what runs it: wibo, wine or nothing, and its exact `build`) and `known_files` + `known` (the SHA-256 of a
+   file each build has, so Setup says "verified": a kit isn't pinned, this is how users know their copy is the one
+   the games were built with). Hashes are facts and may be shipped; the files never.
+3. **Several copies.** Setup records any number of copies of a kit (a manifest's `folders`; `Remove` forgets one, the
    files stay), each checked when added, so a user with two XDKs or a Visual C++ 6.0 and a 2008 has both. Nothing
-   in a part may assume one copy: `compilers(folder)` reads that copy only, and its `version` name must be unique
-   per copy (`xdk-3911`, `own-9.0.30729`: configure.py `--own` takes any name, and a project stores
-   `MSVC/<name>`). `kits.folders(id)` lists the copies, `kits.compilers(ids)` the compilers of all of them.
-3. **Register it** in `_registry` at the end of `kits/__init__.py`. It shows in Setup as a toolchain of kind
+   in a part may assume one copy: `compilers(folder, taken)` reads that copy only, and its `version` name must be
+   unique per copy (`xdk-3911`, `own-15.0.30729`: configure.py `--own` takes any name, and a project stores
+   `MSVC/<name>`). The connector also passes the ids the copies before it gave, `taken`, as `{id: build}`: a kit
+   whose id is only a build number uses them so that a copy doesn't take the id of an earlier one that is set up
+   (`kits/visualcpp.py`: 2005's RTM and SP1 are both 14.0.50727, so an SP1 added after an RTM is `own-14.0.50727.762`;
+   with the RTM removed, it is `own-14.0.50727`). `kits.folders(id)` lists the copies, `kits.compilers(ids)` the
+   compilers of all of them.
+4. **Register it** in `_registry` at the end of `kits/__init__.py`. It shows in Setup as a toolchain of kind
    "local" (`toolchains.registry` adds it); it needs no entry in `toolchains.toml`.
-4. **The console takes it**: its `kits` names it, and the console asks the connector for it (`kits.folders`,
+5. **The console takes it**: its `kits` names it, and the console asks the connector for it (`kits.folders`,
    `kits.compilers`) where it's needed. A console that takes kits gets their compilers in `Console.compilers` (it
    lists its own as `compilers`; the connector adds `kit_compilers()`, as `MSVC/<version>`), so a project can be
    switched to one like any other. The PC's `tool_args` passes them to the build (`own_compiler_args`:
-   configure.py's `--own VERSION=RUNNER,CL,INCLUDE`). **Match by build, not by kit**: the console picks the copy
-   whose build is the game's (the Xbox's `game_info`: the XDK copy whose build equals the game's XDK build; the
-   PC's `own_copy`: the Rich header's version and build number against each copy's `build`, else the nearest build
-   of the same version, and it says so), and only when its packs don't have that build. A project template other
-   than PC's takes `--own` the same way.
-   **ROM mode runs a kit's compiler too.** A ROM project's compiler id may name an `OwnCompiler` (its `version`,
+   configure.py's `--own VERSION=RUNNER,CL,INCLUDE`).
+6. **Match by build, not by kit**: the console picks the copy whose build is the game's (the Xbox's `game_info`:
+   the XDK copy whose build equals the game's XDK build; the PC's `own_copy`: the Rich header's version and build
+   number against each copy's `build`, else the nearest build of the same version, and it says so), and only when
+   its packs don't have that build. A project template other than PC's takes `--own` the same way.
+7. **ROM mode runs a kit's compiler too.** A ROM project's compiler id may name an `OwnCompiler` (its `version`,
    `ps3sdk-270`): `Console.kit_compilers` lists it with the console's own, `kits.own_compiler(id)` finds it, and
    `project.compiler_config` runs its exe from the user's copy (through wibo off Windows when `runner` says, its
    folder `root` and headers mounted read-only in the sandbox, nothing copied) with `args` and the console's flags,
@@ -297,9 +310,9 @@ records the folder, and reads it there. Nothing of it is copied, downloaded or p
    (the folder the compiler reads beside `bin/`), `args` and `flags` when you add one, and let the console's
    `default_compiler` pick the copy by build, as the PS3's does by the `.comment` stamp. A copy of a compiler a
    pack already has (another build of it) sets `like` to that pack instead: it then runs through the pack's own
-   command with its folder as `root` (`kits/owncompiler.py`, the ROM consoles' "Your own PS2 compiler" and the rest), and its
-   id starts with the pack's so a console's `startswith` flag rules apply to it.
-5. **Pass the tests**: `uv run pytest tests/test_kits.py -q`. It checks the facts, that it's a local toolchain
+   command with its folder as `root` (`kits/owncompiler.py`, the ROM consoles' "Your own PS2 compiler" and the rest),
+   and its id starts with the pack's so a console's `startswith` flag rules apply to it.
+8. **Pass the tests**: `uv run pytest tests/test_kits.py -q`. It checks the facts, that it's a local toolchain
    nothing downloads, that a console takes it, and that no code outside `kits/` and that console names it. Test
    it with a homemade folder (empty stand-ins, never a file of the real kit).
 
@@ -322,7 +335,7 @@ connector, `agents/__init__.py`.
 | `agents/kimi.py` | Kimi Code | npm CLI, stdin prompt bridge and private settings |
 | `agents/zcode.py` | ZCode CLI | `zcode --output-format stream-json`, its own settings file for the app's MCP server, the prompt in an attached file |
 | `agents/ohmy.py` | Oh My Pi | `omp -p --mode json`, a settings overlay that keeps the user's own MCP servers out and the session's `.mcp.json` in |
-| `agents/api.py` | API helper | No program: the app's own loop for any OpenAI-compatible API, and the saved endpoints' presets |
+| `agents/api.py` | API helper | No program: the app's own loop for any OpenAI-compatible API and Anthropic's Messages API (`agents/api_anthropic.py`), and the saved endpoints' presets |
 
 Around them:
 
@@ -401,10 +414,13 @@ An agent is one of two sorts:
 ## Pull requests
 
 - Talk it over first in `#contributors` on the [Discord](https://discord.gg/hhEm3zZagB), or in an issue.
-- Work on a branch named `<type>/<short-name>`, the type one of `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`). CI fails a pull request from any other branch, and labels it by the prefix.
+- Work on a branch named `<type>/<short-name>`, the type one of `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`). CI (`.github/workflows/branch-name.yml`) fails a pull request (a draft too) from any other branch, and `labels.yml` labels it by the prefix once it's out of draft.
 - A change to a console or a feature says which of the app's features you ran on it and how (AGENTS.md, "Check
   every feature on the console you touch"); reviewers check the same list.
 - Keep each one to one change, and say in the description what it fixes or adds, and how you tested it.
+- The description follows `.github/pull_request_template.md`. GitHub fills it in when you open a pull request on
+  the website; `gh pr create --body` or `--body-file` sends your text as it is, so write the template's sections
+  yourself.
 - Commit messages describe what users get, in one sentence, with a body explaining why.
 - Don't bump the version. Releases are made separately.
 - Pull requests written with an AI agent are fine (AGENTS.md is there for it). Read the diff yourself, and make sure

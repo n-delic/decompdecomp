@@ -42,7 +42,7 @@
     <a class="nav-item" href="#/agents" data-route="agents"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M7.25 1h1.5v2H12a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3h3.25zM4 4.5v7h8v-7zM6 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zM6.5 9.25h3v1h-3z"/></svg>Agents &amp; models</a>
     <a class="nav-item" href="#/tools" data-route="tools"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.6 1.6a3.9 3.9 0 0 0-3.9 5.2L1.9 11.6a1.5 1.5 0 0 0 2.1 2.1l4.8-4.8a3.9 3.9 0 0 0 5.2-3.9l-2.2 2.2-2.1-.6-.6-2.1 2.2-2.2c-.3 0-.5-.7-.7-.7Z"/></svg>Compilers &amp; tools</a>
     <a class="nav-item" href="#/settings" data-route="settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.9 1h2.2l.4 1.9 1.3.6 1.7-1 1.5 1.5-1 1.7.6 1.3L15 6.9v2.2l-1.9.4-.6 1.3 1 1.7-1.5 1.5-1.7-1-1.3.6L9.1 15H6.9l-.4-1.9-1.3-.6-1.7 1-1.5-1.5 1-1.7-.6-1.3L1 9.1V6.9l1.9-.4.6-1.3-1-1.7 1.5-1.5 1.7 1 1.3-.6L6.9 1ZM8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>Settings</a>
-    <a class="nav-item" id="reportLink" href="https://github.com/n-delic/decompdecomp/issues/new" target="_blank" rel="noopener" title="Opens a new issue on GitHub in your browser, and copies a report to paste into it"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h1.5v13H3zM5.5 2.25h7.25L11.1 5.5l1.65 3.25H5.5z"/></svg>Report a problem</a>
+    <a class="nav-item" id="reportLink" href="https://github.com/decompteam/decompdecomp/issues/new" target="_blank" rel="noopener" title="Opens a new issue on GitHub in your browser, and copies a report to paste into it"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h1.5v13H3zM5.5 2.25h7.25L11.1 5.5l1.65 3.25H5.5z"/></svg>Report a problem</a>
     <a class="nav-branch" id="navBranch" href="#/settings" hidden></a>
     <div class="nav-meta">
       <span class="muted small" id="navVersion"></span>
@@ -129,7 +129,7 @@
           <button class="primary" id="errBack" type="button">Try another file</button>
           <button class="ghost" id="errCopy" type="button">Copy for a bug report</button>
           <button class="ghost" id="errLogLink" type="button">Show the full log</button>
-          <a class="ghost btn" href="https://github.com/n-delic/decompdecomp/issues/new" target="_blank" rel="noopener">Report it</a>
+          <a class="ghost btn" href="https://github.com/decompteam/decompdecomp/issues/new" target="_blank" rel="noopener">Report it</a>
         </div>
       </div>
     </div>
@@ -318,7 +318,7 @@
         <div class="empty" id="noSessions"><p class="muted small">No agent works on this game yet. Press <b>Start agents</b> at the top: each agent picks functions by itself, and starts again by itself if it stops.</p></div>
       </section>
       <section class="panel feed-panel">
-        <header class="panel-head"><h2 id="feedTitle" tabindex="-1">What's happening</h2><span class="muted small" id="feedHint">every agent's work on this game, newest first</span><button class="ghost small-btn" id="helperLogClose" type="button" hidden>Back to everything</button></header>
+        <header class="panel-head"><h2 id="feedTitle" tabindex="-1">What's happening</h2><span class="muted small" id="feedHint">every agent's work on this game, newest first</span><div class="row" id="helperLogActions" hidden><button class="ghost small-btn" id="helperLogClear" type="button" title="Clear this agent's output log">Clear log</button><button class="ghost small-btn" id="helperLogClose" type="button">Back to everything</button></div></header>
         <ol class="feed" id="activity" aria-live="off"></ol>
         <ol class="feed thoughts" id="thoughts" hidden></ol>
       </section>
@@ -350,6 +350,16 @@
             </select>
           </label>
           <p class="muted small" id="claimOrderHint">Helpers that claim without naming a function follow this, whatever order they ask for; a function they name still comes.</p>
+          <!-- What goes before or after the order whatever it is (claim_row and Network.claim_row's queue): the
+               setting only said the order, and a helper handed a starred function or a twin looked like it ignored
+               it (#286). Folded so the hint stays one line. -->
+          <details class="more" id="claimOrderExceptions">
+            <summary>What comes before or after the order</summary>
+            <div class="more-body muted small">
+              <p>Before it: a starred function (★); and a function another one waits for, or one whose wait is over. On Default, twins (up to 400 instructions) and — for the strongest model at work — functions given up on often also go first; Not yet tried first still groups twins after untried functions.</p>
+              <p>After it: a function waiting for another to match, and one this helper, or a helper of the same model, gave back lately.</p>
+            </div>
+          </details>
           <div class="row"><button class="primary small-btn" id="instrSave" type="button">Save instructions</button></div>
         </div>
       </section>
@@ -532,7 +542,7 @@
       <div class="row">
         <span class="badge" id="fnStatus"></span>
         <button class="ghost small-btn pin" id="fnPin" type="button" title="Agents take this function next">★ Next</button>
-        <details class="fn-menu" id="fnActionsMenu"><summary class="ghost icon" aria-label="More function actions" title="More actions">⋯</summary><div class="fn-menu-body"><button class="ghost small-btn" id="fnSetAside" type="button" hidden>Set aside: no C makes it</button></div></details>
+        <details class="fn-menu" id="fnActionsMenu"><summary class="ghost icon" aria-label="More function actions" title="More actions">⋯</summary><div class="fn-menu-body"><button class="ghost small-btn" id="fnSetAside" type="button" hidden>Set aside: no C makes it</button><button class="ghost small-btn danger" id="fnUnmatch" type="button" hidden>Unmatch</button></div></details>
         <button class="ghost icon" id="fnExpand" type="button" aria-label="Expand function view" aria-pressed="false" title="Expand function view">⤢</button>
         <button class="ghost icon" id="fnPrev" type="button" aria-label="Previous function" title="Previous function (K)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.3 2.7 11.4 3.8 7.2 8l4.2 4.2-1.1 1.1L5 8z"/></svg></button>
         <button class="ghost icon" id="fnNext" type="button" aria-label="Next function" title="Next function (J)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.7 2.7 4.6 3.8 8.8 8l-4.2 4.2 1.1 1.1L11 8z"/></svg></button>

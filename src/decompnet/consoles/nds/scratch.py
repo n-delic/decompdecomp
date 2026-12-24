@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 from ... import toolchains
-from ...forks.project import ForkError, ForkProject
+from ...forks.project import ForkError, ForkProject, mark_ninja_stale
 from ...hostenv import NO_WINDOW
 
 DS_DEFAULT = "2.0/sp1p5"
@@ -152,6 +152,7 @@ def set_file_compiler(root: Path, version: str, source: str, compiler: str, defa
     tmp = path.with_suffix(".tmp")  # a build reading it meanwhile sees the old map or the new one, never half
     tmp.write_text(json.dumps(dict(sorted(found.items())), indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
+    mark_ninja_stale(root, path)
 
 
 _DELINK_FILE = re.compile(r"^(\S+):[ \t]*$", re.M)
@@ -183,6 +184,7 @@ def set_own_compiler(root: Path, manifest: dict, compiler: str, sources: list[st
     cfg = root / "tools" / "configure.py"
     cfg.write_text(re.sub(r'^MWCC_VERSION = "[^"]*"', f'MWCC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
                           count=1, flags=re.M), encoding="utf-8")
+    mark_ninja_stale(root, path, cfg)
     (root / ".decomp.wtf.json").write_text(json.dumps({**manifest, "compiler": compiler}, indent=2), encoding="utf-8")
     return [path.relative_to(root).as_posix(), "tools/configure.py", ".decomp.wtf.json"]
 
@@ -356,7 +358,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print) ->
                                      ".ninja_*\nobjdiff.json\n__pycache__/\n.decomp-wtf/\n", encoding="utf-8")
     (root / "README.md").write_text(f"""# {info['title']} ({info['id']}) decompilation
 
-Started from scratch with [decompdecomp](https://github.com/n-delic/decompdecomp) on [ds-decomp](https://github.com/AetiasHax/ds-decomp),
+Started from scratch with [decompdecomp](https://github.com/decompteam/decompdecomp) on [ds-decomp](https://github.com/AetiasHax/ds-decomp),
 the toolkit DS decomps use. Every build rebuilds the ROM and checks it against your copy, byte for byte.
 
 1. Put your own copy of the game here as `extract/baserom.nds` (never commit it).

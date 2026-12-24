@@ -95,8 +95,9 @@ function decompClose() {
 function renderSteering(ov) {
   const sp = ov.spend;
   const n = ov.helper_matches || 0;
-  $("spendLine").textContent = sp && sp.usd ? `· ${money(sp.usd)} spent${n ? ` · ${money(sp.usd / n)}/match` : ""}`
+  $("spendLine").textContent = sp && sp.usd ? `· ${tokenCost(sp.usd)}${n ? ` · ${money(sp.usd / n)}/match` : ""}`
     : sp && sp.tokens ? `· ${(sp.tokens / 1000).toFixed(0)}k tokens` : "";
+  $("spendLine").title = sp && sp.usd ? TOKEN_COST_ABOUT : "";
   $("instrState").textContent = ov.instructions ? "agents get these" : "none yet";
   // a project-mode game's matched C is its own git project's files: Save now writes its best attempts (#43)
   $("saveTitle").textContent = ov.kind === "fork" ? "Save the closest attempts" : "Save your progress";
@@ -119,12 +120,15 @@ function saidHead(badge, agents, t, quiet = false) {
   return `<div class="said-head">${badge ? `<span class="said-badge${quiet ? " quiet" : ""}">${esc(badge)}</span>` : ""}${agents.map((a) => `<span class="said-who">${esc(a)}</span>`).join("")}${t ? `<time>${clock(t)}</time>` : ""}</div>`;
 }
 const saidText = (text) => `<div class="said-text">${miniMarkdown(text)}</div>`;
-const tcName = (id) => (S.st?.toolchains || []).find((t) => t.id === id)?.name || id;
+/* A compiler's name as the server's text beside it has it (consoles.compiler_name): from the first console that lists
+   it, as a version of a pack (MSVC/7.1, DS/2.0) isn't a toolchain; else its toolchain's. */
+const tcName = (id) => (S.st?.consoles || []).flatMap((c) => c.compilers || []).find((c) => c.id === id)?.name
+  || (S.st?.toolchains || []).find((t) => t.id === id)?.name || id;
 function suggestionHtml(s) {
   const ok = s.check && s.check.includes("matches the game");
   return `<div class="note">${saidHead(s.agents.length > 1 ? `${s.agents.length} agents agree` : "suggested", s.agents, s.t, true)}${saidText(s.text)}
     ${s.check ? `<p class="said-check${ok ? " ok" : ""}">${ok ? "✓ " : ""}${esc(s.check)}</p>` : ""}
-    <div class="row">${s.toolchain ? `<button class="primary small-btn" type="button" data-apply="${s.id}">Use ${esc(tcName(s.toolchain))} ${esc(s.flags.join(" "))}${(s.ranges || []).length ? ` for ${plural(s.ranges.length, "part")}` : ""}</button>` : ""}<button class="ghost small-btn" type="button" data-dismiss="${s.id}">${s.toolchain ? "Not now" : "Dismiss"}</button></div></div>`;
+    <div class="row">${s.toolchain ? `<button class="primary small-btn" type="button" data-apply="${s.id}">Use ${esc([tcName(s.toolchain), ...s.flags].join(" "))}${(s.ranges || []).length ? ` for ${plural(s.ranges.length, "part")}` : ""}</button>` : ""}<button class="ghost small-btn" type="button" data-dismiss="${s.id}">${s.toolchain ? "Not now" : "Dismiss"}</button></div></div>`;
 }
 $("suggestList").onclick = $("compilerWaiting").onclick = async (e) => {
   const cut = e.target.closest("button[data-bapply], button[data-bdismiss]");
@@ -300,8 +304,6 @@ function renderAutopilot(ov) {
     } catch (e) { toast(esc(e.message), "err"); } finally { $("apBtn").disabled = false; }
   };
 }
-
-const cwName = (c) => (c.startsWith("DS/") ? `CodeWarrior for DS ${c.slice(3)}` : `CodeWarrior ${c}`);
 
 /* ------------------------------------------------------------------ export: the base for ports and mods
    The header's Export button opens it in the side panel (it was a Source tab). */

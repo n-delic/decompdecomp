@@ -10,6 +10,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import math
 import re
 import secrets
 import time
@@ -24,6 +25,7 @@ from .elfobj import FunctionObj, Reloc, extract_function
 from .project import compiler_config, compiler_for, function_settings
 from .store import Store
 
+SECONDS_PER_MINUTE = 60
 CLAIM_TTL = 30 * 60
 # A function an agent just released goes to the back of the queue for this long, for every agent: the next one
 # starts on something fresh instead of passing the same function back and forth. Asked for by name, it comes at once.
@@ -42,6 +44,14 @@ MODEL_FAMILIES = {"opus": "claude", "sonnet": "claude", "haiku": "claude", "fabl
 STALL_BUDGET = ((32, 3), (64, 4), (128, 6), (256, 8))
 STALL_BUDGET_BIGGEST = 10
 STALL_LOOKBACK = 16  # compiles stall_note reads back: more than the biggest budget
+# The most compiles without a better score one claim gets on a function, as a multiple of its move-on number
+# (compile_limit). The move-on number counts them in a row, so one better score now and then started it again, and
+# an agent whose own instructions said to keep trying went past it: one spent a 5-hour plan limit on one function
+# (#286). This one counts them over the whole claim (_no_gain); a compile that beats the claim's best doesn't count,
+# so a big function that keeps getting better is never cut off (STALL_BUDGET stops growing at 256 instructions, and
+# a flat count gave a 2000-instruction function as few compiles as a 300-instruction one). Past it, compile_and_diff
+# refuses and release_function goes through. Who it doesn't hold: LIMIT_EXEMPT (decompdecomp's own workers, "you").
+COMPILE_LIMIT = 2
 # The game's own code (an SQL condition on `functions`): not what the project sets aside as library code, middleware
 # or the C runtime (config/<version>/set_aside.json, objdiff.game_measures; while its scope is the game's own code).
 # (meta's set_aside, as store.py's triggers copy it: the counts' index holds it)
@@ -76,6 +86,11 @@ MACHINE_AGENTS = ("autopilot", "permuter", "deep-permuter")  # decompdecomp's ow
 # (the deep permuter, the user's long search of one function, is a worker of its own, not "permuter": sharing that
 # identity let it renew or let go of the automatic permuter's claim on the same function, and a claim by one looked
 # like its own to the other, #244)
+# Who the claim's compile limit (COMPILE_LIMIT) doesn't hold: decompdecomp's own workers, and "you", the person trying
+# a function by hand in the GUI (its Try button claims the function too). The limit stops an agent spending a plan's
+# tokens (#286); a person isn't, and the GUI showed its refusal as a bare "It didn't compile:" telling them to call a
+# tool they don't have.
+LIMIT_EXEMPT = ("you", *MACHINE_AGENTS)
 MACHINE_AGENT_IDS = f"SELECT id FROM agents WHERE name IN ({', '.join('?' * len(MACHINE_AGENTS))})"
 # "No C makes this" (release_function's not_c): on a DS game five to seven agents in turn took each piece of another
 # function, found it couldn't be C and gave it back, saying so in a note that changed nothing. Once this many agents,
@@ -151,8 +166,11 @@ WAITING = ("SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_i
 READY = "SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_id WHERE n.status = 'matched'"
 WANTED = "SELECT w.needs_id FROM waits w JOIN functions b ON b.id=w.function_id WHERE b.status = 'open'"
 # (a failing part waits even for its twins: they'd fail the same way)
-_EASIEST = (f"{_FAILING}, " + _TWINS + f"f.abandons > 0, (f.n_insns + {SIZE_STEP - 1}) / {SIZE_STEP} ASC, "
-            f"{_SHARE} DESC, f.n_insns ASC")
+_EASIEST = (f"{_FAILING}, " + _TWINS + f"f.abandons > 0, f.n_insns IS NULL, "
+            f"(f.n_insns + {SIZE_STEP - 1}) / {SIZE_STEP} ASC, {_SHARE} DESC, f.n_insns ASC")
+# When the project's owner explicitly picks "Smallest first" (claim_order="easiest"), honor size strictly instead of
+# letting failing regions, twins, abandons, size buckets or strong-model escalation pull huge functions ahead (#418).
+_SMALLEST = f"f.n_insns IS NULL, f.n_insns ASC, f.abandons ASC, {_SHARE} DESC, f.vram ASC, f.id ASC"
 STRATEGIES = {
     "easiest": _EASIEST,
     # what nobody gave up on, small first; among functions of about the same size, the files closest to done (a
@@ -192,6 +210,18 @@ def _no_better(scores: list[int | None]) -> int:
         else:
             since += 1
     return since
+
+
+def _no_gain(scores: list[int | None]) -> int:
+    """How many compiles (oldest first in `scores`) didn't beat the best before them, in a row or not: the count
+    compile_limit caps. A compile that doesn't build counts; the first one with a score doesn't."""
+    best, n = None, 0
+    for s in scores:
+        if s is not None and (best is None or s < best):
+            best = s
+        else:
+            n += 1
+    return n
 
 
 # A note that says the function matches (written while a function that later stopped matching counted as matched,
@@ -357,14 +387,26 @@ def stall_budget_text() -> str:
     names it, every compile_and_diff result shows where you stand against it, release_function goes by it): the
     prompt used to say "3 compiles ... up to 10", and agents guessed which applied."""
     return ("no better score in N compiles in a row, where N is the function's own number: its brief names it, and "
-            "every compile_and_diff result shows where you stand, as in \"no better in 2/6 compiles (move on at 6)\"")
+            "every compile_and_diff result shows where you stand, as in \"no better in 2/6 compiles (move on at 6)\"; "
+            "one claim gets at most twice N compiles without a better score (in a row or not), then compile_and_diff "
+            "stops and release_function goes through")
 
 
 def move_on_brief(fn) -> str:
     """The brief's line naming the function's own move-on number (the one compile_and_diff counts against)."""
     after = stall_budget(fn["n_insns"] or 0)
     return (f"move on after {after} compiles in a row without a better score (this function's number, by its size; "
-            f"each compile_and_diff result shows the count)")
+            f"each compile_and_diff result shows the count); one claim gets at most {compile_limit(after)} compiles "
+            f"without a better score")
+
+
+def tried_brief(fn) -> list[str]:
+    """The brief's line for an open function compiled before with no best score: the best-attempt section says
+    how many compiles it had only when there is a best, so a function whose 12 compiles all failed to build said
+    nothing of them (#286)."""
+    if fn["status"] != "open" or fn["best_score"] is not None or not fn["attempts"]:
+        return []
+    return [f"tried before: {no_best_text(fn['attempts'])} (the notes below say what was tried, if any)"]
 
 
 def normalized_source(source: str) -> str:
@@ -384,11 +426,43 @@ def stall_line(since: int, after: int) -> str:
     return f"no better in {since}/{after} compiles (move on at {after})"
 
 
+def compile_limit(after: int) -> int:
+    """The most compiles without a better score one claim gets on a function (stall_status's no_gain):
+    COMPILE_LIMIT times its move-on number (stall_budget)."""
+    return COMPILE_LIMIT * after
+
+
+def no_best_text(compiles: int) -> str:
+    """An open function with no best score, as agents read it (find_similar, the brief): "not started" only when
+    nobody compiled it. The GUI's noBest (static/js/base.js) says the same. A compile that doesn't build gives no
+    score, so a function with 12 failed compiles read "not started" (#286). Not "none built": a fork's compile that
+    built and scored but broke a matched neighbour is undone without becoming the best."""
+    return f"{compiles} compile{'' if compiles == 1 else 's'}, no best yet" if compiles else "not started"
+
+
+def state_text(r) -> str:
+    """A function's state in one word or so, for find_similar's list: matched, best score, set aside, or
+    no_best_text."""
+    if r["status"] == "matched":
+        return "matched"
+    if r["status"] == "asm":
+        return "set aside"
+    return f"best {r['best_score']}" if r["best_score"] is not None else no_best_text(r["attempts"] or 0)
+
+
 def _ago(ts: float | None) -> str:
     if not ts:
         return "never"
     s = int(time.time() - ts)
     return f"{s}s ago" if s < 120 else f"{s // 60}m ago" if s < 7200 else f"{s // 3600}h ago"
+
+
+def minutes_left(until: float, now: float | None = None) -> int:
+    """Whole minutes left until `until`, rounded up so a fresh lease reads its full length on both high-resolution
+    clocks and coarse 15.6 ms ones (#341)."""
+    if now is None:
+        now = time.time()
+    return math.ceil(max(0.0, until - now) / SECONDS_PER_MINUTE)
 
 
 class Network:
@@ -461,13 +535,19 @@ class Network:
             raise NetworkError(f"no function {name!r}" + (f" in {project!r}" if project else ""))
         return row
 
-    def _context(self, project_id: int, unit: str | None = ""):
+    def _context(self, project_id: int, unit: str | None = "", columns: str = "*"):
         """Latest header for a translation unit, falling back to the project-wide one. Real codebases have
-        one header set per source file; small projects just have the project-wide header ('' unit)."""
+        one header set per source file; small projects just have the project-wide header ('' unit).
+
+        Two look-ups in the index on (project_id, unit, version), the unit's own and then the project-wide one, each
+        reading one row: one query for both had to read every version of both to sort them. `columns` is what's read
+        of that row: a caller that only needs to know which header it is can leave its text unread."""
         unit = unit or ""
-        return self.store.one(
-            "SELECT * FROM context_versions WHERE project_id=? AND unit IN (?, '') "
-            "ORDER BY unit=? DESC, version DESC LIMIT 1", project_id, unit, unit)
+        sql = f"SELECT {columns} FROM context_versions WHERE project_id=? AND unit=? ORDER BY version DESC LIMIT 1"
+        row = self.store.one(sql, project_id, unit)
+        if row is None and unit:
+            row = self.store.one(sql, project_id, "")
+        return row
 
     def _unit_contexts(self, project_id: int) -> set[str]:
         return {r["unit"] for r in self.store.all(
@@ -672,7 +752,7 @@ class Network:
                          "left for you here. Stop working on this project.")
             return "\n".join(lines)
         if held:
-            shown = ", ".join(f"{r['name']} ({r['agent'] or '?'}, {max(0, int(r['expires_at'] - now)) // 60} min left)"
+            shown = ", ".join(f"{r['name']} ({r['agent'] or '?'}, {minutes_left(r['expires_at'], now)} min left)"
                               for r in held[:10])
             lines.append(f"{len(held)} held by other agents: {shown}{', ...' if len(held) > 10 else ''}. Each is "
                          "free again when its agent matches or releases it, or when its lease runs out.")
@@ -713,9 +793,12 @@ class Network:
                   strategy: str = "easiest"):
         """Claim (or renew) a function and return its row, or None when nothing is left."""
         proj = self._project(project) if (project or not function) else None
+        owner_order = ""
         if not function:  # the owner's order wins over the agent's, but a function asked for by name still comes
             order = json.loads(proj["config"]).get("claim_order") or ""
-            strategy = order if order in CLAIM_ORDERS else strategy
+            if order in CLAIM_ORDERS:
+                owner_order = order
+                strategy = order
         if strategy not in STRATEGIES:
             raise NetworkError(f"strategy must be one of {', '.join(STRATEGIES)}")
         now = time.time()
@@ -752,11 +835,12 @@ class Network:
                 other = db.execute("SELECT agent_id, expires_at FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
                 if other is not None:
                     raise NetworkError(f"{fn['name']} is claimed by {self._agent_name(other['agent_id'])} "
-                                       f"for another {int(other['expires_at'] - now) // 60} min")
+                                       f"for another {minutes_left(other['expires_at'], now)} min")
                 db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], agent.id, now, now + self.claim_ttl))
                 self._event(db, fn["project_id"], agent.id, "claim", fn["name"])
             else:
-                route = self._route(db, proj["id"], agent, now)
+                # An explicit owner claim_order disables model routing (both weak filtering and strong escalation).
+                route = None if owner_order else self._route(db, proj["id"], agent, now)
                 family = model_family(agent.name)
                 kin = [r["id"] for r in db.execute("SELECT id, name FROM agents") if model_family(r["name"]) == family]
                 tried = db.execute("SELECT SUM(status = 'matched') AS won, SUM(status = 'matched' OR attempts > 0) "
@@ -766,6 +850,7 @@ class Network:
                 # verdict is counted: the same agent again only says it again); what it released before that last
                 # functions waiting for another to match come last (WAITING); the ones they wait for, and those whose
                 # wait is over, first (after what the release rules put back, before model routing's escalations)
+                order_sql = _SMALLEST if owner_order == "easiest" else STRATEGIES[strategy]
                 query = (
                     f"""SELECT f.* FROM functions f LEFT JOIN {_REGION} r ON r.region = f.vram / {REGION_BYTES}
                         WHERE f.project_id=:pid AND f.status='open' AND (f.size IS NULL OR f.size > 0)
@@ -784,11 +869,12 @@ class Network:
                                  f.name IN (SELECT detail FROM events WHERE project_id=:pid AND kind='release'
                                             AND created_at > :cooled),
                                  f.id IN ({READY}) DESC, f.id IN ({WANTED}) DESC,
-                                 :strong AND f.abandons >= :escalate DESC, {STRATEGIES[strategy]} LIMIT 1""")
+                                 :strong AND f.abandons >= :escalate DESC, {order_sql} LIMIT 1""")
                 escalate = self._escalation(db, proj["id"]) if route else ESCALATE_AFTER
                 args = {"pid": proj["id"], "agent": agent.id, "name": agent.name, "kin": json.dumps(kin),
                         "cooled": now - RELEASE_COOLDOWN,
-                        "overall": overall, "escalate": escalate, "weak": route == "weak", "strong": route == "strong",
+                        "overall": overall, "escalate": escalate, "weak": route == "weak",
+                        "strong": route == "strong",
                         "mine": self._own_release_cutoff(db, agent.id, now)}
                 fn = db.execute(query, args).fetchone()
                 if fn is None and route == "weak":  # only what stronger models are for is left: better tried than idle
@@ -927,7 +1013,7 @@ class Network:
         if fn["status"] != "open":
             raise NetworkError(f"{fn['name']} isn't open (it's {fn['status']}): only an open function can be set aside")
         why = why.strip() or "no C makes it"
-        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k != "reopened"}
+        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k not in ("reopened", "given_back")}
         meta["not_c"] = {**meta.get("not_c", {}), "you": {"model": "you", "why": why[:NOTE_CHARS], "t": time.time()}}
         meta["asm_code"] = f"you set it aside: {why}"
         with self.store.tx() as db:
@@ -952,15 +1038,49 @@ class Network:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'", (json.dumps(meta), fn["id"]))
             self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (pieces were joined to it)")
 
+    def _keeps_set_aside_list(self, fn) -> bool:
+        """Whether fn's project keeps a list of code that isn't the game's own (set_aside.json), whose set-aside a
+        give-back undoes for good (reopen's `given_back`). A fork's does (engine.Core); a ROM project's doesn't."""
+        return False
+
     def reopen(self, function: str, project: str | None = None) -> None:
         """The user gives a set-aside function back to the agents (they think C makes it after all): the agents'
-        verdicts on it are forgotten, and no check sets it aside again."""
+        verdicts on it are forgotten, and no check sets it aside again. Library code the project's import set aside
+        (set_aside.json: a match the user thinks wrong) is the game's own again (`given_back`), and the next sync keeps
+        it so; a function given back for another reason is still set aside when a later reimport finds it's library
+        code."""
         fn = self._function(function, project)
-        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k not in ("not_c", "asm_code", "asm_twin")}
+        was = json.loads(fn["meta"] or "{}")
+        meta = {k: v for k, v in was.items() if k not in ("not_c", "asm_code", "asm_twin", "set_aside")}
+        meta["reopened"] = True
+        # (a project with a set-aside list says given_back always, False too: without it, the function was given back
+        # by an older decompdecomp (ForkEngine.sync). True from an earlier give-back stands while agents set it aside
+        # again; set aside by you (set_aside_by_you), the next give-back is decided anew)
+        if was.get("given_back") or was.get("set_aside"):
+            meta["given_back"] = True
+        elif self._keeps_set_aside_list(fn):
+            meta["given_back"] = False
         with self.store.tx() as db:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'",
-                       (json.dumps({**meta, "reopened": True}), fn["id"]))
+                       (json.dumps(meta), fn["id"]))
             self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (you gave it back to the agents)")
+
+    def unmatch(self, function: str, project: str | None = None) -> None:
+        """The user removes a matched function's match so it is open again (for example when misidentified data
+        accidentally matched C and should be set aside). Clears its matched and best sources while keeping attempt
+        history."""
+        fn = self._function(function, project)
+        if fn["status"] != "matched":
+            raise NetworkError(f"{fn['name']} isn't matched (it's {fn['status']}): only a matched function can be unmatched")
+        with self.store.tx() as db:
+            db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
+            changed = db.execute(
+                "UPDATE functions SET status='open', matched_source=NULL, matched_agent_id=NULL, matched_at=NULL, "
+                "best_source=NULL, best_score=NULL, best_agent_id=NULL, readable=0 "
+                "WHERE id=? AND status='matched'", (fn["id"],)).rowcount
+            if not changed:
+                raise NetworkError(f"{fn['name']} isn't matched any more")
+            self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (you unmatched it)")
 
     def release_stopped(self, agent_ids, why: str) -> list[str]:
         """The claims of agents whose process is gone, released at once with a note (`why`), instead of holding their
@@ -1012,10 +1132,11 @@ class Network:
                          f"not the project's")
         if claim:
             who = "you" if agent and claim["agent_id"] == agent.id else self._agent_name(claim["agent_id"])
-            lines.append(f"claimed by {who}, lease expires in {int(claim['expires_at'] - time.time()) // 60} min "
+            lines.append(f"claimed by {who}, lease expires in {minutes_left(claim['expires_at'])} min "
                          f"(each compile_and_diff renews it)")
         if fn["status"] != "matched":
             lines.append(move_on_brief(fn))
+            lines += tried_brief(fn)
         if fn["status"] == "matched":
             lines += [f"MATCHED by {self._agent_name(fn['matched_agent_id'])} {_ago(fn['matched_at'])}:",
                       "```c", fn["matched_source"].strip(), "```"]
@@ -1096,7 +1217,9 @@ class Network:
             self._record(fn, agent, None, source, ctx["version"])
             text = f"❌ COMPILE ERROR (context v{ctx['version']})\n{result.log.strip()}"
             self.remember_compile(key, agent, fn, text, None)
-            return {"text": text, "score": None, "matched": False}
+            # it counts against the move-on number and the claim's compile limit, so it says where it stands too
+            # (#286); repeat_of adds it to the remembered text the same way
+            return {"text": text + self.stall_note(fn["id"], agent.id), "score": None, "matched": False}
 
         cand, verdict, problems = self._evaluate(fn, proj, result.obj)
         if cand is None:
@@ -1104,7 +1227,7 @@ class Network:
             text = (f"❌ Compiled, but the object has no function named `{fn['name']}`. "
                     f"Define it with exactly that name (non-static).")
             self.remember_compile(key, agent, fn, text, None)
-            return {"text": text, "score": None, "matched": False}
+            return {"text": text + self.stall_note(fn["id"], agent.id), "score": None, "matched": False}
         d = scoring.diff(self._target_obj(fn, proj), cand)
         if verdict is not None:
             d = scoring.DiffResult(0 if verdict else max(1, d.score), d.max_score, d.rows, verdict)
@@ -1193,7 +1316,8 @@ class Network:
             rows = self.store.all(f"SELECT score FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC "
                                   f"LIMIT {STALL_LOOKBACK}", function_id, agent_id)
             scores = [r["score"] for r in reversed(rows)]
-        return {"claimed_at": start, "compiles": len(scores), "no_better": _no_better(scores), "after": after,
+        return {"claimed_at": start, "compiles": len(scores), "no_better": _no_better(scores),
+                "no_gain": _no_gain(scores), "after": after,
                 "best": min((s for s in scores if s is not None), default=None)}
 
     def stall_note(self, function_id: int, agent_id: int) -> str:
@@ -1206,11 +1330,20 @@ class Network:
         if not st["compiles"]:
             return ""
         since, after = st["no_better"], st["after"]
+        limited = st["claimed_at"] is not None and self._agent_name(agent_id) not in LIMIT_EXEMPT
+        left = compile_limit(after) - st["no_gain"] if limited else None
+        if left is not None and left <= 0:
+            return (f"\n\n⏭ Move on: that was the last compile without a better score this claim gets "
+                    f"({compile_limit(after)}, twice the move-on number). release_function with notes (what you tried, "
+                    "what's left) now; then claim the next one.")
+        limit = (f"\nCompiles without a better score left on this claim: {left} (then compile_and_diff stops and "
+                 "release_function goes through; a better score doesn't use one up)."
+                 if left is not None and left <= after else "")
         if since < after:
-            return f"\n\nMove-on count: {stall_line(since, after)}."
+            return f"\n\nMove-on count: {stall_line(since, after)}.{limit}"
         return (f"\n\n⏭ Move on: {stall_line(since, after)}. release_function with notes (what you tried, what's "
                 "left) goes through now; then claim the next one: functions that match mostly do in the first few "
-                "tries, and this one keeps your best attempt for whoever comes next.")
+                f"tries, and this one keeps your best attempt for whoever comes next.{limit}")
 
     def claim_progress(self, agent: Agent, fn) -> dict | None:
         """This agent's claim on `fn` as release_function judges it: stall_status, the same count compile_and_diff

@@ -107,6 +107,15 @@ def test_aliased_and_overlapping_symbols_are_not_counted_twice(tmp_path):
     assert len(result.functions) == 1
 
 
+def test_a_saved_functions_end_is_read_back_exactly():
+    """Restoring a save asks each ROM console for a function up to its saved end (#401), past the ELF symbol's own."""
+    data = native(b'\x01\x20\x70\x47\x02\x20\x70\x47', entries=[('answer', 0x1001, 4, 1, 2, 1)])
+    assert ANDROID.function_at(data, 0x1000, 0x1008, 'answer').size == 4
+    longer = ANDROID.function_at(data, 0x1000, 0x1008, 'answer', exact=True)
+    assert longer.code == b'\x01\x20\x70\x47\x02\x20\x70\x47' and longer.thumb
+    assert ANDROID.function_at(data, 0x1000, 0x1010, 'answer', exact=True) is None  # past its section
+
+
 def test_a_fully_stripped_library_has_an_actionable_error(tmp_path):
     with pytest.raises(RomError, match='no sized function symbols'):
         elf.split(native(entries=[('data', 0x1000, 4, 1, 1, 1)]), tmp_path)
