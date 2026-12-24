@@ -946,14 +946,16 @@ def test_restart_paused_continues_past_unexpected_error(tmp_path, quiet, monkeyp
     for sid in (paused_a, paused_boom, paused_b):
         m.sessions[sid].state = "paused"
         m._save(m.sessions[sid])
-    real_restart = m.restart
+    boom_name = f"agent-{m.sessions[paused_boom].agent_name}"
+    fail = True
+    real_start = threading.Thread.start
 
-    def flaky_restart(sid):
-        if sid == paused_boom:
+    def flaky_start(self):
+        if fail and self.name == boom_name:
             raise RuntimeError("can't start new thread")
-        real_restart(sid)
+        real_start(self)
 
-    monkeypatch.setattr(m, "restart", flaky_restart)
+    monkeypatch.setattr(threading.Thread, "start", flaky_start)
 
     restarted, errors = m.restart_paused("game")
 
@@ -961,7 +963,18 @@ def test_restart_paused_continues_past_unexpected_error(tmp_path, quiet, monkeyp
     assert errors == [f"{m.sessions[paused_boom].label}: can't start new thread"]
     assert m.sessions[paused_a].state == "starting"
     assert m.sessions[paused_boom].state == "paused"
+    assert m.sessions[paused_boom].why == "can't start new thread"
+    assert m.sessions[paused_boom].error == "can't start new thread"
     assert m.sessions[paused_b].state == "starting"
+    row = net.store.one("SELECT state, why FROM helpers WHERE id=?", paused_boom)
+    assert row["state"] == "paused" and row["why"] == "can't start new thread"
+
+    fail = False
+    restarted, errors = m.restart_paused("game")
+
+    assert restarted == 1
+    assert errors == []
+    assert m.sessions[paused_boom].state == "starting"
 
 
 def test_remove_paused_stops_and_deletes_only_paused_helpers_on_the_project(tmp_path, quiet):

@@ -126,7 +126,7 @@ const makeSession = (id, state, label = id) => ({
   await btn.onclick();
   requireOk(btn.disabled === false, "#restartPaused must re-enable after partial failure");
   requireOk(toasts[1].kind === "err", "partial failure must use error toast");
-  requireOk(toasts[1].message.includes("Restarted 1 paused agent") && toasts[1].message.includes("1 failed") &&
+  requireOk(toasts[1].message.includes("Restarted 1 paused agent") && toasts[1].message.includes("1 failed:") &&
     toasts[1].message.includes("agent-b: &lt;removed&gt;"), `unexpected partial toast: ${JSON.stringify(toasts[1])}`);
   requireOk(polls === 2, "expected poll(false) after partial failure");
 
@@ -140,7 +140,7 @@ const makeSession = (id, state, label = id) => ({
   // Many failures are capped in the toast
   nextApi = async () => ({ ok: true, restarted: 1, errors: ["a: e1", "b: e2", "c: e3", "d: e4", "e: e5"] });
   await btn.onclick();
-  requireOk(toasts[3].kind === "err" && toasts[3].message.includes("5 failed") &&
+  requireOk(toasts[3].kind === "err" && toasts[3].message.includes("5 failed:") &&
     toasts[3].message.includes("a: e1; b: e2; c: e3; ... and 2 more") &&
     !toasts[3].message.includes("d: e4") && !toasts[3].message.includes("e: e5"),
   `unexpected capped toast: ${JSON.stringify(toasts[3])}`);

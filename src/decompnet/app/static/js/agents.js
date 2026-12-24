@@ -191,7 +191,7 @@ $("restartPaused").onclick = async () => {
       const more = errors.length - shown.length;
       const summary = `${shown.join("; ")}${more ? `; ... and ${more} more` : ""}`;
       const msg = restarted
-        ? `Restarted ${plural(restarted, "paused agent")}; ${plural(errors.length, "failed")}: ${summary}`
+        ? `Restarted ${plural(restarted, "paused agent")}; ${errors.length} failed: ${summary}`
         : `Could not restart ${plural(errors.length, "paused agent")}: ${summary}`;
       toast(esc(msg), "err");
     } else {

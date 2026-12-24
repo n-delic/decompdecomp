@@ -697,7 +697,13 @@ class Manager:
         s.started_at = time.time()
         self._save(s)
         s.thread = threading.Thread(target=self._run, args=(s,), daemon=True, name=f"agent-{s.agent_name}")
-        s.thread.start()
+        try:
+            s.thread.start()
+        except Exception as e:
+            # Never leave a helper stuck in "starting" (which counts as live and blocks restart).
+            s.state, s.why, s.error, s.thread = "paused", str(e), str(e), None
+            self._save(s)
+            raise
 
     def restart(self, sid: str) -> None:
         """Start a stopped or paused helper again, by hand."""
