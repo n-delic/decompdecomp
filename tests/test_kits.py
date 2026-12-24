@@ -24,7 +24,8 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "decompnet"
 def test_every_kit_says_what_setup_shows_and_is_a_local_toolchain(kit):
     assert kit.id and kit.name and kit.platform and kit.description and kit.files
     tc = toolchains.get(kit.id)
-    assert tc.local and tc.supported and tc.local_files == list(kit.files) and not tc.parts  # (nothing to download)
+    assert tc.supported == (not kit.hosts or toolchains.current_platform() in kit.hosts)
+    assert tc.local and tc.local_files == list(kit.files) and not tc.parts  # (nothing to download)
     assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in kit.known)
     assert any(kit.id in c.kits for c in consoles.CONSOLES), "a kit no console takes"
 
@@ -571,6 +572,26 @@ def test_a_copy_of_an_sn64_build_runs_like_that_build(tmp_path, build, text):
     both, names neither."""
     folder = _own(tmp_path / "sn", "cc1n64.exe", b"MZ..." + text + b"...")
     assert [c.like for c in kits.get("own-n64").compilers(folder)] == [build]
+
+
+@pytest.mark.parametrize("build,text", [("sn-n64-272-0004", b"cygnus-2.7.2-970404 SN32.3.7.0004"),
+                                        ("sn-n64-281", b"2.8.1 SN32 BUILD 4.0.0010")])
+@pytest.mark.parametrize("host", ["linux-x86_64", "windows-x86_64"])
+def test_the_generic_n64_kit_never_calls_another_sn64_build_0001(tmp_path, monkeypatch, build, text, host):
+    """#198: a folder of SN64 2.8.1 or 2.7.2 build 0004, added as "your own N64 compiler", was labelled build 0001.
+    It is the build its program names; where that profile doesn't run, or for a build nobody here knows, it runs like
+    0001 and says so."""
+    monkeypatch.setattr(toolchains, "current_platform", lambda: host)
+    kit, first = kits.get("own-n64"), toolchains.get("sn-n64-272-0001").name
+    [own] = kit.compilers(_own(tmp_path / "sn", "cc1n64.exe", b"MZ..." + text + b"..."))
+    if host == "linux-x86_64":
+        assert own.like == build and own.name.startswith(toolchains.get(build).name + ", your copy")
+        assert own.flags == tuple(toolchains.get(build).flags)
+    else:
+        assert own.like == "sn-n64-272-0001"
+        assert own.name.startswith(f"{toolchains.get(build).name}, run like {first}, your copy")
+    [own] = kit.compilers(_own(tmp_path / "new", "cc1n64.exe", b"MZ...2.7.2 SN32.3.7.0009"))
+    assert own.like == "sn-n64-272-0001" and own.name.startswith(f"unknown build, run like {first}")
 
 
 def test_own_n64_gnu_compiler_gets_its_matching_guide(monkeypatch):

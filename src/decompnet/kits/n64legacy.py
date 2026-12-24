@@ -10,6 +10,7 @@ import hashlib
 from pathlib import Path
 
 from . import Kit, OwnCompiler, find
+from .owncompiler import pinned
 
 _SN_FILES = ('cc1n64.exe', 'cppn64.exe', 'asn64.exe')
 _IRIX_FILES = ('usr/bin/qemu-irix', 'usr/lib/driver')
@@ -40,6 +41,7 @@ class N64LegacyCompiler(Kit):
         self.program = program
         self.family = family
         self.known_files = (program,)
+        self.hosts = tuple(pinned()[profile]['hosts'])
         self.known = {_KNOWN_PROGRAMS[profile]: name} if profile in _KNOWN_PROGRAMS else {}
         host = 'Linux x86_64' if family == 'ido' else 'Linux or macOS'
         self.description = (f'Use your own {name} compiler folder on {host}. The folder stays where you keep it; '
@@ -58,13 +60,16 @@ class N64LegacyCompiler(Kit):
     def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:
         from .. import toolchains
 
-        host = toolchains.current_platform()
-        if host not in (('linux-x86_64',) if self.family == 'ido' else
-                        ('linux-x86_64', 'macos-x86_64', 'macos-arm64')):
+        if toolchains.current_platform() not in self.hosts:
             return []
-        program = find(folder, self.program)
-        if program is None or not all(find(folder, rel) for rel in self.files):
+        found = {rel: find(folder, rel) for rel in self.files}
+        if not all(found.values()):
             return []
+        # an IRIX root is a Unix tree: its emulator, driver and passes find each other by exact names, so a copy whose
+        # names lost their case can't run. (SN's are Windows programs: project.compiler_config takes any spelling.)
+        if self.family == 'ido' and any(at.relative_to(folder).as_posix() != rel for rel, at in found.items()):
+            return []
+        program = found[self.program]
         digest = hashlib.sha256(program.read_bytes()).hexdigest()[:8]
         profile = toolchains.get(self.profile)
         return [OwnCompiler(f'{self.profile}-own-{digest}', f'{self.name} in {folder.name}', program, (),

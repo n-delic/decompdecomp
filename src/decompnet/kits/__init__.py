@@ -26,9 +26,13 @@ from __future__ import annotations
 import functools
 import hashlib
 import logging
+import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+
+# a path in a pack's folder, as its command writes it: "{tc}/bin/ee-gcc", or "$tc/gcc" inside a shell script
+PACK_PATH = re.compile(r"(\{tc\}|\$tc)/([\w.+-]+(?:/[\w.+-]+)*)")
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,7 @@ class Kit:
     # SHA-256 of a file of a copy (the first of known_files it has) -> which build of the kit that is
     known_files: tuple[str, ...] = ()
     known: dict[str, str] = {}
+    hosts: tuple[str, ...] = ()  # the computers its compilers run on (toolchains.current_platform); empty: any
 
     def __repr__(self) -> str:
         return f"<kit {self.id}>"
@@ -101,22 +106,41 @@ class Kit:
         """The kit as toolchains.toml would write it (toolchains.registry adds it): Setup's card for it."""
         return {"name": self.name, "kind": "local", "platform": self.platform, "license": self.license,
                 "source": "your own copy: nothing is downloaded", "description": self.description,
-                "local_files": list(self.files), "local_places": list(self.places)}
+                "local_files": list(self.files), "local_places": list(self.places),
+                "hosts": list(self.hosts)}
+
+
+def _child(folder: Path, name: str) -> Path | None:
+    """What a folder holds by that name, ignoring case; where a case-sensitive disk has several, the exact name."""
+    if not folder.is_dir():
+        return None
+    try:
+        alike = [c for c in folder.iterdir() if c.name.lower() == name.lower()]
+    except OSError:
+        return None  # a folder that can't be read (bad permissions, a dropped mount) holds nothing we can use
+    return next((c for c in alike if c.name == name), alike[0] if alike else None)
 
 
 def find(folder: Path, rel: str, dirs: bool = False) -> Path | None:
-    """A file (or with `dirs`, a folder) in a folder by its path, ignoring case."""
+    """A file (or with `dirs`, a folder) in a folder by its path, ignoring case; spelled as the disk has it."""
     at = folder
     for part in Path(rel).parts:
-        if not at.is_dir():
-            return None
-        try:
-            at = next((c for c in at.iterdir() if c.name.lower() == part.lower()), None)
-        except OSError:
-            return None  # a folder that can't be read (bad permissions, a dropped mount) holds nothing we can use
-        if at is None:
+        if (at := _child(at, part)) is None:
             return None
     return at if at.is_file() or (dirs and at.is_dir()) else None
+
+
+def spelled(folder: Path, text: str) -> str:
+    """An argument of a pack's command with its paths in the pack's folder written as the user's copy in `folder` has
+    them: `find` takes a copy with CC1N64.EXE, and "{tc}/cc1n64.exe" isn't there on a case-sensitive disk (#198). What
+    the copy lacks stays as the pack writes it."""
+    def path(m: re.Match) -> str:
+        at, names = folder, []
+        for part in m[2].split("/"):
+            at = _child(at, part) if at is not None else None
+            names.append(part if at is None else at.name)
+        return "/".join((m[1], *names))
+    return PACK_PATH.sub(path, text)
 
 
 def file_version(path: Path) -> str:

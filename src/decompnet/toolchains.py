@@ -79,6 +79,9 @@ class Toolchain:
     # how its program writes its build, where the id names none a copy could be told by (kits/owncompiler.py: two SN64
     # 2.7.2 builds run alike, and only "Build 0001" or "SN32.3.7.0006" in cc1n64.exe tells a copy of one from the other)
     version_mark: str = ""
+    # a profile nobody may publish a pack of: only the user's own copy runs it (kits/n64legacy.py), on `hosts`
+    kit_only: bool = False
+    hosts: list[str] = field(default_factory=list)  # the computers a kit or a kit_only profile runs on; empty: any
     case_sensitive: bool = False  # Linux archive cannot be safely extracted on Windows
     wine: bool = False  # Windows programs wibo can't run: through wine on Linux and macOS (wine.py)
     # toolchains whose Include folder a pack's compilers search after their own, in order: a Windows SDK several packs
@@ -125,7 +128,9 @@ class Toolchain:
     @property
     def supported(self) -> bool:
         """Whether this toolchain can be installed on this computer (on Windows, Linux ones through WSL 2)."""
-        return self.local or bool(self.git) or bool(self.parts_for()) or self.via_wsl or self.via_vm
+        if self.local:
+            return not self.hosts or current_platform() in self.hosts
+        return bool(self.git) or bool(self.parts_for()) or self.via_wsl or self.via_vm
 
 
 def current_platform() -> str:
@@ -553,6 +558,9 @@ def _link_local(tc: Toolchain, folder: str | Path | None, accept_license: bool, 
     folder."""
     if not folder:
         raise ToolchainError(f"{tc.name} isn't downloaded: give the folder where your own copy is")
+    if not tc.supported:  # (said before the folder is judged: it may well hold every file)
+        raise ToolchainError(f"{tc.name} runs only on {', '.join(tc.hosts)}, and this computer is "
+                             f"{current_platform()}: use it on one of those")
     if tc.proprietary and not accept_license:
         raise ToolchainError(f"{tc.id} ({tc.name}) is proprietary software. Using your copy is your own licensing "
                              "decision; accept that to go on.")
