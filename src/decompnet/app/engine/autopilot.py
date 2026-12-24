@@ -62,7 +62,7 @@ class AutopilotMixin:
             no_drafts = ""
         except NetworkError as e:
             ids, try_one, no_drafts = [], None, str(e)
-        state = {"state": "running", "total": len(ids), "tried": 0, "matched": 0, "near": 0, "twins": 0,
+        state = {"state": "running", "total": len(ids), "tried": 0, "matched": 0, "near": 0, "failed": 0, "twins": 0,
                  "phase": "queued", "no_drafts": no_drafts, "started_at": time.time(), "stop": threading.Event()}
         self.autopilots[slug] = state
         threading.Thread(target=self._autopilot_run, args=(slug, ids, state, workers, try_one),

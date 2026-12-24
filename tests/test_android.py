@@ -327,6 +327,29 @@ def test_android_autopilot_uses_twins_without_claiming_machine_drafts(tmp_path):
     assert net._function('twin', slug)['status'] == 'matched'
 
 
+def test_autopilot_counts_drafts_it_could_not_judge_and_tries_the_rest(tmp_path, monkeypatch):
+    """#248: the run's state had no "failed" count, so its first finished draft ended the whole run as done. (The N64
+    demo's autopilot test shows it too, but skips without its compiler.)"""
+    import time
+
+    entries = [(f'f{i}', 0x1001 + 4 * i, 4, 1, 2, 1) for i in range(4)]
+    code = b''.join(struct.pack('<HH', 0x2000 + i, 0x4770) for i in range(4))
+    net = RomNetwork(tmp_path / 'app.db', tmp_path)
+    slug = net.import_rom(apk(native(code, entries=entries)), confirmed=True, log=lambda *_: None)
+    outcomes = iter(['fail', 'match', 'near', 'fail'])
+    monkeypatch.setattr(ANDROID, 'drafts_ready', lambda: True)
+    monkeypatch.setattr(net, 'project_missing', lambda proj: None)
+    monkeypatch.setattr(net, '_autopilot_one', lambda agent, proj, fid: next(outcomes))
+    state = net.start_autopilot(slug, workers=1)
+    until = time.monotonic() + 10
+    while state['state'] == 'running' and time.monotonic() < until:
+        time.sleep(0.02)
+    assert state['state'] == 'done' and state['tried'] == state['total'] == 4
+    assert (state['matched'], state['near'], state['failed']) == (1, 1, 2)
+    net.autopilots.clear()  # as after a restart: the saved run has the count too
+    assert net.autopilot_status(slug)['failed'] == 2
+
+
 def test_android_agent_verdicts_set_aside_only_after_three_agents_agree(tmp_path):
     net = RomNetwork(tmp_path / 'app.db', tmp_path)
     slug = net.import_rom(apk(), confirmed=True, log=lambda *_: None)
