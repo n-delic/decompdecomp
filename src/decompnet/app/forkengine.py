@@ -23,7 +23,7 @@ import threading
 import time
 from bisect import bisect_left
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -214,6 +214,10 @@ class _TreeLock:
             with self._cond:
                 self._readers -= 1
                 self._cond.notify_all()
+
+    def shared_here(self) -> bool:
+        """Whether this thread holds it, but not exclusively: it can't take it so then."""
+        return self._writer != threading.get_ident() and bool(getattr(self._mine, "depth", 0))
 
     @contextmanager
     def exclusive(self):
@@ -599,7 +603,8 @@ class ForkEngine:
         self._trees: dict[int, _TreeLock] = defaultdict(_TreeLock)  # project id -> its source tree's lock
         self._unit_locks: dict[tuple[int, str], threading.RLock] = defaultdict(threading.RLock)
         self._build_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)  # one build at a time per tree
-        self._unit_builds: dict[int, _UnitBuilds] = defaultdict(_UnitBuilds)  # project id -> its units' builds
+        # (project id, the folder it builds in) -> its units' builds
+        self._unit_builds: dict[tuple[int, Path], _UnitBuilds] = defaultdict(_UnitBuilds)
         self._git_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
         self._mlock = threading.Lock()
         # (project id, unit) -> (sha1 of its source, base object mtime, {function: match %}): what objdiff said
@@ -680,11 +685,15 @@ class ForkEngine:
         """Build one unit's object. Builds share the tree's build files (ninja's log), so they take turns: together
         with the others asked for meanwhile, in one run of the build (_UnitBuilds)."""
         with self._mlock:  # (one per project: two first builds at once made two, and batched apart)
-            builds = self._unit_builds[proj["id"]]
+            builds = self._unit_builds[(proj["id"], fp.root)]
         return builds.build(unit, lambda units: self._build_units(proj, fp, units))
 
     def _build_units(self, proj, fp: ForkProject, units: list) -> list[tuple[bool, str]]:
         with self._build_locks[proj["id"]]:  # (and nothing changes the build's files meanwhile)
+            if fp.home:  # always built: on a RAM disk that keeps times to the second, a try seemed built already
+                for unit in units:
+                    if unit.base is not None:
+                        unit.base.unlink(missing_ok=True)
             return fp.build_units(units)
 
     def _build_all(self, proj, fp: ForkProject, failed: list[str] | None = None) -> tuple[bool, str]:
@@ -698,7 +707,7 @@ class ForkEngine:
         unit is built once at the end. On an LTCG unit a build is a whole-unit link of about 5 s, and every try
         built twice: half the permuter's time went to rebuilding the file it had just put back. (A unit linked
         into the game takes the tree alone for each try: such tries rebuild as before.)"""
-        fp = ForkProject(Path(proj["root"]))
+        fp = self.work(proj["slug"])[1]
         try:
             unit = fp.unit(unit_name)
         except ForkError:
@@ -745,6 +754,7 @@ class ForkEngine:
 
     def _commit(self, proj, fp: ForkProject, rel: str, message: str) -> None:
         """Commit one file (agents work side by side: never sweep up another one's change)."""
+        fp = fp.save([rel])
         with self._git_locks[proj["id"]]:
             fp.git("add", "--", rel)
             fp.git("commit", "-q", "-m", message, "--", rel)
@@ -761,6 +771,31 @@ class ForkEngine:
             raise NetworkError(f"{slug} isn't a fork")
         cfg = json.loads(proj["config"])
         return proj, ForkProject(Path(proj["root"]), cfg.get("platform") or ""), cfg
+
+    def work(self, slug: str):
+        """get, for what builds or reads what's built: the project's working copy when it has one, up to date
+        (ForkProject.working_copy). A file changed there is the project's only once it's saved (_commit, save). Bringing
+        it up to date takes the tree alone: it would write over a try another thread is judging, or build it. A caller
+        that holds the tree for a try (try_compiler's, a run of tries) gets the copy as it is."""
+        proj, fp, cfg = self.get(slug)
+        if not cfg.get("ready") or not fp.builds_in_copy:
+            return proj, fp, cfg
+        tree = self._tree(proj)
+        held = tree.shared_here()
+        if (copy := fp.current_copy(as_it_is=held)) is not None:
+            return proj, copy, cfg
+        with nullcontext() if held else tree.exclusive():
+            # A new copy starts with the project's objects. Out of date (a header edit was kept), they were built again
+            # in the copy at every start of the app, and lost with it: an hour each time for a big game under wine
+            if fp.current_copy(as_it_is=True) is None:
+                self._build_all(proj, fp)
+            if (made := fp.working_copy()) is None:
+                return proj, fp, cfg
+            copy, stale = made
+            if stale:
+                self._build_all(proj, copy)
+                copy.copy_built()
+        return proj, copy, cfg
 
     def _save_cfg(self, proj, cfg: dict) -> None:
         with self.net.store.tx() as db:
@@ -1312,7 +1347,7 @@ class ForkEngine:
         project page's Re-measure and Check again): its build runs first, so sources changed outside decompdecomp (a
         rollback, an editor) are measured as they are; a measure reads build/ as it is, and a rolled-back Xbox game
         measured its broken build again and again."""
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         if not (fp.root / "objdiff.json").exists():
             raise NetworkError("no objdiff.json yet. The project's build creates it (often `python configure.py` "
                                "or `make`); see its README")
@@ -1337,11 +1372,14 @@ class ForkEngine:
         """Measure the whole project with objdiff (or take a report just made) and update every function's state.
         Functions in `broken` units (sources that don't build) don't count as matched. Functions that match now and
         didn't before are recorded as matches (credited to `agent`, whose change it was)."""
-        proj, fp, cfg = self.get(slug)
+        # (with a report just made, the caller holds the build's lock)
+        proj, fp, cfg = self.get(slug) if rep is not None else self.work(slug)
         if rep is None:
             log("measuring progress with objdiff")
             try:
                 with self._tree(proj).exclusive():  # never read an object while a build writes it
+                    if fp.home:  # what a system cleaned from its temp folder: a missing object's matches seemed lost
+                        self._build_all(proj, fp)
                     rep = fp.report()
             except (ObjdiffError, ForkError) as e:
                 raise NetworkError(f"objdiff couldn't measure the project: {e}") from None
@@ -1596,7 +1634,7 @@ class ForkEngine:
     def file_status(self, slug: str, path: str) -> str:
         """A source file on its way to being linked: its functions, its data next to the original's, and why the last
         link attempt failed."""
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         rel = path.strip().lstrip("./")
         units = fp.units_for(rel)
         if not units:  # a function name: its file
@@ -2173,6 +2211,7 @@ class ForkEngine:
         return f"✅ {old} is {new} now, in the game's symbols and in {len(saved)} file(s); every match still matches."
 
     def _commit_paths(self, proj, fp: ForkProject, paths: list[str], message: str) -> None:
+        fp = fp.save(paths)
         with self._git_locks[proj["id"]]:
             fp.git("add", "--", *paths)
             fp.git("commit", "-q", "-m", message, "--", *paths)
@@ -2201,7 +2240,7 @@ class ForkEngine:
 
     def _index_of(self, proj, fp: ForkProject) -> dict:
         if proj["id"] not in self._index:
-            p = fp.root / STATE / "index.json"
+            p = (fp.home or fp.root) / STATE / "index.json"
             try:
                 self._index[proj["id"]] = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
             except ValueError:
@@ -2217,7 +2256,7 @@ class ForkEngine:
             self._index_dirty.discard(proj["id"])
             snapshot = dict(self._index.get(proj["id"], {}))
         try:
-            (fp.root / STATE / "index.json").write_text(json.dumps(snapshot), encoding="utf-8")
+            ((fp.home or fp.root) / STATE / "index.json").write_text(json.dumps(snapshot), encoding="utf-8")
         except OSError:
             with self._ilock:
                 self._index_dirty.add(proj["id"])
@@ -2906,7 +2945,7 @@ class ForkEngine:
 
     def brief(self, fn, agent: Agent | None, header: str) -> str:
         proj = self.net.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
-        _, fp, cfg = self.get(proj["slug"])
+        _, fp, cfg = self.work(proj["slug"])
         meta = self._meta(fn)
         unit = fp.unit(fn["unit"])
         lines = [f"## {header}: {fn['name']}  ({proj['name']})", f"unit {unit.name}, {fn['size']} bytes"]
@@ -3393,6 +3432,7 @@ class ForkEngine:
         if not unit.source:
             raise NetworkError(f"unit {unit.name} has no source file, so there's nowhere to write it")
         path = fp.safe_path(unit.source, write=True)
+        fp.take(unit.source)
         try:
             before = path.read_text(errors="replace", encoding="utf-8")
         except OSError:
@@ -3465,7 +3505,7 @@ class ForkEngine:
 
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
                  quiet: int | None = None, comment: bool = False) -> dict:
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         fn = self._fn(slug, function)
         meta = self._meta(fn)
         if len(source) > 64 * 1024:
@@ -3664,15 +3704,19 @@ class ForkEngine:
                 return {"text": f"{percent_text(pct)} match (score {score}); not kept in {unit.source}", "score": score,
                         "matched": False, "percent": pct}
             best = fn["best_score"]
+            in_file = (scores or {}).get(symbol)
+            tie = score == best and in_file is not None and pct <= in_file
             if (not matched and not was_matched and d.match_percent is not None and best is not None
-                    and fn["best_source"] and score > best):
+                    and fn["best_source"] and (score > best or tie)):
                 # worse than the best so far: the file keeps what it had, so it never ends on a worse variant than
-                # the one the notes and the brief call the best (an agent found its 91.8% try there, not its 92.3%)
+                # the one the notes and the brief call the best (an agent found its 91.8% try there, not its 92.3%).
+                # A tie that's no better than what the file has gains nothing, so it isn't written either
                 undo()
                 if quiet is None:
                     self.net._record(fn, agent, score, code, 0, compiled=True)
                 stall = self.net.stall_note(fn["id"], agent.id)
-                text = remembered(f"{percent_text(pct)} match (score {score}), worse than the best so far (score "
+                text = remembered(f"{percent_text(pct)} match (score {score}), "
+                                  f"{'no better' if tie else 'worse'} than the best so far (score "
                                   f"{best}), so {unit.source} keeps what it had; your attempt is recorded.\n"
                                   f"{d.render()}", score)
                 return {"text": text + stall, "score": score, "matched": False, "percent": pct}
@@ -3691,6 +3735,7 @@ class ForkEngine:
                                                         f"Edited by {agent.name} with decompdecomp.")
                 return {"text": f"✅ {fn['name']} still matches; your tidier version is committed.{_renamed_note(d)}",
                         "score": 0, "matched": True}
+            fp.save(committed)
             self.net._record(fn, agent, score, code, 0, matched=matched)
             self._apply_scores(proj, fn["unit"], d.unit_scores, skip=fn["id"], agent=agent, text=after,
                                via=f"unit diff after a compile of {fn['name']}")
@@ -3716,7 +3761,7 @@ class ForkEngine:
     def unmatch(self, slug: str, function: str) -> None:
         """Remove a matched function's definition from its source file, rebuild and verify neighbours stay matched,
         commit the change forward, and reopen the function (or return it to 'asm' if set_aside.json lists it)."""
-        proj, fp, _ = self.get(slug)
+        proj, fp, _ = self.work(slug)
         fn = self._fn(slug, function)
         if fn["status"] != "matched":
             raise NetworkError(f"{fn['name']} isn't matched (it's {fn['status']}): only a matched function can be unmatched")
@@ -3732,6 +3777,7 @@ class ForkEngine:
             meta = self._meta(fn)
             symbol = meta.get("symbol") or fn["name"]
             path = fp.safe_path(unit.source, write=True)
+            fp.take(unit.source)
             try:
                 before = path.read_text(errors="replace", encoding="utf-8")
             except OSError as e:
@@ -3811,7 +3857,7 @@ class ForkEngine:
         recorded. "all": the file's own compiler first (C that matches with it needs no switch), then the others,
         nearest versions first, until one matches or TRY_ALL_SECONDS pass (on the DS demo, C that matched with its
         own 2.0sp1p5 moved its file to 2.0/base when the own one was skipped and the oldest went first)."""
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         console = consoles.get(cfg.get("platform"))
         fn = self._fn(slug, function)
         unit = fp.unit(fn["unit"])
@@ -3889,7 +3935,7 @@ class ForkEngine:
         isn't kept, until TRY_ALL_SECONDS pass. A variant it matches with stays the file's, committed, when the file's
         other matched functions still match (the attempt's own rule); otherwise the file keeps its flags and nothing
         is recorded."""
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         console = consoles.get(cfg.get("platform"))
         fn = self._fn(slug, function)
         unit = fp.unit(fn["unit"])
@@ -4300,7 +4346,7 @@ class ForkEngine:
     def release_hints(self, slug: str, fn) -> list[str]:
         """For a release pushed back: what this project knows about what to do next with the function (in an LTCG
         project: the unresolved names that change its code, and that the rest are no reason to stop)."""
-        _, fp, _ = self.get(slug)
+        _, fp, _ = self.work(slug)
         if not (fp.manifest or {}).get("ltcg"):
             return []
         unit = fp.unit(fn["unit"])
@@ -4489,7 +4535,7 @@ class ForkEngine:
             if text.startswith(("✅", "⚠️")):
                 link.sync()
             return text
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         p = fp.safe_path(path, write=True)
         self.net.bump_generation(proj["id"])  # (a header or shared file: compiles may come out differently now)
         if _CHEAT.search(_strip_comments(new)):
@@ -4514,6 +4560,7 @@ class ForkEngine:
         linked = any(u.complete for u in units) and fp.linkable()
         with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), \
                 self._units_locked(proj, [u.name for u in units]):
+            fp.take(rel)
             existed, text, updated = self._edited(p, rel, old, new)
             bases = {u.name: self._baseline(proj, fp, u, text) for u in units}
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -4579,6 +4626,7 @@ class ForkEngine:
                      message: str) -> str:
         """Edit a header (or any file several units may use): rebuild and measure the whole project."""
         with self._tree(proj).exclusive():
+            fp.take(rel)
             existed, text, updated = self._edited(p, rel, old, new)
             failed_before: list[str] = []
             self._build_all(proj, fp, failed=failed_before)  # what already doesn't build, so it isn't blamed on the edit
@@ -4856,7 +4904,7 @@ class ForkEngine:
         """Every function of a source file, its match % built with the file's own compiler and with `compiler`, the
         file keeping its own: the evidence of the compiler map's survey and range checks (app/filecompilers.py). The
         second is empty when the file doesn't build with it."""
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         console = consoles.get(cfg.get("platform"))
         own = console.file_compiler(fp, source)
         units = fp.units_for(source)
@@ -4983,7 +5031,7 @@ class ForkEngine:
 
     def function_diff(self, slug: str, name: str, which: str = "latest") -> dict:
         """objdiff's diff of the function as it is in the source tree now, or of its best attempt (`which`)."""
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         fn = self._fn(slug, name)
         meta = self._meta(fn)
         if which == "best" and fn["status"] != "matched":
@@ -5004,7 +5052,7 @@ class ForkEngine:
                 "score": None, "percent": _floor_pct(d.match_percent, d.matched), "problems": problems}
 
     def function_detail(self, slug: str, name: str) -> dict:
-        proj, fp, cfg = self.get(slug)
+        proj, fp, cfg = self.work(slug)
         fn = self._fn(slug, name)
         meta = self._meta(fn)
         unit = fp.unit(fn["unit"])

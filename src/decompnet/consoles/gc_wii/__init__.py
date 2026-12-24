@@ -53,6 +53,7 @@ class GameCube(Console):
     m2c = "ppc-mwcc"
     ram = (0x80000000, 0x81800000)
     demo = "demo-gc"
+    builds_in_temp = True
     demo_tools = ("mwcc", "dtk", "gc-wii-binutils", "objdiff-cli", "sjiswrap", "dtk-template", "wibo")
     own_features = frozenset({REBUILD_CHECK})
     usual = "GC/1.3.2"  # what most of its games were built with: the default until the game says otherwise

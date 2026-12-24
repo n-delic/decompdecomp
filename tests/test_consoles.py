@@ -6,6 +6,7 @@ its compilers and packs are pinned toolchains, its guides exist, and the ids old
 
 import hashlib
 import json
+import os
 import struct
 from pathlib import Path
 
@@ -215,7 +216,8 @@ def _missing(console) -> list[str]:
             return tc.supported and toolchains.installed(tool) is not None
         except toolchains.ToolchainError:  # a program on PATH, not a toolchain
             return shutil.which(tool) is not None
-    missing = [t for t in console.demo_tools if not there(t)]
+    # (Windows runs the Windows compilers itself: wibo has no build for it, and every demo that names it was skipped)
+    missing = [t for t in console.demo_tools if not there(t) and not (t == "wibo" and os.name == "nt")]
     # Read the demo's own prerequisites, including consoles added after this test.
     build = ROOT / "projects" / getattr(console, "demo", "") / "build.py"
     if build.is_file() and "zlib-n64" in build.read_text() and not ZLIB.exists():

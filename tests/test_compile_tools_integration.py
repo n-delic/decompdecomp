@@ -37,7 +37,7 @@ def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbor
     net, slug, _ = ps4_demo
     agent, _ = net.local_agent('patch-preview-check')
     correct = csource.get((ROOT / 'projects/demo-ps4/extras.c').read_text(), 'demo_sum')
-    wrong = correct.replace('a + b', 'a - b')
+    wrong = correct.replace('a + b', 'a * b / (a - b)')
     neighbor = csource.get((ROOT / 'projects/demo-n64/original/game.c').read_text(), 'abs_s32')
     assert net.attempt(agent, 'abs_s32', neighbor, slug)['matched']
     assert not net.attempt(agent, 'demo_sum', wrong, slug)['matched']
@@ -45,8 +45,12 @@ def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbor
     _, fp, _ = net.forks.get(slug)
     unit = fp.unit(fn['unit'])
     initial = compile_tools.snapshot(net.forks, slug, 'demo_sum')[2]
-    result = compile_tools.compile_patch(net, agent, slug, 'demo_sum', initial, [{'old': 'a - b', 'new': 'a ^ b'}])
-    assert 'revision:' in result and 'a ^ b' in (fp.root / unit.source).read_text()
+    result = compile_tools.compile_patch(net, agent, slug, 'demo_sum', initial, [{'old': 'a * b / (a - b)', 'new': 'a ^ b'}])
+    assert 'revision:' in result and 'a ^ b' in (fp.root / unit.source).read_text(), result
+    # as far from the original: nothing gained, so the file keeps what it had
+    revision = compile_tools.snapshot(net.forks, slug, 'demo_sum')[2]
+    result = compile_tools.compile_patch(net, agent, slug, 'demo_sum', revision, [{'old': 'a ^ b', 'new': 'a - b'}])
+    assert 'no better than the best' in result and 'a ^ b' in (fp.root / unit.source).read_text(), result
     before = (fp.root / unit.source).read_bytes()
     database, batches = preview_rows(net), counted(net)
     git_head = fp.git('rev-parse', 'HEAD')

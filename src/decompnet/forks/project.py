@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -31,6 +32,7 @@ from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW, console_python, stop_process_tree
 
+from ..compiler import _link_dir, chosen_compile_dir, project_work_dir
 from ..limits import (
     CompilerMemoryWatchdog,
     capped,
@@ -54,6 +56,62 @@ GAME, PROGRAM = "game", "program"
 SCOPES = (GAME, PROGRAM)
 _CONFIG_CACHE: dict[str, tuple] = {}  # objdiff.json path -> (stat key, parsed, units by name)
 _CONFIG_LOCK = threading.Lock()
+# A working copy (ForkProject.working_copy): what of the project is copied into it, and each copy made by this process
+# -> {file: the project's (mtime, size) when it was copied}
+COPIED = ("config", "harness", "include", "src", "tools")
+COPIED_FILES = (".decomp.wtf.json", "build.ninja", "configure.py", "objdiff.json")
+# ... and what's linked instead, too big to copy and never written by a try: the user's copy of the game, and in
+# build/<version>/ the original's code as its console's tools split it (PC, Xbox, PS4: target; GameCube, Wii: obj and
+# asm; DS: delinks). The rebuilt game isn't there at all
+LINKED = ("orig", "extract")
+SPLIT = ("target", "obj", "asm", "delinks")
+REBUILT = (".exe", ".xbe", ".dol", ".elf", ".rel", ".plf", ".preplf", ".nds", ".xMAP")
+_COPIES: dict[Path, dict[str, tuple[int, int]]] = {}
+_UNBUILT: set[Path] = set()  # the copies with something in them to build
+_COPY_LOCK = threading.Lock()
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    info = path.stat()
+    return info.st_mtime_ns, info.st_size
+
+
+_ABSOLUTE = re.compile(r"(?:^|\s)(?:/|[A-Za-z]:[\\/])")
+_NINJA_DEPS = b"# ninjadeps\n" + struct.pack("<I", 4)
+
+
+def _in_folder(folder: str) -> re.Pattern:
+    """The start of a path in `folder`, with whichever slashes a compiler wrote."""
+    return re.compile(r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", folder))) + r"[\\/]+",
+                      re.I if os.name == "nt" else 0)
+
+
+def _moved_deps(log: bytes, root: re.Pattern, to: str) -> bytes | None:
+    """ninja's .ninja_deps with the paths in the folder `root` in the folder `to`. None when it can't be read (another
+    version's) or has an absolute path that isn't in `root`. After its header it's records, each a 32-bit size and that
+    many bytes: a path, padded with zeros to 4 bytes, and its number; or, with the size's top bit set, what one target
+    was built from, all by number."""
+    if not log.startswith(_NINJA_DEPS):
+        return None
+    out, at = [_NINJA_DEPS], len(_NINJA_DEPS)
+    while at + 4 <= len(log):
+        size = struct.unpack_from("<I", log, at)[0]
+        end = at + 4 + (size & 0x7FFFFFFF)
+        if end > len(log):  # (cut short by a crash: ninja stops there too)
+            break
+        record = log[at:end]
+        if not size >> 31:
+            path, moved = root.subn(lambda _: to, record[4:-4].rstrip(b"\0").decode("utf-8", "surrogateescape"), count=1)
+            if not moved and _ABSOLUTE.match(path):
+                return None
+            data = path.encode("utf-8", "surrogateescape")
+            data += bytes(-len(data) % 4)
+            record = struct.pack("<I", len(data) + 4) + data + record[-4:]
+        out.append(record)
+        at = end
+    return b"".join(out)
+
+
 # Agents may only edit source and header files, never the project's build setup, targets or verification.
 EDITABLE = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|inl)$", re.I)
 FORBIDDEN_PARTS = {".git", STATE, "orig", "build", "asm", "expected", "tools", "config", ".github", "assets", "bin"}
@@ -373,6 +431,7 @@ class ForkProject:
     def __init__(self, root: Path, platform: str = ""):
         self.root = Path(root)
         self.platform = platform
+        self.home: Path | None = None  # a working copy's project (working_copy)
         (self.root / STATE).mkdir(parents=True, exist_ok=True)
 
     def _game_consoles(self):
@@ -381,6 +440,190 @@ class ForkProject:
 
         platform = self.detect_platform()
         return [consoles.get(platform)] if platform else consoles.startable()
+
+    # ------------------------------------------------------------------ the working copy
+
+    @property
+    def builds_in_copy(self) -> bool:
+        """Whether the app builds this project in a copy in the temp folder (working_copy)."""
+        from .. import consoles
+
+        manifest = self.manifest or {}
+        return (manifest.get("created") == "from scratch" and consoles.get(manifest.get("platform")).builds_in_temp
+                and (self.root / "build.ninja").is_file()
+                and any((self.root / "build" / str(manifest.get("version")) / d).is_dir() for d in SPLIT))
+
+    def _copy(self, at: Path) -> "ForkProject":
+        copy = ForkProject(at, self.platform)
+        copy.home = self.root
+        return copy
+
+    def current_copy(self, as_it_is: bool = False) -> "ForkProject | None":
+        """The working copy when it's there, with nothing to copy or build first. `as_it_is`: whatever changed since."""
+        with _COPY_LOCK:
+            at = project_work_dir(self.root)
+            if at not in _COPIES or not (at / "build.ninja").is_file():
+                return None
+            if not as_it_is and (at in _UNBUILT or self._project_files() != _COPIES[at]
+                                 or not all((at / rel).exists() for rel in _COPIES[at])):
+                return None
+        return self._copy(at)
+
+    def working_copy(self) -> tuple["ForkProject", bool] | None:
+        """This project as a copy in the temp folder, where the app builds: (the copy, whether something in it has to
+        be built: copy_built says it was), or None with no room for one. A search builds every variant it tries, and
+        each one wrote the source file, the object and ninja's log on the disk. The project gets a file when it's kept
+        (save); its objects stay in the copy. A copy starts with the project's objects and ninja's log, so only what's
+        out of date is built, and what changed in the project since the last call is copied again: no try may be under
+        way in it then (ForkEngine.work). A RAM disk is empty after a restart: then the copy is made again."""
+        with _COPY_LOCK:
+            at, new = None, False
+            try:
+                at = project_work_dir(self.root)
+                new = at not in _COPIES or not (at / "build.ninja").is_file()
+                if new:
+                    self._start_copy(at, Path("build") / str(self.manifest["version"]))
+                if self._copy_changes(at) or new:
+                    _UNBUILT.add(at)
+            except BaseException as e:
+                if new:  # half a copy would keep the room it ran out of
+                    _COPIES.pop(at, None)
+                    shutil.rmtree(at, ignore_errors=True)
+                if isinstance(e, OSError):
+                    return None
+                raise
+            return self._copy(at), at in _UNBUILT
+
+    def copy_built(self) -> None:
+        """What changed in this working copy is built."""
+        with _COPY_LOCK:
+            _UNBUILT.discard(self.root)
+
+    def _start_copy(self, at: Path, built: Path) -> None:
+        _COPIES.pop(at, None)
+        shutil.rmtree(at)
+        shutil.copytree(self.root / built, at / built, ignore=lambda folder, names: [
+            n for n in names if n.endswith(REBUILT) or Path(folder) == self.root / built and n in SPLIT])
+        for rel in (*LINKED, *(built / d for d in SPLIT)):
+            if (self.root / rel).is_dir():
+                _link_dir(self.root / rel, at / rel)
+        if (self.root / ".ninja_log").is_file():
+            shutil.copy2(self.root / ".ninja_log", at / ".ninja_log")
+        self._start_deps(at, built)
+        _COPIES[at] = {}
+
+    def _start_deps(self, at: Path, built: Path) -> None:
+        """The headers each object was built from, as ninja knows them, in a new copy. CodeWarrior says them by absolute
+        path, the project's: a header changed in the copy then rebuilt nothing, and an edit that broke every file was
+        kept. They're the copy's own here; with a path that isn't known to be the project's (a project that was moved),
+        the record is left out, and what it's about is built again."""
+        root = _in_folder(str(self.root.resolve()))
+        for d in (at / built).rglob("*.d"):  # (DS: read by each run of ninja)
+            text = root.sub("", d.read_text(encoding="utf-8", errors="surrogateescape"))
+            if _ABSOLUTE.search(text):
+                d.unlink()
+            else:
+                d.write_text(text, encoding="utf-8", errors="surrogateescape")
+        if (self.root / ".ninja_deps").is_file():  # (GameCube, Wii: ninja's own record)
+            moved = _moved_deps((self.root / ".ninja_deps").read_bytes(), root, f"{at.as_posix()}/")
+            if moved is not None:
+                (at / ".ninja_deps").write_bytes(moved)
+
+    def _project_files(self, link_into: Path | None = None) -> dict[str, tuple[int, int]]:
+        """What a working copy has copied of the project -> (mtime, size). `link_into`: the copy, to make its folders and
+        its links to folders that are links here (an SDK's headers)."""
+        found = [name for name in COPIED_FILES if (self.root / name).is_file()]
+        for top in COPIED:
+            for folder, dirs, files in os.walk(self.root / top):
+                here = Path(folder).relative_to(self.root)
+                links = [d for d in dirs if (p := self.root / here / d).is_symlink() or p.is_junction()]
+                if link_into is not None:
+                    (link_into / here).mkdir(exist_ok=True)
+                    for name in links:
+                        if not (link_into / here / name).exists():
+                            _link_dir(self.root / here / name, link_into / here / name)
+                dirs[:] = [d for d in dirs if d != "__pycache__" and d not in links]
+                found += [(here / name).as_posix() for name in files]
+        return {rel: _stamp(self.root / rel) for rel in found}
+
+    def _copy_changes(self, at: Path) -> bool:
+        """Bring the copy up to date with the project's files; whether any changed. One changed only in the copy stays
+        as it is."""
+        seen, now = _COPIES[at], self._project_files(link_into=at)
+        stale = [rel for rel in now if seen.get(rel) != now[rel] or not (at / rel).exists()]
+        for rel in stale:
+            shutil.copy2(self.root / rel, at / rel)
+        gone = seen.keys() - now.keys()
+        for rel in gone:
+            (at / rel).unlink(missing_ok=True)
+        _COPIES[at] = now
+        return bool(stale or gone)
+
+    def take(self, rel: str) -> None:
+        """In a working copy: the project's file again, when it was changed there since it was copied, so that saving
+        a try never writes over someone's edit. The caller holds the file (its unit's lock, or the tree)."""
+        if self.home is None:
+            return
+        with _COPY_LOCK:
+            seen, theirs = _COPIES.get(self.root, {}), self.home / rel
+            if theirs.is_file() and seen.get(rel) != (now := _stamp(theirs)):
+                (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(theirs, self.root / rel)
+                seen[rel] = now
+
+    def save(self, paths: list[str]) -> "ForkProject":
+        """A working copy's files (relative to the root) written in the project, with the build files the app reads
+        when they changed too: all of them, or none when one can't be. A build.ninja that names the copy's folder (DS)
+        isn't one: with the copy gone it would build nothing, and the project's own build writes it again when it has
+        to. Returns the project. The project itself: nothing to do."""
+        if self.home is None:
+            return self
+        home, changes = self.home.resolve(), []  # (the project's file, its new copy or None: gone, what it was)
+        with _COPY_LOCK:
+            seen = _COPIES.setdefault(self.root, {})
+            ninja = self.root / "build.ninja"
+            own = ninja.is_file() and self.root.name.encode() in ninja.read_bytes()
+            files = {rel: (home / rel).resolve() for rel in (*paths, *([] if own else ["build.ninja"]), "objdiff.json")}
+            for rel, saved in files.items():
+                if home not in saved.parents:  # (never silently unsaved)
+                    raise ForkError(f"{rel} is outside the project")
+            done = 0
+            try:
+                for rel, saved in files.items():
+                    mine, old = self.root / rel, saved.read_bytes() if saved.is_file() else None
+                    if not mine.exists():
+                        if old is not None:
+                            changes.append((saved, None, old))
+                    elif mine.read_bytes() != old:
+                        saved.parent.mkdir(parents=True, exist_ok=True)
+                        changes.append((saved, saved.with_name(f".{saved.name}.new"), old))
+                        shutil.copy(mine, changes[-1][1])
+                for saved, new, _ in changes:
+                    done += 1
+                    if new is None:
+                        saved.unlink()
+                    else:
+                        os.replace(new, saved)
+            except BaseException:
+                for saved, new, old in changes[:done]:
+                    if old is None:
+                        saved.unlink(missing_ok=True)
+                    elif not saved.is_file() or saved.read_bytes() != old:
+                        saved.write_bytes(old)
+                for _, new, _ in changes:
+                    if new is not None:
+                        new.unlink(missing_ok=True)
+                for rel, saved in files.items():  # the copy takes the project's again
+                    seen.pop(rel, None)
+                    if not saved.is_file():
+                        (self.root / rel).unlink(missing_ok=True)
+                raise
+            for rel, saved in files.items():
+                if saved.is_file():
+                    seen[Path(rel).as_posix()] = _stamp(saved)
+                else:
+                    seen.pop(Path(rel).as_posix(), None)
+        return ForkProject(self.home, self.platform)
 
     # ------------------------------------------------------------------ what is it
 
@@ -701,6 +944,11 @@ class ForkProject:
             from .. import consoles
 
             env.update(consoles.get(platform).build_env())
+        # The compilers' own temporary files (Visual C++ writes several for each file) go in the compile folder: they
+        # were over a third of what a permuter's try wrote to the disk. Only for a game started from scratch, whose
+        # build steps are decompdecomp's: a fork's can put anything there, however big, or run programs from it.
+        if (self.manifest or {}).get("created") == "from scratch" and (folder := chosen_compile_dir()):
+            env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), folder))
         env["NINJA_STATUS"] = "[%f/%t] "  # (ninja's own: its progress lines are what a run of units is read by)
         # found on that PATH (decompdecomp's own ninja): Linux looks a command up there itself, Windows only in this
         # process's PATH, where decompdecomp's environment isn't when it's installed
