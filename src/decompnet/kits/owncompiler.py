@@ -74,7 +74,7 @@ class OwnCompilers(Kit):
     def verify(self, folder: Path) -> str:
         return ", ".join(f"version {c.build}" for c in self.compilers(folder) if c.build)
 
-    def compilers(self, folder: Path) -> list[OwnCompiler]:
+    def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:
         by_program: dict[Path, list[tuple[str, str, str]]] = {}
         for tid, (program, name, runs, _) in packs(self.platform).items():
             if (exe := find(folder, program)) is not None:

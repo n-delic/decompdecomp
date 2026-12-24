@@ -1,7 +1,8 @@
 """The local server's routes, one module per part of the app. server.build() makes an App and hands it to each
 module's register(), which adds that part's routes to the MCP server's web app:
 
-- pages:    the GUI's page (for the app's own window only), its assets and the health check
+- pages:    the GUI's page (for the app's own window, or a browser paired with `decomp serve`), its assets, the
+            pairing link and the health check
 - state:    the app's state, the project list, imports, the function map, the log and jobs
 - projects: everything under a project (/api/project, /api/function, /api/compiler, /api/export, ...)
 - forks:    public decomps forked by their address, and projects started from scratch on that build
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 
     from .. import agents, updates
     from ..engine import RomNetwork
+    from ..sessions import Sessions
     from ..support import Jobs, Settings
 
 
@@ -48,6 +50,7 @@ class App:
     updater: updates.Updater | None = None
     busy: Callable[[], bool] | None = None  # whether helpers or a job are working
     quit_app: Callable[[], None] | None = None  # quit: the window, every helper, the server
+    sessions: Sessions | None = None  # `decomp serve`'s browser sessions (None: the app has its own window)
     # what one part of the app lends another (set by the module that defines it)
     autopilot: Callable[[str], None] | None = None  # state: start autopilot on a project
     invalidate_map: Callable[[str], None] | None = None  # state: discard a removed or reimported project's map

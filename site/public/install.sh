@@ -21,8 +21,8 @@
 # The same through the environment: DECOMP_SOURCE=..., DECOMP_BRANCH=<name>.
 set -euo pipefail
 
-VERSION="1.0.10-alpha.3"
-REPO="n-delic/decompdecomp"
+VERSION="1.0.11-alpha.4"
+REPO="decompteam/decompdecomp"
 START=1
 SOURCE="${DECOMP_SOURCE:-}"
 [ -z "$SOURCE" ] && [ -n "${DECOMP_BRANCH:-}" ] && SOURCE="branch:${DECOMP_BRANCH}"

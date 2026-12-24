@@ -253,6 +253,11 @@ END;
 # The write-ahead log is cut back to this after a checkpoint. Without a limit it never shrinks: the owner's grew to
 # 90 MB beside a 172 MB database, and every start read through it.
 WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
+# How hard a commit waits for the disk. In WAL mode, NORMAL writes each commit to the log without waiting for the
+# drive to have it, and waits only at checkpoints. The database can't be damaged by that: a crash of the app keeps
+# every commit, and a power cut or a crash of the whole system can lose the last few, never the file. FULL waited
+# for the drive at every commit: thousands an hour from agents and the permuters, each a forced write to the SSD.
+SYNCHRONOUS = "NORMAL"
 IN_MEMORY = ":memory:"  # a database only its own connection sees: reads go through the writer's connection
 
 
@@ -265,6 +270,7 @@ class Store:
         self.conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute(f"PRAGMA synchronous={SYNCHRONOUS}")
         self.conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
@@ -311,6 +317,10 @@ class Store:
         # a project's last activity, for the project list and its page: read every one of its events (9 ms for ten
         # projects with 51,000 events, each sidebar ask; now 0.03)
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_events_project_time ON events(project_id, created_at)")
+        # a unit's latest header (Network._context), the units that have one, and their newest versions: without this
+        # each look-up read every header version of the project, and `unit` comes after the header's text in the row,
+        # so all of it (140-200 ms for 1,000 versions of a 512 KB header; now 0.1)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_context_latest ON context_versions(project_id, unit, version)")
         # the progress the GUI asks for every second (totals, the map's "anything new?"), answered from this narrow
         # index instead of reading every function's assembly and sources: 31 ms -> about 2 for 36,000 functions
         # (with the set-aside and gone marks, whether it's polished and who matched it: the sidebar's and the project's

@@ -20,4 +20,5 @@ functions are usually matched already in other public decomps.
 Scheduling that works: easiest functions first, then functions similar to ones already matched.
 Don't grind on one function. compile_and_diff tells you when to move on: the function's brief names
 its number, and every result shows the count ("no better in 2/6 compiles (move on at 6)"). Then
-release it with notes.
+release it with notes. One claim gets at most twice that number of compiles without a better score
+(in a row or not); then compile_and_diff takes no more.

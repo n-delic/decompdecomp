@@ -407,7 +407,7 @@ def _write_readme(net, proj, folder: Path, manifest: dict, functions: dict) -> N
                f"- **Compiler:** {compiler_name}")
     readme = f"""# {proj['name']}: decompdecomp progress
 
-This is a saved decompilation project created with [decompdecomp](https://github.com/n-delic/decompdecomp).
+This is a saved decompilation project created with [decompdecomp](https://github.com/decompteam/decompdecomp).
 AI agents were used during the decompilation; their C attempts were kept only when decompdecomp's byte-for-byte
 judge accepted them as matches.
 
@@ -529,7 +529,7 @@ def _save_best(net, proj, folder: Path) -> dict:
             f"{names.get(r['best_agent_id'], '?')}; it belongs in {source} */\n\n" + r["best_source"].strip() + "\n")
     readme = f"""# {proj['name']}: the closest attempts so far
 
-Saved by [decompdecomp](https://github.com/n-delic/decompdecomp). Each file in `best/` is the closest C an agent wrote
+Saved by [decompdecomp](https://github.com/decompteam/decompdecomp). Each file in `best/` is the closest C an agent wrote
 for a function of the game that doesn't match byte for byte yet: its comment says how close,
 who wrote it and which source file it belongs in. They compile, but they're not the original's code.
 
@@ -738,7 +738,7 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
         log("the saved layout already matches this project")
     else:
         _join_saved_layout(net, proj, layout, log)
-        net.apply_remote_layout(slug, layout, symbols)
+        net.apply_remote_layout(slug, layout, symbols, log)
     with net.store.tx() as db:
         for item in manifest.get("set_aside") or []:
             # A synced layout can already have set it aside before this runs; its reason still has to come back.
@@ -915,6 +915,7 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
     report = report or (lambda line: None)
     pid = proj["id"]
     console = net.console(proj)
+    layout_keys = {(entry["name"], entry["vram"]) for entry in layout}
     plans = []
     for entry in layout:
         start, end = entry["vram"], entry["vram"] + entry["size"]
@@ -931,6 +932,8 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         if len(rows) < 2 or rows[0]["id"] != head["id"]:
             continue
         tails = rows[1:]
+        if any((tail["name"], tail["vram"]) in layout_keys for tail in tails):
+            continue  # the same layout still lists the split piece, so it isn't undoing that split
         if any(tail["status"] == "matched" or tail["matched_source"] for tail in tails):
             raise NetworkError(
                 f"The saved layout would join a function that already matches at 0x{start:08X}. "

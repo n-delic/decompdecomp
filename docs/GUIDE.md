@@ -108,7 +108,7 @@ decompdecomp helps with these steps:
 | **Batches** | Agents write many small functions in one turn. decompdecomp judges them in one call. |
 | **Editor** | Each function has an editor. Write C, push Ctrl+Enter and look at the diff. |
 | **Suggestions** | Agents can suggest a different compiler, for the full game or for address ranges. decompdecomp tests each suggestion first. You apply it with one click, or let proven suggestions apply automatically (a setting of each game). |
-| **Flag search** | `search_flags` builds a function again with each flag of its compiler changed, one at a time (up to 12 builds), and says which change gets closer. MIPS for now. |
+| **Flag search** | `search_flags` builds a function again with each flag of its compiler changed, one at a time (up to 12 builds on MIPS), and says which change gets closer; an agent can name the flags to try (`flags="-O3 -G0"`). On PC and Xbox games started from scratch it works per source file over every Visual C++ flag that changes code (the ones its version takes, the common ones first, for up to two minutes), and a file keeps flags its function matches with. |
 | **Shared header** | Structs and prototypes go into one header. decompdecomp accepts a change only if all matches stay matches. |
 | **Safe names** | Matches use addresses. A new name for a function or data cannot break a match. |
 | **Look-alikes** | `find_similar` compares instruction sequences across the full game and finds copied and inlined code. |
@@ -125,7 +125,7 @@ decompdecomp helps with these steps:
 
 | Agent | Connection |
 | :-- | :-- |
-| **API key** (recommended) | The main helper. The app talks to the model's API itself, with your key: nothing else to install, and no other program's update can break it. Each OpenAI-compatible API works: DeepSeek, OpenRouter, OpenAI, or a local model with llama.cpp, Ollama or LM Studio. |
+| **API key** (recommended) | The main helper. The app talks to the model's API itself, with your key: nothing else to install, and no other program's update can break it. Anthropic's API and each OpenAI-compatible API work: DeepSeek, OpenRouter, OpenAI, or a local model with llama.cpp, Ollama or LM Studio. |
 | **Claude Code** | Operates without a window, through the local MCP server of the app. |
 | **Codex CLI** | The same. It can approve only the tools of decompdecomp. |
 | **Antigravity CLI** | The same, through the MCP configuration of the workspace (`agy`). |
@@ -146,6 +146,13 @@ of a fork. The app installs missing agents and tells you how to sign in.
 
 You pay your provider. In our tests, one small function cost approximately 8 cents with Claude Code. Large functions
 need many more attempts. Less expensive models often fail on register allocation in large functions.
+
+The dollar figures in the app are estimates, not a bill. decompdecomp takes no payment. Each agent reports the tokens
+its sessions used, and some say what they cost at the model's prices. The app shows that figure ("≈ $14 in tokens",
+and per match) to compare models with. Agents that report no price aren't in it. With an API key, your provider bills
+those tokens, at about that figure. With a subscription, the plan's limits apply, and the figure only says what the
+tokens would cost. The budget in Setup stops a project's helpers when the figure reaches it; agents that report no
+price never reach it.
 
 **Local models.** Start the model with a minimum context of 16K tokens:
 
@@ -196,10 +203,10 @@ the game.
 | **PlayStation 4** | Beta | ✓ decrypted x86-64 Orbis ELF (Linux x86-64, including WSL 2) | Public Clang 5.0.2 (verify per game) | — | ✓ |
 | **PSP** | Beta | ✓ UMD image (ISO, CSO, CHD) with its other modules, or ELF/PRX, unencrypted or decrypted | CodeWarrior for PSP 3.0.1 · PSP SDK GCC 3.3.3 · SN pspsnc | ✓ export | ✓ |
 | **GameCube · Wii** | Beta | ✓ disc (ISO, RVZ, WBFS…) or DOL | CodeWarrior GC 1.0 – Wii 1.7 | ✓ dtk-template | ✓ |
-| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe) | Visual C++ 6.0 · 7.0 · 7.1 · 2005 · 2008 · 2010 · 2017 (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit and 64-bit games | — | ✓ |
+| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe) | Visual C++ 6.0 · .NET 2002 (7.0) · .NET 2003 (7.1) · 2005 (8.0) · 2008 (9.0) · 2010 (10.0) · 2017 (14.16) (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit and 64-bit games | — | ✓ |
 | **Nintendo DS** | Beta | ✓ ROM (.nds) | CodeWarrior for DS 1.2 – DSi 1.6 (24 versions), one per source file | ✓ ds-decomp | ✓ |
-| **Game Boy Advance** | Beta | ✓ ROM (.gba) | agbcc | ✓ luvdis export | ✓ |
-| **Xbox** | Beta | ✓ default.xbe, .xiso or Redump .iso (as a Windows program; Ghidra finds the functions) | Visual C++ 7.0 · 7.1 (the XDK's); your own XDK's for early games, and to set its library code aside | ✓ (`ninja rebuild` writes your default.xbe back) | |
+| **Game Boy Advance** | Beta | ✓ ROM (.gba) | agbcc (built from source on macOS) | ✓ luvdis export | ✓ |
+| **Xbox** | Beta | ✓ default.xbe, .xiso or Redump .iso (as a Windows program; Ghidra finds the functions) | Visual C++ .NET 2002 (7.0) · .NET 2003 (7.1) (the XDK's); your own XDK's for early games, and to set its library code aside | ✓ (`ninja rebuild` writes your default.xbe back) | |
 | **3DS · Switch · Xbox 360** | Public decomps only | | | | ✓ |
 
 [ROADMAP.md](../ROADMAP.md) has a table of which feature works on which platform.
@@ -232,8 +239,11 @@ different build, which is planned.
   matches). 64-bit games start too, and build with Visual C++ 2017's 64-bit compiler, the only 64-bit one decompdecomp
   has (a game built with another says so, unless your own x64 copy has it: your own copies build 64-bit games too):
   their functions come from the program's
-  own table (.pdata), not a guess. Programs for other processors (ARM), mostly-/GL ones and protected ones aren't
-  started, and the import says why. Visual C++ 2017 (32- and 64-bit) runs through wine on Linux and macOS, which you
+  own table (.pdata), not a guess. Programs for other processors (ARM), 64-bit games built mostly with /GL and
+  protected ones aren't started, and the import says why; 32-bit games built with /GL start in harness mode (each unit
+  gets a driver skeleton in `harness/`, and once its `HarnessEntry` is written the unit compiles with /GL and links
+  with /LTCG, as Xbox LTCG games do; until then it builds plain). One built mostly with /GL is refused, with why, if
+  you say it wasn't. Visual C++ 2017 (32- and 64-bit) runs through wine on Linux and macOS, which you
   install. decompdecomp never removes or gets around DRM. A game that keeps code in DLLs of its own comes with them when
   you give its path (the game's folder, or its .exe; a dropped file comes alone): each DLL is a program of the project,
   with its source files in `src/auto/<its name>/`, its exports' names and its own Visual C++. The C runtime, DirectX
@@ -241,7 +251,7 @@ different build, which is planned.
   are left out, and the import's log says which and why. [VISUAL-CPP.md](VISUAL-CPP.md) lists the Visual C++ builds
   decompdecomp has, how it picks one, and where their code changes.
 
-Please [report problems](https://github.com/n-delic/decompdecomp/issues). The status of a public decomp is the status of its own project.
+Please [report problems](https://github.com/decompteam/decompdecomp/issues). The status of a public decomp is the status of its own project.
 
 **Tools for a start from scratch:**
 
@@ -272,7 +282,7 @@ On Linux, the installer installs [uv](https://docs.astral.sh/uv/), the app, the 
 decompiler. On Windows, the release MSI bundles Python and the app. All compilers are pinned and have
 checksums. To start the app, use your apps menu or type `decomp` in a terminal.
 
-**The .deb, the .rpm and the AppImage.** Each [release](https://github.com/n-delic/decompdecomp/releases) also has a
+**The .deb, the .rpm and the AppImage.** Each [release](https://github.com/decompteam/decompdecomp/releases) also has a
 `.deb` (`sudo apt install ./decompdecomp_*.deb`), an `.rpm` (`sudo dnf install ./decompdecomp-*.rpm`) and an AppImage
 for x86_64 Linux. They contain their own Python and uv. The app's Setup gets the compilers. These copies do not
 update themselves: the app tells you when a new version is available, and you download it from the releases.
@@ -297,6 +307,69 @@ window; the tray icon where available (or `decomp`) brings it back. **Quit** end
 
 **Updates.** When a new version is available, the app asks you one time. One click installs it and restarts the app.
 Helper agents continue their work. To change this behavior, go to Settings.
+
+## On a server: decomp serve
+
+decompdecomp needs no desktop. On a machine with no screen to open a window on — a server in a colo, say —
+`decomp serve` runs the same app in a terminal: the server, the agents and the autopilot, with a text front end (the
+TUI) in place of the window. The full GUI reaches your own browser through an SSH tunnel. Use the TUI, the browser,
+or both at once.
+
+`decomp serve` takes no options and stays in the foreground, so run it inside `screen` or `tmux` to keep it running
+after you log out:
+
+```
+screen -S decomp
+decomp serve
+```
+
+Detach with `Ctrl-A d` (`tmux`: `Ctrl-B d`) and log out; later, `screen -r decomp` (`tmux attach`) brings the TUI
+back. When it updates itself, it comes back as `decomp serve` again.
+
+**The TUI.** Three screens — `1` your projects, `2` the function map, `3` the agents at work and the app's log —
+with `?` listing the keys. This first version only reads: everything that changes a project is done in the browser.
+`q` (or `Ctrl-C`) stops decompdecomp and its agents (it asks first); to leave it running, detach from `screen` or
+`tmux` instead. `kill` or `decomp stop` in another shell stops it cleanly too: helpers stopped and progress saved,
+as Quit does. What the screens show is in [TUI.md](TUI.md).
+
+**The browser.** On your own machine, open a tunnel to the server and browse to the address at the tunnel's end:
+
+```
+ssh -L 6464:127.0.0.1:6464 user@server
+```
+
+The second 6464 is the app's port on the server: it's 6464 unless something else there holds it, and the TUI's top
+line shows the one it took. The first is the port on your machine, and any free one will do — if your own
+decompdecomp already holds 6464, use `ssh -L 6465:127.0.0.1:6464 user@server` and browse to
+`http://127.0.0.1:6465`.
+
+The TUI opens on a one-time link for the browser: select it with the mouse and copy it as anywhere in your terminal
+(`Escape` closes it; `b` shows a fresh one). Open it through the tunnel — on another port at your end, change the
+port in the link to that one. It pairs that browser with the app, and everything works as in the window. Each link
+works once, within 15 minutes; after a restart, pair again. Running `decomp serve` again in another shell, while the
+first one runs, prints a fresh link too. Browsing to the app without pairing shows a page saying how to get a link.
+
+The app still listens on `127.0.0.1` only: nothing is exposed on the network, and reaching it takes a login to the
+server. A paired browser is accepted only under the names `127.0.0.1` and `localhost`, so a web page can't reach the
+app by pointing a name of its own at your machine, and changes still need a header a page from another site can't
+send. Sessions live in the app's memory: a browser stays paired until the app stops. A SOCKS proxy
+(`ssh -D 1080 user@server`) works as well: point the browser at `127.0.0.1:1080`, have it send localhost through
+the proxy, and browse to the app's own address.
+
+Two things the browser can't do on a server: the **Browse…** buttons open a file chooser on the server's screen,
+which a server doesn't have — type the path instead. And a game to import has to be on the server already (copy it
+there with `scp`).
+
+**Colours.** The map uses the window's colours where the terminal shows 256 colours or more, and one basic colour per
+status where it doesn't (the Linux console, or `screen` without `term screen-256color` in `~/.screenrc`). Its colours
+are the dark theme's; for a light terminal, `Ctrl-P` in the TUI picks a light theme.
+
+A copy run from a git checkout is a development copy, with its own projects folder (`~/Decomp-dev`) and port
+(6474): the TUI's top line and its empty projects screen say so.
+
+Where there's no terminal at all (a service, or output to a pipe), `decomp serve` serves the browser only: it prints
+the address and the pairing link, and waits. `Ctrl-C` (on Windows, `Ctrl-Break` too), `kill` or `decomp stop` stops
+it cleanly.
 
 ## Your work
 
@@ -327,7 +400,10 @@ matches, helpers that stopped, what waits for you.
 
 ## Problems
 
-If an import fails, the app shows the reason. **Copy for a bug report** copies the version, the error and the log for an [issue](https://github.com/n-delic/decompdecomp/issues).
+If an import fails, the app shows the reason. **Copy for a bug report** copies the version, the error and the log for an [issue](https://github.com/decompteam/decompdecomp/issues).
+When a GameCube, Wii, PC, Xbox, PS4 or DS import fails after its analysis began, the error also says where the
+analysis's files are kept (`~/Decomp/.decomp/failed-import`). They have names and addresses, not the game's code: attach
+them too.
 **Report a problem**, at the bottom of the sidebar, opens a new issue in your browser with your version and system, and
 copies a report with the log to paste into it. The full log is `~/Decomp/.decomp/logs/decomp.log`. Read
 [CONTRIBUTING.md](../CONTRIBUTING.md) before you attach a log. Not sure it's a bug, or just stuck? Ask on [Discord](https://discord.gg/hhEm3zZagB).
@@ -368,12 +444,12 @@ touches the decompdecomp you have installed. For an experiment, give it a scratc
 each new commit shows as an update. A checkout of `main` updates on releases only, like a normal install.
 
 ```
-git clone -b <branch> https://github.com/n-delic/decompdecomp && cd decompdecomp
+git clone -b <branch> https://github.com/decompteam/decompdecomp && cd decompdecomp
 bash site/public/install.sh
 ```
 
 Without a checkout, set `DECOMP_BRANCH=<branch>` and run the installer from
-`https://raw.githubusercontent.com/n-delic/decompdecomp/<branch>/site/public/`. `decomp update` installs the newest
+`https://raw.githubusercontent.com/decompteam/decompdecomp/<branch>/site/public/`. `decomp update` installs the newest
 commit.
 
 ## Built on

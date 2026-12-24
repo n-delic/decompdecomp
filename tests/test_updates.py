@@ -35,12 +35,12 @@ def test_install_info_round_trip():
 def test_release_update(monkeypatch):
     newer = ".".join(str(x + (1 if i == 2 else 0)) for i, x in enumerate(updates.version_key(__version__)[:3]))
     def get(url, timeout=15):
-        assert url == "https://raw.githubusercontent.com/n-delic/decompdecomp/main/site/public/install.sh"
+        assert url == "https://raw.githubusercontent.com/decompteam/decompdecomp/main/site/public/install.sh"
         return f'#!/bin/sh\nVERSION="{newer}"\n'.encode()
     monkeypatch.setattr(updates, "_get", get)
     found = updates.check()
     assert found["available"] and found["latest"]["version"] == newer and found["error"] is None
-    assert found["spec"] == f"decompnet @ https://github.com/n-delic/decompdecomp/archive/refs/tags/v{newer}.tar.gz"
+    assert found["spec"] == f"decompnet @ https://github.com/decompteam/decompdecomp/archive/refs/tags/v{newer}.tar.gz"
     monkeypatch.setattr(updates, "_get", lambda url, timeout=15: f'VERSION="{__version__}"\n'.encode())
     assert not updates.check()["available"]
 
@@ -57,7 +57,7 @@ def test_branch_update(monkeypatch):
     monkeypatch.setattr(updates, "_branch_version", lambda repo, sha: "0.10.0")
     found = updates.check()
     assert found["available"] and found["latest"]["commit"] == head and found["notes"] == ["Newest", "Older one"]
-    assert found["spec"] == f"decompnet @ https://github.com/n-delic/decompdecomp/archive/{head}.tar.gz"
+    assert found["spec"] == f"decompnet @ https://github.com/decompteam/decompdecomp/archive/{head}.tar.gz"
 
     # installed from a commit newer than the branch (pushed elsewhere): not an "update"
     answers[f"compare/{have}...{head}"] = {"status": "behind", "commits": []}
@@ -99,7 +99,7 @@ def test_install_runs_uv_then_the_new_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(updates.edition, "DEV", False)  # (the tests run from a checkout: a development copy)
     updates.record("branch", "cross-platform", "1" * 40)
     found = {"current": updates.installed(), "available": True, "latest": {"version": "0.10.0", "commit": "2" * 40},
-             "spec": "decompnet @ https://github.com/n-delic/decompdecomp/archive/" + "2" * 40 + ".tar.gz"}
+             "spec": "decompnet @ https://github.com/decompteam/decompdecomp/archive/" + "2" * 40 + ".tar.gz"}
     said = []
     updates.install(found, log=said.append)
     ran = calls.read_text().splitlines()
@@ -185,6 +185,46 @@ def test_update_api(tmp_path, monkeypatch):
     assert "build" in client.get("/health").json()
 
 
+def test_an_update_stops_installing_by_itself_the_moment_the_setting_is_off(tmp_path, monkeypatch):
+    """The watcher's one look (life.install_by_itself): nothing installs with the setting off or a helper working, and
+    not when the setting is turned off while apply still asks GitHub for the newest version, which can take seconds
+    (#316: the question's second button turns it off)."""
+    from types import SimpleNamespace
+
+    from decompnet.app.routes import life
+    from decompnet.app.support import Settings
+
+    settings, helper = Settings(tmp_path / "settings.json"), SimpleNamespace(state="waiting")
+    during, installed = [], []
+
+    def check() -> dict:
+        if during:
+            during.pop()()
+        return {"current": updates.installed(), "available": True, "latest": {"version": "9.9.9", "commit": ""},
+                "error": None, "checked": 1e12, "can_apply": True, "why_not": ""}
+
+    def look() -> bool:
+        updater = updates.Updater(lambda: None, 0, "")
+        updater.status()  # (kept, so the look's only check is apply's own)
+        during[:] = [turn_off] if turn_off else []
+        life.install_by_itself(updater, SimpleNamespace(sessions={"a helper": helper}), settings)
+        return updater.job["state"] != "idle"
+
+    turn_off = None
+    monkeypatch.setattr(updates, "check", check)
+    monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
+    monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found))
+    monkeypatch.setattr(updates, "restart", lambda *a, **k: None)
+    assert look() is False  # the setting is off
+    settings.data["auto_update"] = True
+    helper.state = "working"
+    assert look() is False
+    helper.state = "waiting"
+    assert look() is True
+    turn_off = lambda: settings.data.update(auto_update=False)  # noqa: E731
+    assert look() is False
+
+
 def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
     """The app's cached check can be minutes old: installing from it recorded an older commit than `decomp update`
     had just found, so the same update was offered again."""
@@ -194,7 +234,7 @@ def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
     installed = []
     monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found))
     up = updates.Updater(lambda: None, 0, "")
-    monkeypatch.setattr(updates, "restart", lambda port, secret, window: None)
+    monkeypatch.setattr(updates, "restart", lambda port, secret, window, serve=False: None)
     up.last = old
     up.apply()
     import threading
@@ -202,6 +242,29 @@ def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
         if t.name == "update":
             t.join(10)
     assert installed == [new]
+
+
+@pytest.mark.parametrize("error", [OSError("exec format error"), RuntimeError("anything else")])
+def test_a_failed_restart_is_said_and_handed_back(monkeypatch, error):
+    """The update is installed but the restart fails (execve's OSError, or anything else): the job says so, and
+    `restart_failed` runs (`decomp serve` closed its TUI for the restart: tui.stay lets it print the link and go on)."""
+    monkeypatch.setattr(updates, "check", lambda: {"available": True, "latest": {"commit": "2" * 40}})
+    monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
+    monkeypatch.setattr(updates, "install", lambda found, log=print: None)
+    monkeypatch.setattr(updates.time, "sleep", lambda s: None)
+
+    def restart(port, secret, window, serve=False):
+        raise error
+
+    monkeypatch.setattr(updates, "restart", restart)
+    stayed = []
+    up = updates.Updater(lambda: None, 0, "", serve=True, restart_failed=lambda: stayed.append(True))
+    up.apply()
+    import threading
+    for t in threading.enumerate():
+        if t.name == "update":
+            t.join(10)
+    assert stayed == [True] and up.job["state"] == "error" and "restarting failed" in up.job["error"]
 
 
 def test_a_pre_release_comes_before_its_release():
@@ -293,7 +356,7 @@ def test_settings_switch_between_releases_and_a_branch(monkeypatch):
     monkeypatch.setattr(updates, "_branch_version", lambda repo, sha: "1.0.6a0")
     found = updates.switch_to("branch", "polish-everywhere")
     assert found["available"] and found["current"]["branch"] == "polish-everywhere"
-    assert found["spec"] == f"decompnet @ https://github.com/n-delic/decompdecomp/archive/{head}.tar.gz"
+    assert found["spec"] == f"decompnet @ https://github.com/decompteam/decompdecomp/archive/{head}.tar.gz"
     with pytest.raises(ValueError, match="no branch gone-branch on GitHub"):
         updates.switch_to("branch", "gone-branch")
     with pytest.raises(ValueError, match="isn't a branch name"):
@@ -305,7 +368,7 @@ def test_settings_switch_between_releases_and_a_branch(monkeypatch):
     monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
     installed = []
     monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found["current"]["channel"]))
-    monkeypatch.setattr(updates, "restart", lambda port, secret, window: None)
+    monkeypatch.setattr(updates, "restart", lambda port, secret, window, serve=False: None)
     updates.Updater(lambda: None, 0, "").apply("release")
     import threading
     for t in threading.enumerate():

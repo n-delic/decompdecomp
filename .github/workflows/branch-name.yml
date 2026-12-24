@@ -1,0 +1,28 @@
+# Every pull request's branch is named for what it does: it must start with feat/, fix/, refactor/, ... (most come
+# from agents, and branches named anything made the list hard to read). This runs on pull_request, with no token
+# permissions: the check reads only the branch name, so it needs nothing more, and GitHub blocks pull_request_target on
+# public repositories unless the owner sets a policy allowing it. When it finishes, labels.yml (workflow_run) labels the
+# pull request by the prefix, with the write token this workflow doesn't have. It runs when a pull request is opened
+# (a draft too, so an agent hears its branch is misnamed before it does the work there), edited, reopened or marked
+# ready, not on every push (one pull request's long history once started thousands of runs): a push can't change the
+# branch's name.
+name: branch-name
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  branch-name:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: The branch is named feat/..., fix/..., refactor/..., ...
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if ! [[ "$BRANCH" =~ ^(feat|fix|refactor|perf|docs|test|ci|build|chore|revert)/[a-z0-9][a-z0-9._-]*$ ]]; then
+            echo "::error::Branch '$BRANCH' isn't named for what it does. Use <type>/<short-name-in-kebab-case>, the type one of feat, fix, refactor, perf, docs, test, ci, build, chore, revert (e.g. fix/ps2-long-symbol-names). Rename it with: git branch -m <new> && git push -u origin <new>, then open the pull request again from it."
+            exit 1
+          fi

@@ -20,6 +20,8 @@ from .permute import Permuter, State
 # Its own worker, not the automatic permuter's "permuter" (network.MACHINE_AGENTS): sharing that name, a claim the
 # automatic permuter took between this search's turns looked like the search's own, and ended it (#244).
 AGENT = "deep-permuter"
+# How far short of the hold it wants a search's claim may be before it's written again (_renew)
+RENEW_SLACK = 60
 
 
 def max_searches() -> int:
@@ -94,6 +96,14 @@ class Search(Permuter):
         None made every project-mode turn end right after trial_run, untried (#244)."""
         now = time.time()
         expires = now + max(0, self.deadline - time.monotonic()) + 120
+        # Read first: the search's deadline is fixed, so the hold it wants hardly moves, and a write for every variant
+        # (millions in a long search) was a database commit, a write to the disk, for each compile.
+        held = self.net.store.one("SELECT expires_at FROM claims WHERE function_id=? AND agent_id=? AND expires_at>?",
+                                  fn["id"], agent.id, now)
+        if held is None:
+            return False
+        if held["expires_at"] >= expires - RENEW_SLACK:
+            return True
         with self.net.store.tx() as db:
             return db.execute("UPDATE claims SET expires_at=? WHERE function_id=? AND agent_id=? AND expires_at>?",
                               (expires, fn["id"], agent.id, now)).rowcount > 0
@@ -112,7 +122,10 @@ class Search(Permuter):
             return None
         fresh_proj = self.net.project_row(proj["slug"])
         fresh_fn = self.net._function(fn["name"], proj["slug"])
-        ctx = self.net._context(proj["id"], fresh_fn["unit"])
+        # Which header, not its text: nothing changes a header's row, an edit adds a new version, so its unit and
+        # version name the text. Both are in the index (store.py, idx_context_latest), so the header's text, which
+        # can be megabytes, isn't read and hashed twice a variant.
+        ctx = self.net._context(proj["id"], fresh_fn["unit"], "unit,version")
         if ctx is None:
             raise NetworkError("This project has no compiler header yet. Finish its setup before searching.")
         # Publishing this search's own improvement advances the save counter. It is
@@ -121,7 +134,7 @@ class Search(Permuter):
         compiler = compiler_for(config, fresh_fn["vram"]) if config.get("compiler") else {}
         inputs = (json.dumps({"compiler": compiler, "gp": config.get("gp"),
                               "big_endian": config.get("big_endian"), "platform": config.get("platform")},
-                             sort_keys=True), ctx["header"], ctx["version"],
+                             sort_keys=True), tuple(ctx),
                   tuple(fresh_fn[k] for k in ("id", "target", "relocs", "vram", "unit", "n_insns")))
         return hashlib.sha256(repr(inputs).encode()).digest()
 

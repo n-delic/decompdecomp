@@ -72,7 +72,7 @@ class Ps3Sdk(Kit):
     def verify(self, folder: Path) -> str:
         return f"PlayStation 3 SDK {self.build(folder) or 'of a generation its compiler does not stamp'}"
 
-    def compilers(self, folder: Path) -> list[OwnCompiler]:
+    def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:
         includes = tuple(d for rel in INCLUDES if (d := find(folder, rel, dirs=True)) is not None)
         out = []
         if (gcc := _gcc(folder)) is not None:

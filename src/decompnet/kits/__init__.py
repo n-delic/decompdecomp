@@ -81,8 +81,10 @@ class Kit:
         """Which build of the kit the copy is, read from its files ("3911"), or None."""
         return None
 
-    def compilers(self, folder: Path) -> list[OwnCompiler]:
-        """The compilers the copy has (none: a kit of libraries and headers only)."""
+    def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:
+        """The compilers the copy has (none: a kit of libraries and headers only). `taken` is {id: build} of the ids
+        the copies before this one gave: a kit whose id is only a build number makes each later copy's id tell it
+        apart from those (Visual C++ 2005's RTM and SP1 share 14.0.50727)."""
         return []
 
     def verify(self, folder: Path) -> str:
@@ -155,17 +157,20 @@ def folder(kid: str) -> Path | None:
 
 def compilers(kids) -> list[OwnCompiler]:
     """The compilers of every copy of the kits `kids` (a console's Console.kits) the user set up. Two copies of one
-    build give one compiler (the first copy's)."""
+    build give one compiler (the first copy's); each kit is told the ids the copies before it gave, so a copy that
+    would take an earlier one's id names itself otherwise (VisualCpp.compilers)."""
     out: dict[str, OwnCompiler] = {}
     for k in kids:
+        taken: dict[str, str] = {}
         for at in folders(k):
             try:
-                found = get(k).compilers(at)
+                found = get(k).compilers(at, taken)
             except OSError as e:  # a copy with a file that can't be read: skip it, the other copies still count (wine.build_env)
                 logging.getLogger(__name__).warning("a %s copy in %s can't be read, skipping it: %s", k, at, e)
                 continue
             for c in found:
                 out.setdefault(c.version, c)
+                taken.setdefault(c.version, c.build)
     return list(out.values())
 
 

@@ -40,6 +40,12 @@ from ..network import NetworkError
 from ..project import compiler_for
 
 MIN_INSNS = 12  # a shorter function comes out the same from several compilers: it can't confirm or refute anything
+MAX_TASK_INSNS = 256  # never star a bigger function just to test a compiler range (#418; matches STALL_BUDGET's cap)
+
+
+def fits_task(row) -> bool:
+    """Whether a function has a known instruction count within MAX_TASK_INSNS to auto-star for a check."""
+    return row["n_insns"] is not None and row["n_insns"] <= MAX_TASK_INSNS
 REACH = 3  # testable neighbours looked at on each side, beyond the suggested ranges
 MAX_TASKS = 4  # neighbours given to agents before a check waits for the user
 OPEN = ("checking", "waiting")  # a check's states while it can still change
@@ -353,16 +359,29 @@ class RangeChecks:
             end = min([end] + [s.vram for s in right if s.verdict == "refuted"])
         if status != "checking":
             return self._finish(proj, c, rows, status, start, end, evidence)
+        if c.get("audit"):  # an applied range, looked at again: free evidence only, agents keep their work
+            c["status"] = "waiting"
+            self._save(proj, c, "unsettled: no neighbour confirms or refutes it yet")
+            return
+        if nxt is not None and not fits_task(rows[at[nxt.vram]]):
+            choices = [
+                (i, n, step, rows[at[step.vram]]["n_insns"])
+                for n, side in enumerate((left, right))
+                for i, step in enumerate(side)
+                if step.verdict == "unknown" and fits_task(rows[at[step.vram]])
+            ]
+            nxt = min(choices, key=lambda x: (x[0], x[3], x[1]))[2] if choices else None
+            if nxt is None:
+                c["status"] = "waiting"
+                self._save(proj, c, "waiting: the nearest unknown neighbours are too large or unsized to star for a "
+                                    "check; the user decides, or agents' next matches do")
+                return
         self._task(proj, c, nxt, rows, at)
 
     # ------------------------------------------------------------------ verdicts and tasks
 
     def _task(self, proj, c: dict, nxt: Step | None, rows, at) -> None:
         """Give the nearest unknown neighbour to the next agent (first in line, with a note), or wait."""
-        if c.get("audit"):  # an applied range, looked at again: free evidence only, agents keep their work
-            c["status"] = "waiting"
-            self._save(proj, c, "unsettled: no neighbour confirms or refutes it yet")
-            return
         given = set(c["tasks"])
         if nxt is not None and nxt.vram in given:
             fn = rows[at[nxt.vram]]
