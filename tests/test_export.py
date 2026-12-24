@@ -304,6 +304,90 @@ def test_csource_without_strips_removed_functions_leading_comment():
     ) == cleaned
 
 
+def test_csource_without_recognizes_optimize_and_push_scheduling_wrappers():
+    """#pragma optimize("y", off)/optimize("", on) and #pragma push + scheduling/peephole off/#pragma pop are complete
+    wrappers, and adjacent wrappers or preceding file-wide toggles aren't touched."""
+    opt_wrapped = (
+        '#pragma optimize("y", off)\n'
+        "int keep(void) { return 1; }\n"
+        '#pragma optimize("", on)\n'
+        '#pragma optimize("y", off)\n'
+        "int drop(void) { return 2; }\n"
+        '#pragma optimize("", on)\n'
+    )
+    cleaned = csource.without(opt_wrapped, ["drop"])
+    assert cleaned == '#pragma optimize("y", off)\nint keep(void) { return 1; }\n#pragma optimize("", on)\n'
+
+    sched_wrapped = (
+        "#pragma cplusplus on\n"
+        "#pragma push\n"
+        "#pragma scheduling off\n"
+        "int drop(void) { return 1; }\n"
+        "#pragma pop\n"
+        "#pragma push\n"
+        "#pragma peephole off\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma pop\n"
+    )
+    cleaned = csource.without(sched_wrapped, ["drop"])
+    assert cleaned == (
+        "#pragma cplusplus on\n"
+        "#pragma push\n"
+        "#pragma peephole off\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma pop\n"
+    )
+
+
+def test_csource_without_keeps_shared_and_file_wide_pragmas():
+    """An opening pragma is only removed when a closer directly below balances it: a shared wrapper around two
+    functions (and any comment above it) survives removing either one, as does a file-wide pragma above the first."""
+    shared_opt = (
+        "// applies to both\n"
+        "#pragma optimization_level 0\n"
+        "int drop(void) { return 1; }\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma optimization_level reset\n"
+    )
+    assert csource.without(shared_opt, ["drop"]) == (
+        "// applies to both\n"
+        "#pragma optimization_level 0\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma optimization_level reset\n"
+    )
+    assert csource.without(shared_opt, ["keep"]) == (
+        "// applies to both\n"
+        "#pragma optimization_level 0\n"
+        "int drop(void) { return 1; }\n"
+        "#pragma optimization_level reset\n"
+    )
+    assert csource.without(shared_opt, ["drop", "keep"]) == ""
+
+    shared_push = (
+        "#pragma push\n"
+        "#pragma scheduling off\n"
+        "int drop(void) { return 1; }\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma pop\n"
+    )
+    assert csource.without(shared_push, ["drop"]) == (
+        "#pragma push\n"
+        "#pragma scheduling off\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma pop\n"
+    )
+
+    file_wide = (
+        "#pragma optimization_level 0\n"
+        "int first(void) { return 1; }\n"
+        "int second(void) { return 2; }\n"
+    )
+    assert csource.without(file_wide, ["first"]) == (
+        "#pragma optimization_level 0\n"
+        "int second(void) { return 2; }\n"
+    )
+
+
 def test_rom_attempt_many_strips_other_definitions(tmp_path, monkeypatch):
     """#420: batch compile_and_diff on a ROM project must judge and save each function with only its own definition,
     not the entire multi-function batch."""
