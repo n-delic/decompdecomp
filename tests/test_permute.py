@@ -919,6 +919,29 @@ def test_a_source_the_project_refuses_is_one_line_in_the_log(tmp_path, caplog, m
     assert net.store.one("SELECT permuted FROM functions WHERE id=1")["permuted"] == permute.MAX_TURNS
 
 
+def test_a_turns_batches_read_the_header_once_per_c(monkeypatch):
+    """Every batch of a turn put the header's macros in and looked its types up again: with a header of 100 KB that was
+    11 s of each batch of 64, of the generator's 30. A turn's batches start from two sources, taking turns."""
+    from decompnet import permuter_gen as g
+
+    read, expand = [], g.expand_macros
+    monkeypatch.setattr(g, "expand_macros", lambda header: read.append(header) or expand(header))
+    g.as_c.cache_clear()
+    first, best = SOURCE, SOURCE.replace("b * 2", "b + b")
+    answers = [g.as_c(HEADER, c) for c in (first, best, first, best)]
+    assert len(read) == 2 and answers[:2] == answers[2:]
+    assert "return b * 2;" in answers[0][2] and "return b + b;" in answers[1][2]
+
+
+def test_a_name_that_is_also_a_variable_or_a_function_gets_no_typedef():
+    from decompnet import permuter_gen as g
+
+    names = g.type_names("struct Plain { int a; };\nstruct Var { int a; };\nstruct Var Var;\nstruct List { int a; };\n"
+                         "extern int List [4];\nstruct Fn { int a; };\nint Fn (void);\n"
+                         "typedef struct Own { int a; } Own;\nstruct Late { struct Plain *p; };\n", "")
+    assert [line.split()[-1] for line in names.splitlines()] == ["Plain;", "Late;"]
+
+
 STORES = "void f(Item *p) {\n  p->y = 0;\n  p->x = 0;\n}\n"
 SWAPPED = "void f(Item *p) {\n  p->x = 0;\n  p->y = 0;\n}\n"
 

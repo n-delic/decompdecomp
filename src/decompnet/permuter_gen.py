@@ -36,6 +36,7 @@ import json
 import random
 import re
 import sys
+from functools import lru_cache
 
 KEEP = 0.6  # decomp-permuter's default chance of building on the last variant instead of starting again
 SOURCE_STARTS = "DECOMPDECOMP_SOURCE_STARTS"  # a typedef put between the header and the source, to find the seam
@@ -533,6 +534,10 @@ def expand_in_source(source: str, definitions: str, types: set[str]) -> str:
     return source
 
 
+_NOT_A_TYPE = re.compile(r"(?<!struct )(?<!union )(?<!enum )(?<!class )\b([A-Za-z_]\w*)\s*[;=\[]")
+_CALLED = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+
+
 def type_names(header: str, source: str) -> str:
     """Typedefs for the names C++ has as types and C doesn't: each struct, union and enum by its own name (unless
     something else is called that, a variable, a function or C's own typedef of it), and `bool`; and for the types
@@ -541,17 +546,16 @@ def type_names(header: str, source: str) -> str:
     text = f"{header}\n{source}"
     untyped = re.sub(r"\btypedef\b[^;{]*;", "", text)  # (a typedef of it may come after its first use: still a type)
 
-    def taken(name: str) -> bool:  # something other than a type is called this (C++'s `T(...)` and `sizeof(T)` are
-        # the type: only the header's functions count)
-        return bool(re.search(rf"(?<!struct )(?<!union )(?<!enum )(?<!class )\b{name}\s*[;=\[]", untyped)
-                    or re.search(rf"\b{name}\s*\(", header))
+    # what something other than a type is called (C++'s `T(...)` and `sizeof(T)` are the type: only the header's
+    # functions count), read once: searching the text again for each name took over a minute for a header of 350 KB
+    taken = {*_NOT_A_TYPE.findall(untyped), *_CALLED.findall(header)}
 
     out = [f"typedef {c} {w};\n" for w, c in CXX_TYPES.items()
            if re.search(rf"\b{w}\b", text) and not re.search(rf"\btypedef\b[^;]*\b{w}\s*;", header)]
     named = set(CXX_TYPES)
     for kind, name in dict.fromkeys(_TAG.findall(text)):
         named.add(name)
-        if not taken(name):
+        if name not in taken:
             out.append(f"typedef {kind.replace('class', 'struct')} {name} {name};\n")
     # where only a type can be: the header's declarations, the source's outside its functions' bodies (inside, `a * b`
     # can be a product), and casts
@@ -559,16 +563,35 @@ def type_names(header: str, source: str) -> str:
     unnamed = [m.group(1) for params in _PARAMETERS.findall(declared) for m in map(_UNNAMED.match, params.split(","))
                if m]
     # `(PDWORD) x`: a name only ever in parentheses before an operand is a type (one used otherwise may be a variable)
-    bare = [n for n in _BARE_CAST.findall(text) if len(re.findall(rf"\b{n}\b", text)) == len(
+    bare = [n for n in dict.fromkeys(_BARE_CAST.findall(text)) if len(re.findall(rf"\b{n}\b", text)) == len(
         re.findall(rf"\(\s*{n}\s*\)", text))]
     # and a body's locals of a type the header doesn't have (the SDK's `WAVEFORMATEX format = {0};`, a type declared
     # where the header doesn't reach): 4% of an Xbox game's near misses stopped at one
     local = [m.group(1) for m in _LOCAL_DECL.finditer(source)]
     for name in dict.fromkeys([*_TYPE_SPOT.findall(declared), *unnamed, *_CAST.findall(text), *bare, *local]):
-        if name not in _C_WORDS and name not in named and not taken(name):
+        if name not in _C_WORDS and name not in named and name not in taken:
             named.add(name)
             out.append(f"typedef int {name};\n")
     return "".join(out)
+
+
+@lru_cache(maxsize=4)  # a turn's batches take turns between two sources: the C it started from and its best so far
+def as_c(header_text: str, source: str) -> tuple[str, Restorer, str]:
+    """A job as pycparser reads it: the source's own preprocessor lines, what puts its words back in a variant, and
+    the header and source in one text. Worked out once per C, like decomp-permuter's parse of it (Candidate keeps the
+    text's tree): done again for every batch, it took longer than the parse."""
+    # the source's own preprocessor lines (autopilot's drafts start with m2c's macros, seeds.M2C_MACROS) go too,
+    # and back in front of each variant for the compiler: kept in, no draft ever parsed (#ifndef M2C_DEFINES)
+    source = plain_c(source)
+    directives = "".join(line + "\n" for line in source.splitlines() if line.lstrip().startswith("#"))
+    header = cxx_as_c(msvc_as_c(plain_c(expand_macros(plain_c(header_text)), directives=False)))
+    own = expand_in_source(plain_c(source, directives=False), f"{plain_c(header_text)}\n{directives}",
+                           declared_types(header))
+    types = declared_types(f"{STAND_INS}{type_names(header, msvc_as_c(own))}{header}")
+    msvc = Restorer(own, types)
+    unit = (f"{STAND_INS}{type_names(header, msvc.source)}{header}\ntypedef int {SOURCE_STARTS};\n"
+            f"{msvc.source}\n")
+    return directives, msvc, unit
 
 
 def main() -> int:
@@ -581,17 +604,7 @@ def main() -> int:
 
     def variants(job: dict):
         name, count = job["function"], int(job["count"])
-        # the source's own preprocessor lines (autopilot's drafts start with m2c's macros, seeds.M2C_MACROS) go too,
-        # and back in front of each variant for the compiler: kept in, no draft ever parsed (#ifndef M2C_DEFINES)
-        source = plain_c(job["source"])
-        directives = "".join(line + "\n" for line in source.splitlines() if line.lstrip().startswith("#"))
-        header = cxx_as_c(msvc_as_c(plain_c(expand_macros(plain_c(job["header"])), directives=False)))
-        own = expand_in_source(plain_c(source, directives=False), f"{plain_c(job['header'])}\n{directives}",
-                               declared_types(header))
-        types = declared_types(f"{STAND_INS}{type_names(header, msvc_as_c(own))}{header}")
-        msvc = Restorer(own, types)
-        unit = (f"{STAND_INS}{type_names(header, msvc.source)}{header}\ntypedef int {SOURCE_STARTS};\n"
-                f"{msvc.source}\n")
+        directives, msvc, unit = as_c(job["header"], job["source"])
         name = msvc.name(name)
         rng = random.Random(job["seed"])
         try:
