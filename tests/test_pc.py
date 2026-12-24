@@ -1392,6 +1392,9 @@ def test_agents_match_functions(pc):
     code = code.replace("{", "{ /* the bounds are included */", 1)  # (other C than it has: a rewrite)
     text = polish("")
     assert "both ends included. */\n" + code.splitlines()[0] in text  # no comment sent: the file's stays
+    with pytest.raises(NetworkError, match="Both bounds count"):  # not touching the definition, it wouldn't land
+        net.readability.submit(agent, slug, clamp, "// Both bounds count.\n\n" + code.replace("the bounds", "bounds"))
+    assert file.read_text() == text
     # only polishing's comments go in: a twin's note or an agent's scratch comment replaced a forked decomp's own
     res = net.attempt(agent, clamp, "// scratch\n" + code.replace("the bounds", "bounds"), slug)
     assert res["matched"], res["text"]
