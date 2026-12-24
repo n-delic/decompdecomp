@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write build.ninja and objdiff.json for this PC (Windows) decompilation, then run `ninja`.
 
-    python tools/configure.py VERSION --msvc DIR [--msvc DIR ...] [--wibo PATH] [--own VERSION=RUNNER,CL,INCLUDE]
+    python tools/configure.py VERSION [--msvc DIR ...] [--wibo PATH] [--own VERSION=RUNNER,CL,INCLUDE]
 
 The build cuts every function out of your copy of the game (orig/, see config/VERSION/functions.json) into objects,
 one per source file (tools/delink.py), and compiles src/ with the game's Visual C++ (run through wibo on Linux and
@@ -37,9 +37,9 @@ ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 parser = argparse.ArgumentParser(description="Writes build.ninja and objdiff.json")
 parser.add_argument("version", help="game version (a directory in config/)")
-parser.add_argument("--msvc", required=True, action="append",
+parser.add_argument("--msvc", default=[], action="append",
                     help="Visual C++ directory (holds 6.0/Bin/CL.EXE, 10.0SP1/Bin/cl.exe, ...); several: the first "
-                         "with MSVC_VERSION")
+                         "with MSVC_VERSION; not needed when every compiler is --own")
 parser.add_argument("--wibo", default="", help="runs the Windows compilers on Linux and macOS")
 parser.add_argument("--own", default=[], action="append",
                     help="a compiler of the user's own (a kit: decompdecomp's kits/): VERSION=RUNNER,CL[,INCLUDE...], "
@@ -85,6 +85,9 @@ def msvc(version: str) -> tuple[str, list[str]]:
     home, cl = next(((h, p) for h in homes for p in (h / "Bin" / "CL.EXE", h / "Bin" / "cl.exe") if p.exists()),
                     (None, None))
     if cl is None:
+        if not args.msvc:
+            sys.exit(f"configure: Visual C++ {version} isn't in any --msvc folder (none was given): check "
+                     "file_compilers.json or MSVC_VERSION")
         sys.exit(f"configure: Visual C++ {version} isn't in {' or '.join(args.msvc)} (file_compilers.json or "
                  "MSVC_VERSION)")
     more = home / INCLUDES
@@ -187,12 +190,15 @@ def main() -> None:
             import ltcg
 
             def compiler_of(source: str):
-                cl, includes = msvc(versions.get(source, MSVC_VERSION))
-                return cl, includes, [*CL_FLAGS, *more.get(source, [])]
+                version = versions.get(source, MSVC_VERSION)
+                cl, includes = msvc(version)
+                # (the runner too: a harness object compiles through what runs its compiler, as its plain object
+                # would; CL_FLAGS and the file's own kept apart, so ltcg.py can keep the file's /Ob if it has one)
+                return cl, includes, CL_FLAGS, more.get(source, []), runner(version)
 
             harness, harness_files = ltcg.write_rules(
                 n, units=list(units), source_of=source_of, build=BUILD, config=CONFIG, compiler_of=compiler_of, py=PY,
-                wibo=args.wibo, headers=headers)
+                headers=headers)
             objs += [(BUILD / Path(s).with_suffix(".obj")).as_posix() for s in sorted(harness)]
         # ---- end of harness mode
         for src in files("src", (".c", ".cpp")):

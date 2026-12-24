@@ -116,7 +116,7 @@ def test_packaged_mac_app_keeps_its_own_bundle(monkeypatch, tmp_path):
     monkeypatch.setenv("DECOMP_PACKAGE", "macos")
     assert "already available" in launcher.install_launcher()
     assert not (tmp_path / "Applications").exists()
-    assert updates.can_apply() == (False, "this decompdecomp was installed as a macOS app: download the new one from https://github.com/n-delic/decompdecomp/releases")
+    assert updates.can_apply() == (False, "this decompdecomp was installed as a macOS app: download the new one from https://github.com/decompteam/decompdecomp/releases")
 
 
 def test_mac_chooser_uses_the_apps_python_and_cancellation_is_empty(monkeypatch):
@@ -197,7 +197,7 @@ def test_mac_installer_skips_linux_packages_and_tracks_upstream(tmp_path):
                             capture_output=True, text=True, env=env, timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
     recorded = calls.read_text()
-    assert "--repo n-delic/decompdecomp" in recorded and "--branch main" in recorded
+    assert "--repo decompteam/decompdecomp" in recorded and "--branch main" in recorded
     assert "setup" in recorded and "shortcut" in recorded
     assert "GTK" not in result.stdout and "sudo" not in result.stdout
 
@@ -241,6 +241,9 @@ def test_finder_can_find_homebrew_uv_without_a_shell_profile(monkeypatch):
 def test_demo_prerequisites_distinguish_path_tools_from_unavailable_compilers(monkeypatch, tmp_path):
     from . import test_consoles
 
+    # gcc-2.7.2-kmc has no build for such a computer, so _missing would count it as unavailable
+    if why := toolchains.unsupported_cpu():
+        pytest.skip(why)
     monkeypatch.setattr(test_consoles, "ZLIB", tmp_path)
     monkeypatch.setattr(toolchains, "installed", lambda tid: {} if tid == "gcc-2.7.2-kmc" else None)
     monkeypatch.setattr(shutil, "which",
@@ -280,6 +283,24 @@ def test_early_ps1_compiler_builds_natively_on_macs(cpu, monkeypatch):
     assert len(parts) == 1 and parts[0]["build"] == "psx-gcc-2.6.3"
     assert all(len(parts[0][key]) == 64 for key in ("sha256", "patches_sha256", "config_guess_sha256", "config_sub_sha256"))
     assert tc.parts_for("linux-x86_64")[0]["url"].endswith("gcc-2.6.3-psx.tar.gz")
+
+
+@pytest.mark.parametrize("cpu", ["arm64", "x86_64"])
+def test_agbcc_builds_natively_on_macs(cpu, monkeypatch):
+    """agbcc and old_agbcc are each built on a Mac from the same pinned source (downloaded once), each its own program;
+    on Linux they come from pret's release, as before."""
+    monkeypatch.setattr(toolchains.wsl, "wanted", lambda: False)
+    monkeypatch.setattr(toolchains, "current_platform", lambda: "macos-" + cpu)
+    agbcc, old = toolchains.get("agbcc"), toolchains.get("old_agbcc")
+    for tc in (agbcc, old):
+        assert tc.supported and not tc.proprietary
+        [part] = tc.parts_for()
+        assert part["build"] == "agbcc" and part["program"] == tc.id and len(part["sha256"]) == 64
+        [linux] = tc.parts_for("linux-x86_64")
+        assert linux["url"].endswith("/release/agbcc.tar.gz") and "build" not in linux
+        assert linux["sha256"] == "bcf0197e3e27d8e08506a142e25fa68ea7f6679a98347a6406804eb3f9ff4d29"
+    assert {k: v for k, v in agbcc.parts_for()[0].items() if k != "program"} == \
+        {k: v for k, v in old.parts_for()[0].items() if k != "program"}
 
 
 @pytest.mark.parametrize("host,expected", [("darwin", "/Applications/Compiler App/python3.12"), ("linux", "python3")])

@@ -370,8 +370,9 @@ def split_function(row, at: int, new_name: str) -> tuple[Ps3Function, Ps3Functio
     return head, tail
 
 
-def function_at(rom: bytes, addr: int, limit: int, name: str) -> Ps3Function | None:
-    """A function the splitter missed at `addr`: the code there to its first return (`rom` is the program itself)."""
+def function_at(rom: bytes, addr: int, limit: int, name: str, exact: bool = False) -> Ps3Function | None:
+    """A function the splitter missed at `addr`: the code there to the first return that zeros follow (`rom` is the
+    program itself). With `exact`, the code runs to `limit` instead (a saved function's end), in the same segment."""
     try:
         elf = ps3elf.parse(rom)
     except RomError:
@@ -381,11 +382,11 @@ def function_at(rom: bytes, addr: int, limit: int, name: str) -> Ps3Function | N
         return None
     off = seg.offset + addr - seg.vaddr
     room = min(limit, seg.vaddr + seg.filesz) - addr
-    if room < 4 or not _words(rom, off, 4)[0]:
+    if room < 4 or not _words(rom, off, 4)[0] or (exact and room != limit - addr):
         return None
     descriptor = ps3elf.module_descriptor(rom, elf)
     ptr = 4 if descriptor is None or descriptor.abi == "ilp32" else 8
-    code = _trim(rom[off:off + _last_end(rom, off, room)])
+    code = rom[off:off + room] if exact else _trim(rom[off:off + _last_end(rom, off, room)])
     toc = descriptor.toc if descriptor else 0
 
     def inside(a: int) -> bool:

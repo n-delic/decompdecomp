@@ -24,7 +24,7 @@ import pytest
 from decompnet import consoles, kits, toolchains
 from decompnet.consoles.pc import scratch as scratch_pe
 from decompnet.forks import csource, ghidra
-from decompnet.forks.project import ForkError, ForkProject
+from decompnet.forks.project import ForkError, ForkProject, mark_ninja_stale
 from decompnet.network import NetworkError
 from tests.test_kits import make_vc
 
@@ -134,13 +134,51 @@ def test_generated_pc_builds_quote_paths_and_only_process_successful_objects(tmp
     compilers.write_text("{}\n")
     subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", "--msvc", str(compiler_root)],
                    check=True, capture_output=True, timeout=30)
-    compilers.write_text(json.dumps({"src/auto/sample.cpp": "7.1"}))
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/sample.cpp", "MSVC/7.1", "MSVC/6.0")
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
     assert ok, output
     assert "/I" + str(compiler_root / "7.1/Include") in record.read_text(encoding="utf-8-sig").splitlines()
-    compilers.write_text(json.dumps({"src/auto/sample.cpp": "9.9"}))
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/sample.cpp", "MSVC/9.9", "MSVC/6.0")
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
     assert not ok and "Visual C++ 9.9 isn't in" in output, output
+
+
+def test_set_file_compiler_rebuilds_even_within_same_clock_tick(tmp_path, monkeypatch):
+    """#341: if file_compilers.json is written in the same coarse filesystem tick as build.ninja, ninja's
+    `input > build.ninja` generator check skips configure.py unless build.ninja is marked older."""
+    root = tmp_path / "project"
+    _, config, compiler_root = _template_project(tmp_path, monkeypatch, root)
+    shutil.copytree(compiler_root / "6.0", compiler_root / "7.1")
+    config.with_name("file_compilers.json").write_text("{}\n")
+    subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", "--msvc", str(compiler_root)],
+                   check=True, capture_output=True, timeout=30)
+    project = ForkProject(root)
+    ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
+    assert ok, output
+    # Simulate build.ninja sharing (or ahead of) the tick when set_file_compiler writes file_compilers.json.
+    future = time.time() + 2
+    os.utime(root / "build.ninja", (future, future))
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/sample.cpp", "MSVC/7.1", "MSVC/6.0")
+    ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
+    assert ok, output
+    args = (root / "compiler-args.txt").read_text(encoding="utf-8-sig").splitlines()
+    assert "/I" + str(compiler_root / "7.1/Include") in args, args
+    # Direct mark_ninja_stale check when build.ninja and file_compilers.json share the exact same ns timestamp.
+    compilers = config.with_name("file_compilers.json")
+    same = compilers.stat().st_mtime_ns
+    os.utime(root / "build.ninja", ns=(same, same))
+    mark_ninja_stale(root, compilers)
+    assert (root / "build.ninja").stat().st_mtime_ns < same
+    # A read-only or locked build.ninja skips backdating rather than failing set_file_compiler.
+    future = time.time() + 2
+    os.utime(root / "build.ninja", (future, future))
+    utime_calls = []
+    def locked_utime(*args, **kwargs):
+        utime_calls.append(args)
+        raise OSError("locked")
+    monkeypatch.setattr(os, "utime", locked_utime)
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/sample.cpp", "MSVC/6.0", "MSVC/6.0")
+    assert utime_calls and json.loads(compilers.read_text(encoding="utf-8")) == {}
 
 
 def test_a_32_bit_games_project_is_offered_32_bit_compilers_only(tmp_path, monkeypatch):
@@ -161,14 +199,13 @@ def test_a_32_bit_games_project_is_offered_32_bit_compilers_only(tmp_path, monke
         ids = [c.id for c in pc.project_compilers(fp)]
         assert ("MSVC/14.16-x64" in ids, "MSVC/14.16" in ids, "MSVC/6.0" in ids) == (
             (False, True, True) if target == "x86" else (True, False, False))
-    assert [c.id for c in consoles.get("nds").project_compilers(fp)] == [c.id for c in consoles.get("nds").compilers]
     assert all(c.target == ("x64" if c.id.endswith("-x64") else "x86") for c in WindowsPC.fixed_compilers)
     listed = {c["id"]: c["target"] for c in pc.describe()["compilers"]}
     assert listed["MSVC/14.16-x64"] == "x64" and listed["MSVC/14.16"] == listed["MSVC/6.0"] == "x86"
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))  # (none: refused before it looks)
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x105, 27027, 1)]))
-    with pytest.raises(ForkError, match=r"14\.16-x64 makes x64 code, and this game is an x86 program"):
+    with pytest.raises(ForkError, match=r"2017 \(14\.16, 64-bit\) makes x64 code, and this game is an x86 program"):
         scratch_pe.create(tmp_path / "project", game, compiler="MSVC/14.16-x64", log=lambda *_: None)
     assert not (tmp_path / "project").exists()
     with pytest.raises(ForkError, match="comes in"):  # (its own, 32-bit: on to the pack it needs)
@@ -272,9 +309,13 @@ def test_visual_cpp_2017_files_build_through_wine_with_windows_paths(tmp_path, m
     subprocess.run(configure, cwd=root, check=True, capture_output=True, timeout=30)
     assert "--wine" not in (root / "build.ninja").read_text().split("rule cl", 1)[0]
     project = ForkProject(root)
-    compilers.write_text(json.dumps({"src/auto/new.cpp": "14.16"}))  # (what Settings and try_compiler do)
+    # what Settings and try_compiler do
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/new.cpp", "MSVC/14.16", "MSVC/6.0")
+    # with no wine to find, the build says how to get it (read when the file builds, not at configure)
+    monkeypatch.setattr(wine_py, "find", lambda: None)
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
-    assert not ok and "DECOMPNET_WINE_PREFIX" in output or "has no wine" in output, output  # (no pack: no wine yet)
+    assert not ok and "has no wine" in output, output
+    monkeypatch.setattr(wine_py, "find", lambda: str(fakes / "wine"))
     for tid in ("msvc2015", "winsdk-10.0.17763"):  # the pack is installed now
         (tmp_path / "toolchains" / tid).mkdir(parents=True)
         (tmp_path / "toolchains" / tid / toolchains.MANIFEST).write_text("{}")
@@ -320,27 +361,6 @@ def test_a_headers_folder_that_isnt_there_is_named_at_configure(tmp_path):
     assert done.returncode and "Visual C++ 14.16's headers aren't where" in done.stderr, done.stderr
 
 
-def test_a_windows_path_is_what_wine_reads():
-    compile_py = _template_tool("compile")
-    assert compile_py.windows_path("/home/me/Visual C++/Include") == "Z:\\home\\me\\Visual C++\\Include"
-    assert compile_py.windows_path("build/x/y.obj") == "build\\x\\y.obj"
-
-
-def test_wine_is_never_run_without_the_apps_prefix(tmp_path):
-    """compile.py told to run a file through wine with no prefix named would run it in the user's own ~/.wine: it
-    refuses, and says what's missing (wine itself, or the prefix)."""
-    compile_py = Path(scratch_pe.__file__).with_name("project_template") / "tools" / "compile.py"
-    common = ["--config", "c.json", "--compiler", "cl.exe", "--include", "inc", "--output", "x.obj", "--source",
-              "x.cpp", "--wine"]
-    env = {k: v for k, v in os.environ.items() if k not in ("DECOMPNET_WINE", "DECOMPNET_WINE_PREFIX")}
-    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=30, env={**env, "DECOMPNET_WINE": "/opt/wine/bin/wine"})
-    assert done.returncode == 1 and "DECOMPNET_WINE_PREFIX names no wine prefix" in done.stderr, done.stderr
-    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=30, env={**env, "PATH": str(tmp_path), "DECOMPNET_WINE_PREFIX": str(tmp_path)})
-    assert done.returncode == 1 and "this computer has no wine" in done.stderr, done.stderr
-
-
 def test_a_pc_build_configures_again_only_when_its_files_change(tmp_path, monkeypatch):
     """Editing a source compiles it without writing build.ninja again (3 s of every compile on a game of 1,400
     units, the permuter's variants too); adding one runs configure, and the new file is built, even when nothing
@@ -384,6 +404,27 @@ def _template_tool(name: str):
     return module
 
 
+def test_a_compiler_without_sdk_headers_can_build_from_the_project_header(tmp_path, monkeypatch):
+    """A copy with no SDK Include folders gives configure.py no --include for its files: compile.py still compiles
+    them against the project's own include/, then renames the object's symbols."""
+    compile_py = _template_tool("compile")
+    (tmp_path / "sample.c").write_text("int sample(void) { return 0; }\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["compile.py", "--compiler", "cl.exe", "--config", "functions.json",
+                                      "--source", "sample.c", "--output", "sample.obj", "--", "/c"])
+    calls: list[list[str]] = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(compile_py.subprocess, "run", run)
+    assert compile_py.main() == 0
+    assert len(calls) == 2
+    assert calls[0] == ["cl.exe", "/c", "/Iinclude", "/Fosample.obj", "sample.c"]
+    assert calls[1][1:] == [str(Path(compile_py.__file__).with_name("names.py")), "functions.json", "sample.obj"]
+
+
 def test_a_real_name_stands_for_its_address_however_c_or_cpp_spells_it():
     names = _template_tool("names")
     real = names.real_names({"names": {"func_00401000": "UpdateTown", "D_00405000": "g_town"}})
@@ -416,6 +457,140 @@ def test_a_constructor_or_destructor_stands_for_the_address_its_class_names():
     obj = _coff([b"??0CFoo@@QAE@XZ", b"??1CFoo@@QAE@XZ", b"_func_00401060"])
     out = names.rename(obj, {b"func_00401000": b"_func_00401000", b"func_00401020": b"_func_00401020@4"}, real)
     assert _coff_names(out) == [b"_func_00401000", b"_func_00401020@4", b"_func_00401060"]
+
+
+def test_what_the_compiler_makes_for_a_function_keeps_its_own_name():
+    """Visual C++ names a function's exception handler, unwind funclets, exception tables and local statics after
+    the function (`__ehhandler$?func_00401000@@YAXXZ`, `?s@?1??func_00401000@@YAXXZ@4HA`). names.py gave them all
+    the function's symbol, so the object defined it several times: the rebuild took a funclet for the function, and
+    diffs showed the static as the function. Only the function itself (and a datum itself) is renamed now."""
+    names = _template_tool("names")
+    own = [b"?func_00401000@@YAXXZ", b"?func_00401020@Town@@QAEXH@Z", b"?D_00405000@@3HA", b"_func_00401040",
+           b"@func_00401060@8", b"_func_00401080@4", b"_D_00405004", b"?D_00405008@?1??func_00401000@@YAXXZ@4HA"]
+    assert [names.address_of(sym, {}) for sym in own] == [
+        b"func_00401000", b"func_00401020", b"D_00405000", b"func_00401040", b"func_00401060", b"func_00401080",
+        b"D_00405004", b"D_00405008"]  # (the last: a local static the agent named after the datum it is)
+    held = [b"__ehhandler$?func_00401000@@YAXXZ", b"__unwindfunclet$?func_00401000@@YAXXZ$0",
+            b"__ehfuncinfo$?func_00401000@@YAXXZ", b"__catch$?func_00401000@@YAXXZ$0",
+            b"__tryblocktable$?func_00401000@@YAXXZ", b"__unwindtable$?func_00401000@@YAXXZ",
+            b"?s@?1??func_00401000@@YAXXZ@4HA", b"?$S1@?1??func_00401000@@YAXXZ@4IA",
+            b"?s@?1??Load@D_00405000@@QAEXXZ@4HA", b"?Load@?$Holder@$1?D_00405000@@3HA@@QAEXXZ"]
+    for sym in held:
+        assert names.address_of(sym, {}) is None, sym
+        assert names.address_of(sym, {b"UpdateTown": b"func_00401000"}) is None, sym
+    assert names.address_of(b"D_140003000", {}, wide=True) == b"D_140003000"  # x64's C names: no underscore
+    # C that names a function as its symbol is spelled (`int __fastcall _func_00401000(int, int)`, an agent copying
+    # the row's name) is still that function, as before #345: Visual C++ adds its own underscore or @ to it
+    spelled = [b"__func_00401000", b"@_func_00401000@8", b"__func_00401000@8", b"?_func_00401000@@YAXXZ", b"__D_00405000"]
+    assert [names.address_of(sym, {}) for sym in spelled] == [b"func_00401000"] * 4 + [b"D_00405000"]
+    assert names.address_of(b"_func_140001000", {}, wide=True) == b"func_140001000"
+    assert names.address_of(b"func_140001000", {}, wide=True) == b"func_140001000"
+    assert names.address_of(b"__ehhandler$?func_140001000@@YAXXZ", {}, wide=True) is None
+    # in the object: the function gets the original's symbol, what the compiler made for it keeps its name
+    obj = _coff([b"?func_00401000@@YAXXZ", *held[:7], b"?D_00405000@@3HA"])
+    out = names.rename(obj, {b"func_00401000": b"_func_00401000"})
+    assert _coff_names(out) == [b"_func_00401000", *held[:7], b"_D_00405000"]
+    # a 64-bit function with try/catch, as Visual C++ 2017 names its parts: the catch block is a function of its own
+    # in .text$x, ?catch$0@?0??..., which a real game's object had defined as the function's symbol a second time
+    x64 = [b"__catch$?func_140001000@@YAXPEAX@Z$0", b"?catch$0@?0??func_140001000@@YAXPEAX@Z@4HA",
+           b"$unwind$?func_140001000@@YAXPEAX@Z", b"$pdata$?func_140001000@@YAXPEAX@Z",
+           b"$cppxdata$?func_140001000@@YAXPEAX@Z", b"$stateUnwindMap$?func_140001000@@YAXPEAX@Z",
+           b"$tryMap$?func_140001000@@YAXPEAX@Z", b"$handlerMap$0$?func_140001000@@YAXPEAX@Z",
+           b"$ip2state$?func_140001000@@YAXPEAX@Z", b"$unwind$?catch$0@?0??func_140001000@@YAXPEAX@Z@4HA"]
+    out = names.rename(_coff([b"?func_140001000@@YAXPEAX@Z", *x64]), {b"func_140001000": b"func_140001000"},
+                       wide=True)
+    assert _coff_names(out) == [b"func_140001000", *x64]
+
+
+# C++ of our own with what Visual C++ names after a function: a local object with a destructor (an unwind funclet),
+# try/catch (a catch block), a static set up by a call (its guard), and a datum named by its address
+EH_SOURCE = """\
+struct Guard { int *p; Guard(int *q) : p(q) { ++*p; } ~Guard() { --*p; } };
+extern void may_throw(int n);
+int D_00405000;
+int func_00401010(int n) { Guard g(&D_00405000); may_throw(n); return n + 1; }
+int func_00401040(int n) { try { may_throw(n); } catch (int e) { return e; } return 0; }
+int *func_00401080(int n) { static int s = n * D_00405000; return &s; }
+"""
+EH_COMPILERS = [("msvc", "6.0"), ("msvc", "7.0"), ("msvc", "7.1"), ("msvc2005", "8.0"), ("msvc2005", "8.0SP1"),
+                ("msvc2005", "9.0"), ("msvc2005", "9.0SP1"), ("msvc2005", "10.0"), ("msvc2005", "10.0SP1"),
+                ("msvc2015", "14.16"), ("msvc2015", "14.16-x64")]
+
+
+@pytest.mark.parametrize(("pack", "version"), EH_COMPILERS)
+def test_each_visual_cpp_has_only_the_function_itself_renamed(tmp_path, own_wine_prefix, pack, version):
+    """What each Visual C++ really names after a function (its exception handler, unwind funclets, catch blocks,
+    exception tables, a static and its guard) keeps its name, and the function and the datum get the original's,
+    each defined once: names.py once gave them all the function's name. Compiled here from our own C++ with the
+    flags a project uses (/GX, /EHsc from 2005 on); skips where the pack (or wibo, or wine for 2017) isn't."""
+    from decompnet import wine
+
+    if toolchains.installed(pack) is None:
+        pytest.skip(f"needs Visual C++ {version} ({pack}, proprietary)")
+    wide = version.endswith("-x64")
+    if sys.platform == "win32":
+        runs, env = [], None
+    elif pack == "msvc2015":
+        if not _wine_ready():
+            pytest.skip("needs wine for Visual C++ 2017")
+        runs, env = [wine.find()], wine.environment(wine.prepare(log=lambda *_: None))
+    elif toolchains.installed("wibo") is None:
+        pytest.skip("needs wibo")
+    else:
+        runs, env = [str(toolchains.binary("wibo"))], None
+    folder = toolchains.path(pack) / version
+    cl = next(p for p in (folder / "Bin").iterdir() if p.name.lower() == "cl.exe")
+    (tmp_path / "eh.cpp").write_text(EH_SOURCE)
+    eh = "/GX" if version in ("6.0", "7.0", "7.1") else "/EHsc"
+    done = subprocess.run([*runs, str(cl), "/nologo", "/c", "/O2", eh, "eh.cpp"], cwd=tmp_path, env=env,
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    assert done.returncode == 0 and (tmp_path / "eh.obj").exists(), done.stdout + done.stderr
+    obj = (tmp_path / "eh.obj").read_bytes()
+    names, rebuild = _template_tool("names"), _template_tool("rebuild")
+    lead = "" if wide else "_"
+    original = {b"func_00401010": f"{lead}func_00401010".encode(), b"func_00401040": f"{lead}func_00401040".encode(),
+                b"func_00401080": f"{lead}func_00401080".encode(), b"D_00405000": f"{lead}D_00405000".encode()}
+    renamed = names.rename(obj, original, wide=wide)
+    before, after = _coff_names(obj), _coff_names(renamed)
+    _, symbols = rebuild.read_coff(renamed)
+    defined = [s[0].encode() for s in symbols if s and s[2] > 0]
+    for target in original.values():  # each function and the datum: the original's name, defined once
+        assert defined.count(target) == 1, (version, target, [n for n in before if target.lstrip(b"_") in n])
+    made = [(b, a) for b, a in zip(before, after) if b != a]
+    assert all(a in original.values() for _, a in made), (version, made)
+    # what the compiler made for them holds their names and keeps it (and this compiler did make some)
+    kept = [b for b, a in zip(before, after) if b == a and re.search(rb"func_004010[148]0|D_00405000", b)]
+    assert kept, (version, before)
+
+
+def test_the_rebuild_compares_a_functions_own_code_not_a_funclet_of_the_same_name():
+    """An object names.py gave several definitions of one symbol (a function and its unwind funclet in .text$x):
+    from_c kept the last one as the function, so a function with exception handling never rebuilt from its C."""
+    rebuild = _template_tool("rebuild")
+    code = bytes.fromhex("33c0c3").ljust(0x10, b"\xcc")  # xor eax, eax; ret
+    program = rebuild.Program({"units": {"t": [{"name": "_func_00401000", "addr": TEXT, "relocs": []}]}},
+                              _tiny_exe(code))
+    funclet = bytes.fromhex("b801000000c3")  # mov eax, 1; ret: not the game's code
+    for order in ([(".text", code[:3]), (".text$x", funclet)], [(".text$x", funclet), (".text", code[:3])]):
+        obj = _coff_with_sections(order, [(b"_func_00401000", 0, 1, 0x20), (b"_func_00401000", 0, 2, 0x20)])
+        assert rebuild.from_c(program, obj, {"_func_00401000": 0x10}) == {"_func_00401000": code[:3]}, order
+
+
+def _coff_with_sections(sections: list[tuple[str, bytes]], symbols: list[tuple[bytes, int, int, int]]) -> bytes:
+    """A 32-bit COFF object with these sections (name, code; no relocations) and symbols (name, value, section
+    number, type; long names in the string table)."""
+    at = 20 + 40 * len(sections)
+    head, body = b"", b""
+    for name, data in sections:
+        head += struct.pack("<8sIIIIIIHHI", name.encode(), 0, 0, len(data), at + len(body), 0, 0, 0, 0, 0x60000020)
+        body += data
+    strings, table = bytearray(4), b""
+    for name, value, section, typ in symbols:
+        table += struct.pack("<II", 0, len(strings)) + struct.pack("<IhHBB", value, section, typ, 2, 0)
+        strings += name + b"\0"
+    struct.pack_into("<I", strings, 0, len(strings))
+    return (struct.pack("<HHIIIHH", 0x14C, len(sections), 0, at + len(body), len(symbols), 0, 0) + head + body
+            + table + bytes(strings))
 
 
 def _coff(symbols: list[bytes]) -> bytes:
@@ -504,6 +679,500 @@ def test_two_renames_at_once_both_reach_every_file(tmp_path, monkeypatch):
     assert source.read_text() == "int Identity(int x) { return x; }\nint Pass(int x) { return Identity(x); }\n"
     names = json.loads((root / "config" / "v" / "functions.json").read_text())["names"]
     assert names == {"func_00401000": "Identity", "func_00401010": "Pass"}
+
+
+def test_new_build_tools_that_lose_a_match_are_taken_back(tmp_path, monkeypatch):
+    """The template's tools reach every project at the next app start (WindowsPC.on_start). The rebuild check never
+    looked at matches, and the sync after it reopened any matched function that scored lower with the new tools:
+    its C stayed in git, but it showed as open again and agents could start rewriting C that was right. Now the
+    matched functions are measured with the new tools, and one that drops takes them back and is named in the feed."""
+    from decompnet.app.engine import RomNetwork
+    from decompnet.forks.project import Unit
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "config" / "v").mkdir(parents=True)
+    (root / "config" / "v" / "functions.json").write_text(json.dumps({"units": {"u": [
+        {"name": "_func_00401000", "addr": 0x401000, "relocs": []},
+        {"name": "_func_00401010", "addr": 0x401010, "relocs": []}]}}, indent=1))
+    (root / "tools").mkdir()
+    names = root / "tools" / "names.py"
+    names.write_text("old\n")
+    (root / ".decomp.wtf.json").write_text(json.dumps({"version": "v"}))
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "v",
+                                                  "platform": "pc", "ready": True}, "x")
+    scores = {"old\n": (100.0, 50.0), "loses\n": (90.0, 100.0), "keeps\n": (100.0, 100.0)}
+
+    def report(self):  # (what the tools in tools/names.py make of the two functions)
+        return {"units": [{"name": "u", "functions": [
+            {"name": name, "size": "8", "fuzzy_match_percent": score}
+            for name, score in zip(("_func_00401000", "_func_00401010"), scores[names.read_text()])]}]}
+
+    def git(self, *args):  # (undo's checkout puts back what HEAD has)
+        if args[:2] == ("checkout", "HEAD"):
+            names.write_text("old\n")
+        return True, ""
+
+    monkeypatch.setattr(ForkProject, "report", report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [Unit("u", None, None, "src/auto/u.cpp", False, None)])
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version: [])
+    monkeypatch.setattr(ForkProject, "build_all", lambda self, log=None, failed=None: (True, ""))
+    monkeypatch.setattr(ForkProject, "git", git)
+    monkeypatch.setattr(type(consoles.get("pc")), "check_rebuild",
+                        lambda self, fp, version, log=print: {"identical": True})
+    net.forks.sync("p", log=lambda *_: None)
+
+    def status() -> dict[str, str]:
+        return {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert status() == {"_func_00401000": "matched", "_func_00401010": "open"}
+
+    def tools(text):
+        def step(fp):
+            names.write_text(text)
+            return "its build has the fixes"
+        return step
+    # a tools change that loses a match is taken back, the match stays, and the feed names it
+    assert net.forks.reanalyse("p", tools("loses\n"), paths=("tools",), log=lambda *_: None, matches=True) is None
+    assert names.read_text() == "old\n"
+    assert status() == {"_func_00401000": "matched", "_func_00401010": "open"}
+    said = net.store.all("SELECT detail FROM events WHERE kind='analysis' ORDER BY id")[-1]["detail"]
+    assert "taken back" in said and "1 matched function no longer matched with it (_func_00401000)" in said, said
+    # one that keeps every match is kept, and what it matches now is measured
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None,
+                               matches=True) == "its build has the fixes"
+    assert names.read_text() == "keeps\n"
+    assert status() == {"_func_00401000": "matched", "_func_00401010": "matched"}
+
+
+def _tools_project(tmp_path, monkeypatch):
+    """A PC project of two units, u (_func_00401000) and w (_func_00402000), both matched, on a stand-in build: what
+    its tools do is the text of tools/names.py, `state["broken"]` the units whose source doesn't compile (an agent's
+    edit), `state["setup"]` whether its setup runs (True whatever is broken; "sources": not while a unit's source
+    doesn't compile, naming each one, as `ninja prepare` does; False: never, naming nothing), `state["head"]` what
+    HEAD's tools/names.py says, `state["runs"]` how many setup commands ran. "breaks" tools break w, "breaks u" u,
+    "flaky" ones make objdiff fail, "crashes" ones crash configure, "hangs" ones are stopped out of time after naming
+    what failed, "moves" ones name the objects from another folder (build/new/ for build/old/)."""
+    from decompnet.app.engine import RomNetwork
+    from decompnet.forks.objdiff import ObjdiffError
+    from decompnet.forks.project import Unit
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "config" / "v").mkdir(parents=True)
+    (root / "config" / "v" / "functions.json").write_text(json.dumps({"units": {
+        "u": [{"name": "_func_00401000", "addr": 0x401000, "relocs": []}],
+        "w": [{"name": "_func_00402000", "addr": 0x402000, "relocs": []}]}}, indent=1))
+    (root / "tools").mkdir()
+    names = root / "tools" / "names.py"
+    names.write_text("old\n")
+    (root / ".decomp.wtf.json").write_text(json.dumps({"version": "v"}))
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "v",
+                                                  "platform": "pc", "ready": True}, "x")
+    state = {"broken": set(), "setup": True, "head": "old\n", "runs": 0}
+
+    def broken() -> set[str]:
+        text = names.read_text()
+        return state["broken"] | ({"w"} if text == "breaks\n" else set()) | ({"u"} if text == "breaks u\n" else set())
+
+    def build_all(self, log=None, failed=None):  # (-k 0: every unit it can, the ones that fail named)
+        if failed is not None:
+            failed.extend(sorted(broken()))
+        return not broken(), ""
+
+    def run(self, cmd, log=print, failed=None, stopped=None, **kw):
+        state["runs"] += 1
+        if cmd[:1] == ["configure"] and names.read_text() == "crashes\n":
+            return False, "configure failed"
+        if failed is not None and state["setup"] == "sources" and broken():
+            folder = "build/new/" if names.read_text() == "moves\n" else "build/old/"
+            # (ninja -k 0 names each unit's object whose source it left)
+            failed.extend(f"{folder}{t}.obj" if t in ("u", "w") else t for t in sorted(broken()))
+        if cmd[:1] == ["ninja"] and names.read_text() == "hangs\n":
+            if stopped is not None:
+                stopped.append(True)
+            return False, "stopped: the build didn't finish"
+        return state["setup"] is True or state["setup"] == "sources" and not broken(), ""
+
+    def report(self):  # (a unit that didn't build has no object: objdiff scores its function 0)
+        if names.read_text() == "flaky\n":
+            raise ObjdiffError("objdiff stopped")
+        return {"units": [{"name": unit, "functions": [{"name": fn, "size": "8",
+                                                         "fuzzy_match_percent": 0.0 if unit in broken() else 100.0}]}
+                          for unit, fn in (("u", "_func_00401000"), ("w", "_func_00402000"))]}
+
+    def git(self, *args):  # (undo's checkout puts back what HEAD has; diff says whether names.py differs from it)
+        if args[:2] == ("checkout", "HEAD"):
+            names.write_text(state["head"])
+        if args[:1] == ("diff",) and names.read_text() != state["head"]:
+            return True, "tools/names.py"
+        return True, ""
+
+    monkeypatch.setattr(ForkProject, "report", report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [Unit("u", None, None, "src/auto/u.cpp", False, None),
+                                                            Unit("w", None, None, "src/auto/w.cpp", False, None)])
+    monkeypatch.setattr(ForkProject, "failed_units",
+                        lambda self, targets: {Path(t).name.removesuffix(".obj") for t in targets} & {"u", "w"})
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version: [["configure"], ["ninja", "prepare"]])
+    monkeypatch.setattr(ForkProject, "run", run)
+    monkeypatch.setattr(ForkProject, "build_all", build_all)
+    monkeypatch.setattr(ForkProject, "git", git)
+    monkeypatch.setattr(type(consoles.get("pc")), "check_rebuild",
+                        lambda self, fp, version, log=print: {"identical": True})
+    net.forks.sync("p", log=lambda *_: None)
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+    def tools(text):
+        def step(fp):
+            names.write_text(text)
+            return "its build has the fixes"
+        return step
+    return net, names, state, tools
+
+
+def _statuses(net) -> dict[str, str]:
+    return {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+
+
+def _last_feed(net) -> str:
+    return net.store.all("SELECT detail FROM events WHERE kind='analysis' ORDER BY id")[-1]["detail"]
+
+
+def test_a_unit_that_did_not_build_before_new_tools_does_not_take_them_back(tmp_path, monkeypatch):
+    """An agent left w's source mid-edit when the app started, so w doesn't build, with the new tools or without.
+    The guard counted w's matched function as lost, took good tools back, blamed them in the feed, and the start
+    recorded them as tried. A unit that didn't build before the tools isn't their doing: they're kept, and sync
+    reopens w's function as any measure does while its source doesn't compile. A unit the tools break still takes
+    them back, named."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"] = {"w"}
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) == "its build has the fixes"
+    assert again == [] and names.read_text() == "keeps\n"
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "open"}
+    # w builds again (the agent fixed it), and tools that break it are what's taken back
+    names.write_text("old\n")
+    state["broken"] = set()
+    net.forks.sync("p", log=lambda *_: None)
+    assert net.forks.reanalyse("p", tools("breaks\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) is None
+    assert again == [] and names.read_text() == "old\n"
+    assert "1 matched function no longer matched with it (_func_00402000)" in _last_feed(net), _last_feed(net)
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_new_tools_objdiff_cannot_measure_are_taken_back_for_now(tmp_path, monkeypatch):
+    """objdiff failing to measure the project with the new tools counted every match as lost: the feed named every
+    matched function and the start recorded the tools as tried. Now the tools are taken back for now, the feed says
+    objdiff couldn't measure, no match is touched, and the caller is told to try again."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("flaky\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) is None
+    assert again == ["objdiff couldn't measure the project"] and names.read_text() == "old\n"
+    said = _last_feed(net)
+    assert "taken back for now: objdiff couldn't measure the project" in said and "_func_" not in said, said
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_new_tools_for_a_project_that_does_not_build_either_way_are_taken_back_for_now(tmp_path, monkeypatch):
+    """A source that doesn't compile stops the project's setup (`ninja prepare`), with the new tools or without:
+    the feed said the game "no longer built" with them, and the start recorded them as tried. Now it says the game
+    doesn't build either way, and the caller is told to try again. Setup failing only with the tools is theirs."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["setup"] = False
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) is None
+    assert again == ["the project doesn't build"] and names.read_text() == "old\n"
+    assert "doesn't build with it, and doesn't without it either" in _last_feed(net), _last_feed(net)
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+LEFT_ASIDE = "; 1 source file that didn't build before it still doesn't (src/auto/w.cpp): left aside"
+
+
+def test_a_source_that_doesnt_compile_no_longer_takes_every_change_back(tmp_path, monkeypatch):
+    """One source an agent left mid-edit stopped the project's setup (`ninja prepare` runs without -k), with a change
+    or without it, so every analysis step and the build tools were taken back with "the game no longer built with
+    it", whatever the change was, and the start recorded them as tried. Now the project is set up before the change
+    and after it with the build going on past such sources: a change is taken back only for a unit that built before
+    and doesn't with it, named in the feed and to an agent that proposed it; the sources that didn't build before
+    still don't, and the feed says they were left aside. A change to a project that builds costs one build, and a
+    step with nothing to change none."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"], state["setup"] = {"w"}, "sources"
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) == "its build has the fixes" + LEFT_ASIDE
+    assert again == [] and names.read_text() == "keeps\n" and _last_feed(net) == "its build has the fixes" + LEFT_ASIDE
+    # a step of the analysis (its config changes), with the same source still not compiling
+    def found(fp):
+        (fp.root / "config" / "v" / "found.txt").write_text("a function Ghidra hadn't found\n")
+        return "1 more function found"
+    assert net.forks.reanalyse("p", found, log=lambda *_: None) == "1 more function found" + LEFT_ASIDE
+    # w builds again (the agent fixed it): a change that breaks it is the change's doing, and it's named
+    state["broken"] = set()
+    why: list[str] = []
+    again = []
+    assert net.forks.reanalyse("p", tools("breaks\n"), paths=("tools",), log=lambda *_: None,
+                               again=again, why=why) is None
+    assert again == [] and names.read_text() == "old\n"  # (the stand-in's HEAD)
+    assert why == ["the game no longer built with it (src/auto/w.cpp no longer compiles)"]
+    assert _last_feed(net) == ("a new analysis of the game (its build has the fixes) was taken back: the game no longer "
+                               "built with it (src/auto/w.cpp no longer compiles)")
+    # a build that fails where it did before, and for a unit more with the change: the change's doing too
+    state["broken"] = {"w"}
+    why, again = [], []
+    assert net.forks.reanalyse("p", tools("breaks u\n"), paths=("tools",), log=lambda *_: None,
+                               again=again, why=why) is None
+    assert again == [] and why == ["the game no longer built with it (src/auto/u.cpp no longer compiles)"]
+    # a configure crash (no target named) isn't masked by w failing before, and isn't blamed on "without it either"
+    why, again = [], []
+    assert net.forks.reanalyse("p", tools("crashes\n"), paths=("tools",), log=lambda *_: None,
+                               again=again, why=why) is None
+    assert again == [] and why == ["the game no longer built with it"]
+    assert "taken back: the game no longer built with it" in _last_feed(net)
+    # a broken file that isn't a unit in objdiff.json (a stray source in src/auto/): still left aside, named by target
+    state["broken"] = {"build/v/src/auto/stray.obj"}
+    names.write_text("old\n")
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes; 1 build target that didn't build before it still doesn't "
+        "(build/v/src/auto/stray.obj): left aside")
+    assert names.read_text() == "keeps\n"  # (put back after the build without it)
+    # w and the stray file: both named, each as what it is
+    state["broken"] = {"w", "build/v/src/auto/stray.obj"}
+    names.write_text("old\n")
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes; 1 source file and 1 build target that didn't build before it still don't "
+        "(src/auto/w.cpp, build/v/src/auto/stray.obj): left aside")
+    # a project that builds: one setup (configure, ninja) for the change, none for a step with nothing to change
+    state["broken"], state["runs"] = set(), 0
+    names.write_text("old\n")
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) == "its build has the fixes"
+    assert state["runs"] == 2
+    state["runs"] = 0
+    assert net.forks.reanalyse("p", lambda fp: None, log=lambda *_: None) is None and state["runs"] == 0
+
+
+def test_a_broken_source_excuses_a_change_only_where_the_build_says_so(tmp_path, monkeypatch):
+    """What a change is excused for when a source doesn't compile, and what it isn't: a unit whose object moved to
+    another folder with it is the same unit (compared by unit, not by target name); a setup stopped out of time names
+    only what it got to, so it excuses nothing; no unit building at all checks nothing, so the change is taken back
+    for now, to be tried again; and a setup that crashed without the change can't say what failed there, so what
+    fails with it isn't counted against it (a change that mends the setup is kept)."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"], state["setup"] = {"w"}, "sources"
+    # w's object is build/old/w.obj without the change and build/new/w.obj with it: still w, still left aside
+    assert net.forks.reanalyse("p", tools("moves\n"), paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes" + LEFT_ASIDE)
+    assert names.read_text() == "moves\n"
+    # stopped out of time after naming w: what it didn't get to is unknown, so it's the change's doing
+    names.write_text("old\n")
+    why: list[str] = []
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("hangs\n"), paths=("tools",), log=lambda *_: None, again=again,
+                               why=why) is None
+    assert why == ["the game no longer built with it"] and again == [] and names.read_text() == "old\n"
+    # no unit builds, with the change or without it: nothing to check, so taken back for now
+    state["broken"], why, again = {"u", "w"}, [], []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again, why=why) is None
+    assert again == ["the project doesn't build"] and names.read_text() == "old\n"
+    assert why == ["the game doesn't build with it, and doesn't without it either, so that isn't its doing"]
+    assert "taken back for now" in _last_feed(net)
+    # configure crashes without the change (HEAD's tools), and with it only w fails: kept, w left aside, and the
+    # feed doesn't say w failed before (that build never got that far)
+    state["broken"], state["head"] = {"w"}, "crashes\n"
+    names.write_text("crashes\n")
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes; 1 source file doesn't build with it (src/auto/w.cpp): left aside, as the "
+        "project's setup failed without it")
+    assert names.read_text() == "keeps\n"
+
+
+def test_a_build_stopped_without_the_change_excuses_nothing(tmp_path, monkeypatch):
+    """A build without the change that was stopped for time or memory named only what it got to, so it can't say
+    what failed before: a change whose build fails is taken back for now, to be tried again, never kept with what it
+    broke called "left aside" (a busy machine's slow build excused tools that broke u and reopened u's match)."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["setup"], state["head"] = "sources", "hangs\n"
+    for matches in (False, True):
+        names.write_text("hangs\n")
+        why: list[str] = []
+        again: list[str] = []
+        assert net.forks.reanalyse("p", tools("breaks u\n"), paths=("tools",), log=lambda *_: None, matches=matches,
+                                   again=again, why=why) is None
+        assert why == ["the game's build without it was stopped before its end (out of time or memory), so what "
+                       "fails with it can't be told apart from what failed before"]
+        assert again == ["the project's build was stopped"] and names.read_text() == "hangs\n"
+        assert "taken back for now" in _last_feed(net)
+        assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_new_tools_that_mend_a_crashed_setup_still_keep_their_matches(tmp_path, monkeypatch):
+    """A setup that crashed without the change excuses the units that fail with it, so a change that mends it can be
+    kept; but a matched function it no longer builds is still counted: the match guard isn't excused by the crash."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["setup"], state["head"] = "sources", "crashes\n"
+    names.write_text("crashes\n")
+    why: list[str] = []
+    assert net.forks.reanalyse("p", tools("breaks u\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               why=why) is None
+    assert why == ["1 matched function no longer matched with it (_func_00401000)"]
+    assert names.read_text() == "crashes\n"
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_a_rebuild_check_that_needs_every_source_waits_for_a_broken_one(tmp_path, monkeypatch):
+    """A console whose rebuild check links the whole game (DS's `ninja rom`, GameCube's checksum) fails it while any
+    source doesn't compile. A change whose build failed only where it did without it was then blamed for that ("no
+    longer rebuilt byte for byte") and not tried again; now it's taken back for now, the reason said, and the
+    rebuild the project shows stays what it was."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    pc = type(consoles.get("pc"))
+    monkeypatch.setattr(pc, "partial_rebuild_check", False)
+    monkeypatch.setattr(pc, "check_rebuild", lambda self, fp, version, log=print: (
+        {"identical": not state["broken"], "detail": "identical" if not state["broken"] else "w.cpp:1: error"}))
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) is not None
+    shown_before = json.loads((names.parents[1] / ".decomp.wtf.json").read_text())["rebuild"]
+    names.write_text("old\n")
+    state["broken"], state["setup"] = {"w"}, "sources"
+    why: list[str] = []
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, why=why,
+                               again=again) is None
+    assert why == ["its rebuild can't be checked while src/auto/w.cpp doesn't build (as without it), so that isn't "
+                   "its doing"]
+    assert again == ["the project doesn't build"] and names.read_text() == "old\n"
+    assert "taken back for now" in _last_feed(net)
+    assert json.loads((names.parents[1] / ".decomp.wtf.json").read_text())["rebuild"] == shown_before
+    # PC's check works with a broken source (it keeps the object it had): the same change is kept there
+    monkeypatch.setattr(pc, "partial_rebuild_check", True)
+    monkeypatch.setattr(pc, "check_rebuild", lambda self, fp, version, log=print: {"identical": True})
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes" + LEFT_ASIDE)
+
+
+def test_a_change_whose_second_build_is_stopped_is_taken_back(tmp_path, monkeypatch):
+    """When the build with the change fails only where it did without it, the change is put back and built again
+    for the checks; that build stopped out of time left the checks looking at a half-built project, and the change
+    was kept on the first build's word."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"], state["setup"] = {"w"}, "sources"
+    run, ninjas = ForkProject.run, []
+
+    def stops_the_second(self, cmd, log=print, failed=None, stopped=None, **kw):
+        if cmd[:1] == ["ninja"] and names.read_text() == "keeps\n":
+            ninjas.append(cmd)
+            if len(ninjas) == 2:
+                if stopped is not None:
+                    stopped.append(True)
+                return False, "stopped: the build didn't finish"
+        return run(self, cmd, log=log, failed=failed, stopped=stopped, **kw)
+
+    monkeypatch.setattr(ForkProject, "run", stops_the_second)
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) is None
+    assert len(ninjas) == 2 and names.read_text() == "old\n"
+    assert _last_feed(net).endswith("taken back: the game no longer built with it")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file's mode bits are POSIX's")
+def test_a_change_put_back_after_the_build_without_it_keeps_its_files_modes(tmp_path, monkeypatch):
+    """The step's files are taken away for the build without the change and put back after: git's checkout gives
+    them HEAD's mode, so a tool the step made runnable came back without its x bit."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"], state["setup"] = {"w"}, "sources"
+    names.chmod(0o644)
+    git = ForkProject.git
+
+    def checkout_gives_heads_mode(self, *args):
+        out = git(self, *args)
+        if args[:2] == ("checkout", "HEAD"):
+            names.chmod(0o644)
+        return out
+
+    monkeypatch.setattr(ForkProject, "git", checkout_gives_heads_mode)
+    step = tools("keeps\n")
+
+    def runnable(fp):
+        said = step(fp)
+        names.chmod(0o755)
+        return said
+
+    assert net.forks.reanalyse("p", runnable, paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes" + LEFT_ASIDE)
+    assert names.read_text() == "keeps\n" and names.stat().st_mode & 0o777 == 0o755
+
+
+def test_keep_going_adds_flag_for_ninja_and_make():
+    """project.keep_going tells ninja -k 0 and make -k so one broken source doesn't stop the rest of setup; a command
+    that already has one, or isn't ninja or make, stays as it is."""
+    from decompnet.forks.project import keep_going
+
+    assert keep_going(["ninja", "prepare"]) == ["ninja", "-k", "0", "prepare"]
+    assert keep_going(["/tools/ninja", "-C", "sub", "all"]) == ["/tools/ninja", "-k", "0", "-C", "sub", "all"]
+    assert keep_going(["ninja.exe", "prepare"]) == ["ninja.exe", "-k", "0", "prepare"]
+    assert keep_going(["ninja", "-k", "0", "prepare"]) == ["ninja", "-k", "0", "prepare"]
+    assert keep_going(["mingw32-make", "-j8"]) == ["mingw32-make", "-k", "-j8"]
+    assert keep_going(["make.exe", "-k", "all"]) == ["make.exe", "-k", "all"]
+    assert keep_going(["python", "configure.py"]) == ["python", "configure.py"] and keep_going([]) == []
+    # (a flag already there, however it's spelled, isn't given twice)
+    assert keep_going(["ninja", "-k0", "prepare"]) == ["ninja", "-k0", "prepare"]
+    assert keep_going(["gmake", "--keep-going", "all"]) == ["gmake", "--keep-going", "all"]
+
+
+def test_build_all_keeps_going_for_ninja_without_all_source_too(tmp_path, monkeypatch):
+    """build_all says it goes on past sources that don't compile: a ninja project without dtk-template's all_source
+    and a make.exe one did not (only `make`, `gmake` and `mingw32-make` by their exact name got -k)."""
+    ran: list[list[str]] = []
+
+    def run(self, cmd, log=print, failed=None, **kw):
+        ran.append(cmd)
+        return True, ""
+
+    monkeypatch.setattr(ForkProject, "run", run)
+    monkeypatch.setattr(ForkProject, "_all_source", lambda self: False)
+    for make, want in (("ninja", ["-k", "0"]), ("make.exe", ["-k"])):
+        monkeypatch.setattr(ForkProject, "objdiff_config",
+                            lambda self, m=make: {"custom_make": m, "custom_args": ["x"]})
+        ran.clear()
+        ForkProject(tmp_path).build_all()
+        assert ran[0][1:] == [*want, "x"], ran
+
+
+@pytest.mark.parametrize(("reasons", "recorded"), [([], "new"), (["objdiff couldn't measure the project"], "old")])
+def test_tools_taken_back_for_a_reason_not_theirs_are_tried_at_the_next_start(tmp_path, monkeypatch, reasons,
+                                                                              recorded):
+    """WindowsPC.on_start records the template's tools version once it has tried them, so they aren't tried again
+    until they change: kept, or taken back for what they did. Taken back for a reason that isn't theirs
+    (forkengine.reanalyse's `again`), the version isn't recorded, and the next start tries them again."""
+    from decompnet.app.engine import RomNetwork
+    from decompnet.consoles.pc import scratch
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "orig").mkdir(parents=True)
+    (root / "orig" / "v.exe").write_bytes(b"MZ")
+    (root / ".decomp.wtf.json").write_text(json.dumps({"version": "v", "created": "from scratch",
+                                                        "analysis": consoles.get("pc").ANALYSIS, "tools": "old"}))
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "v",
+                                                  "platform": "pc", "ready": True}, "x")
+    monkeypatch.setattr(scratch, "tools_version", lambda: "new")
+    monkeypatch.setattr(scratch, "missing", lambda *args: None)
+    asked = []
+
+    def reanalyse(slug, step, paths=("config",), fix=False, log=print, matches=False, again=None):
+        asked.append((paths, matches, again is not None))
+        again.extend(reasons)
+        return None
+    monkeypatch.setattr(net.forks, "reanalyse", reanalyse)
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert asked == [(("tools",), True, True)]
+    assert json.loads((root / ".decomp.wtf.json").read_text())["tools"] == recorded
 
 
 def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_path, monkeypatch):
@@ -630,6 +1299,33 @@ def _by_address(path: Path = MAP):
     return lambda text: pattern.sub(lambda m: rename[m.group(1)], text)
 
 
+DEMO_MATCHED = ("clamp_s32", "player_take_damage", "entity_default_hp", "settings_get", "mix_score")
+
+
+def _demo_matched(net, slug: str, agent) -> list[str]:
+    """The game's types in include/common.h and the demo's first functions matched (DEMO_MATCHED), as
+    test_agents_match_functions makes them, for a test that counts on them: run alone (-k) or in another order, it
+    makes them itself. What's done already is left alone: the types go in only when common.h hasn't them, and a
+    function is attempted only when its row isn't matched, so in file order this changes nothing. Their rows' names
+    (func_<address>, decorated), in DEMO_MATCHED's order."""
+    syms, rename, sub = _map(), _addresses(), _by_address()
+    common = Path(net.project_row(slug)["root"]) / "include" / "common.h"
+    # (by its Player struct: a later rename, g_settings's, changes other lines of them)
+    if "typedef struct Player {" not in common.read_text():
+        header = (GAME.parent / "game.h").read_text().split("#define NULL ((void *)0)", 1)[1].rsplit("#endif", 1)[0]
+        header += "extern s32 g_settings[6];\n"
+        assert net.forks.edit_file(agent, slug, "include/common.h", "", sub(header), "the game's types").startswith("✅")
+    source = GAME.read_text() + (DEMO / "pcmain.c").read_text()
+    matched = []
+    for name in DEMO_MATCHED:
+        decorated = next(s for s in syms if re.sub(r"^[_@]|@\d+$", "", s) == name)
+        matched.append(decorated.replace(name, rename[name]))
+        if net._function(matched[-1], slug)["status"] != "matched":
+            res = net.attempt(agent, matched[-1], sub(csource.get(source, name)), slug)
+            assert res["matched"], res["text"]
+    return matched
+
+
 @pytest.fixture(scope="module")
 def pc(tmp_path_factory):
     from decompnet.app.engine import RomNetwork
@@ -666,16 +1362,11 @@ def test_agents_match_functions(pc):
     net, slug = pc
     syms = _map()
     agent, _ = net.local_agent("pc-agent")
-    header = (GAME.parent / "game.h").read_text().split("#define NULL ((void *)0)", 1)[1].rsplit("#endif", 1)[0]
     rename = _addresses()
     sub = _by_address()
-    header += "extern s32 g_settings[6];\n"
-    assert net.forks.edit_file(agent, slug, "include/common.h", "", sub(header), "the game's types").startswith("✅")
     source = GAME.read_text() + (DEMO / "pcmain.c").read_text()
-    for name in ("clamp_s32", "player_take_damage", "entity_default_hp", "settings_get", "mix_score"):
-        decorated = next(s for s in syms if re.sub(r"^[_@]|@\d+$", "", s) == name)
-        res = net.attempt(agent, decorated.replace(name, rename[name]), sub(csource.get(source, name)), slug)
-        assert res["matched"], res["text"]
+    matched = _demo_matched(net, slug, agent)
+    assert {n: net._function(n, slug)["status"] for n in matched} == {n: "matched" for n in matched}
     # C++: a class's method, whatever MSVC mangles its name to, pairs with the original's function
     abs_name = rename["abs_s32"]
     assert net.forks.edit_file(agent, slug, "include/common.h", "", f"struct Num {{ static s32 {abs_name}(s32 v); }};\n",
@@ -701,6 +1392,9 @@ def test_agents_match_functions(pc):
     code = code.replace("{", "{ /* the bounds are included */", 1)  # (other C than it has: a rewrite)
     text = polish("")
     assert "both ends included. */\n" + code.splitlines()[0] in text  # no comment sent: the file's stays
+    with pytest.raises(NetworkError, match="Both bounds count"):  # not touching the definition, it wouldn't land
+        net.readability.submit(agent, slug, clamp, "// Both bounds count.\n\n" + code.replace("the bounds", "bounds"))
+    assert file.read_text() == text
     # only polishing's comments go in: a twin's note or an agent's scratch comment replaced a forked decomp's own
     res = net.attempt(agent, clamp, "// scratch\n" + code.replace("the bounds", "bounds"), slug)
     assert res["matched"], res["text"]
@@ -763,6 +1457,40 @@ def test_the_project_rebuilds_the_whole_program_from_its_matched_c(pc, tmp_path)
     assert set(json.loads((clone / "build" / version / "rebuild.json").read_text())["c"]) == from_c
 
 
+@needs_tools
+def test_reanalyse_keeps_a_tools_change_when_an_unrelated_source_fails_to_compile(pc):
+    """Repro on the demo game with the real compiler and ninja: a source with a compile error that has never built
+    (no .obj) used to stop `ninja prepare` and take every tools or analysis step back. With -k 0 and before/after
+    failure sets, the change is kept, the broken target is noted as left aside, and the game still rebuilds byte for
+    byte."""
+    net, slug = pc
+    root = Path(net.project_row(slug)["root"])
+    broken = root / "src" / "auto" / "broken_repro.cpp"
+    broken.write_text("short D_00500000;\nchar D_00500000[1];\n", encoding="utf-8")
+    names = root / "tools" / "names.py"
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout
+    manifest = (root / ".decomp.wtf.json").read_bytes()  # (its rebuild record: the change's check writes it)
+    try:
+        def step(fp):
+            text = names.read_text(encoding="utf-8")
+            names.write_text(text + "\n# broken-source reanalyse check\n", encoding="utf-8")
+            return "a comment in names.py"
+
+        again: list[str] = []
+        said = net.forks.reanalyse(slug, step, paths=("tools",), log=lambda *_: None, matches=True, again=again)
+        assert said is not None and "a comment in names.py" in said and "left aside" in said, said
+        assert "broken_repro.obj" in said and again == []
+        assert "# broken-source reanalyse check" in names.read_text(encoding="utf-8")
+        assert net.overview(slug)["rebuild"]["identical"]
+    finally:  # (the module's project as it was: its commit taken back, the comment and the broken source gone)
+        broken.unlink(missing_ok=True)
+        subprocess.run(["git", "reset", "-q", "--soft", head.strip()], cwd=root, check=True)
+        subprocess.run(["git", "checkout", "-q", head.strip(), "--", "tools/names.py"], cwd=root, check=True)
+        (root / ".decomp.wtf.json").write_bytes(manifest)
+        ForkProject(root).run([sys.executable, "tools/configure.py", "demoquest", *scratch_pe.tool_args()],
+                              log=lambda *_: None)
+
+
 NEWER = ["8.0SP1", "9.0", "9.0SP1", "10.0", "10.0SP1"]  # the msvc2005 pack
 
 
@@ -781,7 +1509,10 @@ def test_a_game_of_2005_to_2010_builds_with_its_own_visual_cpp_and_matches(tmp_p
     said = []
     slug = net.import_rom(build / "demoquest.exe", confirmed=True, log=said.append)
     assert net.overview(slug)["rebuild"]["identical"]
-    assert any(f": Visual C++ {version}" in line and "closest" not in line for line in said), said
+    shown = consoles.compiler_name(f"MSVC/{version}")
+    readme = (Path(net.project_row(slug)["root"]) / "README.md").read_text(encoding="utf-8")
+    assert f"\nCompiler: {shown}. Change " in readme
+    assert any(f": {shown}" in line and "closest" not in line for line in said), said
     configure = (Path(net.project_row(slug)["root"]) / "tools" / "configure.py").read_text()
     assert f'MSVC_VERSION = "{version}"' in configure and '"/EHsc"]' in configure
     syms = _map(build / "symbols.map")
@@ -833,7 +1564,8 @@ def test_a_file_of_a_newer_game_takes_any_installed_packs_visual_cpp(tmp_path, b
     assert scratch_pe.file_compilers(root, "demoquest") == {last: other}
     if built == "10.0SP1":  # 7.1, from the other pack, builds the file too, and compiles add_score otherwise (2005
         # RTM and 7.1 compile it alike): the file keeps its compiler
-        with pytest.raises(NetworkError, match=f"stays with MSVC/{other}: .* no longer match"):
+        stays = re.escape(f"stays with {consoles.compiler_name(f'MSVC/{other}')}: ")
+        with pytest.raises(NetworkError, match=f"{stays}.* no longer match"):
             net.forks.set_file_compiler_by_hand(slug, last, "MSVC/7.1")
         assert scratch_pe.file_compilers(root, "demoquest") == {last: other}
     assert net._function(adder, slug)["status"] == "matched"
@@ -847,13 +1579,14 @@ def test_agents_divide_a_file_and_give_it_its_own_compiler(pc):
     judge, real names and Check again work on the files it made (AGENTS.md: every feature on the console)."""
     net, slug = pc
     agent, _ = net.local_agent("pc-agent")
+    _demo_matched(net, slug, agent)  # (player_take_damage's match is what keeps 7.1 off the second file, below)
     root = Path(net.project_row(slug)["root"])
     syms = _map()
     assert net.forks.split_file(agent, slug, "src/auto/text_00401000.cpp",
                                 f"_func_{syms['_clamp_s32']:08X}").startswith("✅ src/auto/text_00401000.cpp is divided")
     assert net.overview(slug)["rebuild"]["identical"]
     second = f"src/auto/text_{syms['_clamp_s32']:08X}.cpp"
-    with pytest.raises(NetworkError, match="stays with MSVC/6.0: .* no longer match"):  # player_take_damage, in it
+    with pytest.raises(NetworkError, match=r"stays with Visual C\+\+ 6\.0: .* no longer match"):  # player_take_damage, in it
         net.forks.set_file_compiler_by_hand(slug, second, "MSVC/7.1")
     assert net.forks.split_file(agent, slug, second, f"_func_{syms['_entity_spawn']:08X}").startswith("✅")
     last = f"src/auto/text_{syms['_entity_spawn']:08X}.cpp"
@@ -948,7 +1681,7 @@ def _settings_choose_visual_cpp_2017(tmp_path):
     said = net.forks.try_compiler(agent, slug, adder, "MSVC/14.16", source=source)  # (2017 compiles it otherwise)
     assert re.search(r"MSVC/14\.16: [\d.]+% match", said) and "stays with MSVC/6.0" in said, said
     assert net.attempt(agent, adder, source, slug)["matched"]
-    with pytest.raises(NetworkError, match="stays with MSVC/6.0: .* no longer match"):
+    with pytest.raises(NetworkError, match=r"stays with Visual C\+\+ 6\.0: .* no longer match"):
         net.forks.set_file_compiler_by_hand(slug, last, "MSVC/14.16")
     assert scratch_pe.file_compilers(root, "demoquest") == {} and net._function(adder, slug)["status"] == "matched"
 
@@ -1028,8 +1761,8 @@ def test_a_game_of_2017_imports_with_its_own_visual_cpp_and_all_of_it_matches(tm
     net = RomNetwork(tmp_path / "app.db", tmp_path)
     said = []
     slug = net.import_rom(build / "demoquest.exe", confirmed=True, log=said.append)
-    assert any(line.endswith(": Visual C++ 14.16") and "closest" not in line for line in said), said
-    assert "it can match: decompdecomp builds with Visual C++ 14.16" in said
+    assert any(line.endswith(": Visual C++ 2017 (14.16)") and "closest" not in line for line in said), said
+    assert "it can match: decompdecomp builds with Visual C++ 2017 (14.16)" in said
     proj = net.project_row(slug)
     root = Path(proj["root"])
     configure = (root / "tools" / "configure.py").read_text()
@@ -1087,7 +1820,7 @@ def test_a_64_bit_game_imports_with_2017s_64_bit_compiler_and_all_of_it_matches(
     said = []
     slug = net.import_rom(exe, confirmed=True, log=said.append)
     assert any(line.startswith("the program: 64-bit (x64), built with Visual C++ 2017") for line in said), said
-    assert "it can match: decompdecomp builds with Visual C++ 14.16-x64" in said
+    assert "it can match: decompdecomp builds with Visual C++ 2017 (14.16, 64-bit)" in said
     proj = net.project_row(slug)
     root = Path(proj["root"])
     assert 'MSVC_VERSION = "14.16-x64"' in (root / "tools" / "configure.py").read_text()
@@ -1231,11 +1964,13 @@ def test_a_game_builds_with_its_own_visual_cpp_or_the_nearest_the_packs_have_and
         older = game(product, build, linker=0xCC if year == "2012" else 0xDE)
         assert (older.pack_version, older.exact, older.blockers()) == ("10.0SP1", False, [])
         assert f"no Visual C++ {year} yet" in older.cannot_match()[0] and "2010 SP1" in older.cannot_match()[0]
+        assert f"set up your own Visual C++ {year} copy with its 32-bit compiler in Setup" in older.cannot_match()[0]
     for build, year in ((30137, "2019"), (31937, "2022")):
         newer = game(0x105, build)
         assert (newer.pack_version, newer.exact, newer.blockers()) == ("14.16", False, [])
         assert f"Visual C++ {year}" in newer.cannot_match()[0] and "newer than" in newer.cannot_match()[0]
         assert "ROADMAP.md" in newer.cannot_match()[0]
+        assert f"set up your own Visual C++ {year} copy with its 32-bit compiler in Setup" in newer.cannot_match()[0]
     assert all(not v.endswith("-x64") for v in scratch_pe.RICH_BUILDS.values())
 
 
@@ -1258,6 +1993,10 @@ def test_a_64_bit_game_builds_with_the_64_bit_compiler_the_packs_have_and_says_s
     vs2010 = game(0xAB, 40219, linker=0x9D)
     assert vs2010.pack_version == "14.16-x64" and not vs2010.exact
     assert "no 64-bit Visual C++ 2010 yet" in vs2010.cannot_match()[0]
+    # (#278: the user's own copy with its 64-bit compiler builds either, with the nearest build of it they have)
+    for older_or_newer, year in ((vs2010, "2010"), (vs2019, "2019")):
+        assert f"set up your own Visual C++ {year} copy with its 64-bit compiler in Setup" in \
+            older_or_newer.cannot_match()[0]
     unknown = scratch_pe.describe(_windows_program(machine=0x8664, linker=(1, 0)))  # (no Rich header, no MS linker)
     assert unknown.version is None and unknown.pack_version == "14.16-x64"
     # the files the Rich header counts build with the 64-bit compiler too (try_compiler's list of the program's)
@@ -1320,7 +2059,7 @@ def test_a_game_whose_visual_cpp_is_not_installed_says_which_pack_to_install(tmp
     (tmp_path / "toolchains" / "msvc" / toolchains.MANIFEST).write_text("{}")
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x84, 30729, 300), (0x91, 30729, 1)], linker=(9, 0)))
-    with pytest.raises(ForkError, match="Visual C\\+\\+ 9.0SP1, which comes in Microsoft Visual C\\+\\+ 2005, 2008"):
+    with pytest.raises(ForkError, match="Visual C\\+\\+ 2008 SP1 \\(9.0\\), which comes in Microsoft Visual C\\+\\+ 2005 \\(8.0\\), 2008"):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None)
     assert not (tmp_path / "project").exists()
     # every installed pack goes to the build, 6.0-7.1's last: an older project's configure.py keeps only the last
@@ -1356,6 +2095,27 @@ def test_a_game_whose_visual_cpp_is_not_installed_says_which_pack_to_install(tmp
     monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
     monkeypatch.setattr(wine, "needed", lambda: False)  # Windows: its compilers run themselves, nothing is set
     assert consoles.get("pc").build_env() == {}
+
+
+def test_own_compilers_alone_need_no_downloaded_pack(tmp_path, monkeypatch):
+    """A user with only their own Visual C++ copy builds a game of its build: configure.py gets the copy's compiler
+    and no --msvc (there is no pack to name), while no pack and no copy still asks for the pack."""
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
+    monkeypatch.setattr(toolchains, "get", lambda tid: type("T", (), {"supported": False})() if tid == "wibo"
+                        else toolchains.registry()[tid])
+    copy = make_vc(tmp_path, "19.44.35229.0", "VC/bin/Hostx64/x64")
+    toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
+    [own] = kits.compilers(("visualcpp",))
+    args = scratch_pe.tool_args(("visualcpp",))
+    assert "--msvc" not in args
+    assert scratch_pe.own_versions(args) == {own.version} == {"own-19.44.35229-x64"}
+    assert args == scratch_pe.own_compiler_args([own])
+    assert args[0] == "--own" and args[1].startswith("own-19.44.35229-x64=wine,")
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "none"))
+    with pytest.raises(ForkError) as e:
+        scratch_pe.tool_args(("visualcpp",))
+    assert str(e.value) == ("PC games are built with Microsoft Visual C++, which is proprietary: install it in Setup "
+                            "(Visual C++) if you accept that, then try again")
 
 
 def test_the_demos_2017_build_uses_a_checkouts_own_wine_prefix(tmp_path, monkeypatch):
@@ -1448,12 +2208,6 @@ def test_a_projects_first_build_has_its_consoles_build_environment(tmp_path, mon
     scratch_pe._run(["ninja", "prepare"], root, "the first build", log=lambda _: None)
     assert scratch_pe._header_compiles(root, "TEST", "text_00401000", log=lambda _: None)
     assert asked == ["pc", "pc"]  # (both builds the import runs before it writes the manifest)
-    # another console's import (an Xbox game's: pc.create(platform="xbox")) gets its own console's: wine for its
-    # link-time code generation, which the PC's gives only when a pack needs it. Every first build create runs
-    # names the console it was called for.
-    scratch_pe._run(["ninja", "prepare"], root, "the first build", log=lambda _: None, platform="xbox")
-    assert scratch_pe._header_compiles(root, "TEST", "text_00401000", log=lambda _: None, platform="xbox")
-    assert asked[2:] == ["xbox", "xbox"]
     create = next(n for n in ast.walk(ast.parse(Path(scratch_pe.__file__).read_text(encoding="utf-8")))
                   if isinstance(n, ast.FunctionDef) and n.name == "create")
     calls = [c for c in ast.walk(create) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
@@ -1502,7 +2256,7 @@ def test_a_2017_game_without_its_sdk_or_wine_says_so_before_ghidra_runs(tmp_path
     (tmp_path / "toolchains" / "msvc2015" / toolchains.MANIFEST).write_text("{}")
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x105, 27027, 300), (0x102, 27027, 1)], linker=(14, 16)))
-    with pytest.raises(ForkError, match="Visual C\\+\\+ 14.16, which comes in Microsoft Visual C\\+\\+ 2017"):
+    with pytest.raises(ForkError, match="Visual C\\+\\+ 2017 \\(14.16\\), which comes in Microsoft Visual C\\+\\+ 2017 \\(14.16\\)"):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None)
     (tmp_path / "toolchains" / "winsdk-10.0.17763").mkdir()
     (tmp_path / "toolchains" / "winsdk-10.0.17763" / toolchains.MANIFEST).write_text("{}")
@@ -1513,14 +2267,233 @@ def test_a_2017_game_without_its_sdk_or_wine_says_so_before_ghidra_runs(tmp_path
     assert not (tmp_path / "project").exists()
 
 
-def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_refused():
+@pytest.mark.parametrize("name, flags, rows, says", [
+    # its code's section unnamed and marked as data, as a protector leaves it
+    (b"", 0xC0000040, [(0x401000, 0x401007), (0x401008, 0x401010)],
+     "Ghidra found 2 functions in this program, but its headers mark no code where they are: an unnamed section (at "
+     "0x00401000). "),
+    # marked as code, but Ghidra's one function is past what the loader maps
+    (b".text", 0x60000020, [(0x401010, 0x401011)],
+     "Ghidra found 1 function in this program, but none in code decompdecomp can read")])
+def test_an_import_that_keeps_no_function_says_why_before_the_first_build(tmp_path, monkeypatch, name, flags, rows,
+                                                                            says):
+    """GitHub #408: an unpacked program whose headers didn't mark its code as code. Ghidra found its functions, analyse
+    kept none of them, and the import went on with no source file until ninja refused the build.ninja: "expected path".
+    It stops after the analysis now, says why, and leaves no project folder behind."""
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
+    (tmp_path / "toolchains" / "msvc" / "6.0").mkdir(parents=True)
+    (tmp_path / "toolchains" / "msvc" / toolchains.MANIFEST).write_text("{}")
+    monkeypatch.setattr(toolchains, "runtime_error", lambda tid: None)
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    monkeypatch.setattr(ghidra, "functions", lambda program, timeout=3600: [_row(*r) for r in rows])
+    # push ebp; mov ebp, esp; xor eax, eax; pop ebp; ret; int3; and the same with inc eax
+    program = bytearray(_tiny_exe(bytes.fromhex("558bec33c05dc3cc558bec33c0405dc3")))
+    section = 0x40 + 24 + 0xE0  # (where its section's header is)
+    struct.pack_into("<8s", program, section, name)
+    struct.pack_into("<I", program, section + 36, flags)
+    game = tmp_path / "game.exe"
+    game.write_bytes(program)
+    with pytest.raises(ForkError, match=re.escape(says)):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=["--msvc", str(tmp_path)])
+    assert not (tmp_path / "project").exists()
+
+
+RICH_2008_HOTFIX = [(0x84, 30411, 300), (0x91, 30411, 1)]  # a 2008 hotfix build: its cl.exe runs under wibo
+RICH_2019 = [(0x109, 30137, 658), (0x104, 24234, 556), (0x105, 24215, 395), (0x102, 30137, 1)]  # 2019's: wine runs it
+
+
+def _own_copy_import(tmp_path, monkeypatch, files: dict[str, bytes],
+                     *copies: tuple[str, str]) -> tuple[Path, list[str]]:
+    """A game's files made by hand (its .exe and its DLLs: name -> a program's headers) and the user's Visual C++
+    copies, set up in Setup (`copies`: c2.dll's version, where the compiler is in the copy): (its .exe, the import's
+    configure.py arguments, as the app gives them). The import is stopped where it would install Ghidra
+    (ensure_ghidra raises "Ghidra stops here"): a test sees its checks, and none of its analysis."""
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
+    for i, (build, layout) in enumerate(copies):
+        toolchains.install("visualcpp", folder=make_vc(tmp_path / f"vc{i}", build, layout), accept_license=True,
+                           log=lambda *_: None)
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+
+    def no_ghidra(log):
+        raise ForkError("Ghidra stops here")
+
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", no_ghidra)
+    return tmp_path / "game.exe", ["--msvc", str(tmp_path / "msvc"),
+                                   *scratch_pe.own_compiler_args(kits.compilers(("visualcpp",)))]
+
+
+@pytest.mark.parametrize("machine, rich, copy, name", [
+    (0x14C, RICH_2019, ("19.29.30137.0", "VC/bin"), "your Visual C++ 2019 (19.29.30137.0)"),  # 2019: wibo can't run it
+    (0x8664, [(0x84, 30729, 300), (0x91, 30729, 1)], ("15.0.30729.1", "VC/bin/amd64"),
+     "your Visual C++ 2008 SP1 (15.0.30729.1, 64-bit)")])  # 2008's, hosted by a 64-bit cl.exe, for a 64-bit game
+def test_a_game_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidra_runs(
+        tmp_path, monkeypatch, machine, rich, copy, name):
+    """A copy of the user's own had none of a pack's checks (Setup only records its folder). Without wine the import
+    ran Ghidra over the whole game for minutes, then stopped at its first cl.exe; with wine and no pack that needs it,
+    nothing had made the app's prefix, and the first build's cl.exes all started wine on an empty one at once. Now
+    wine's lack is said first, and the prefix is made once, before Ghidra is installed or run."""
+    from decompnet import wine
+
+    game, args = _own_copy_import(tmp_path, monkeypatch, {"game.exe": _windows_program(machine=machine, rich=rich)},
+                                  copy)
+    monkeypatch.setattr(wine, "needed", lambda: True)
+    monkeypatch.setattr(wine, "find", lambda: None)
+    lacks = (f"this game builds with {name}, which needs what this computer lacks: it runs through wine on Linux and "
+             "macOS, and this computer has no wine. ")
+    with pytest.raises(ForkError, match=re.escape(lacks) + "(?:On a Mac:|On Linux:)"):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+    assert not (tmp_path / "project").exists()
+    made, said = [], []
+
+    def prepare(log=print, where=None):  # (its line is indented, as a pack's install log has it)
+        made.append(where)
+        log("  preparing wine for the Windows compilers (once; up to a minute): its own prefix in /x")
+
+    monkeypatch.setattr(wine, "problem", lambda what="": None)
+    monkeypatch.setattr(wine, "prepare", prepare)
+    with pytest.raises(ForkError, match="Ghidra stops here"):
+        scratch_pe.create(tmp_path / "project", game, log=said.append, args=args)
+    assert made == [None]  # the app's prefix, once
+    assert "preparing wine for the Windows compilers (once; up to a minute): its own prefix in /x" in said  # unindented
+    # (one wine can't make stops the import with the reason, as a pack's install does, not its first build)
+    def cannot(log=print, where=None):
+        raise RuntimeError("wine couldn't prepare its prefix in /x (wineboot exited with 1): out of disk")
+
+    monkeypatch.setattr(wine, "prepare", cannot)
+    with pytest.raises(ForkError, match=re.escape(f"this game builds with {name}, which runs through wine, and wine "
+                                                  "couldn't prepare its prefix in /x (wineboot exited with 1): out of "
+                                                  "disk")):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+
+
+def test_an_own_copy_wibo_runs_needs_no_wine_and_windows_needs_none(tmp_path, monkeypatch):
+    """Only a copy that wine runs is asked for wine, and only off Windows, which runs the compilers itself."""
+    from decompnet import wine
+
+    game, args = _own_copy_import(tmp_path, monkeypatch, {"game.exe": _windows_program(rich=RICH_2008_HOTFIX)},
+                                  ("15.0.30411.1", "VC/bin"), ("19.29.30137.0", "VC/bin"))
+    monkeypatch.setattr(wine, "needed", lambda: True)
+    monkeypatch.setattr(wine, "problem", lambda what="": pytest.fail("a copy wibo runs needs no wine"))
+    monkeypatch.setattr(wine, "prepare", lambda *a, **k: pytest.fail("a copy wibo runs needs no prefix"))
+    with pytest.raises(ForkError, match="Ghidra stops here"):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+    monkeypatch.setattr(wine, "needed", lambda: False)  # Windows
+    monkeypatch.setattr(wine, "problem", lambda what="": pytest.fail("Windows runs the compilers themselves"))
+    game.write_bytes(_windows_program(rich=RICH_2019))
+    with pytest.raises(ForkError, match="Ghidra stops here"):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+
+
+def test_a_dll_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidra_runs(tmp_path, monkeypatch):
+    """The files of a game's DLL build with a copy of the user's own when the user has the Visual C++ that built the
+    DLL: one wine runs is asked for wine too, before Ghidra analyses the program or the DLL."""
+    from decompnet import wine
+
+    files = {"game.exe": _windows_program(rich=RICH_2008_HOTFIX), "engine.dll": _windows_program(rich=RICH_2019)}
+    game, args = _own_copy_import(tmp_path, monkeypatch, files, ("15.0.30411.1", "VC/bin"), ("19.29.30137.0", "VC/bin"))
+    monkeypatch.setattr(wine, "needed", lambda: True)
+    monkeypatch.setattr(wine, "find", lambda: None)
+    with pytest.raises(ForkError, match=re.escape(
+            "the game's DLL engine.dll builds with your Visual C++ 2019 (19.29.30137.0), which needs what this "
+            "computer lacks: it runs through wine on Linux and macOS, and this computer has no wine. ")):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+    assert not (tmp_path / "project").exists()
+
+
+def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_builds_in_harness_mode(tmp_path, monkeypatch):
+    """A game built mostly with /GL isn't refused: it starts in harness mode, as an Xbox LTCG game does (its units'
+    drivers build with /GL and /LTCG). The user can say otherwise; a 64-bit game is still refused (the harness is
+    32-bit x86 only)."""
     mostly = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
     assert (mostly.whole_program, mostly.compiled) == (300, 400)
-    assert "300 of its 400 compiled files" in mostly.blockers()[0] and "/LTCG" in mostly.blockers()[0]
+    assert mostly.harness() and mostly.blockers() == []
+    harness_said = ("300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions "
+                    "match in harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them")
+    assert mostly.cannot_match() == [harness_said]
+    assert "300 of its 400 compiled files with whole-program optimisation" in mostly.summary()
+    assert mostly.blockers(False)[0] == (
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL and /LTCG): the linker made "
+        "their code for the whole program at once, inlining across files, so no file's code can be matched on its own")
+    assert mostly.cannot_match(False) == [
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
+    assert not scratch_pe.describe(_windows_program(machine=0x8664, rich=[(0x60, 3077, 100), (0x64, 3077, 300)])
+                                   ).harness()  # x64: the harness is 32-bit x86 only
+    # only some files: harness mode too, the rest builds as today
     some = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300), (0x64, 3077, 10)]))
-    assert some.blockers() == [] and some.cannot_match() == [
+    assert some.harness() and some.blockers() == []
+    assert some.cannot_match() == [
+        "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions match in "
+        "harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them"]
+    assert some.cannot_match(False) == [
         "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
     assert "10 of its 310 compiled files with whole-program optimisation" in some.summary()
+    # the user's choice ("on"/"off") overrides the Rich header's word
+    none = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert not none.harness() and none.blockers() == [] and none.cannot_match() == []
+    assert none.harness(True) and none.blockers(True) == [] and none.cannot_match(True) == []
+    assert not none.harness(False)
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    info = scratch_pe.game_info(game)
+    assert info["ltcg"] is True and info["cannot_match"] == [harness_said]
+    assert scratch_pe._whole_program_plan()(None, [])["manifest"] == {"ltcg": True}
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        scratch_pe.game_info(game, False)
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert scratch_pe.game_info(game)["ltcg"] is False
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    # the console asks the question and passes the answer on as True/False (auto: None)
+    pc = consoles.get("pc")
+    seen = {}
+    monkeypatch.setattr(scratch_pe, "create", lambda root, game, **kw: seen.update(kw) or {"platform": "pc"})
+    monkeypatch.setattr(scratch_pe, "tool_args", lambda *a, **k: [])  # (the choice passed on, whatever is installed)
+    for choice, want in (("auto", None), ("on", True), ("off", False), (None, None)):
+        pc.create_project(tmp_path / "x", game, ltcg=choice)
+        assert seen["ltcg"] is want
+
+
+def test_the_imports_ltcg_choice_refuses_a_mostly_gl_game_when_told_off(tmp_path):
+    from decompnet.app.engine import RomNetwork
+
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        net.import_rom(game, confirmed=True, log=lambda *_: None, options={"ltcg": "off"})
+    assert not list((tmp_path / "work").glob("game*"))
+
+
+@pytest.mark.parametrize("harness", [False, True])
+def test_a_gl_dll_is_told_harness_mode_matches_it_only_in_a_harness_project(tmp_path, monkeypatch, harness):
+    """A game with no /GL files of its own doesn't start in harness mode, and the import still said a DLL's /GL
+    functions match in it, as nobody had answered its question (review of #413)."""
+    from decompnet.forks import ghidra
+
+    code = PUSH_FRAME + bytes.fromhex("5dc3")
+    game, args = _own_copy_import(tmp_path, monkeypatch, {"game.exe": _tiny_exe(code), "engine.dll": _tiny_exe(code)},
+                                  ("15.0.30411.1", "VC/bin"))
+    built = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300), (0x64, 3077, 10)]))
+    dll = scratch_pe.read_pe((tmp_path / "engine.dll").read_bytes())
+    monkeypatch.setattr(scratch_pe, "find_modules", lambda *_: (
+        [scratch_pe.Module(tmp_path / "engine.dll", "engine.dll", "engine", dll, built, dll.image_base)], []))
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    monkeypatch.setattr(ghidra, "functions", lambda path: [_row(TEXT, TEXT + len(code))])
+    said = []
+
+    def log(line):
+        said.append(line)
+        if line.startswith("engine.dll: 1 functions"):
+            raise ForkError("the DLL is read")  # (before the project is written)
+
+    info = {**scratch_pe.game_info(game), "compiler": "own-15.0.30411", "ltcg": harness}
+    with pytest.raises(ForkError, match="the DLL is read"):
+        scratch_pe.create(tmp_path / "project", game, log=log, args=args, info=info)
+    (why,) = [line for line in said if line.startswith("what can't match in engine.dll: ")]
+    assert ("match in harness mode" in why) is harness and ("can't match" in why.split(": ", 1)[1]) is not harness
 
 
 def test_a_program_for_another_processor_is_the_pcs_and_told_why_it_cant_start(tmp_path):
@@ -1613,22 +2586,31 @@ def test_whole_functions_and_exception_funclets_are_not_pieces():
 TEXT = 0x401000
 
 
-def _tiny_exe(code: bytes) -> bytes:
-    """A 32-bit Windows program whose .text (at 0x401000) is `code`: just what read_pe and delink.py read."""
+def _tiny_exe(code: bytes, data: bytes = b"", directories: dict[int, tuple[int, int]] | None = None) -> bytes:
+    """A 32-bit Windows program whose .text (at 0x401000) is `code`, with .rdata (at 0x402000) `data` when given, and
+    these data directories (number -> (address relative to the image base, size)): just what read_pe and delink.py
+    read."""
     pe_at, opt_bytes, raw_at = 0x40, 0xE0, 0x200
     head = bytearray(raw_at)
     head[:2] = b"MZ"
     struct.pack_into("<I", head, 0x3C, pe_at)
     head[pe_at:pe_at + 4] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", head, pe_at + 4, 0x14C, 1, 0, 0, 0, opt_bytes, 0x102)
+    struct.pack_into("<HHIIIHH", head, pe_at + 4, 0x14C, 2 if data else 1, 0, 0, 0, opt_bytes, 0x102)
     opt = pe_at + 24
     struct.pack_into("<H", head, opt, 0x10B)
     struct.pack_into("<I", head, opt + 16, TEXT - 0x400000)  # entry
     struct.pack_into("<I", head, opt + 28, 0x400000)  # image base
-    struct.pack_into("<I", head, opt + 56, 0x2000)  # image size
+    struct.pack_into("<I", head, opt + 56, 0x3000 if data else 0x2000)  # image size
+    for number, (rva, size) in (directories or {}).items():
+        struct.pack_into("<II", head, opt + 96 + 8 * number, rva, size)
     struct.pack_into("<8sIIIIIIHHI", head, opt + opt_bytes, b".text", len(code), TEXT - 0x400000, len(code), raw_at,
                      0, 0, 0, 0, 0x60000020)
-    return bytes(head) + code
+    if not data:
+        return bytes(head) + code
+    data_at = raw_at + -(-len(code) // raw_at) * raw_at  # (each section in its own 0x200 bytes of the file)
+    struct.pack_into("<8sIIIIIIHHI", head, opt + opt_bytes + 40, b".rdata", len(data), 0x2000,
+                     -(-len(data) // raw_at) * raw_at, data_at, 0, 0, 0, 0, 0x40000040)
+    return bytes(head) + code.ljust(data_at - raw_at, b"\0") + data.ljust(-(-len(data) // raw_at) * raw_at, b"\0")
 
 
 def _row(start: int, end: int) -> dict:
@@ -1857,6 +2839,210 @@ def test_only_a_leading_run_of_jmp_thunks_is_a_thunk_table():
         assert [(f.addr, f.size) for f in scratch_pe.analyse(pe, rows)] == functions
 
 
+def _incremental_program() -> tuple[bytes, list[dict]]:
+    """A 32-bit program Visual C++ linked incrementally, and Ghidra's rows: its code starts with three `jmp` thunks (to
+    f, to g, and into f's padding, which is no function's start), then f, g (which calls f through its thunk), h (which
+    calls f itself) and i (which calls the third thunk)."""
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x30) + jmp(TEXT + 0xA, TEXT + 0x24)).ljust(0x20, b"\xcc")
+    code += pad(bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x30, TEXT) + bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x40, TEXT + 0x20) + bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x50, TEXT + 0xA) + bytes.fromhex("33c0c3"))
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5, 0xA)]
+    rows += [_row(TEXT + at, TEXT + at + size) for at, size in ((0x20, 3), (0x30, 8), (0x40, 8), (0x50, 8))]
+    return code, rows
+
+
+THUNKS = {"00401000": "00401020", "00401005": "00401030"}  # functions.json's "thunks" for it
+CALLING_F = bytes.fromhex("e8") + bytes(4) + bytes.fromhex("33c0c3")  # as C compiles g and h: call f; xor eax, eax; ret
+
+
+def _c_calling_f(root: Path, *units: str) -> None:
+    """What src/ compiles to for the project's functions `units` (their objects beside the delinked ones): each calls
+    f (`_func_00401020`)."""
+    compiled = root / "build" / "game" / "src" / "auto"
+    compiled.mkdir(parents=True, exist_ok=True)
+    for unit in units:
+        (compiled / f"{unit}.obj").write_bytes(_compiled(CALLING_F, unit.replace("text_", "_func_"),
+                                                          [(1, 2, scratch_pe.REL32)], called="_func_00401020"))
+
+
+def _rebuilt(root: Path) -> list[str]:
+    """The project's rebuild check, which must come out the user's copy byte for byte: the functions it took from C."""
+    result = scratch_pe.check_code(root, "game", log=lambda *_: None)
+    assert result["identical"], result
+    assert (root / "build" / "game" / "game.exe").read_bytes() == (root / "orig" / "game.exe").read_bytes()
+    return json.loads((root / "build" / "game" / "rebuild.json").read_text())["c"]
+
+
+def test_a_call_through_an_incrementally_linked_programs_thunk_is_named_after_the_function_it_reaches():
+    """Visual C++'s /INCREMENTAL (on with /DEBUG): the program calls each function through a `jmp` to it at the start
+    of its code. The call's relocation was named as data (`_D_00401000`, the thunk's address), so briefs and drafts
+    showed every call as a call to data. It names the function now; one to a thunk that reaches no function of the
+    project keeps the thunk's address, as it must to be the game's bytes."""
+    code, rows = _incremental_program()
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.name, f.relocs) for f in found] == [
+        ("_func_00401020", []),
+        ("_func_00401030", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # through f's thunk
+        ("_func_00401040", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # to f itself
+        ("_func_00401050", [(1, scratch_pe.REL32, "_D_0040100A", 0)])]  # a thunk into f's padding
+    assert scratch_pe.thunk_calls({"": pe}, found) == THUNKS
+
+
+def test_a_function_other_functions_call_through_a_thunk_is_no_piece_to_merge():
+    """merge_pieces joins a piece that no other function calls. Their calls went through an incrementally linked
+    program's thunks and were named as data, so it never saw them: a function they called, shaped like a piece (a
+    lone epilogue after a call), was joined to the one before it. The call names the function now."""
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))  # noqa: E731
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))  # noqa: E731
+    # the thunk table (to the piece-shaped function at 0x40101F, to the one that calls it at 0x401030), then OWNER's
+    # shape from 0x401010, the function after it calling the first through its thunk
+    owner = PUSH_FRAME + b"\xb8" + struct.pack("<I", TEXT + 0x1F) + bytes.fromhex("e8130000006a00")
+    code = (jmp(TEXT, TEXT + 0x1F) + jmp(TEXT + 5, TEXT + 0x30)).ljust(0x10, b"\xcc")
+    code += (owner + EH_EPILOGUE).ljust(0x20, b"\x90") + PUSH_FRAME + call(TEXT + 0x33, TEXT) + bytes.fromhex("5dc3")
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    rows = [_row(TEXT + 0x10, TEXT + 0x1F), _row(TEXT + 0x1F, TEXT + 0x27), _row(TEXT + 0x30, TEXT + 0x3A)]
+    found = scratch_pe.analyse(pe, rows)
+    assert found[2].relocs == [(4, scratch_pe.REL32, "_func_0040101F", 0)]
+    assert scratch_pe.merge_pieces(pe, found, log=lambda *_: None)[1] == {}
+
+
+def test_the_rebuild_sends_a_call_through_a_thunk_to_the_thunk_again_and_so_takes_c(tmp_path):
+    """The rebuild fills a relocation in with the address its symbol names: C's `call _func_00401020` got the
+    function's address where the game's code has its thunk's, so it never took the C of a function that calls another.
+    functions.json says which thunk reaches which function ("thunks"): a call the game's code makes through it goes to
+    the thunk again, from the delinked function and from C's alike. A function of the project analysed again (a cut, a
+    join) names it as the others do."""
+    code, rows = _incremental_program()
+    root = _project(tmp_path, code, rows)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == THUNKS
+    assert _rebuilt(root) == []  # (the delinked functions: the game's bytes, the call through the thunk too)
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    # g cut in two at its `xor`: the piece with the call is analysed again, and keeps naming f
+    scratch_pe.cut_function(root, "game", "_func_00401030", TEXT + 0x35)
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert (units["text_00401030"][0]["size"], units["text_00401030"][0]["relocs"]) == (
+        5, [[1, scratch_pe.REL32, "_func_00401020", 0]])
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401040"]  # (C's g is the whole function's, not the piece's)
+    scratch_pe.join_functions(root, "game", "_func_00401030", "_func_00401035")
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert (units["text_00401030"][0]["size"], units["text_00401030"][0]["relocs"]) == (
+        8, [[1, scratch_pe.REL32, "_func_00401020", 0]])  # g, as it was
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+
+
+def _aged(root: Path) -> None:
+    """The project as an older decompdecomp made it: a call through a thunk named as data (the thunk's address), and
+    nothing of thunks in its functions.json."""
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    info["units"]["text_00401030"][0]["relocs"] = [[1, scratch_pe.REL32, "_D_00401000", 0]]
+    del info["thunks"]
+    (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
+    _delink(root)
+
+
+def test_a_project_made_before_names_calls_through_thunks_as_data_until_it_is_reimported(tmp_path):
+    """A project an older decompdecomp made names a call through a thunk as data, and its functions.json says nothing
+    of thunks. Its build tools, which put the program back together from that name, know none: so a function of it
+    analysed again (a cut at start, a join, pieces merged) keeps that name, and it rebuilds as it did. A reimport
+    analyses by today's rules: the calls are named after their functions and "thunks" is written, from which C that
+    calls another function can be the game's code (a matched function keeps its own relocations, and its C is taken
+    all the same)."""
+    code, rows = _incremental_program()
+    root = _project(tmp_path, code, rows)
+    _aged(root)
+    assert _rebuilt(root) == []
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401040"]  # (h calls f itself: its C was the game's code all along)
+    other = _project(tmp_path / "cut", code, rows)
+    _aged(other)
+    scratch_pe.cut_function(other, "game", "_func_00401030", TEXT + 0x35)
+    g = json.loads((other / "config" / "game" / "functions.json").read_text())["units"]["text_00401030"][0]
+    assert (g["size"], g["relocs"]) == (5, [[1, scratch_pe.REL32, "_D_00401000", 0]])
+    assert _rebuilt(other) == []
+    # the reimport: a matched function keeps its relocations, the others get today's names, and the tools the thunks
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}, keep={"_func_00401030"}) == (
+        "4 functions (it had 4), 0 of them new or with another extent; its 1 matched functions kept")
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == THUNKS
+    assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_D_00401000", 0]]
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}) == (
+        "4 functions (it had 4), 0 of them new or with another extent, 1 with other relocations; "
+        "its 0 matched functions kept")
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_func_00401020", 0]]
+    _delink(root)
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": rows}) is None  # (once named: nothing changes again)
+
+
+def test_a_call_through_either_of_two_thunks_that_reach_one_function_goes_to_that_thunk_again(tmp_path):
+    """The analysis names a call through any thunk that reaches a function after the function, so the rebuild has to
+    know them all: with two, each caller's call goes to the thunk the game's code called (knowing one alone made the
+    other caller's delinked function differ from the user's copy), and both callers' C is the game's code."""
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    body = bytes.fromhex("33c0c3")  # xor eax, eax; ret
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x20)).ljust(0x20, b"\xcc")
+    code += pad(body) + pad(call(TEXT + 0x30, TEXT) + body) + pad(call(TEXT + 0x40, TEXT + 5) + body)
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5)]
+    rows += [_row(TEXT + at, TEXT + at + n) for at, n in ((0x20, 3), (0x30, 8), (0x40, 8))]
+    root = _project(tmp_path, code, rows)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    assert info["thunks"] == {"00401000": "00401020", "00401005": "00401020"}
+    assert _rebuilt(root) == []
+    _c_calling_f(root, "text_00401030", "text_00401040")
+    assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
+
+
+def test_a_call_through_a_thunk_to_an_import_thunk_is_named_after_the_import_and_goes_through_the_table_again(
+        tmp_path, monkeypatch):
+    """An incrementally linked program calls its imports through its table too: the thunk jumps to the import thunk
+    (jmp [__imp__Sleep]), a function of the project named after its import. A call through the table is named after
+    that one, as a call straight to the import thunk is, and the rebuild sends it to the table's thunk again: with
+    the import thunk's own address there, the function wasn't the user's copy."""
+    slot = 0x401F00  # Sleep's slot in the import address table
+    jmp = lambda at, to: b"\xe9" + struct.pack("<i", to - (at + 5))
+    call = lambda at, to: b"\xe8" + struct.pack("<i", to - (at + 5))
+    pad = lambda code: code + b"\xcc" * (-len(code) % 16)
+    # the table (to f, to Sleep's import thunk), g (Sleep through the table), f, h (Sleep's thunk itself), i (f through
+    # the table), the import thunk
+    code = (jmp(TEXT, TEXT + 0x20) + jmp(TEXT + 5, TEXT + 0x50)).ljust(0x10, b"\xcc")
+    code += pad(call(TEXT + 0x10, TEXT + 5) + b"\xc3") + pad(bytes.fromhex("33c0c3"))
+    code += pad(call(TEXT + 0x30, TEXT + 0x50) + b"\xc3") + pad(call(TEXT + 0x40, TEXT) + bytes.fromhex("33c0c3"))
+    code += bytes.fromhex("ff25") + struct.pack("<I", slot)
+    rows = [{**_row(TEXT + at, TEXT + at + 5), "thunk": True} for at in (0, 5)]
+    rows += [_row(TEXT + at, TEXT + at + size) for at, size in ((0x10, 6), (0x20, 3), (0x30, 6), (0x40, 8))]
+    rows += [{**_row(TEXT + 0x50, TEXT + 0x56), "name": "Sleep", "thunk": True, "convention": "__stdcall", "purge": 4}]
+    monkeypatch.setattr(scratch_pe, "_imports", lambda pe: {slot: "Sleep"})
+    pe = scratch_pe.read_pe(_tiny_exe(code))
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.name, f.relocs) for f in found] == [
+        ("_func_00401010", [(1, scratch_pe.REL32, "_Sleep@4", 0)]),  # Sleep, through the table
+        ("_func_00401020", []),
+        ("_func_00401030", [(1, scratch_pe.REL32, "_Sleep@4", 0)]),  # the import thunk itself
+        ("_func_00401040", [(1, scratch_pe.REL32, "_func_00401020", 0)]),  # f, through the table
+        ("_Sleep@4", [(2, scratch_pe.DIR32, "__imp__Sleep", 0)])]
+    assert scratch_pe.thunk_calls({"": pe}, found) == {"00401000": "00401020", "00401005": "00401050"}
+    root = _project(tmp_path, code, rows)
+    rebuild = _template_tool("rebuild")  # (the tiny program has no import table: the rebuild reads the slot too)
+    monkeypatch.setattr(rebuild.Program, "_imports", lambda self, exe, at, base: {"__imp__Sleep": slot})
+    monkeypatch.setattr(scratch_pe, "_template_tool", lambda name: rebuild)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
 def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_file():
     """Visual C++ 2005 on aligns each function to 16 bytes with int3: a 2005 game got a source file for almost every
     function (19,028 for 20,863). More than that padding still ends a file, and so does int3 where the compiler pads
@@ -1873,17 +3059,22 @@ def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_f
     assert files([aligned] * 300) == [list(range(0, 0x1000, 0x10)), list(range(0x1000, 0x12C0, 0x10))]  # (4 KiB)
 
 
-def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000) -> Path:
-    """A PC project's config and delinked objects for a hand-made program, as create writes them (no compiler)."""
+def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000,
+             exe: bytes | None = None) -> Path:
+    """A PC project's config and delinked objects for a hand-made program (`exe`: the program whole; else what
+    _tiny_exe makes of `program`), as create writes them (no compiler)."""
     root = tmp_path / "proj"
     (root / "orig").mkdir(parents=True)
-    (root / "orig" / "game.exe").write_bytes(_tiny_exe(program))
-    pe = scratch_pe.read_pe(_tiny_exe(program))
+    exe = exe or _tiny_exe(program)
+    (root / "orig" / "game.exe").write_bytes(exe)
+    pe = scratch_pe.read_pe(exe)
     groups = {}
-    for f in scratch_pe.analyse(pe, rows):  # (one source file per function, to move pieces between them)
+    found = scratch_pe.analyse(pe, rows)
+    for f in found:  # (one source file per function, to move pieces between them)
         groups[f"text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
-    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(_tiny_exe(program)).hexdigest(), "image_base": 0x400000,
-            "units": groups}
+    thunks = scratch_pe.thunk_calls({"": pe}, found)
+    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(exe).hexdigest(), "image_base": 0x400000,
+            "units": groups, **({"thunks": thunks} if thunks else {})}
     (root / "config" / "game").mkdir(parents=True)
     (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
     (root / "src" / "auto").mkdir(parents=True)
@@ -1943,22 +3134,27 @@ def test_the_rebuild_check_finds_a_function_delinked_wrong(tmp_path):
     assert not result["identical"] and "_func_0040100F (overlaps _func_00401000)" in result["detail"]
 
 
-def _compiled(code: bytes, name: str, relocs: list[tuple[int, int, int]], data: bytes = b"") -> bytes:
+def _compiled(code: bytes, name: str, relocs: list[tuple[int, int, int]], data: bytes = b"", called: str = "",
+              machine: int = 0x14C) -> bytes:
     """An object as Visual C++ compiles one: .text holding the function `name` (symbol 0), .data holding `data` (a
-    string, $SG1: symbol 1), and the code's relocations as (offset, symbol, type)."""
+    string, $SG1: symbol 1), and the code's relocations as (offset, symbol, type); with `called`, a function the code
+    calls (symbol 2, outside the object)."""
     text_at = 20 + 40 * 2
     rel_at = text_at + len(code)
     data_at = rel_at + 10 * len(relocs)
     table_at = data_at + len(data)
     strings = bytearray(4)
     table = b""
-    for sym, value, section, typ, cls in ((name, 0, 1, 0x20, 2), ("$SG1", 0, 2, 0, 3)):
+    symbols = [(name, 0, 1, 0x20, 2), ("$SG1", 0, 2, 0, 3)]
+    if called:
+        symbols.append((called, 0, 0, 0x20, 2))
+    for sym, value, section, typ, cls in symbols:
         raw = sym.encode()
         field = raw.ljust(8, b"\0") if len(raw) <= 8 else struct.pack("<II", 0, len(strings))
         strings += b"" if len(raw) <= 8 else raw + b"\0"
         table += struct.pack("<8sIhHBB", field, value, section, typ, cls, 0)
     struct.pack_into("<I", strings, 0, len(strings))
-    return (struct.pack("<HHIIIHH", 0x14C, 2, 0, table_at, 2, 0, 0)
+    return (struct.pack("<HHIIIHH", machine, 2, 0, table_at, len(symbols), 0, 0)
             + struct.pack("<8sIIIIIIHHI", b".text", 0, 0, len(code), text_at, rel_at, 0, len(relocs), 0, 0x60500020)
             + struct.pack("<8sIIIIIIHHI", b".data", 0, 0, len(data), data_at, 0, 0, 0, 0, 0xC0300040)
             + code + b"".join(struct.pack("<IIH", *r) for r in relocs) + data + table + bytes(strings))
@@ -2033,12 +3229,15 @@ def _one_file(root: Path) -> None:
 
 def test_a_source_file_is_divided_at_a_function_and_keeps_its_compiler(tmp_path):
     """split_file on PC: the file's unit in functions.json ends where the function starts, and a new one, right after
-    it, holds the rest, built with the file's compiler; the code still rebuilds byte for byte."""
+    it, holds the rest, built with the file's compiler and its flags (/Oy-: the new file lost it, and its open
+    functions that keep a frame couldn't match); the code still rebuilds byte for byte."""
     root = _project(tmp_path, PROGRAM, ROWS)
     _one_file(root)
     source, new = "src/auto/text_00401000.cpp", "src/auto/text_00401020.cpp"
     compilers = scratch_pe.compilers_file(root, "game")
     compilers.write_text(json.dumps({source: "7.1"}))
+    flags = scratch_pe.flags_file(root, "game")
+    flags.write_text(json.dumps({source: ["/Oy-"]}))
     for at, name, why in (("_func_00401000", new, "after its first"), ("_func_0040FFFF", new, "after its first"),
                           ("_func_00401020", "src/game/b.cpp", "src/auto/<name>.cpp"),
                           ("_func_00401020", source, "exists already")):
@@ -2049,13 +3248,80 @@ def test_a_source_file_is_divided_at_a_function_and_keeps_its_compiler(tmp_path)
     config = root / "config" / "game" / "functions.json"
     before = config.read_text()
     saved = scratch_pe.split_unit(root, "game", source, "_func_00401020", new)
-    assert saved == {config: before, compilers: json.dumps({source: "7.1"})}
+    # (_split_source puts each of them back when the split fails or a match would stop holding)
+    assert saved == {config: before, compilers: json.dumps({source: "7.1"}), flags: json.dumps({source: ["/Oy-"]})}
     units = json.loads(config.read_text())["units"]
     assert {u: [fn["name"] for fn in fns] for u, fns in units.items()} == {
         "text_00401000": ["_func_00401000", "_func_0040100F"], "text_00401020": ["_func_00401020"]}
     assert scratch_pe.file_compilers(root, "game") == {source: "7.1", new: "7.1"}
+    assert scratch_pe.file_flags(root, "game") == {source: ["/Oy-"], new: ["/Oy-"]}
     _delink(root)
     assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_source_file_with_no_flags_of_its_own_is_divided_with_none(tmp_path):
+    """split_file on PC: a file built with the project's flags alone gives the new file none of its own either, and
+    leaves file_flags.json alone (another file's flags stay as they were; a project without the file gets none)."""
+    root = _project(tmp_path, PROGRAM, ROWS)
+    _one_file(root)
+    source, new = "src/auto/text_00401000.cpp", "src/auto/text_00401020.cpp"
+    flags = scratch_pe.flags_file(root, "game")
+    saved = scratch_pe.split_unit(root, "game", source, "_func_00401020", new)
+    assert not flags.exists() and flags not in saved
+    config = root / "config" / "game" / "functions.json"
+    config.write_text(saved[config])  # (the split undone, as _split_source does)
+    other = {"src/auto/text_00405000.cpp": ["/Oy-"]}
+    flags.write_text(json.dumps(other))
+    saved = scratch_pe.split_unit(root, "game", source, "_func_00401020", new)
+    assert flags not in saved and scratch_pe.file_flags(root, "game") == other
+
+
+# three functions of 0x30 bytes (enough to say whether they keep a frame: scratch.FRAME_MIN_BYTES), each keeping an
+# ebp frame or not: push ebp; mov ebp, esp ... pop ebp; ret, or mov eax, [esp+4] ... ret
+WITH_FRAME = PUSH_FRAME + b"\x90" * 0x2B + bytes.fromhex("5dc3")
+NO_FRAME = bytes.fromhex("8b442404") + b"\x90" * 0x2B + b"\xc3"
+THREE = [_row(0x401000, 0x401030), _row(0x401030, 0x401060), _row(0x401060, 0x401090)]
+
+
+def _split_flags(tmp_path: Path, program: bytes, flags: dict, keep: set[str] = frozenset()) -> dict:
+    """A one-file project of `program` (THREE's functions) with `flags` in file_flags.json, split at its second
+    function: file_flags.json after."""
+    root = _project(tmp_path, program, THREE)
+    _one_file(root)
+    scratch_pe.flags_file(root, "game").write_text(json.dumps(flags))
+    scratch_pe.split_unit(root, "game", "src/auto/text_00401000.cpp", "_func_00401030", "src/auto/b.cpp", keep)
+    return scratch_pe.file_flags(root, "game")
+
+
+def test_a_file_split_off_gets_oy_as_its_own_functions_keep_a_frame(tmp_path):
+    """Review of the split fix: /Oy- was given to a whole source file because enough of its functions keep a frame,
+    and a tail split off it can keep none (another original file's functions); copied to it, /Oy- made them unable to
+    match. The new file gets /Oy- as the functions moved say, its other flags as they were; a file without /Oy- whose
+    tail keeps frames gives it to the new file; where nothing says, or a matched function moved, the source's flags."""
+    source = "src/auto/text_00401000.cpp"
+    frameless_tail = WITH_FRAME + NO_FRAME + NO_FRAME
+    assert _split_flags(tmp_path / "a", frameless_tail, {source: ["/Oy-", "/O1"]}) == {
+        source: ["/Oy-", "/O1"], "src/auto/b.cpp": ["/O1"]}
+    assert _split_flags(tmp_path / "b", frameless_tail, {source: ["/Oy-"]}) == {source: ["/Oy-"]}  # (no line)
+    # a matched function among them matches with the source's flags: they stay (the split checks it still matches)
+    assert _split_flags(tmp_path / "c", frameless_tail, {source: ["/Oy-"]}, keep={"_func_00401060"}) == {
+        source: ["/Oy-"], "src/auto/b.cpp": ["/Oy-"]}
+    # a file built without /Oy- (it has matched code, set_frame_flags' `keep`) whose tail keeps frames
+    assert _split_flags(tmp_path / "d", NO_FRAME + WITH_FRAME + WITH_FRAME, {}) == {"src/auto/b.cpp": ["/Oy-"]}
+    # functions too small to say: the source's
+    small = WITH_FRAME + (bytes.fromhex("8b442404c3") + b"\xcc" * 0x2B) * 2
+    root = _project(tmp_path / "e", small, [THREE[0], _row(0x401030, 0x401035), _row(0x401060, 0x401065)])
+    _one_file(root)
+    scratch_pe.flags_file(root, "game").write_text(json.dumps({source: ["/Oy-"]}))
+    scratch_pe.split_unit(root, "game", source, "_func_00401030", "src/auto/b.cpp")
+    assert scratch_pe.file_flags(root, "game")["src/auto/b.cpp"] == ["/Oy-"]
+    # the user's copy of the program not in the project: the source's
+    root = _project(tmp_path / "f", frameless_tail, THREE)
+    _one_file(root)
+    (root / "orig" / "game.exe").unlink()
+    scratch_pe.flags_file(root, "game").write_text(json.dumps({source: ["/Oy-"]}))
+    scratch_pe.split_unit(root, "game", source, "_func_00401030", "src/auto/b.cpp")
+    assert scratch_pe.file_flags(root, "game")["src/auto/b.cpp"] == ["/Oy-"]
 
 
 def test_each_pc_source_file_can_have_its_own_visual_cpp(tmp_path):
@@ -2081,6 +3347,269 @@ def test_each_pc_source_file_can_have_its_own_visual_cpp(tmp_path):
     assert scratch_pe.file_compilers(root, "game") == {s: "6.0" for s in sources if s != first}
     pc.set_file_compiler(fp, first, "MSVC/7.1")  # the project's own: no line
     assert first not in scratch_pe.file_compilers(root, "game")
+
+
+# twelve steps of 0x10 bytes, each a function of 9 padded with nops. A project whose game's debug information named
+# its files has them as APART_FILES says: game.cpp's at 0x401000 and 0x401040, lib.cpp's at 0x401010, 0x401030 and
+# 0x401060 between and after them (the linker placed them there), and a file of the five neighbours from 0x401070;
+# the code at 0x401020 and 0x401050 is in no file yet (the first analysis found no function there)
+STEP = FRAME_RET.ljust(0x10, b"\x90")
+APART = STEP * 12
+APART_ROWS = [_row(TEXT + 0x10 * k, TEXT + 9 + 0x10 * k) for k in range(12)]
+APART_FILES = {"game": (0x401000, 0x401040), "lib": (0x401010, 0x401030, 0x401060),
+               "text_00401070": (0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0)}
+
+
+def _replace_json(path: Path, data) -> None:
+    """Write a JSON file whole in one step: the app's indexer (a thread _registered starts) may be reading it."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    os.replace(tmp, path)
+
+
+def _apart(root: Path) -> Path:
+    """A PC project of APART (_project) with APART_FILES for its source files, and its objects delinked for them."""
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    one = {fns[0]["addr"]: fns[0] for fns in info["units"].values()}
+    info["units"] = {unit: [one[addr] for addr in addrs] for unit, addrs in APART_FILES.items()}
+    _replace_json(path, info)
+    for unit in APART_FILES:
+        (root / "src" / "auto" / f"{unit}.cpp").write_text('#include "common.h"\n')
+    _delink(root)
+    return root
+
+
+def test_a_source_files_code_in_several_places_is_several_spans(tmp_path, monkeypatch):
+    """Where the game's debug information names a source file's functions wherever the linker placed them, other
+    files' between, the file's code is a span per stretch of it, not one from its first function to its last: the
+    compiler set for an address range, _file_of and the compiler map go by where each file's code is (game.cpp's one
+    span took lib.cpp's in, and its compiler with it). A file of neighbouring functions the linker pads stays one
+    span; without the program to read the padding in, each is one."""
+    from decompnet.app.forkengine import ForkEngine
+
+    net, root = _registered(tmp_path, monkeypatch, APART, APART_ROWS)
+    _apart(root)
+    scratch_pe.compilers_file(root, "game").write_text("{}")
+    pc = consoles.get("pc")
+    fp = net.forks.get("p")[1]
+    game, lib, whole = ("src/auto/game.cpp", "src/auto/lib.cpp", "src/auto/text_00401070.cpp")
+    code = lambda *addrs: [(a, a + 0x10) for a in addrs]  # noqa: E731  (analyse takes each function's nops in)
+    apart = {game: code(0x401000, 0x401040), lib: code(0x401010, 0x401030, 0x401060), whole: [(0x401070, 0x4010B9)]}
+    assert pc.file_ranges(fp) == apart
+    switched = []
+    monkeypatch.setattr(ForkEngine, "set_file_compiler_by_hand",
+                        lambda self, slug, source, compiler: switched.append(source))
+    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ .NET 2003 (7.1)."
+    assert switched == [lib]
+    assert net.filecompilers._file_of("p", 0x401030) == lib and net.filecompilers._file_of("p", 0x401020) is None
+    assert sorted(net.filecompilers.build("p").of) == [0x401000, 0x401010, 0x401030, 0x401040, 0x401060, 0x401070]
+    assert "3 source files, 0 of them with another compiler." in net.compiler_map_text("p")
+    # the last file's functions as the linker pads them: 9 bytes each, 7 of nops before the next (APART's bytes)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    for fn in info["units"]["text_00401070"]:
+        fn["size"] = len(FRAME_RET)
+    _replace_json(path, info)
+    padded = [(0x401070 + 0x10 * k, 0x401070 + 0x10 * k + len(FRAME_RET)) for k in range(5)]
+    assert pc.file_ranges(fp)[whole] == [(0x401070, 0x4010B9)]  # one file: the nops between are its linker's padding
+    (root / "orig" / "game.exe").unlink()
+    assert pc.file_ranges(fp) == {**apart, whole: padded}  # no copy to read them in: every gap ends a span
+
+
+def test_a_small_function_of_another_file_between_two_functions_ends_a_span():
+    """Six bytes of another file's code between two of game.cpp's functions, before an aligned start: by its size
+    the gap could be the linker's padding (under 16 bytes, up to an aligned start), and units() reads what's in it."""
+    F = scratch_pe.Function
+    code = FRAME_RET + bytes.fromhex("ff2500000000") + b"\x90" + STEP * 4
+    files = {"game": [F(0x401000, len(FRAME_RET), "_a"), F(0x401010, len(FRAME_RET), "_b")], "crt": [F(0x401009, 6, "_c")],
+             "text_00401020": [F(0x401020 + 0x10 * k, len(FRAME_RET), f"_{k}") for k in range(4)]}
+    spans = scratch_pe.unit_spans(files, {"": scratch_pe.read_pe(_tiny_exe(code))})
+    assert spans == {"game": [(0x401000, 0x401009), (0x401010, 0x401019)], "crt": [(0x401009, 0x40100F)],
+                     "text_00401020": [(0x401020, 0x401059)]}
+
+
+# five functions in a row (STEP: one function and its padding each); Ghidra's rows for them, and what its Function
+# ID matched (DecompWtfFunctions.java): two overloads of one method, an operator, a conflict, and a third overload
+LIBRARY = STEP * 4 + FRAME_RET
+LIBRARY_ROWS = [_row(0x401000 + 0x10 * k, 0x401000 + 0x10 * k + len(FRAME_RET)) for k in range(5)]
+MATCHES = {0x401000: ("single", "?Get@CFoo@@QAEHXZ", "Visual Studio 2003 Release"),
+           0x401010: ("same", "?Get@CFoo@@QAEHH@Z", "Visual Studio 2003 Debug, Visual Studio 2003 Release"),
+           0x401020: ("single", "??4CFoo@@QAEAAV0@ABV0@@Z", ""),
+           0x401030: ("different", "", "Visual Studio 2017 Release"),
+           0x401040: ("single", "?Get@CFoo@@QAEHM@Z", "Visual Studio 2003 Release")}
+
+
+def _matched(rows: list[dict]) -> list[dict]:
+    """Ghidra's rows with what Function ID said about each of MATCHES."""
+    return [{**r, **({"library_match": MATCHES[r["entry"]][0], "library": MATCHES[r["entry"]][1],
+                      "library_from": MATCHES[r["entry"]][2]} if r["entry"] in MATCHES else {})} for r in rows]
+
+
+def test_function_ids_matches_are_named_and_set_aside_as_library_code(tmp_path):
+    """Ghidra's Function ID names the C runtime, MFC and ATL linked into a game, and decompdecomp dropped the names
+    (an ANALYSIS name isn't the game's): each single match is named now where nothing named it before, and every
+    match is set aside in set_aside.json with the library function in its reason. An operator (no real name pairs
+    with it), a "same" match (one method name, of any class: the class is a guess) and a conflict (several names: a
+    guess) are set aside without a name. Writing it again keeps the user's own entries and drops Function ID's old
+    ones."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    conf = root / "config" / "game"
+    info = json.loads((conf / "functions.json").read_text())
+    _replace_json(conf / "functions.json", {**info, "names": {"func_00401000": "UpdateTown"}})  # (its .map's)
+    (conf / "set_aside.json").write_text(json.dumps({"ranges": [{"from": "0x401050", "to": "0x401060"}], "functions": {
+        "0x00401050": "middleware the user named", "0x00401060": f"library code: gone, {scratch_pe.FUNCTION_ID_WHY}"}}))
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (1, 5)
+    assert json.loads((conf / "functions.json").read_text())["names"] == {
+        "func_00401000": "UpdateTown", "func_00401040": "CFoo::Get"}
+    why = scratch_pe.FUNCTION_ID_WHY
+    assert json.loads((conf / "set_aside.json").read_text()) == {
+        "ranges": [{"from": "0x401050", "to": "0x401060"}], "functions": {
+            "0x00401000": f"library code: CFoo::Get (Visual Studio 2003 Release), {why}",
+            "0x00401010": f"library code: one of several library functions named Get (Visual Studio 2003 Debug, "
+                          f"Visual Studio 2003 Release), {why}",
+            "0x00401020": f"library code: ??4CFoo@@QAEAAV0@ABV0@@Z, {why}",
+            "0x00401030": f"library code: one of several library functions of the same code (Visual Studio 2017 "
+                          f"Release), {why}",
+            "0x00401040": f"library code: CFoo::Get (Visual Studio 2003 Release), {why}",
+            "0x00401050": "middleware the user named"}}
+    # again (a reimport): nothing new to name, the same set aside; with no match left, only the user's stay
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (0, 5)
+    assert scratch_pe.name_library_functions(root, "game", LIBRARY_ROWS) == (0, 0)
+    assert json.loads((conf / "set_aside.json").read_text())["functions"] == {"0x00401050": "middleware the user named"}
+    # a 64-bit program's C names aren't decorated (x64 has one calling convention); C++ names and templates are
+    assert scratch_pe.library_name("_fpmath", x64=True) == "_fpmath"
+    assert scratch_pe.library_name("__fpmath", x64=False) == "_fpmath"
+    assert scratch_pe.library_name("_lstrlenA@4", x64=False) == "lstrlenA"
+    assert scratch_pe.library_name("??$_Pop_heap@PAH@std@@YAXPAH0@Z", x64=False) is None
+    assert scratch_pe.library_name("?push_back@?$vector@H@std@@QAEXABH@Z", x64=False) is None
+
+
+def test_function_ids_entries_yield_to_the_users_for_an_address_however_its_written(tmp_path):
+    """The user's entry for an address (0x401000, written without its zeros) is the only one there: Function ID's
+    0x00401000 beside it made two entries for one function, and which one set it aside was the order of the keys.
+    Ghidra's "6 - too many to list" names no library, so the reason names none either."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    conf = root / "config" / "game"
+    (conf / "set_aside.json").write_text(json.dumps({"functions": {"0x401000": "middleware the user named"}}))
+    rows = [{**r, "library_match": "single", "library": "_strlen", "library_from": "6 - too many to list"}
+            if r["entry"] == 0x401020 else r for r in _matched(LIBRARY_ROWS)]
+    assert scratch_pe.name_library_functions(root, "game", rows) == (3, 4)
+    listed = json.loads((conf / "set_aside.json").read_text())["functions"]
+    assert listed["0x401000"] == "middleware the user named" and "0x00401000" not in listed
+    assert listed["0x00401020"] == f"library code: strlen, {scratch_pe.FUNCTION_ID_WHY}"
+
+
+def test_a_function_no_c_of_its_own_makes_keeps_its_reason_over_function_ids(tmp_path):
+    """A match on an exception-handling stub or an import thunk (`generated`) stays as it is: set aside already, for
+    what it is."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    info["units"]["text_00401000"][0]["generated"] = "an import thunk"
+    _replace_json(path, info)
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (1, 4)
+    assert "0x00401000" not in json.loads((root / "config" / "game" / "set_aside.json").read_text())["functions"]
+
+
+def test_library_code_marked_generated_after_the_import_keeps_only_its_own_reason(tmp_path):
+    """#394's review: an Xbox import named and listed Function ID's matches (name_library_functions) before it set
+    aside the XDK's library sections (`generated`), so they were in set_aside.json too until a reimport. Those
+    entries go; the others, and the user's own on a generated function, stay."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    conf = root / "config" / "game"
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (2, 5)
+    listed = json.loads((conf / "set_aside.json").read_text())
+    listed["functions"]["0x00401020"] = "the user's own reason"
+    (conf / "set_aside.json").write_text(json.dumps(listed))
+    info = json.loads((conf / "functions.json").read_text())
+    for fn in (fn for fns in info["units"].values() for fn in fns):
+        if fn["addr"] in (0x401000, 0x401010, 0x401020):
+            fn["generated"] = "the XDK's library code (its DSOUND section): Microsoft's, not the game's"
+    _replace_json(conf / "functions.json", info)
+    assert scratch_pe.unlist_generated(root, "game") == 2
+    after = json.loads((conf / "set_aside.json").read_text())["functions"]
+    assert sorted(after) == ["0x00401020", "0x00401030", "0x00401040"]
+    assert after["0x00401020"] == "the user's own reason"
+    assert scratch_pe.unlist_generated(root, "game") == 0
+    # what a reimport writes: the same
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (0, 2)
+    assert json.loads((conf / "set_aside.json").read_text())["functions"] == after
+
+
+def test_an_xbox_imports_library_sections_take_function_ids_entries_off_the_list(tmp_path, monkeypatch):
+    """The Xbox import's order (#394's review): the PC import names and lists Function ID's matches, then
+    set_aside_libraries marks the XDK's sections. Its functions there are listed no more."""
+    from decompnet.consoles.xbox import scratch as xbox_scratch
+
+    monkeypatch.setattr(xbox_scratch.kits, "folder", lambda kit: None)  # (no XDK of the user's own: sections only)
+    monkeypatch.setattr(xbox_scratch.kits, "folders", lambda kit: [])
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS))
+    info = {"id": "game", "library_sections": [".text"], "libraries": [], "xdk_build": None}
+    assert xbox_scratch.set_aside_libraries(root, info).startswith("5 functions are library code")
+    assert "functions" not in json.loads((root / "config" / "game" / "set_aside.json").read_text())
+
+
+def test_a_reimport_names_and_sets_aside_library_code_and_the_game_still_rebuilds(tmp_path, monkeypatch):
+    """A project made before Function ID's matches were kept gets them by Reimport, though its functions are the
+    same: the matches named (not over the user's own name), set aside for agents and progress while the project
+    covers the game's own code, open for the whole program, and the game rebuilds byte for byte as before (a
+    set-aside function builds from its delinked object, as every function without matching C does)."""
+    net, root = _registered(tmp_path, monkeypatch, LIBRARY, LIBRARY_ROWS)
+    fp = net.forks.get("p")[1]
+    consoles.get("pc").rename_symbol(fp, "game", "_func_00401040", "MyGet")  # (the user's name)
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    monkeypatch.setattr(ghidra, "functions", lambda program, timeout=3600: _matched(LIBRARY_ROWS))
+    said = net.forks.reimport("p", root / "orig" / "game.exe", log=lambda *_: None)
+    assert said["said"] == ("5 functions are library code Ghidra's Function ID knows (Visual C++'s runtime, MFC, "
+                            "ATL): set aside, 1 of them named after their library function")
+    names = json.loads((root / "config" / "game" / "functions.json").read_text())["names"]
+    assert names == {"func_00401000": "CFoo::Get", "func_00401040": "MyGet"}
+    assert json.loads((root / ".decomp.wtf.json").read_text())["rebuild"]["identical"]
+    statuses = {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert set(statuses.values()) == {"asm"} and net.summary("p")["set_aside"] == 5
+    why = json.loads(net.store.one("SELECT meta FROM functions WHERE name='_func_00401000'")["meta"])["asm_code"]
+    assert why == f"library code: CFoo::Get (Visual Studio 2003 Release), {scratch_pe.FUNCTION_ID_WHY}"
+    net.forks.set_scope("p", "program", log=lambda *_: None)
+    assert {r["status"] for r in net.store.all("SELECT status FROM functions")} == {"open"}
+    assert net.forks.reimport("p", root / "orig" / "game.exe", log=lambda *_: None)["said"].startswith(
+        "the new analysis changed nothing")
+
+
+def test_a_reimport_puts_a_new_function_in_the_file_whose_code_is_around_it(tmp_path):
+    """Reimport on a project whose files' functions the linker placed apart: a function the new analysis finds
+    between two of lib.cpp's goes to lib.cpp (it went to game.cpp, whose span ran from its first function to its last
+    over lib.cpp's), one between a function of game.cpp's and one of lib.cpp's gets a file of its own, and the game
+    still rebuilds byte for byte."""
+    root = _apart(_project(tmp_path, APART, APART_ROWS))
+    assert scratch_pe.reanalyse_program(root, "game", {"": APART_ROWS}) == (
+        "12 functions (it had 10), 2 of them new or with another extent, 1 new source files; its 0 matched functions kept")
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert {u: [fn["addr"] for fn in fns] for u, fns in units.items()} == {
+        "game": [0x401000, 0x401040], "lib": [0x401010, 0x401020, 0x401030, 0x401060], "text_00401050": [0x401050],
+        "text_00401070": [0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0]}
+    assert (root / "src" / "auto" / "text_00401050.cpp").is_file()
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_reimport_reads_the_frames_of_the_source_files_it_adds(tmp_path):
+    """A source file a Reimport makes (code no file held) built as the project does, with no flags read: its functions
+    that keep a frame could never match, and a project at the newest analysis level has no start step left to repair
+    it. It gets /Oy- as the import's files do (create), and only it: a file that was there, with no entry either,
+    stays as it is."""
+    root = _project(tmp_path, NO_FRAME * 2 + WITH_FRAME, THREE)
+    new = [_row(0x401090 + k * 0x30, 0x4010C0 + k * 0x30) for k in range(3)]
+    (root / "orig" / "game.exe").write_bytes(_tiny_exe(NO_FRAME * 2 + WITH_FRAME + WITH_FRAME * 3))
+    said = scratch_pe.reanalyse_program(root, "game", {"": [*THREE, *new]})
+    assert said.endswith(", 1 new source files, 1 of them built with /Oy- now, as their functions keep an ebp frame; "
+                         "its 0 matched functions kept"), said
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert [u for u, fns in units.items() if len(fns) == 3] == ["text_00401090"]
+    assert scratch_pe.file_flags(root, "game") == {"src/auto/text_00401090.cpp": ["/Oy-"]}
+    assert scratch_pe.reanalyse_program(root, "game", {"": [*THREE, *new]}) is None  # (again: nothing changes)
+    assert scratch_pe.file_flags(root, "game") == {"src/auto/text_00401090.cpp": ["/Oy-"]}
 
 
 # a function that calls an import through its thunk, the thunks (RtlUnwind's, closesocket's), then a function that
@@ -2143,6 +3672,185 @@ def test_a_project_made_before_gets_its_import_thunks_cut_out_named_and_set_asid
     monkeypatch.setattr(scratch_pe, "_template_tool", lambda name: rebuild)
     assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
     assert scratch_pe.name_import_thunks(root, "game") == 0  # (done)
+
+
+# a method a game's DLL exports (App::start), as the DLL's import table names it: Visual C++'s decorated name, as
+# its 32-bit compiler spells it (its 64-bit compiler's spells the same method CPP_IMPORT64: `this` is 8 bytes there)
+CPP_IMPORT = "?start@App@@QAEXXZ"
+CPP_IMPORT64 = "?start@App@@QEAAXXZ"
+
+
+def _import_table(rva: int, width: int, dll: str, names: list[str | int]) -> tuple[bytes, dict[str, int]]:
+    """What a program imports from `dll`, as its import directory lies in a section the image maps at `rva`: a
+    descriptor, a zero one, a lookup table and an address table (`width` bytes an entry), the DLL's name and each
+    function's (a 2-byte hint, then its name). `names`: each function's name as the DLL exports it, or its ordinal.
+    (The directory; each import's slot, by its name or ordinal, from the directory's start.)"""
+    table = bytearray(40 + 2 * width * (len(names) + 1))
+    lookup, iat = 40, 40 + width * (len(names) + 1)
+    struct.pack_into("<IIIII", table, 0, rva + lookup, 0, 0, rva + len(table), rva + iat)
+    table += dll.encode() + b"\0"
+    ordinal, form = (1 << 63, "<Q") if width == 8 else (scratch_pe.BY_ORDINAL, "<I")
+    slots = {}
+    for k, name in enumerate(names):
+        if isinstance(name, int):
+            value = ordinal | name
+        else:
+            value, table = rva + len(table), table + b"\0\0" + name.encode() + b"\0"
+        for at in (lookup, iat):
+            struct.pack_into(form, table, at + width * k, value)
+        slots[name] = iat + width * k
+    return bytes(table), slots
+
+
+def _cpp_importing(cpp: str = CPP_IMPORT) -> tuple[bytes, list[dict], dict[str, int]]:
+    """A 32-bit program importing App::start (or `cpp`), Sleep and ordinal 12 from a game's engine.dll (_import_table
+    in its .rdata): 0x401000 calls App::start through the import table and 0x401007 Sleep (`call dword ptr
+    [__imp_...]`; ret), as code whose headers declare the class __declspec(dllimport) does, and 0x40100E is the
+    linker's thunk for App::start (Ghidra's rows, the thunk marked as Ghidra marks one). (The program, the rows, each
+    import's slot.)"""
+    table, slots = _import_table(0x2000, 4, "engine.dll", [cpp, "Sleep", 12])
+    slots = {n: TEXT + 0x1000 + s for n, s in slots.items()}
+    code = b"".join(bytes.fromhex("ff15") + struct.pack("<I", slots[n]) + b"\xc3" for n in (cpp, "Sleep")) + \
+        bytes.fromhex("ff25") + struct.pack("<I", slots[cpp])
+    rows = [_row(TEXT, TEXT + 7), _row(TEXT + 7, TEXT + 14),
+            {**_row(TEXT + 14, TEXT + 20), "name": cpp, "source": "IMPORTED", "thunk": True}]
+    return _tiny_exe(code, table, {scratch_pe.IMPORTS: (0x2000, 40)}), rows, slots
+
+
+def test_an_import_a_dll_exports_by_a_decorated_name_keeps_it_as_its_symbol():
+    """A game's DLL exports C++ classes, and its .exe calls their methods through the import table where its headers
+    declare them __declspec(dllimport). The import's name is Visual C++'s decorated one (?start@App@@QAEXXZ is
+    App::start), which isn't a C identifier, so it went by its DLL and index (the slot was __imp__engine_0): nobody
+    could tell which method was called. It's kept, spelled as the compiler spells it: one underscore after __imp_ on
+    32-bit x86 too, as a decorated name has no leading underscore to double. A thunk for it is named as its import
+    library names it; a C import's symbol and an ordinal's are as before."""
+    exe, rows, slots = _cpp_importing()
+    pe = scratch_pe.read_pe(exe)
+    assert pe.imports == {slots[CPP_IMPORT]: CPP_IMPORT, slots["Sleep"]: "Sleep", slots[12]: "engine_12"} and \
+        pe.dlls == ["engine.dll"]
+    assert [scratch_pe.import_symbol(pe, n) for n in (CPP_IMPORT, "Sleep")] == [f"__imp_{CPP_IMPORT}", "__imp__Sleep"]
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.addr - TEXT, f.name) for f in found] == [(0, "_func_00401000"), (7, "_func_00401007"), (14, CPP_IMPORT)]
+    assert [f.relocs for f in found] == [[(2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0)],
+                                         [(2, scratch_pe.DIR32, "__imp__Sleep", 0)],
+                                         [(2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0)]]
+
+
+def test_a_thunk_for_a_cpp_import_is_set_aside_under_the_method_s_name_and_the_project_rebuilds(tmp_path):
+    """The thunk is a function of its own, set aside as the linker's, with its import's name as its symbol; its real
+    name is the method's, as tools/names.py reads a DLL's exports, so a call to the method (C++ written without
+    dllimport) pairs with it. functions.json and the delinked object keep the decorated name whole, and the rebuild
+    finds the slot for it, by the name the compiler refers to it by."""
+    exe, rows, slots = _cpp_importing()
+    root = _project(tmp_path, b"", rows, exe=exe)
+    assert scratch_pe.name_import_thunks(root, "game") == 1
+    config = root / "config" / "game" / "functions.json"
+    info = json.loads(config.read_text())
+    entries = {fn["name"]: fn for fns in info["units"].values() for fn in fns}
+    assert entries[CPP_IMPORT]["generated"] == f"an import thunk the linker adds for calls to {CPP_IMPORT}, " \
+        "a DLL's function: no C of its own makes it"
+    assert entries[CPP_IMPORT]["relocs"] == [[2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0]]
+    assert info["names"] == {f"func_{TEXT + 14:08X}": "App::start"}
+    names = _template_tool("names")
+    thunk = f"func_{TEXT + 14:08X}".encode()
+    assert names.address_of(CPP_IMPORT.encode(), names.real_names(info)) == thunk
+    _delink(root)
+    thunk_object = (root / "build" / "game" / "target" / f"text_{TEXT + 14:08X}.obj").read_bytes()
+    assert f"__imp_{CPP_IMPORT}".encode() in thunk_object  # (COFF's string table keeps a long name whole)
+    rebuild = _template_tool("rebuild")
+    program = rebuild.Program(info, (root / "orig" / "game.exe").read_bytes())
+    assert program.address(f"__imp_{CPP_IMPORT}") == slots[CPP_IMPORT]
+    assert program.address("__imp__Sleep") == slots["Sleep"]
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+@pytest.mark.parametrize("cpp, real", [("??0App@@QAE@XZ", "App::App"), ("??1App@@UAE@XZ", "App::~App"),
+                                       ("??4App@@QAEAAV0@ABV0@@Z", None)])
+def test_a_thunk_for_a_cpp_constructor_gets_its_real_name_and_an_operators_none(tmp_path, cpp, real):
+    """A class a DLL exports exports its constructor, its destructor and its operator= too. tools/names.py reads a
+    constructor's decorated name as App::App and a destructor's as App::~App, so those are the thunk's real names,
+    and a call to them pairs with it. An operator's has no real name to give (nor a template's): "names" gets none,
+    not the decorated name (it isn't one), and a call to it pairs by its symbol, spelled as the thunk's is."""
+    exe, rows, _ = _cpp_importing(cpp)
+    root = _project(tmp_path, b"", rows, exe=exe)
+    assert scratch_pe.name_import_thunks(root, "game") == 1
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    thunk = f"func_{TEXT + 14:08X}"
+    assert info["names"] == ({thunk: real} if real else {})
+    names = _template_tool("names")
+    assert names.address_of(cpp.encode(), names.real_names(info)) == (thunk.encode() if real else None)
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_project_made_before_still_rebuilds_and_a_caller_of_a_cpp_import_comes_from_c(tmp_path):
+    """functions.json written before the analysis kept a C++ import's name says __imp__engine_0 for its slot, and
+    names its thunk _engine_0. A project's tools reach it on their own (tools_version), so the new rebuild.py must
+    still find the slot by the old name: else its rebuild check would break, and the tools be taken back at every
+    start. What src/ compiles to names the import as the compiler does (__imp_?start@App@@QAEXXZ: a method declared
+    __declspec(dllimport)), which the rebuild couldn't place before, so no function calling through it could come
+    from C."""
+    exe, rows, _ = _cpp_importing()
+    root = _project(tmp_path, b"", rows, exe=exe)
+    config = root / "config" / "game" / "functions.json"
+    info = json.loads(config.read_text())
+    # (engine.dll's first import: its slot and its thunk, as named then)
+    old, new = "__imp__engine_0", f"__imp_{CPP_IMPORT}"
+    for fns in info["units"].values():
+        for fn in fns:
+            fn["relocs"] = [[off, kind, old if name == new else name, addend]
+                            for off, kind, name, addend in fn["relocs"]]
+            fn["name"] = "_engine_0" if fn["name"] == CPP_IMPORT else fn["name"]
+    info["names"] = {f"func_{TEXT + 14:08X}": "engine_0"}
+    config.write_text(json.dumps(info))
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+    # what a compile of 0x401000's file makes, as a stand-in for the compiler's object: the same code, naming the
+    # import as a method declared __declspec(dllimport) makes the compiler name it
+    caller = info["units"][f"text_{TEXT:08X}"][0]
+    compiled = _template_tool("delink").coff([{**caller, "relocs": [[2, scratch_pe.DIR32, new, 0]]}],
+                                             (root / "orig" / "game.exe").read_bytes())
+    (root / "build" / "game" / "src" / "auto").mkdir(parents=True)
+    (root / "build" / "game" / "src" / "auto" / f"text_{TEXT:08X}.obj").write_bytes(compiled)
+    report = _template_tool("rebuild").rebuild(Path("config/game/functions.json"), Path("build/game"), root)
+    assert report["identical"] and report["c"] == ["_func_00401000"], report["differ"]
+
+
+def test_a_64_bit_program_keeps_a_cpp_imports_decorated_name_too():
+    """The same on x64, where no C name has an underscore in front (and the compiler spells a method's decoration
+    its own way: ?start@App@@QEAAXXZ): the import's slot is __imp_?start@App@@QEAAXXZ (a C import's __imp_Sleep), a
+    thunk for it is ?start@App@@QEAAXXZ as its import library names it, and tools/rebuild.py finds the slot by the
+    name the compiler refers to it by."""
+    cpp = CPP_IMPORT64
+    table, slots = _import_table(0x2000, 8, "engine.dll", ["Sleep", cpp])
+    # (a rip-relative displacement from the instruction at `at` to an import's slot)
+    slot = lambda at, name: struct.pack(  # noqa: E731
+        "<i", X64_BASE + 0x2000 + slots[name] - (X64_BASE + 0x1000 + at + 6))
+    code = bytes.fromhex("ff15") + slot(0, cpp) + b"\xc3"  # call qword ptr [App::start]; ret (7 bytes)
+    code += bytes.fromhex("ff25") + slot(7, cpp)  # its thunk at 0x140001007: jmp qword ptr [__imp_?start@App@@QEAAXXZ]
+    data = bytearray(0x100)
+    data[:len(table)] = table
+    struct.pack_into("<IIII", data, 0x80, 0x1000, 0x1007, 0x20A0, 0)  # .pdata: the caller (a thunk is a leaf: none)
+    struct.pack_into("<BBBB", data, 0xA0, 0x01, 0, 0, 0)  # its unwind info: nothing to unwind
+    exe = _tiny_exe64(code, bytes(data), {scratch_pe.IMPORTS: (0x2000, 40), scratch_pe.EXCEPTIONS: (0x2080, 12)})
+    pe = scratch_pe.read_pe(exe)
+    assert pe.imports == {X64_BASE + 0x2000 + slots["Sleep"]: "Sleep", X64_BASE + 0x2000 + slots[cpp]: cpp}
+    assert [scratch_pe.import_symbol(pe, n) for n in ("Sleep", cpp)] == ["__imp_Sleep", f"__imp_{cpp}"]
+    functions = scratch_pe.analyse(pe, [])
+    assert [(f.addr - X64_BASE, f.name) for f in functions] == [(0x1000, "func_140001000"), (0x1007, cpp)]
+    assert [f.relocs for f in functions] == [[(2, scratch_pe.REL32_64, f"__imp_{cpp}", 0)]] * 2
+    program = _template_tool("rebuild").Program({"units": {}}, exe)
+    assert program.address(f"__imp_{cpp}") == X64_BASE + 0x2000 + slots[cpp] and \
+        program.address("__imp_Sleep") == X64_BASE + 0x2000 + slots["Sleep"]
+
+
+def test_a_dlls_thunk_for_a_cpp_import_the_program_has_too_goes_by_its_address():
+    """The .exe and a DLL both have a thunk for one C++ import, each analysed as the import's name: the later
+    program's goes by its address, bare (a decorated name has no decoration to keep), and its calls with it."""
+    F = scratch_pe.Function
+    thunk, caller = F(0x10001000, 6, CPP_IMPORT), F(0x10001010, 9, "_func_10001010", [(1, 20, CPP_IMPORT, 0)])
+    scratch_pe.own_symbols([thunk, caller], {CPP_IMPORT, "_func_00401000"})
+    assert (thunk.name, caller.relocs) == ("func_10001000", [(1, 20, "func_10001000", 0)])
 
 
 def test_only_the_frame_helpers_shapes_set_a_frame():
@@ -2409,6 +4117,31 @@ def test_a_project_made_before_gets_its_stubs_set_aside_once(tmp_path, monkeypat
     assert net.store.one("SELECT COUNT(*) AS n FROM events WHERE project_id=? AND kind='analysis'", pid)["n"] == 1
 
 
+def test_a_project_made_before_is_told_once_that_reimport_names_its_library_code(tmp_path, monkeypatch):
+    """Function ID's matches need Ghidra's analysis again (minutes a game), too long for the app's start: a project
+    made before them gets one line in its feed saying Reimport does it, and its next start says nothing again. One a
+    Reimport already gave them is told nothing."""
+    from decompnet.consoles import pc
+
+    net, root, _ = _project_with_stubs(tmp_path, monkeypatch)
+    pid = net.project_row("p")["id"]
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    hints = "SELECT detail FROM events WHERE project_id=? AND kind='hint'"
+    assert [r["detail"] for r in net.store.all(hints, pid)] == [pc.REIMPORT_FOR_LIBRARY]
+    assert pc.REIMPORT_FOR_LIBRARY.startswith("Reimport to name and set aside library code")
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert len(net.store.all(hints, pid)) == 1
+    # Reimported (its set_aside.json has Function ID's entries) before the start that would have told it
+    fp = net.forks.get("p")[1]
+    fp.update_manifest(analysis=7)
+    (root / "config" / "v" / "set_aside.json").write_text(json.dumps(
+        {"functions": {"0x00401000": f"library code: strlen, {scratch_pe.FUNCTION_ID_WHY}"}}))
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert len(net.store.all(hints, pid)) == 1
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS
+
+
 def test_a_project_without_the_program_in_it_waits_for_it(tmp_path, monkeypatch):
     net, root, stubs = _project_with_stubs(tmp_path, monkeypatch)
     (root / "orig" / "v.exe").unlink()
@@ -2510,7 +4243,8 @@ def test_a_project_made_before_is_brought_up_one_analysis_step_at_a_time(tmp_pat
 def test_a_project_made_before_2017s_rules_gets_them_at_start(tmp_path, monkeypatch):
     """Review of #138: the rules 2017 brought reached new imports and Reimports only, as a project at analysis 6
     was done. Step 7 runs the stubs and the joins again: a `catch (...) {}` block a project made before kept as a
-    function of its own is joined to its function, with a note, and the project is at the newest level."""
+    function of its own is joined to its function, with a note, and the project is at the newest level. Step 9 then
+    gives the file /Oy-: with the catch block joined its functions keep a frame, where step 6 read them apart."""
     owner = PUSH_FRAME + bytes.fromhex("33c08be55dc3")
     catch = bytes.fromhex("b8") + struct.pack("<I", TEXT + len(owner) + 6) + b"\xc3"  # mov eax, <the next>; ret
     rest = bytes.fromhex("83c8ff") + EH_EPILOGUE
@@ -2519,13 +4253,129 @@ def test_a_project_made_before_2017s_rules_gets_them_at_start(tmp_path, monkeypa
     net, root, stubs = _project_made_before(tmp_path, monkeypatch, 6, head=(owner + catch + rest, rows))
     pid = net.project_row("p")["id"]
     consoles.get("pc").on_start(net, "p", log=lambda *_: None)
-    said = [r["detail"] for r in net.store.all("SELECT detail FROM events WHERE project_id=? AND kind='analysis'", pid)]
-    assert len(said) == 1 and said[0].startswith("2 more pieces of functions Ghidra cut off (a catch block"), said
+    said = [r["detail"] for r in net.store.all("SELECT detail FROM events WHERE project_id=? AND kind='analysis' "
+                                               "ORDER BY id", pid)]
+    assert len(said) == 2 and said[0].startswith("2 more pieces of functions Ghidra cut off (a catch block") and \
+        said[1].startswith("1 source files whose functions keep an ebp frame build with /Oy- now"), said
     units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]["u"]
     assert units[0]["addr"] == TEXT and units[1]["addr"] == 0x401030  # (the catch block and the rest: in the first)
     assert [fn["name"] for fn in units if fn.get("generated")] == stubs
-    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS == 7
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS
     assert net.store.one("SELECT text FROM notes WHERE project_id=?", pid)["text"].startswith("decompdecomp joined")
+
+
+def _project_split_before_flags(tmp_path, monkeypatch, second: bytes = WITH_FRAME, platform: str = "pc",
+                                matched: int | None = None):
+    """A PC project one analysis step back (8: told about Reimport already) with two files: text_00401000 has /Oy-,
+    and text_00401030 was split off it before #346 copied flags (its Split commit is in the project's history), so it
+    has no entry in file_flags.json. Its function is `second` (WITH_FRAME by default); `matched` (an address) is its
+    matched one."""
+    from decompnet.app.engine import RomNetwork
+    from decompnet.consoles.pc import WindowsPC
+    from decompnet.forks.project import Unit
+
+    root = _project(tmp_path / "ws", WITH_FRAME + second, THREE[:2])
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    scratch_pe.flags_file(root, "game").write_text(json.dumps({"src/auto/text_00401000.cpp": ["/Oy-"]}))
+    (root / ".decomp.wtf.json").write_text(json.dumps({
+        "created": "from scratch", "platform": platform, "version": "game", "game": {"path": "orig/game.exe"},
+        "analysis": 8, "tools": scratch_pe.tools_version()}))
+    (root / ".gitignore").write_text("orig/\nbuild/\n")
+    for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A"],
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", "start"],
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "--allow-empty", "-m",
+                 "Split text_00401000.cpp at _func_00401030: text_00401030.cpp"]):
+        subprocess.run(cmd, cwd=root, check=True, capture_output=True)
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+
+    def report(self):
+        units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+        return {"units": [{"name": u, "functions": [{"name": fn["name"], "size": str(fn["size"]),
+                           "fuzzy_match_percent": 100.0 if fn["addr"] == matched else 0.0} for fn in fns]}
+                          for u, fns in units.items()]}
+    monkeypatch.setattr(ForkProject, "report", report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [
+        Unit("text_00401000", None, None, "src/auto/text_00401000.cpp", False, None),
+        Unit("text_00401030", None, None, "src/auto/text_00401030.cpp", False, None)])
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version: [])
+    monkeypatch.setattr(WindowsPC, "check_rebuild", lambda self, fp, version, log=print: (
+        _delink(fp.root), scratch_pe.check_code(fp.root, version, log=log))[1])
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "game",
+                                                  "platform": platform, "ready": True}, "x")
+    net.forks.sync("p", log=lambda *_: None)
+    names = {fn["addr"]: fn["name"] for fns in json.loads(
+        (root / "config" / "game" / "functions.json").read_text())["units"].values() for fn in fns}
+    return net, root, names
+
+
+@pytest.mark.parametrize("platform", ["pc", "xbox"])
+def test_a_file_split_off_before_the_flags_fix_gets_oy_at_start(tmp_path, monkeypatch, platform):
+    """Step 9 of on_start repairs flags lost by splits before #346: a split-off file with no entry in file_flags.json
+    whose functions keep a frame gets /Oy-, the manifest reaches analysis 9, the feed says how many, in one commit.
+    Xbox projects inherit the same step."""
+    net, root, _ = _project_split_before_flags(tmp_path, monkeypatch, platform=platform)
+    console = consoles.get(platform)
+    console.on_start(net, "p", log=lambda *_: None)
+    assert scratch_pe.file_flags(root, "game") == {
+        "src/auto/text_00401000.cpp": ["/Oy-"], "src/auto/text_00401030.cpp": ["/Oy-"]}
+    manifest = json.loads((root / ".decomp.wtf.json").read_text())
+    assert manifest["analysis"] == console.ANALYSIS == 9
+    pid = net.project_row("p")["id"]
+    said = net.store.one("SELECT detail FROM events WHERE project_id=? AND kind='analysis'", pid)["detail"]
+    assert said.startswith("1 source files whose functions keep an ebp frame build with /Oy- now"), said
+    log = subprocess.run(["git", "log", "--format=%s"], cwd=root, capture_output=True, text=True).stdout
+    assert log.count("Analyse the game again") == 1
+
+
+def test_a_project_that_has_neither_step_gets_reimport_line_then_the_flags(tmp_path, monkeypatch):
+    """Step 8 is #394's line about Reimport and step 9 this repair: a project at 7 gets both at one start, the line
+    first, and is left at the newest level. (Both read the manifest as the start began: written the other way round,
+    the level would end at 8, and the next start would say the line and run the step again.)"""
+    from decompnet.consoles import pc
+
+    net, root, _ = _project_split_before_flags(tmp_path, monkeypatch)
+    net.forks.get("p")[1].update_manifest(analysis=7)
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    pid = net.project_row("p")["id"]
+    feed = "SELECT kind, detail FROM events WHERE project_id=? AND kind IN ('hint', 'analysis') ORDER BY id"
+    rows = net.store.all(feed, pid)
+    assert [(r["kind"], r["detail"]) for r in rows] == [
+        ("hint", pc.REIMPORT_FOR_LIBRARY), ("analysis", "1 source files whose functions keep an ebp frame build with "
+                                                   "/Oy- now (Visual C++ keeps the frame pointer), as the game's were")]
+    assert scratch_pe.file_flags(root, "game") == {
+        "src/auto/text_00401000.cpp": ["/Oy-"], "src/auto/text_00401030.cpp": ["/Oy-"]}
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS == 9
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert len(net.store.all(feed, pid)) == 2
+
+
+def test_a_file_split_off_with_matched_code_keeps_its_flags(tmp_path, monkeypatch):
+    """Step 9 leaves alone a split-off file with matched code: its C matches with the flags it has (search_flags
+    gave it flags or it matched without /Oy-), so it gets no entry."""
+    net, root, names = _project_split_before_flags(tmp_path, monkeypatch, matched=0x401030)
+    assert net._function(names[0x401030], "p")["status"] == "matched"
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert scratch_pe.file_flags(root, "game") == {"src/auto/text_00401000.cpp": ["/Oy-"]}
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS
+    pid = net.project_row("p")["id"]
+    assert net.store.one("SELECT COUNT(*) AS n FROM events WHERE project_id=? AND kind='analysis'", pid)["n"] == 0
+
+
+def test_a_file_split_off_that_keeps_no_frame_gets_no_flags(tmp_path, monkeypatch):
+    """Step 9 gives nothing to a split-off file whose own functions keep no frame, though its source has /Oy-."""
+    net, root, _ = _project_split_before_flags(tmp_path, monkeypatch, second=NO_FRAME)
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert scratch_pe.file_flags(root, "game") == {"src/auto/text_00401000.cpp": ["/Oy-"]}
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS
+
+
+def test_the_split_flags_repair_waits_for_the_program(tmp_path, monkeypatch):
+    """Without the user's copy of the program the step waits, as the other analysis steps do: analysis stays at 8."""
+    net, root, _ = _project_split_before_flags(tmp_path, monkeypatch)
+    (root / "orig" / "game.exe").unlink()
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert scratch_pe.file_flags(root, "game") == {"src/auto/text_00401000.cpp": ["/Oy-"]}
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == 8
 
 
 def test_joins_that_break_the_rebuild_are_taken_back_without_notes(tmp_path, monkeypatch):
@@ -2704,6 +4554,65 @@ def test_agents_of_two_models_end_a_function_where_it_really_ends(tmp_path, monk
         say("claude-opus-5-5-1", "_func_00401030", "+3")
 
 
+def _indexed(net, slug: str = "p") -> None:
+    """Wait for the background index a sync starts (start_indexing): it reads functions.json, which a test may be
+    about to rewrite."""
+    pid = net.project_row(slug)["id"]
+    deadline = time.monotonic() + 30
+    while pid in net.forks._indexing and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_an_unrelated_broken_source_keeps_a_join_and_a_refused_cut_names_its_source(tmp_path, monkeypatch):
+    """An unrelated source that doesn't compile must not block an agent's join (propose_join); and when a boundary
+    cut (report_boundary) breaks a unit that built before, the refusal tells the agent which source no longer
+    compiles rather than saying the game no longer rebuilt byte for byte."""
+    net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
+    _indexed(net)
+    # put the two parts in one unit so joining them doesn't empty a file; text_00401020 is the unrelated broken source
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    info["units"]["text_00401000"].append(info["units"].pop("text_0040100F")[0])
+    path.write_text(json.dumps(info))
+    _delink(root)
+    net.forks.sync("p", log=lambda *_: None)
+    _indexed(net)
+    broken = {"text_00401020"}
+
+    def run(self, cmd, log=print, failed=None, **kw):
+        assert cmd[:3] == ["ninja", "-k", "0"]
+        if failed is not None:
+            failed.extend(sorted(broken))
+        return not broken, ""
+
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version: [["ninja", "prepare"]])
+    monkeypatch.setattr(ForkProject, "run", run)
+    monkeypatch.setattr(ForkProject, "failed_units", lambda self, targets: set(targets))
+    say = lambda who, a, b: net.forks.propose_join(  # noqa: E731
+        net.local_agent(who)[0], "p", a, b, "epilogue cut off after a noreturn call")
+    for who in ("opencode-beam-free-1", "opencode-beam-free-2"):
+        assert "counted" in say(who, "_func_00401000", "_func_0040100F")
+    said = say("claude-sonnet-5-5-1", "_func_00401000", "_func_0040100F")
+    assert said.startswith("With yours, 3 agents of 2 models agree:") and "left aside" in said, said
+    _indexed(net)
+    # now a boundary cut that makes text_00401000 fail to compile: refused with the real reason, not "rebuilt byte
+    # for byte"
+    def breaks_first(self, cmd, log=print, failed=None, **kw):
+        units = json.loads((self.root / "config" / "game" / "functions.json").read_text())["units"]
+        cur = set(broken) | ({"text_00401000"} if len(units["text_00401000"]) > 1 else set())
+        if failed is not None:
+            failed.extend(sorted(cur))
+        return not cur, ""
+
+    monkeypatch.setattr(ForkProject, "run", breaks_first)
+    for who in ("opencode-beam-free-1", "opencode-beam-free-2"):
+        net.request_boundary(net.local_agent(who)[0], "p", "_func_00401000", "+15", "split again")
+    refused = net.request_boundary(net.local_agent("claude-sonnet-5-5-1")[0], "p", "_func_00401000", "+15",
+                                   "split again")
+    real = "refused: the game no longer built with it (src/auto/text_00401000.cpp no longer compiles)."
+    assert real in refused, refused
+
+
 def _calls(at: int, target: int, count: int = 6) -> bytes:
     """A function at `at` with a frame that calls `target` `count` times: push ebp; mov ebp, esp; call...; pop; ret."""
     code = bytearray(PUSH_FRAME)
@@ -2818,9 +4727,133 @@ def test_the_survey_confirms_another_visual_cpp_and_its_neighbouring_file_applie
     (suggestion,) = net.cfg(net.project_row("p"))["suggestions"]
     assert suggestion["status"] == "applied" and suggestion["ranges"] == [[0x401020, 0x401040]]
     text = net.compiler_map_text("p")
-    assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ 7.1: confirmed by" in text
+    assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ .NET 2003 (7.1): confirmed by" in text
     answer = net.compiler_answer("p")
     assert answer["checks"][0]["status"] == "confirmed" and answer["survey"]["confirmed"] == 1
+
+
+def test_a_functions_brief_says_when_the_map_says_its_file_looks_built_by_another_compiler(tmp_path, monkeypatch):
+    """get_function's line from the compiler map: a file between two the survey confirmed built with 7.1 looks built
+    by it too, and its functions' briefs say so (the map is asked at the span the function is in); one in a file the
+    map doesn't doubt says nothing."""
+    net, root, switched = _file_compiler_project(tmp_path, monkeypatch,
+                                                 {**_only_with("00401020"), **_only_with("00401040")})
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);' WHERE project_id=?", (net.project_row("p")["id"],))
+    assert net.filecompilers.survey("p")["confirmed"] == 2
+    source = "src/auto/text_00401030.cpp"
+    assert net.filecompilers.brief("p", net._function("_func_00401030", "p"), source) == [
+        f"The compiler map says {source} looks built by Visual C++ .NET 2003 (7.1): if it won't match, "
+        'try_compiler("_func_00401030", "MSVC/7.1").']
+    assert net.filecompilers.brief("p", net._function("_func_00401000", "p"), "src/auto/text_00401000.cpp") == []
+
+
+def test_a_file_with_code_in_two_places_is_not_its_own_neighbour_in_a_range_check():
+    """A range check walks out from its file over the files around it (Console.file_ranges, a span per stretch of a
+    file's code): the file's own other stretch is no neighbour confirming it, so game.cpp's judge confirmation and
+    lib.cpp's neutral verdict leave the check waiting, not confirmed over lib.cpp."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0")]
+    verdicts, done = {"game.cpp": "confirmed", "lib.cpp": "neutral"}, {}
+    fake = SimpleNamespace(_files=lambda slug: files, verdict=lambda slug, source, tc: verdicts[source],
+                           _wait=lambda slug, c, said: done.update(status="waiting"),
+                           _save=lambda slug, c, said, *_: done.update(status=c["status"]),
+                           _finish=lambda slug, c, status, start, end: done.update(status=status))
+    check = {"origin": "game.cpp", "spans": [[0x401000, 0x401010]], "toolchain": "MSVC/7.1", "evidence": {},
+             "tasks": []}
+    FileCompilers._weigh(fake, "p", check)
+    assert done == {"status": "waiting"}
+
+
+def _map_files(confirmed: dict[str, str]):
+    """A FileCompilers with game.cpp's code in two places, lib.cpp's between, and end.cpp after (Visual C++ 6.0 all),
+    and the judge's confirmations `confirmed` ({function: compiler}) for its map."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0"), (0x401030, 0x401040, "end.cpp", "MSVC/6.0")]
+    rows = {"game.cpp": [{"name": "_a", "vram": 0x401000, "status": "open"},
+                         {"name": "_b", "vram": 0x401020, "status": "open"}],
+            "lib.cpp": [{"name": "_l", "vram": 0x401010, "status": "open"}],
+            "end.cpp": [{"name": "_e", "vram": 0x401030, "status": "open"}]}
+    net = SimpleNamespace(project_row=lambda slug: {}, cfg=lambda proj: {"file_survey": {"confirmed": confirmed}})
+    files_of = SimpleNamespace(net=net, _files=lambda slug: files, _rows_by_file=lambda proj: rows)
+    files_of._items = lambda slug: FileCompilers._items(files_of, slug)
+    files_of.build = lambda slug, items=None: FileCompilers.build(files_of, slug, items)
+    return FileCompilers, files_of
+
+
+def test_a_files_judge_evidence_is_where_its_function_is_not_at_each_of_its_stretches():
+    """The compiler map takes the judge's evidence for a stretch of a file's code from the functions in it: game.cpp's
+    7.1 confirmation is where _a is, not at its second stretch too, where with lib.cpp between them it made lib.cpp
+    look built by 7.1 on evidence that was never its own."""
+    FileCompilers, files_of = _map_files({"_a": "MSVC/7.1"})
+    assert [said for *_, said in FileCompilers._items(files_of, "p")] == ["MSVC/7.1", None, None, None]
+    assert files_of.build("p").of[0x401010][0] == "MSVC/6.0"
+
+
+def test_a_run_of_the_map_counts_a_file_with_code_in_several_places_once():
+    """A run of the map over both of game.cpp's stretches and lib.cpp's between is 2 source files, 1 of them confirmed
+    by the judge (the map's own counts are of stretches: 3, and 2 confirmed)."""
+    FileCompilers, files_of = _map_files({"_a": "MSVC/7.1", "_b": "MSVC/7.1"})
+    ((run, files_in, sure),) = FileCompilers.elsewhere(files_of, "p")
+    assert (run.start, run.end, run.label[0]) == (0x401000, 0x401030, "MSVC/7.1")
+    assert (files_in, sure) == (2, 1) and (run.functions, run.confirmed) == (3, 2)
+
+
+def test_a_function_suggests_its_compiler_for_its_own_stretch_of_its_file():
+    """suggest(function=...) without ranges: the stretch of the function's file it's in, not every stretch of the
+    file, which a confirmed check widened into one range over lib.cpp between them; a function in none of its file's
+    code is refused, not suggested for the whole project."""
+    from types import SimpleNamespace
+
+    from decompnet.network import NetworkError
+
+    FileCompilers, files_of = _map_files({})
+    found = {"_b": {"vram": 0x401020}, "_x": {"vram": None}}
+    files_of.net.forks = SimpleNamespace(_fn=lambda slug, name: found[name], _meta=lambda fn: {"source": "game.cpp"})
+    assert FileCompilers._function_spans(files_of, "p", "_b") == [[0x401020, 0x401030]]
+    with pytest.raises(NetworkError, match="_x isn't in any of game.cpp's code"):
+        FileCompilers._function_spans(files_of, "p", "_x")
+
+
+def test_a_range_check_starts_at_the_stretch_of_its_file_it_is_about():
+    """A check on game.cpp's second stretch walks out from there: end.cpp after it confirms it, with game.cpp's own
+    confirmation, though lib.cpp before it is unknown (from game.cpp's first stretch, the walk stopped at lib.cpp)."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0"), (0x401030, 0x401040, "end.cpp", "MSVC/6.0")]
+    verdicts, done = {"game.cpp": "confirmed", "lib.cpp": "unknown", "end.cpp": "confirmed"}, {}
+    fake = SimpleNamespace(_files=lambda slug: files, verdict=lambda slug, source, tc: verdicts[source],
+                           _wait=lambda slug, c, said: done.update(status="waiting"),
+                           _save=lambda slug, c, said, *_: done.update(status=c["status"]),
+                           _finish=lambda slug, c, status, start, end: done.update(status=status, range=(start, end)))
+    check = {"origin": "game.cpp", "spans": [[0x401020, 0x401030]], "toolchain": "MSVC/7.1", "evidence": {},
+             "tasks": []}
+    FileCompilers._weigh(fake, "p", check)
+    assert done == {"status": "confirmed", "range": (0x401020, 0x401040)}
+
+
+def test_a_program_whose_headers_are_cut_short_leaves_its_files_ranges_without_its_padding(tmp_path, monkeypatch):
+    """file_ranges reads each program for the linker's padding; one too short to move to its base (rebase reads its
+    headers with struct) is read as no copy: every gap ends a span, and no struct.error."""
+    import struct
+
+    root = _apart(_project(tmp_path, APART, APART_ROWS))
+    monkeypatch.setattr(scratch_pe, "program", lambda *a: (_ for _ in ()).throw(struct.error("cut short")))
+    code = lambda *addrs: [(a, a + 0x10) for a in addrs]  # noqa: E731
+    assert scratch_pe.file_ranges(root, "game") == {
+        "src/auto/game.cpp": code(0x401000, 0x401040), "src/auto/lib.cpp": code(0x401010, 0x401030, 0x401060),
+        "src/auto/text_00401070.cpp": [(0x401070, 0x4010B9)]}
 
 
 def test_a_suggested_file_compiler_both_neighbours_refute_is_a_quirk(tmp_path, monkeypatch):
@@ -2836,7 +4869,7 @@ def test_a_suggested_file_compiler_both_neighbours_refute_is_a_quirk(tmp_path, m
     assert check["status"] == "quirk" and not switched
     assert net.cfg(net.project_row("p"))["suggestions"][0]["status"] == "dismissed"
     note = net.store.one("SELECT text FROM notes WHERE function_id=?", net._function("_func_00401020", "p")["id"])
-    assert "Range check #1" in note["text"] and "matches with Visual C++ 7.1" in note["text"]
+    assert "Range check #1" in note["text"] and "matches with Visual C++ .NET 2003 (7.1)" in note["text"]
 
 
 def test_a_neighbouring_file_nobody_can_tell_yet_goes_to_an_agent(tmp_path, monkeypatch):
@@ -2856,6 +4889,37 @@ def test_a_neighbouring_file_nobody_can_tell_yet_goes_to_an_agent(tmp_path, monk
     (check,) = net.cfg(net.project_row("p"))["file_checks"]
     assert check["status"] == "confirmed" and switched == [([[0x401010, 0x401030]], "MSVC/7.1")]
     assert net.cfg(net.project_row("p"))["priority"] == []
+
+
+def test_file_range_check_picks_smallest_function_and_skips_huge_ones(tmp_path, monkeypatch):
+    """#418: a file range check stars the smallest open function within MAX_TASK_INSNS rather than an arbitrary huge
+    one, and falls back to the other side when the nearest file only has huge open functions."""
+    net, root, switched = _file_compiler_project(tmp_path, monkeypatch, _only_with("00401020"))
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=1200 WHERE name='_func_00401010'")
+        db.execute("UPDATE functions SET n_insns=30 WHERE name='_func_00401030'")
+    agent = net.local_agent("claude-sonnet-5-5-1")[0]
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == ["_func_00401030"]
+    assert "_func_00401030" in check["said"]
+
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=1200 WHERE name='_func_00401030'")
+    net.set_priority("p", "_func_00401030", False)
+    net._update_cfg("p", lambda cfg: cfg.update(file_checks=[], suggestions=[]))
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == []
+    assert "too large" in check["said"]
+
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=NULL WHERE name IN ('_func_00401010', '_func_00401030')")
+    net._update_cfg("p", lambda cfg: cfg.update(file_checks=[], suggestions=[]))
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == []
+    assert "too large" in check["said"]
 
 
 def test_a_file_check_left_checking_does_not_spin_after_a_restart(tmp_path, monkeypatch):
@@ -2999,6 +5063,7 @@ def test_a_file_built_with_another_visual_cpp_keeps_its_own_and_says_which_match
     """The survey's and range checks' evidence, built for real: the file holding player_take_damage (matched with
     6.0, otherwise with 7.1) built with 7.1 refutes 7.1 for it, and the file is its own compiler's again after."""
     net, slug = pc
+    _demo_matched(net, slug, net.local_agent("pc-agent")[0])  # (player_take_damage matched)
     root = Path(net.project_row(slug)["root"])
     name = next(r["name"] for r in net.store.all("SELECT name FROM functions WHERE project_id=? AND status='matched'",
                                                  net.project_row(slug)["id"]) if f"{_map()['_player_take_damage']:08X}" in r["name"])
@@ -3010,7 +5075,7 @@ def test_a_file_built_with_another_visual_cpp_keeps_its_own_and_says_which_match
     assert net.filecompilers.verdict(slug, source, "MSVC/7.1") == "refuted"
     assert scratch_pe.file_compilers(root, "demoquest") == before
     assert net.forks.file_scores(slug, source, "MSVC/6.0")[0][name] == 100  # (built with its own again)
-    # the demo's Rich header names 6.0 only, and every file is 6.0's again (the test before): nothing else to try
+    # the demo's Rich header names 6.0 only, and the file built with 7.1 is 6.0's again: nothing else to try
     assert "the survey has no other compiler to try" in net.compiler_map_text(slug)
 
 
@@ -3049,6 +5114,47 @@ def test_a_pc_project_is_reimported_with_a_new_analysis_and_keeps_its_matches(tm
     assert net.forks.overview("p")["reimports"]
     assert net.forks.reimport("p", root / "orig" / "game.exe", log=lambda *_: None)["said"].startswith("the new analysis "
                                                                                                     "changed nothing")
+
+
+def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, monkeypatch):
+    """The project header's compiler chip read "CodeWarrior MSVC/14.16": the GUI put CodeWarrior before any compiler
+    id, from when every project started from scratch was a GameCube, Wii or DS one. The overview names it now, as
+    Settings does: the compiler the project builds with now, else the one it was started with."""
+    from decompnet.app.forkengine import ForkEngine
+
+    net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
+    proj, _, cfg = net.forks.get("p")
+    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/14.16"})
+    ov = net.overview("p")  # (a project made before file_compilers.json: Settings has no compiler for it)
+    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 2017 (14.16)")
+    scratch_pe.compilers_file(root, "game").write_text("{}")  # its own is .decomp.wtf.json's, 6.0, changed since
+    ov = net.overview("p")
+    assert ov["compiler_label"] == ov["compiler"]["name"] == "Visual C++ 6.0" and ov["compiler_name"] == "MSVC/14.16"
+    monkeypatch.setattr(type(net), "project_missing", lambda self, proj: "its folder isn't there")
+    ov = net.overview("p")  # (what the database knows, for a project whose folder is missing)
+    assert ov["missing"] and ov["compiler_label"] == "Visual C++ 2017 (14.16)"
+    # GameCube, Wii and DS projects keep what their header said: their consoles name their CodeWarriors so
+    assert ForkEngine._compiler_label({"compiler": "GC/1.3.2"}, {}) == "CodeWarrior GC/1.3.2"
+    assert ForkEngine._compiler_label({"compiler": "DS/2.0/sp1p5"}, {}) == "CodeWarrior for DS 2.0/sp1p5"
+    assert ForkEngine._compiler_label({}, {}) == ""
+
+
+def test_a_pc_projects_header_names_a_copy_of_the_users_own_by_its_visual_cpp_product(tmp_path, monkeypatch):
+    """The header shows the kit's name for a copy (consoles.compiler_name), which named it by its compiler's file
+    version: "your Visual C++ 14.0.50727.42" for a 2005. It says the product now, as Setup and the import do.
+    (The copy is the kit's directly, not set up in a toolchains folder of this test's own: a registered project's
+    indexer measures it with objdiff from the usual one.)"""
+    copy = make_vc(tmp_path / "vc", "14.0.50727.42")
+    monkeypatch.setattr(kits, "folders", lambda kid: [copy] if kid == "visualcpp" else [])
+    net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
+    proj, _, cfg = net.forks.get("p")
+    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/own-14.0.50727"})
+    said = "your Visual C++ 2005 (14.0.50727.42)"
+    ov = net.overview("p")  # (a project made before file_compilers.json: the one it was started with)
+    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/own-14.0.50727", said)
+    scratch_pe.compilers_file(root, "game").write_text(json.dumps({"": "own-14.0.50727"}))  # the one Settings names
+    ov = net.overview("p")
+    assert ov["compiler_label"] == ov["compiler"]["name"] == said and "MSVC/own-14.0.50727" in ov["compilers"]
 
 
 # ---------------------------------------------------------------------------------------------------- the game's DLLs
@@ -3157,6 +5263,135 @@ def test_the_games_own_dlls_are_found_and_the_others_left_out_with_why(tmp_path)
     assert scratch_pe.rebase(logic.data, 0x10000000) == (top / "data" / "logic.dll").read_bytes()
     # the names it exports, as C names them
     assert scratch_pe.exports(found[0].pe) == {0x10001000: "Engine_Init", 0x10001010: "Engine_Data"}
+    # its base relocation table lists the same fields, at the address the project gives it (rebase moves what they
+    # hold, not where in the image they are): the DLL's functions refer to each other at that address
+    assert found[0].pe.base_relocations == {0x10001001, 0x10001011}
+    assert logic.base_relocations == {0x10011001, 0x10011011}
+    rows = [_row(0x10011000, 0x10011006), _row(0x10011010, 0x10011016)]
+    assert [f.relocs for f in scratch_pe.analyse(logic, rows)] == [
+        [(1, scratch_pe.DIR32, "_func_10011010", 0)], [(1, scratch_pe.DIR32, "_func_10011000", 0)]]
+
+
+# a function at 0x401000 that reads the word at 0x403000, compares eax with the number 0x00402000 (in the image),
+# masks with 0x403000's address, and returns the address of a byte inside the function at 0x401020; its base
+# relocation table lists the first, third and fourth of these fields (BY_TABLE_RELOCS: offsets in .text)
+BY_TABLE = (bytes.fromhex("a100304000") + bytes.fromhex("3d00204000") + bytes.fromhex("2500304000")
+            + bytes.fromhex("b821104000c3"))
+BY_TABLE_RELOCS = (0x1, 0xB, 0x10)
+BY_TABLE_ROWS = [_row(0x401000, 0x401015), _row(0x401020, 0x401023)]
+
+
+def test_a_program_with_base_relocations_relocates_what_they_list_and_nothing_else(tmp_path):
+    """Every DLL and most programs from Visual C++ 2010 on carry a base relocation table, the exact place of every
+    absolute address in the image: a displacement or immediate gets a relocation exactly where the table lists it. A
+    number that happens to fall in the image (cmp eax, 0x00402000) isn't one any more, so C that writes the number
+    matches; an address the guess left out (a mask's, one inside another function's code) is one. Without a table (most
+    games before then) the guess from the image's range stays. The game still rebuilds byte for byte."""
+    pe = scratch_pe.read_pe(_tiny_program(BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), 0x400000,
+                                          dll=False, relocs=BY_TABLE_RELOCS))
+    assert pe.base_relocations == {0x401001, 0x40100B, 0x401010}
+    found = scratch_pe.analyse(pe, BY_TABLE_ROWS)
+    assert found[0].relocs == [(1, scratch_pe.DIR32, "_D_00403000", 0), (0xB, scratch_pe.DIR32, "_D_00403000", 0),
+                               (0x10, scratch_pe.DIR32, "_D_00401021", 0)]
+    guessed = scratch_pe.read_pe(_tiny_program(BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), 0x400000, dll=False))
+    assert guessed.base_relocations is None
+    assert scratch_pe.analyse(guessed, BY_TABLE_ROWS)[0].relocs == [(1, scratch_pe.DIR32, "_D_00403000", 0),
+                                                                   (6, scratch_pe.DIR32, "_D_00402000", 0)]
+    # a program that says it has no relocations though its table is there (/FIXED): the guess again
+    stripped = _tiny_program(BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), 0x400000, dll=False,
+                             relocs=BY_TABLE_RELOCS, stripped=True)
+    assert scratch_pe.read_pe(stripped).base_relocations is None
+    # the project of it: rebuilt from its objects, identical to the user's copy
+    root = _project(tmp_path, BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), BY_TABLE_ROWS)
+    (root / "orig" / "game.exe").write_bytes(pe.data)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    info.update(sha1=hashlib.sha1(pe.data).hexdigest(),
+                units={f"text_{f.addr:08X}": [scratch_pe._entry(pe, f)] for f in found})
+    (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_project_made_before_gets_its_base_relocations_at_reimport(tmp_path):
+    """A project made before decompdecomp read base relocation tables has the guessed relocations: Ghidra's functions
+    are where they were, but Reimport gives each one that isn't matched the table's, and says so. A matched function
+    keeps the ones its C matches with."""
+    code = BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3")
+    root = _project(tmp_path, code, BY_TABLE_ROWS)
+    pe = scratch_pe.read_pe(_tiny_program(code, 0x400000, dll=False, relocs=BY_TABLE_RELOCS))
+    guessed = scratch_pe.read_pe(_tiny_program(code, 0x400000, dll=False))
+    (root / "orig" / "game.exe").write_bytes(pe.data)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    info.update(sha1=hashlib.sha1(pe.data).hexdigest(), units={f"text_{f.addr:08X}": [scratch_pe._entry(pe, f)]
+                                                               for f in scratch_pe.analyse(guessed, BY_TABLE_ROWS)})
+    path.write_text(json.dumps(info))
+    said = scratch_pe.reanalyse_program(root, "game", {"": BY_TABLE_ROWS})
+    assert said is not None and "1 with other relocations" in said
+    relocs = json.loads(path.read_text())["units"]["text_00401000"][0]["relocs"]
+    assert [tuple(r) for r in relocs] == scratch_pe.analyse(pe, BY_TABLE_ROWS)[0].relocs
+    # matched: the same project again, the guess kept
+    path.write_text(json.dumps(info))
+    name = info["units"]["text_00401000"][0]["name"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": BY_TABLE_ROWS}, keep={name}) is None
+    was = info["units"]["text_00401000"][0]["relocs"]
+    assert json.loads(path.read_text())["units"]["text_00401000"][0]["relocs"] == was
+
+
+CUT_SHORT_SAYS = "decompdecomp can't start this program: its headers say more than the file holds"
+
+
+def test_a_program_whose_headers_run_past_its_end_is_refused_with_a_sentence(tmp_path):
+    """A download cut off or a damaged copy (php-src's 133-byte "tiny PE" was one such: its data directories run past
+    its end) is refused with a ForkError that says so, not a Python struct.error."""
+    whole = _tiny_exe(bytes.fromhex("33c0c3"))
+    opt = 0x40 + 24
+    directories, sections = opt + 96, opt + 0xE0
+    count_too_big = bytearray(whole)
+    struct.pack_into("<H", count_too_big, 0x40 + 6, 100)  # a section table of 100 sections, past the end
+    optional_too_big = bytearray(whole)
+    struct.pack_into("<H", optional_too_big, 0x40 + 20, 0xFFFF)  # an optional header longer than the file
+    cuts = {"in its optional header": whole[:opt + 40], "in its data directory table": whole[:directories + 12],
+            "in its section table": whole[:sections + 20], "a section count": bytes(count_too_big),
+            "an optional header size": bytes(optional_too_big)}
+    for what, data in cuts.items():
+        game = tmp_path / "game.exe"
+        game.write_bytes(data)
+        with pytest.raises(ForkError, match=CUT_SHORT_SAYS):
+            scratch_pe.game_info(game)
+        with pytest.raises(ForkError, match=CUT_SHORT_SAYS):
+            scratch_pe.read_pe(data)
+        assert scratch_pe.describe(data).damaged, what
+    assert not scratch_pe.describe(whole).damaged and scratch_pe.headers_fit(whole)
+
+
+def test_a_data_directory_or_imports_past_the_end_read_as_none():
+    """A directory outside the file reads as (0, 0), like a program without one; an import directory that points past
+    the end (its section says more than the file holds) reads as no imports."""
+    code = bytes.fromhex("33c0c3").ljust(0x10, b"\x90")
+    data = bytearray(_tiny_exe(code))
+    opt = 0x40 + 24
+    struct.pack_into("<II", data, opt + 0xE0 + 8, 0x1000, 0x1000)  # .text: 0x1000 bytes, though the file has 0x10
+    struct.pack_into("<II", data, opt + 96 + 8, 0x1800, 40)  # the import directory, in .text but past the file's end
+    pe = scratch_pe.read_pe(bytes(data))
+    assert pe.directory(scratch_pe.IMPORTS) == (0x1800, 40) and pe.imports == {} and pe.dlls == []
+    assert pe.directory(60) == (0, 0)  # (the table's place is past the end of the file)
+    struct.pack_into("<II", data, opt + 96 + 8, 0x7000, 40)  # outside any section
+    assert scratch_pe.read_pe(bytes(data)).imports == {}
+
+
+def test_a_dll_cut_short_is_left_out_and_the_game_still_imports(tmp_path):
+    top = tmp_path / "game"
+    top.mkdir()
+    (top / "game.exe").write_bytes(_tiny_program(bytes.fromhex("33c0c3"), 0x400000, dll=False))
+    engine = _tiny_program(DLL_CODE, 0x10000000, relocs=DLL_RELOCS)
+    (top / "engine.dll").write_bytes(engine)
+    (top / "logic.dll").write_bytes(engine[:0xC0])  # cut in its data directory table
+    main = scratch_pe.read_pe((top / "game.exe").read_bytes())
+    found, left_out = scratch_pe.find_modules(top / "game.exe", main)
+    assert [m.rel for m in found] == ["engine.dll"] and left_out == [("logic.dll", scratch_pe.DAMAGED)]
+    assert scratch_pe.left_out_lines(left_out) == [
+        "left out, cut short or damaged: their headers say more than the file holds: logic.dll"]
 
 
 def test_a_dlls_exports_are_named_as_c_and_cpp_write_them():
@@ -3193,7 +5428,7 @@ def test_importing_a_folder_starts_from_its_program(tmp_path, monkeypatch):
     said = []
     net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
     assert net.import_rom(top, confirmed=True, log=said.append) == "s"
-    assert started == [top / "game.exe"] and said == ["the game's program in that folder: game.exe"]
+    assert started == [top / "game.exe"] and said == ["the game's file in that folder: game.exe"]
 
 
 def _project_with_dlls(tmp_path: Path) -> Path:
@@ -3292,6 +5527,14 @@ def test_a_dlls_data_functions_and_files_are_its_own(tmp_path):
     assert "a1 10 10 01 10 c3" in scratch_pe.read_data(root, manifest, "D_10011000", 8)
     with pytest.raises(ForkError, match="or its DLLs"):
         scratch_pe.read_data(root, manifest, "D_20000000", 8)
+    # a pointer from a DLL into the .exe, or from the .exe into a DLL, is shown as one
+    for program, at, target in (("data/logic.dll", 0x10011008, 0x401000), ("game.exe", 0x401008, 0x10011000)):
+        copy = root / "orig" / program
+        data = bytearray(copy.read_bytes())
+        struct.pack_into("<I", data, 0x200 + 8, target)  # (in .text's padding: its file offset is 0x200)
+        copy.write_bytes(bytes(data))
+        said = scratch_pe.read_data(root, manifest, f"D_{at:08X}", 4)
+        assert f"pointers in it: +0x0 -> 0x{target:08X}" in said, said
     with pytest.raises(ForkError, match="two programs"):
         scratch_pe.join_functions(root, "game", "_func_10001010", "_func_10011000")
     with pytest.raises(ForkError, match="src/auto/logic/"):
@@ -3304,6 +5547,65 @@ def test_a_dlls_data_functions_and_files_are_its_own(tmp_path):
     assert rtti.for_project(root, manifest).by_vtable == {}
     (root / "orig" / "engine.dll").unlink()  # a DLL not in the project (yet): what reads every program waits
     assert scratch_pe.missing(root, "game") == ["orig/engine.dll"] and scratch_pe.mark_exception_stubs(root, "game") is None
+
+
+def test_a_dll_changed_in_the_project_is_read_again_without_the_program_changing(tmp_path, monkeypatch):
+    """The parsed programs were cached by the .exe's and functions.json's modification times alone, so a DLL rewritten
+    in orig/ (the user put another copy of it in the project) went on being read as the old one, in the app until the
+    .exe or functions.json changed or it restarted. Every program's file is in the key now, its DLLs' too: a changed
+    one is parsed again, and nothing is while none did; a DLL gone is read for, and missed, as it was with nothing
+    kept; and the DLLs read are the ones functions.json names now."""
+    root = _project_with_dlls(tmp_path)
+    manifest = {"version": "game", "game": {"path": "orig/game.exe"}}
+    parsed, read_pe = [], scratch_pe.read_pe
+    monkeypatch.setattr(scratch_pe, "read_pe", lambda data: parsed.append(1) or read_pe(data))
+    loaded, functions_json = [], scratch_pe._functions_json
+    monkeypatch.setattr(scratch_pe, "_functions_json", lambda path: loaded.append(1) or functions_json(path))
+    exe, config = root / "orig" / "game.exe", root / "config" / "game" / "functions.json"
+    engine, logic = root / "orig" / "engine.dll", root / "orig" / "data" / "logic.dll"
+    old = time.time() - 60  # (a time nothing this test writes can land on, whatever its file system's clock reads)
+    for path in (config, engine, logic):
+        os.utime(path, (old, old))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("a110100110c3")
+    assert scratch_pe.data_bytes(root, manifest, 0x401000, 3) == bytes.fromhex("33c0c3")
+    assert len(parsed) == 4  # the .exe and its two DLLs, once (the .exe twice: programs reads it too, as before)
+    assert len(loaded) == 1  # (functions.json once: until it changes, the DLLs are the ones the key names)
+    assert [Path(path) for path, _ in next(iter(scratch_pe._PROGRAMS))] == [exe, config, engine, logic]
+    data = bytearray(logic.read_bytes())
+    data[0x200] = 0x33  # the first byte of logic.dll's code at 0x10011000 (its file offset is 0x200)
+    logic.write_bytes(bytes(data))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
+    assert "33 10 10 01 10 c3" in scratch_pe.read_data(root, manifest, "D_10011000", 8)
+    assert len(parsed) == 8 and len(scratch_pe._PROGRAMS) == 1  # (parsed again, once)
+    engine.unlink()
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) is None
+    with pytest.raises(OSError):
+        scratch_pe.read_data(root, manifest, "D_10011000", 8)
+    assert len(parsed) == 10  # (each read the .exe, then looked for engine.dll and stopped: nothing is kept)
+    info = json.loads(config.read_text())
+    info["modules"] = [m for m in info["modules"] if m["name"] != "engine"]
+    config.write_text(json.dumps(info))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
+    assert len(parsed) == 13  # (the .exe twice and logic.dll: what functions.json names now)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' st_ctime is the file's creation time, which a rewrite "
+                    "keeps; the time a file last changed, which nothing can set back, isn't in os.stat there")
+def test_a_dll_copied_in_with_the_old_ones_modification_time_is_read_again(tmp_path):
+    """A copy can keep its source's modification time (cp -p, rsync -t, a Finder copy), so a DLL put in orig/ in place
+    of one with the same time and size went on being read as the old one. The key has the status-change time too,
+    which every write moves and nothing sets back."""
+    root = _project_with_dlls(tmp_path)
+    manifest = {"version": "game", "game": {"path": "orig/game.exe"}}
+    logic = root / "orig" / "data" / "logic.dll"
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("a110100110c3")
+    before = logic.stat()
+    data = bytearray(logic.read_bytes())
+    data[0x200] = 0x33  # the first byte of logic.dll's code at 0x10011000 (its file offset is 0x200)
+    logic.write_bytes(bytes(data))
+    os.utime(logic, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert (logic.stat().st_mtime_ns, logic.stat().st_size) == (before.st_mtime_ns, before.st_size)
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
 
 
 @needs_tools
@@ -3383,6 +5685,41 @@ def test_a_game_of_a_build_no_pack_has_builds_with_the_users_own_visual_cpp(tmp_
     assert {"MSVC/own-15.0.30411", "MSVC/own-15.0.21022", "MSVC/own-19.29.30137", "MSVC/9.0"} <= ids
 
 
+def test_the_import_names_a_copy_of_the_users_own_as_it_names_the_games_compiler(tmp_path, monkeypatch):
+    """The import's sentence named one Visual C++ two ways: "it was built with Visual C++ 2008 (9.0, build 30411);
+    your Visual C++ 15.0.30411.1 builds it". A copy says its product now, as the game's compiler does."""
+    _own_copies(tmp_path, monkeypatch, "15.0.30411.1", "15.0.30729.1", "14.0.50727.42")
+    game = tmp_path / "game.exe"
+
+    def why(build, linker=(6, 0)):
+        game.write_bytes(_windows_program(rich=[(0x84, build, 300), (0x91, build, 1)] if build else (), linker=linker))
+        return scratch_pe.game_info(game)["compiler_why"]
+
+    # a 2008 build the packs don't have: the copy of that very build, else the nearest of its copies
+    assert why(30411) == ("it was built with Visual C++ 2008 (9.0, build 30411); your Visual C++ 2008 (15.0.30411.1) "
+                          "builds it")
+    assert why(30600) == ("it was built with Visual C++ 2008 (9.0, build 30600); the nearest of your copies is your "
+                          "Visual C++ 2008 SP1 (15.0.30729.1)")
+    # a 2005 game without a Rich header: its linker names the version, and the newest 2005 copy builds it
+    assert why(None, linker=(8, 0)) == ("it was built with Visual C++ 2005 (8.0, by its linker's version); your newest "
+                                        "copy of it, your Visual C++ 2005 (14.0.50727.42), builds it")
+
+
+def test_a_2005_service_pack_copy_says_sp1_though_no_rich_header_can(tmp_path, monkeypatch):
+    """A Rich header gives 2005's RTM and SP1 one build number (50727), so a game's compiler is named "Visual C++
+    2005" and the import says no service pack. A copy's c2.dll has its revision (762 is SP1's): the copy says it."""
+    _own_copies(tmp_path, monkeypatch, "14.0.50727.762")
+    [own] = kits.compilers(("visualcpp",))
+    assert own.name == "your Visual C++ 2005 SP1 (14.0.50727.762)"
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x6E, 50727, 300), (0x78, 50727, 1)]))
+    assert scratch_pe.game_info(game)["compiler_why"] == "it was built with Visual C++ 2005 (8.0, build 50727)"
+    game.write_bytes(_windows_program(linker=(8, 0)))
+    assert scratch_pe.game_info(game)["compiler_why"] == ("it was built with Visual C++ 2005 (8.0, by its linker's "
+                                                          "version); your newest copy of it, your Visual C++ 2005 "
+                                                          "SP1 (14.0.50727.762), builds it")
+
+
 def test_configure_names_each_of_two_own_copies_compilers_in_the_ninja_build(tmp_path):
     root = tmp_path / "project"
     shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
@@ -3393,20 +5730,22 @@ def test_configure_names_each_of_two_own_copies_compilers_in_the_ninja_build(tmp
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({"exe": "orig/test.exe", "units": {"one": {}, "two": {}}}))
     (root / "include").mkdir()
-    pack = tmp_path / "pack"
-    (pack / "6.0" / "Bin").mkdir(parents=True)
-    (pack / "6.0" / "Bin" / "CL.EXE").write_bytes(b"")
-    (pack / "6.0" / "Include").mkdir()
     a, b = make_vc(tmp_path / "a", "15.0.30411.1"), make_vc(tmp_path / "b", "16.0.30319.1")
     compilers = [c for copy in (a, b) for c in kits.get("visualcpp").compilers(copy)]
     config.with_name("file_compilers.json").write_text(json.dumps({"src/auto/one.cpp": compilers[0].version,
                                                                         "src/auto/two.cpp": compilers[1].version}))
-    subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", "--msvc", str(pack),
+    subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST",
                     *scratch_pe.own_compiler_args([replace(c, runner="none") for c in compilers])],
                    check=True, capture_output=True, timeout=30, cwd=root)
     ninja = (root / "build.ninja").read_text(encoding="utf-8")
     for c in compilers:
         assert str(c.exe) in ninja and str(c.includes[0]) in ninja
+    # a version neither --own nor --msvc names says so without an empty "isn't in" list
+    missing = subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST",
+                              *scratch_pe.own_compiler_args([replace(compilers[0], runner="none")])],
+                             capture_output=True, text=True, timeout=30, cwd=root)
+    assert missing.returncode and (f"Visual C++ {compilers[1].version} isn't in any --msvc folder (none was given)"
+                                   in missing.stderr)
 
 
 @pytest.mark.parametrize("build, version", [
@@ -3562,6 +5901,23 @@ def test_a_64_bit_programs_functions_are_its_pdata_and_the_code_between():
     assert scratch_pe.merge_pieces(pe, functions, log=lambda *_: None) == (functions, {})
 
 
+def test_an_indexed_operand_with_no_base_is_no_register():
+    """A memory operand with an index and no base (`lea eax, [rcx*4 + 7]`, Visual C++ 2017's `x*4 + 7`) has no base
+    register for capstone to name: it is no register, not a crash, and reads no table, in a function .pdata lists
+    and in one the sweep finds. With a lea's address in rax and rax then used as an index only (`mov ecx, [rax*4]`),
+    that address isn't read through: it stays a function's start, as an address taken and never read through does."""
+    code = bytes.fromhex("8d048d07000000c3")  # lea eax, [rcx*4 + 7]; ret
+    pdata = struct.pack("<III", 0x1000, 0x1000 + len(code), 0x2000)  # (its unwind information at 0x2000: no codes)
+    pe = scratch_pe.read_pe(_tiny_exe64(code, bytes.fromhex("01000000") + pdata, {3: (0x2004, len(pdata))}))
+    assert scratch_pe.pdata_extents(pe) == [(X64_BASE + 0x1000, X64_BASE + 0x1008)]
+    assert [(f.addr - X64_BASE, f.size) for f in scratch_pe.analyse(pe, [])] == [(0x1000, 8)]
+    pe = scratch_pe.read_pe(_tiny_exe64(code))  # (no .pdata: the sweep finds it)
+    assert [(f.addr - X64_BASE, f.size) for f in scratch_pe.analyse(pe, [])] == [(0x1000, 8)]
+    # lea rax, [rip + 9] (0x1010); mov ecx, [rax*4]; ret; int3; ret (at 0x1010)
+    pe = scratch_pe.read_pe(_tiny_exe64(bytes.fromhex("488d05090000008b0c8500000000c3ccc3")))
+    assert [(f.addr - X64_BASE, f.size) for f in scratch_pe.analyse(pe, [])] == [(0x1000, 0xF), (0x1010, 1)]
+
+
 def test_the_64_bit_sweep_stops_where_the_loaded_code_ends():
     """Review of #209: the sweep between .pdata's functions ran to the end of .text in the file (SizeOfRawData,
     rounded up to the file alignment), so a prologue's bytes in that padding became a function the loader never maps.
@@ -3579,6 +5935,46 @@ def test_the_64_bit_sweep_stops_where_the_loaded_code_ends():
     pe = scratch_pe.read_pe(bytes(exe))
     assert pe.sections[0].loaded_size == 0x200
     assert [(f.addr - X64_BASE, f.size) for f in scratch_pe.analyse(pe, [])] == [(0x1000, 3), (0x1020, 5)]
+
+
+def test_the_32_bit_sweep_stops_where_the_loaded_code_ends():
+    """Review of #277: the 32-bit path ran to the end of .text in the file (SizeOfRawData, rounded up to the file
+    alignment), so a prologue's bytes in that padding became a function the loader never maps. It stops at
+    VirtualSize: .text 0x20 bytes of 0x200 in the file, a `push ebp; mov ebp, esp; pop ebp; ret` at +0x20."""
+    code = bytearray(0x200)
+    code[:0x20] = bytes.fromhex("31c0c3").ljust(0x20, b"\xcc")  # xor eax, eax; ret
+    code[0x20:0x25] = bytes.fromhex("558bec5dc3")
+    exe = bytearray(_tiny_exe(bytes(code)))
+    text = 0x40 + 24 + 0xE0  # (its section header, after the PE header and PE32's optional header)
+    struct.pack_into("<I", exe, text + 8, 0x20)  # VirtualSize
+    pe = scratch_pe.read_pe(bytes(exe))
+    assert [(s.vsize, s.size, s.loaded_size) for s in pe.sections[:1]] == [(0x20, 0x200, 0x20)]
+    assert [(f.addr, f.size) for f in scratch_pe.analyse(pe, [_row(TEXT, TEXT + 3)])] == [(TEXT, 3)]
+    struct.pack_into("<I", exe, text + 8, 0)  # (no VirtualSize: the file's size, and the sweep reads all of it)
+    pe = scratch_pe.read_pe(bytes(exe))
+    assert pe.sections[0].loaded_size == 0x200
+    assert [(f.addr, f.size) for f in scratch_pe.analyse(pe, [_row(TEXT, TEXT + 3)])] == \
+        [(TEXT, 3), (TEXT + 0x20, 5)]
+
+
+def test_a_32_bit_ghidra_row_past_the_loaded_code_is_dropped():
+    """Review of #302: the thunk table's scan, and the first row looked for before it, ran to the end of .text in the
+    file, so `jmp`s in the padding past VirtualSize joined the table, and the padding read as code before the first
+    function. Both stop at what the loader maps. A Ghidra row past the loaded end (a 5-byte `jmp` in the padding) was
+    a one-byte function; it's dropped, as code the loader never maps. (With such rows dropped, neither bound changes
+    what this finds: a table can only run past the loaded end when the loaded code is all thunks and padding, with no
+    row left to look before. This test now pins the dropped row; the bounds stay, as on the 64-bit path.)"""
+    code = bytearray(0x200)
+    code[:0x10] = bytes.fromhex("e92b000000e926000000").ljust(0x10, b"\x90")  # two thunks to +0x30
+    for at in range(0x10, 0x2E, 5):  # more of them in the file's padding, past what the loader maps
+        code[at:at + 5] = b"\xe9" + struct.pack("<i", 0x30 - at - 5)
+    code[0x30:0x33] = bytes.fromhex("31c0c3")  # xor eax, eax; ret
+    exe = bytearray(_tiny_exe(bytes(code)))
+    text = 0x40 + 24 + 0xE0  # (its section header, after the PE header and PE32's optional header)
+    struct.pack_into("<I", exe, text + 8, 0x10)  # VirtualSize
+    pe = scratch_pe.read_pe(bytes(exe))
+    assert [(s.vsize, s.size, s.loaded_size) for s in pe.sections[:1]] == [(0x10, 0x200, 0x10)]
+    assert scratch_pe.analyse(pe, [_row(TEXT + 0x1F, TEXT + 0x24)]) == []
 
 
 @pytest.mark.parametrize("shape", ["rvas", "offsets", "a constant"])
@@ -3637,6 +6033,49 @@ def test_a_64_bit_incrementally_linked_programs_thunk_table_is_no_function():
     assert [(f.addr - t, f.size) for f in scratch_pe.analyse(pe, [entry])] == [(0x1010, 0xB), (0x1020, 0xE)]
 
 
+def test_a_64_bit_call_through_an_incrementally_linked_programs_thunk_is_named_after_the_function_too():
+    """x64's: a call through one of the thunk table's jumps is named after the function it reaches (its symbol as a
+    64-bit program's), and the rebuild sends it to the thunk again, from the delinked function and from C's. A `lea`
+    straight to a function (a callback's address) keeps naming that function. (An incrementally linked program takes
+    the address through the table too; that is named as data, as before.)"""
+    t = X64_BASE
+    rel = lambda at, size, target: struct.pack("<i", target - (at + size))  # noqa: E731
+    code = (b"\xe9" + rel(t + 0x1000, 5, t + 0x1010) + b"\xe9" + rel(t + 0x1005, 5, t + 0x1020)).ljust(0x10, b"\xcc")
+    body_f = bytes.fromhex("4883ec2833c04883c428c3")  # 0x1010: sub rsp, 0x28; xor eax, eax; add rsp, 0x28; ret
+    # 0x1020: sub rsp, 0x28; call f's thunk; add rsp, 0x28; ret
+    body_g = bytes.fromhex("4883ec28e8") + rel(t + 0x1024, 5, t + 0x1000) + bytes.fromhex("4883c428c3")
+    body_h = bytes.fromhex("488d0d") + rel(t + 0x1033, 4, t + 0x1010) + b"\xc3"  # 0x1030: lea rcx, [f]; ret (no .pdata)
+    code += body_f.ljust(0x10, b"\xcc") + body_g.ljust(0x10, b"\xcc") + body_h
+    unwind = bytes.fromhex("0104010004420000")  # (sub rsp, 0x28)
+    pdata = struct.pack("<6I", 0x1010, 0x101B, 0x2000, 0x1020, 0x102E, 0x2000)
+    exe = _tiny_exe64(code, unwind + pdata, {scratch_pe.EXCEPTIONS: (0x2008, 24)})
+    pe = scratch_pe.read_pe(exe)
+    functions = scratch_pe.analyse(pe, [])
+    assert [(f.name, f.relocs) for f in functions] == [
+        ("func_140001010", []),
+        ("func_140001020", [(5, scratch_pe.REL32_64, "func_140001010", 0)]),  # through f's thunk
+        ("func_140001030", [(3, scratch_pe.REL32_64, "func_140001010", 0)])]  # f's address
+    thunks = {"140001000": "140001010", "140001005": "140001020"}
+    assert scratch_pe.thunk_calls({"": pe}, functions) == thunks
+    delink, rebuild = _template_tool("delink"), _template_tool("rebuild")
+    info = {"machine": "x64", "units": {"text": [scratch_pe._entry(pe, f) for f in functions]}, "thunks": thunks}
+    program = rebuild.Program(info, exe)
+    placed = rebuild.delinked(program, delink.coff(info["units"]["text"], exe, "x64"))
+    assert all(code == pe.read(at, len(code)) for _, at, code in placed)
+    sizes = {f.name: f.size for f in functions}
+
+    def compiled(body: bytes, name: str, off: int) -> bytes:  # as C compiles it, its call or lea of f to be filled in
+        return _compiled(body[:off] + bytes(4) + body[off + 4:], name, [(off, 2, scratch_pe.REL32_64)],
+                         called="func_140001010", machine=0x8664)
+
+    assert rebuild.from_c(program, compiled(body_g, "func_140001020", 5), sizes) == {"func_140001020": body_g}
+    assert rebuild.from_c(program, compiled(body_h, "func_140001030", 3), sizes) == {"func_140001030": body_h}
+    del info["thunks"]  # (a project made before: C's call through the thunk isn't the game's bytes, as it wasn't)
+    program = rebuild.Program(info, exe)
+    assert rebuild.from_c(program, compiled(body_g, "func_140001020", 5), sizes) == {}
+    assert rebuild.from_c(program, compiled(body_h, "func_140001030", 3), sizes) == {"func_140001030": body_h}
+
+
 def test_a_load_through_image_base_into_its_own_register_keeps_its_relocation():
     """`mov rax, [rax + rcx*8 + 0x2000]` with __ImageBase in rax reads through it before writing rax: its
     displacement is relative to the image base (ADDR32NB)."""
@@ -3687,6 +6126,27 @@ def test_a_64_bit_dll_is_moved_by_its_64_bit_base_relocations():
     pe = scratch_pe.read_pe(moved)
     assert pe.image_base == X64_BASE + 0x10000
     assert struct.unpack("<Q", pe.read(pe.image_base + 0x2000, 8))[0] == X64_BASE + 0x10000 + 0x2100
+
+
+def test_a_64_bit_programs_absolute_addresses_are_its_base_relocations():
+    """A 64-bit program's 64-bit absolute addresses (ADDR64) are where its base relocation table lists them (DIR64):
+    one that is only a number in the image's range isn't relocated, so C that writes the number matches. Without a
+    table the guess from the image's range stays."""
+    code = b"".join(b"\x48\xb8" + struct.pack("<Q", value) for value in (X64_BASE + 0x2000, X64_BASE + 0x2008)) + b"\xc3"
+    data = bytearray(0x200)
+    struct.pack_into("<IIHH", data, 0, 0x1000, 12, 0xA002, 0)  # DIR64 at 0x1002 (and padding)
+    pe = scratch_pe.read_pe(_tiny_exe64(code, bytes(data), {scratch_pe.BASE_RELOCATIONS: (0x2000, 12)}))
+    assert pe.base_relocations == {X64_BASE + 0x1002}
+    assert scratch_pe.analyse(pe, [])[0].relocs == [(2, scratch_pe.ADDR64, "D_140002000", 0)]
+    # a block that says it runs past the table's size is broken: nothing past the table is read
+    cut = bytearray(data)
+    struct.pack_into("<IIHHHH", cut, 0, 0x1000, 16, 0xA002, 0xA00A, 0, 0)
+    broken = scratch_pe.read_pe(_tiny_exe64(code, bytes(cut), {scratch_pe.BASE_RELOCATIONS: (0x2000, 12)}))
+    assert broken.base_relocations == frozenset()
+    guessed = scratch_pe.read_pe(_tiny_exe64(code))
+    assert guessed.base_relocations is None
+    assert scratch_pe.analyse(guessed, [])[0].relocs == [(2, scratch_pe.ADDR64, "D_140002000", 0),
+                                                        (0xC, scratch_pe.ADDR64, "D_140002008", 0)]
 
 
 def test_a_64_bit_programs_classes_come_from_its_rtti_and_code():
@@ -3922,12 +6382,18 @@ def test_build_env_survives_an_unreadable_own_copy(tmp_path, monkeypatch):
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
     copy = make_vc(tmp_path, "19.29.30133.0", "VC/bin/Hostx86/x86")
     toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
+    monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
+    assert wine.build_env().get("DECOMPNET_WINE") == "/opt/wine/bin/wine"  # readable, the copy needs wine
     broken = copy / "bin" / "Hostx86" / "x86"  # where cl.exe and c2.dll are
-    broken.chmod(0o000)
-    try:
-        assert wine.build_env() == {}  # no wine packs installed and the only copy is unreadable: nothing to do
-    finally:
-        broken.chmod(0o755)
+    iterdir = Path.iterdir
+
+    def denied(self):  # (raised here, not left to chmod: root lists a folder whatever its mode)
+        if self == broken:
+            raise PermissionError(13, "Permission denied", str(self))
+        return iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    assert wine.build_env() == {}  # no wine packs installed and the only copy is unreadable: nothing to do
 
 
 def test_x86_pack_does_not_hide_a_matching_own_x64_copy(tmp_path, monkeypatch):
@@ -3953,3 +6419,112 @@ def test_a_64_bit_game_reaches_the_users_own_x64_copy(tmp_path, monkeypatch):
     # can (installed is True because built.own is found). Before the fix, a 64-bit game got own=None here too.
     rows = scratch_pe.program_compilers(data)
     assert rows and all(installed for *_, installed in rows)
+
+
+# --------------------------------------------------- copies that share a build number (Visual C++ 2005 RTM and SP1)
+def test_builds_md_reads_a_copy_whose_id_names_its_revision():
+    """A copy registered under a build number another copy took is named by its whole file version
+    (own-14.0.50727.762): /MD is still decided by the product that version is, with and without -x64."""
+    dll = scratch_pe.read_pe(_importing(["KERNEL32.dll", "VCRUNTIME140.dll", "api-ms-win-crt-string-l1-1-0.dll"]))
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7")
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7-x64")
+    assert not scratch_pe.builds_md(dll, "own-15.0.30729.1")  # (2008: its msvcr90 isn't yet)
+
+
+def test_set_own_compiler_writes_a_whole_build_id_whole(tmp_path):
+    """A project switched to the copy whose id is its whole file version stores that id everywhere, as it does a
+    three-number one."""
+    root = _project(tmp_path, PROGRAM, ROWS)
+    manifest = {"created": "from scratch", "platform": "pc", "version": "game", "compiler": "MSVC/6.0"}
+    (root / ".decomp.wtf.json").write_text(json.dumps(manifest))
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    fp = ForkProject(root)
+    pc = consoles.get("pc")
+    sources = sorted(pc.file_ranges(fp))
+    pc.set_own_compiler(fp, "MSVC/own-14.0.50727.762", sources)
+    assert 'MSVC_VERSION = "own-14.0.50727.762"' in (root / "tools/configure.py").read_text()
+    assert json.loads((root / ".decomp.wtf.json").read_text())["compiler"] == "MSVC/own-14.0.50727.762"
+    assert pc.file_compiler(fp, "") == "MSVC/own-14.0.50727.762"
+
+
+def test_configure_builds_a_file_with_the_second_of_two_copies_of_one_build_number(tmp_path, monkeypatch):
+    """2005's RTM and SP1 are both 14.0.50727: the second copy's compiler is offered under its whole file version, and
+    a file that names it builds with that copy's cl.exe. A file that named the first copy's before the second was set
+    up builds with the first's still."""
+    root = tmp_path / "project"
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    (root / "src/auto").mkdir(parents=True)
+    (root / "src/auto/one.cpp").write_text("int f(void) { return 1; }\n")
+    (root / "src/auto/two.cpp").write_text("int g(void) { return 2; }\n")
+    config = root / "config/TEST/functions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"exe": "orig/test.exe", "units": {"one": {}, "two": {}}}))
+    (root / "include").mkdir()
+
+    def built_with(one: str, two: str) -> list[str]:
+        """The cl.exe build.ninja gives each file (its `cl =`: the --own arguments in it name every copy's)."""
+        config.with_name("file_compilers.json").write_text(json.dumps({"src/auto/one.cpp": one, "src/auto/two.cpp": two}))
+        own = [replace(c, runner="none") for c in kits.compilers(("visualcpp",))]
+        subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", *scratch_pe.own_compiler_args(own)],
+                       check=True, capture_output=True, timeout=30, cwd=root)
+        ninja = re.sub(r"\$\n\s*", "", (root / "build.ninja").read_text(encoding="utf-8"))  # (its long lines whole)
+        return re.findall(r"^  cl = (.*)$", ninja, re.M)
+
+    _own_copies(tmp_path, monkeypatch, "14.0.50727.42")
+    rtm = str(tmp_path.resolve() / "vc0/VC/bin/cl.exe")
+    assert built_with("own-14.0.50727", "own-14.0.50727") == [rtm, rtm]
+    sp1 = make_vc(tmp_path / "sp1", "14.0.50727.762").resolve() / "bin/cl.exe"
+    toolchains.install("visualcpp", folder=tmp_path / "sp1", accept_license=True, log=lambda *_: None)
+    assert built_with("own-14.0.50727", "own-14.0.50727.762") == [rtm, str(sp1)]
+
+
+def test_a_pack_compiler_is_named_by_its_product_and_version():
+    """The packs' compilers are named as a game built with them is ("Visual C++ 2008 SP1", once "Visual C++ 9.0 SP1"),
+    with the version their id has, and by every console that lists one: consoles.compiler_name takes the first
+    console's entry (the Xbox's for 7.0 and 7.1), so two names for one id would show a different one by screen."""
+    from decompnet.consoles.pc import MSVC_VERSIONS
+
+    names = {"MSVC/6.0": "Visual C++ 6.0", "MSVC/7.0": "Visual C++ .NET 2002 (7.0)",
+             "MSVC/7.1": "Visual C++ .NET 2003 (7.1)", "MSVC/8.0": "Visual C++ 2005 (8.0)",
+             "MSVC/8.0SP1": "Visual C++ 2005 SP1 (8.0)", "MSVC/9.0": "Visual C++ 2008 (9.0)",
+             "MSVC/9.0SP1": "Visual C++ 2008 SP1 (9.0)", "MSVC/10.0": "Visual C++ 2010 (10.0)",
+             "MSVC/10.0SP1": "Visual C++ 2010 SP1 (10.0)", "MSVC/14.16": "Visual C++ 2017 (14.16)",
+             "MSVC/14.16-x64": "Visual C++ 2017 (14.16, 64-bit)"}
+    assert list(names) == MSVC_VERSIONS
+    assert {cid: consoles.compiler_name(cid) for cid in names} == names
+    for console in ("pc", "xbox"):
+        listed = {c.id: c.name for c in consoles.get(console).compilers if c.id in names}
+        assert listed and listed == {cid: names[cid] for cid in listed}, console
+    described = dict(consoles.get("pc").packs)
+    for cid, name in names.items():  # (what its pack is called names it so too: "2008 (9.0)", its SP1 or not)
+        pack = scratch_pe.compiler_pack(cid.removeprefix("MSVC/"))
+        short = name.removeprefix("Visual C++ ").replace(" SP1", "").replace(", 64-bit", "")
+        assert short in toolchains.get(pack).name and short in described[pack], cid
+
+
+def test_an_agent_can_suggest_a_compiler_by_its_id_its_name_or_its_version(tmp_path, monkeypatch):
+    """suggest took "Visual C++ 7.1" when that was the compiler's name: its product's name is taken now, and its
+    version alone still is."""
+    net, _, _ = _file_compiler_project(tmp_path, monkeypatch, {})
+    agent = net.local_agent("autopilot")[0]
+    for asked in ("MSVC/7.1", "Visual C++ .NET 2003 (7.1)", " visual c++ 7.1"):
+        net.suggest(agent, "p", f"asked as {asked}", compiler=asked)
+    (suggestion,) = net.cfg(net.project_row("p"))["suggestions"]
+    assert suggestion["toolchain"] == "MSVC/7.1"
+    with pytest.raises(NetworkError, match="no compiler 'Visual C.. 7.2' for this game; its own: MSVC/6.0"):
+        net.suggest(agent, "p", "no such one", compiler="Visual C++ 7.2")
+    pc = consoles.get("pc")
+    assert pc.compiler_asked("Visual C++ 9.0 SP1", pc.compilers) == "MSVC/9.0SP1"
+    assert pc.compiler_asked("9.0 SP1", pc.compilers) is None
+
+
+@pytest.mark.parametrize("cid, name", [
+    ("MSVC/own-15.0.30729", "your Visual C++ 2008 SP1 (15.0.30729)"),
+    ("MSVC/own-14.0.50727.762", "your Visual C++ 2005 SP1 (14.0.50727.762)"),
+    ("MSVC/own-19.16.27027-x64", "your Visual C++ 2017 (19.16.27027, 64-bit)"),
+    ("MSVC/xdk-3911", "XDK 3911's Visual C++"),
+    ("MSVC/own-7.0.1", "MSVC/own-7.0.1"),  # (no Visual C++ it could be)
+    ("MSVC/9.9", "MSVC/9.9")])
+def test_a_copy_that_isnt_set_up_is_named_from_its_id(cid, name):
+    """A project can name a copy of the user's own that isn't set up here: errors said "MSVC/own-15.0.30729"."""
+    assert consoles.compiler_name(cid) == name

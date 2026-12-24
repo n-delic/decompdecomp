@@ -7,9 +7,11 @@ way zcode takes one: it leaves the user's sign-in and models where they are (`PI
 helper uses the sign-in they already have) and takes the user's servers out of omp's discovery instead, with omp's own
 settings. `disabledProviders: [native]` stops omp's own `mcp.json` — the user's MCP servers — from loading, and
 `mcp.enableProjectConfig: true` lets the session folder's `.mcp.json` through, the app's server named as the only one.
-`--no-tools` leaves no built-in tool (no shell, no file edits, no web), `--no-extensions --no-skills --no-rules
---no-context-files --no-lsp` leave its extras out, and the settings overlay switches advisor, memory, autolearn and its
-other background work off, so a session reads the project through decompdecomp's tools and nothing else.
+`--tools ""` leaves no built-in tool (no shell, no file edits, no web) while still admitting MCP servers: `--no-tools`
+does not (since omp 19 it restricts the session to built-in tools only, so the app's server never loads and the helper
+has nothing to work with). `--no-extensions --no-skills --no-rules --no-context-files --no-lsp` leave its extras out,
+and the settings overlay switches advisor, memory, autolearn and its other background work off, so a session reads the
+project through decompdecomp's tools and nothing else.
 
 What it prints (omp 18): a `session` line, then `turn_start`, `message_start`/`message_end` for every message, streamed
 `message_update`s (text and thinking deltas, tool calls), `tool_execution_start`/`tool_execution_end`, and at the end
@@ -184,8 +186,9 @@ class OhMyPi(Agent):
         name, _, level = model.partition(":")
         if level in THINKING:  # omp's own thinking suffix (its config's default carries one: provider/model:max)
             model, effort = name, effort or level
+        # --tools "" (not --no-tools): no built-in tool, but the app's MCP server still loads (see the docstring)
         cmd = [exe, "-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
-               "--no-context-files", "--no-lsp", "--no-tools", "--no-title", "--config", str(settings)]
+               "--no-context-files", "--no-lsp", "--tools", "", "--no-title", "--config", str(settings)]
         return (cmd + (["--model", model] if model else []) + (["--thinking", effort] if effort else []),
                 {READY_ENV: "1"})
 

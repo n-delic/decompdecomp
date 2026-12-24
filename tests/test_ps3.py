@@ -218,6 +218,16 @@ def test_functions_the_descriptor_does_not_list_come_from_calls_and_prologues():
     assert extra in {f.vram for f in functions}
 
 
+def test_a_function_read_at_an_address_ends_at_its_return_or_exactly_at_a_saved_end():
+    """function_at: an agent's new function ends at a return the zeros follow; a restore's (exact, #401) at the saved
+    end, its padding too."""
+    image = bytearray(program())
+    extra = TEXT + 0x4C
+    image[0x1000 + 0x4C:0x1000 + 0x4C + 16] = words(LI_3_5, BLR, 0, 0)
+    assert ps3split.function_at(bytes(image), extra, extra + 16, "f").code == words(LI_3_5, BLR)
+    assert ps3split.function_at(bytes(image), extra, extra + 16, "f", exact=True).code == words(LI_3_5, BLR, 0, 0)
+    assert ps3split.function_at(bytes(image), extra, extra + 0x100000, "f", exact=True) is None  # past its segment
+
 def test_a_function_can_be_cut_and_joined_again():
     functions, _, _ = ps3split.split(program(), log=lambda *_: None)
     call = next(f for f in functions if f.vram == F_CALL)

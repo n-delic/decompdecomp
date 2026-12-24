@@ -73,6 +73,34 @@ def test_a_removed_compiler_range_can_be_reverted_where_it_was_listed():
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_a_projects_header_shows_the_compiler_name_its_overview_gives():
+    """A PC project's header read "CodeWarrior MSVC/14.16": the chip shows the overview's compiler_label, so a PC
+    game's names its Visual C++ and a DS game's its CodeWarrior, as their consoles name them."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_header.js"))], check=True,
+                   capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_the_agents_dollar_figure_is_the_cost_of_tokens_not_a_charge():
+    """A user on a subscription, with no API key, read the overview's "$14 spent" as a charge on their card. The
+    figure is what the helper agents report for the tokens they used: the overview's Agents card and the agents
+    panel's header say so, with a tooltip on where it comes from, and neither says "spent"."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_spend.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_the_update_question_offers_no_later_when_updates_install_by_themselves():
+    """#316: with "Install updates by itself" on, "Later" closed the question and the app installed the update anyway.
+    The question says so now, and its second button turns the setting off (tests/gui_update.js)."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_update.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_launcher_keeps_single_and_multiple_model_modes_for_every_provider():
     if NODE is None:
         pytest.skip("needs node to run the GUI's scripts")
@@ -100,6 +128,15 @@ def test_the_function_view_opens_on_best_and_switches_to_latest_after_a_manual_c
         pytest.skip("needs node to run the GUI's scripts")
     subprocess.run([NODE, str(Path(__file__).with_name("gui_function.js"))], check=True,
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_a_big_game_is_read_where_it_is_instead_of_copied_through_the_window():
+    """#154: dropping a 792 MB disc image sent the whole file through WebView2, whose browser process died and ended
+    the app. A game over the copy limit now goes to the path dialog (tests/gui_drop.js)."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_drop.js"))], check=True,
+                   capture_output=True, text=True, timeout=GUI_TIMEOUT_SECONDS)
 
 
 @pytest.fixture(scope="module")
@@ -245,6 +282,11 @@ def test_the_project_can_choose_which_functions_helpers_take_first(gui):
     assert order["saved"] == {"url": "/api/claim-order", "body": {"slug": "a", "order": "untried"},
                               "value": "untried"}
     assert order["reverted"] == "untried" and "nobody has tried yet" in order["text"]
+    # #286: what comes before or after the order, whatever it is, is folded under the hint, which stays one line
+    assert "starred function" not in order["text"]
+    folded = html[html.index('id="claimOrderExceptions"'):]
+    folded = folded[:folded.index("</details>")]
+    assert "starred function" in folded and "gave back lately" in folded
     assert any("read-only" in note for note in order["notes"])
 
 
@@ -310,6 +352,18 @@ def test_the_drop_zone_takes_64_bit_programs_and_tells_arm_and_dos_ones_apart(gu
     assert x86[0] == "win32"  # a 32-bit x86 one is the PC console's (notSupported is asked only otherwise)
     assert dos[0] is None and "DOS program" in dos[1]
     assert damaged[0] is None and "header is damaged" in damaged[1]
+
+
+def test_the_path_dialog_takes_any_games_folder_and_a_drop_offers_it_to_a_pc_game_alone(gui):
+    """#316: the dialog asks for a game's file or the folder it is in, whatever the console. The "use its path" offer
+    under a dropped game is for a PC game's DLLs: the Xbox's showed too (its program_in of its own, there only to
+    refuse folders, counted as taking them)."""
+    said = gui["checks"]["pathDialog"]
+    assert "Path to the game file, or the folder it is in" in said["text"]
+    assert "the path of a folder with only that game in it" in said["text"]
+    pc, xbox = said["offered"]["pc"], said["offered"]["xbox"]
+    assert pc[0] == "win32" and len(pc[1]) == 1 and "use its path" in pc[1][0]
+    assert xbox == ["xbox", []]
 
 
 def test_each_computer_in_a_room_has_one_colour_on_every_screen(gui):
@@ -425,3 +479,23 @@ def test_manual_mcp_connections_handle_failed_project_loads():
         pytest.skip('needs node')
     subprocess.run([NODE, str(Path(__file__).with_name('gui_manual_mcp.js'))], check=True,
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_clearing_one_helpers_log_leaves_others_and_ignores_stale_polls():
+    """#414: the Clear log button next to Back to everything clears only the selected helper's output log."""
+    if NODE is None:
+        pytest.skip("needs node")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_agent_log.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_unmatch_button_is_human_only_and_guarded():
+    root = Path(__file__).resolve().parent.parent / "src" / "decompnet" / "app"
+    routes_src = (root / "routes" / "projects.py").read_text(encoding="utf-8")
+    assert '"/api/unmatch": (p_unmatch, ["POST"])' in routes_src
+    assert not re.search(r"\bunmatch\b", (root / "tools.py").read_text(encoding="utf-8"))
+    assert not re.search(r"\bunmatch\b", (root / "tool_policy.py").read_text(encoding="utf-8"))
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_unmatch.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)

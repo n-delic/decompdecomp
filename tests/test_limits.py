@@ -199,3 +199,71 @@ def test_a_mac_build_over_its_memory_limit_in_all_is_stopped(tmp_path, monkeypat
     ok, said = ForkProject(tmp_path).run([sys.executable, "-c", build], timeout=60)
     assert not ok and "more than 96 MiB of memory in all" in said
     assert time.monotonic() - started < 30
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object")
+def test_a_delayed_job_attach_still_captures_a_fast_child_on_windows(tmp_path, monkeypatch):
+    """A tool starts suspended on Windows until it's in its Job Object, so it cannot spawn a child outside the job
+    while attach_job is running (#403)."""
+    marker = tmp_path / "started.flag"
+    real_attach = limits.attach_job
+
+    def slow_attach(proc):
+        time.sleep(0.5)
+        assert not marker.exists(), "process ran before it was attached to its Job Object"
+        real_attach(proc)
+
+    monkeypatch.setattr(limits, "attach_job", slow_attach)
+    cmd = _tree(tmp_path)
+    script = tmp_path / "parent.py"
+    script.write_text(f"import pathlib; pathlib.Path({str(marker)!r}).write_text('1')\n" + script.read_text())
+    started = time.monotonic()
+    ok, said = ForkProject(tmp_path).run(cmd, timeout=START_SECONDS)
+    assert not ok and "didn't finish in" in said
+    assert time.monotonic() - started < START_SECONDS + 10
+    assert _gone(_child(tmp_path))
+
+    # Same guarantee for compiler._exec
+    marker.unlink()
+    (tmp_path / "child.pid").unlink()
+    cfg = compiler.CompilerConfig(cmd=[], sandbox="none")
+    with pytest.raises(subprocess.TimeoutExpired):
+        compiler._exec(cfg, tmp_path, cmd, timeout=START_SECONDS)
+    assert _gone(_child(tmp_path))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object")
+@pytest.mark.parametrize("fail_in", ["attach", "resume"])
+def test_popen_in_job_stops_suspended_process_when_startup_fails(tmp_path, monkeypatch, fail_in):
+    marker = tmp_path / "ran.flag"
+    started = []
+    real_popen = subprocess.Popen
+
+    def capture_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(limits.subprocess, "Popen", capture_popen)
+    if fail_in == "attach":
+        monkeypatch.setattr(limits, "attach_job", lambda proc: (_ for _ in ()).throw(RuntimeError("attach failed")))
+    else:
+        monkeypatch.setattr(limits, "_resume_process", lambda proc: (_ for _ in ()).throw(OSError("resume failed")))
+
+    with pytest.raises(RuntimeError if fail_in == "attach" else OSError):
+        limits.popen_in_job([sys.executable, "-c", f"import pathlib; pathlib.Path({str(marker)!r}).write_text('1')"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert len(started) == 1
+    proc = started[0]
+    assert proc.poll() is not None
+    assert getattr(proc, "_decomp_job", None) is None
+    assert proc.stdout.closed and proc.stderr.closed
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object")
+def test_popen_in_job_resumes_process_when_attach_job_cannot_attach(monkeypatch):
+    monkeypatch.setattr(limits, "attach_job", lambda proc: None)
+    proc = limits.popen_in_job([sys.executable, "-c", "print('ok')"], stdout=subprocess.PIPE, text=True)
+    out, _ = proc.communicate(timeout=GONE_SECONDS)
+    assert proc.returncode == 0 and out.strip() == "ok"

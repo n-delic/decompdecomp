@@ -76,7 +76,9 @@ async function refreshFn(first) {
     $("fnName").textContent = d.name;
     fnBadge(d);
     $("fnSetAside").hidden = d.status !== "open";
-    $("fnActionsMenu").hidden = d.status !== "open";
+    $("fnUnmatch").hidden = d.status !== "matched";
+    $("fnActionsMenu").hidden = d.status !== "open" && d.status !== "matched";
+    if ($("fnActionsMenu").hidden) $("fnActionsMenu").open = false;
     $("fnSetAside").onclick = async () => {
       $("fnActionsMenu").open = false;
       const why = prompt(`Why does no C make ${d.name}? (optional: agents and you read it on its page)`, "hand-written assembly");
@@ -84,6 +86,22 @@ async function refreshFn(first) {
       try {
         await api("/api/setaside", { method: "POST", body: { slug: S.slug, name: d.name, why } });
         toast(`<code>${esc(d.name)}</code> is set aside: agents aren't handed it.`);
+        await refreshFn(false);
+        await refreshMap(true);
+      } catch (e) { toast(esc(e.message), "err"); }
+    };
+    $("fnUnmatch").onclick = async () => {
+      $("fnActionsMenu").open = false;
+      const where = S.ov.kind === "fork"
+        ? `This removes ${d.name}'s definition from its source file, commits the change, and reopens it (you can set it aside afterwards).`
+        : `This removes ${d.name}'s match and reopens it (you can set it aside afterwards).`;
+      if (!confirm(`Unmatch ${d.name}?\n\n${where}`)) return;
+      try {
+        await api("/api/unmatch", { method: "POST", body: { slug: S.slug, name: d.name } });
+        toast(`<code>${esc(d.name)}</code> is unmatched and open again.`);
+        S.editDirty = false;
+        S.ftab = null;
+        S.diffKey = null;
         await refreshFn(false);
         await refreshMap(true);
       } catch (e) { toast(esc(e.message), "err"); }
@@ -322,7 +340,7 @@ $("fnNext").onclick = () => stepFn(1);
 /* ------------------------------------------------------------------ function list */
 const FUNCTION_ROWS = 200, MORE_ROWS = 500;  // rows the list shows at first, and "Show more" adds: a big game has tens of thousands
 const L = { q: "", filter: "all", sort: "i", dir: 1, limit: FUNCTION_ROWS, rows: [] };
-const FILTERS = [["all", "All"], ["open", "To do"], ["working", "Working"], ["tried", "Tried"], ["matched", "Matched"], ["polished", "Polished"], ["first", "★ First"]];
+const FILTERS = [["all", "All"], ["open", "To do"], ["working", "Working"], ["tried", "Tried"], ["matched", "Matched"], ["polished", "Polished"], ["asm", "Set aside"], ["first", "★ First"]];
 // polished: matched, and made readable (real names, types, a comment) by polishing helpers; still counted as matched
 const polished = (f) => f.status === "matched" && !!f.polished;
 // ★: the functions agents take before the others (it was "Next in line", which nobody could place); ROM and fork projects
@@ -354,7 +372,7 @@ function renderList() {
   for (const f of S.map) { counts[fnState(f)]++; if (starred(f)) counts.first++; if (polished(f)) counts.polished++; }
   const star = canStar();
   if (!star && L.filter === "first") L.filter = "all";
-  $("fnFilter").innerHTML = FILTERS.filter(([k]) => star || k !== "first").map(([k, label]) => `<button type="button" role="radio" aria-checked="${L.filter === k}" class="${L.filter === k ? "on" : ""}" data-filter="${k}"${k === "first" ? ` title="Agents take starred functions before the others"` : ""}>${label}<span>${counts[k].toLocaleString()}</span></button>`).join("");
+  $("fnFilter").innerHTML = FILTERS.filter(([k]) => (star || k !== "first") && (counts.asm || k !== "asm" || L.filter === "asm")).map(([k, label]) => `<button type="button" role="radio" aria-checked="${L.filter === k}" class="${L.filter === k ? "on" : ""}" data-filter="${k}"${k === "first" ? ` title="Agents take starred functions before the others"` : k === "asm" ? ` title="Functions set aside (hand-written assembly, pieces of functions, or agreed not C); excluded from progress totals"` : ""}>${label}<span>${counts[k].toLocaleString()}</span></button>`).join("");
   $("starHint").hidden = $("thStar").hidden = !star;
   const q = L.q.trim().toLowerCase();
   let rows = searchFunctions(S.map.filter((f) => L.filter === "all" || (L.filter === "first" ? starred(f) : L.filter === "polished" ? polished(f) : fnState(f) === L.filter)),

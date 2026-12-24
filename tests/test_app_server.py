@@ -244,6 +244,30 @@ def test_only_the_apps_own_window_gets_the_gui(app):
     assert client.post("/api/settings", json={"autopilot": False}, headers={"X-Decomp": "1"}).json()["autopilot"] is False
 
 
+def test_the_app_opens_a_new_window_when_the_windows_browser_dies(app, monkeypatch):
+    """#154: WebView2's browser process dying ended the window, and the app quit with it (`window closed; quitting`)
+    when nothing was running. A new window opens instead, and the app keeps its projects and agents."""
+    _, _, _ = app
+    quits, reopened = [], []
+    monkeypatch.setattr(os, "_exit", lambda code=0: quits.append(code))
+    monkeypatch.setattr(window.WINDOW, "reopen_after_browser_failure", lambda: reopened.append(1) or True)
+    monkeypatch.setattr(window.WINDOW, "exit_code", window.BROWSER_FAILED, raising=False)
+    window.WINDOW.on_close()  # what Window._watch calls when the window program ends by itself
+    assert reopened == [1] and quits == []
+
+
+def test_a_window_that_keeps_dying_leaves_the_app_up_without_one(app, monkeypatch):
+    """A crash loop no window can fix: the app stays up (its jobs and agents keep working), and says so."""
+    _, _, _ = app
+    quits, told = [], []
+    monkeypatch.setattr(os, "_exit", lambda code=0: quits.append(code))
+    monkeypatch.setattr(window.WINDOW, "reopen_after_browser_failure", lambda: False)
+    monkeypatch.setattr(window.WINDOW, "exit_code", window.BROWSER_FAILED, raising=False)
+    monkeypatch.setattr(window, "tell_desktop", lambda title, text: told.append(title))
+    window.WINDOW.on_close()
+    assert quits == [] and told and "crash" in told[0]
+
+
 def test_reimport_runs_as_a_background_project_job(app, tmp_path, monkeypatch):
     client, net, manager = app
     from types import SimpleNamespace
@@ -601,6 +625,45 @@ def test_an_endpoint_lists_at_most_100_models(tmp_path, monkeypatch):
     assert models[0]["id"] == "model-0" and models[-1]["id"] == f"model-{setup.MAX_ENDPOINT_MODELS - 1}"
 
 
+def test_anthropic_endpoint_lists_its_models_with_its_own_headers(tmp_path, monkeypatch):
+    """The launcher's Model choice offered only the default for Anthropic: the list was asked for with OpenAI's Bearer
+    token, which Anthropic refuses, and a Custom address typed with /messages asked .../messages/models."""
+    from decompnet.app import support
+    from decompnet.app.routes import setup
+
+    from .test_loading import tiny_game
+
+    settings = support.Settings(tmp_path / "settings.json")
+    entry = settings.save_endpoint({"provider": "custom", "name": "claude", "api_key": "sk-test",
+                                    "base_url": "https://api.anthropic.com/v1/messages", "model": "claude-opus-5-5"})
+    settings.save()
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    tiny_game(net)
+    mcp, _, security, _ = build(net, tmp_path, PORT, SECRET)
+    asked = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [{"type": "model", "id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"}],
+                    "has_more": False}
+
+    def get(url, **kwargs):
+        asked.update(url=url, headers=kwargs["headers"])
+        return Response()
+
+    monkeypatch.setattr(setup.httpx, "get", get)
+    client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
+                        base_url=f"http://127.0.0.1:{PORT}", headers=WINDOW)
+    models = client.get(f"/api/endpoints/models?id={entry['id']}").json()["models"]
+    assert models == [{"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}]
+    assert asked["url"] == "https://api.anthropic.com/v1/models?limit=1000"
+    assert asked["headers"]["x-api-key"] == "sk-test" and asked["headers"]["anthropic-version"]
+    assert "Authorization" not in asked["headers"]
+
+
 def test_a_picked_api_model_survives_restart_and_resume(tmp_path, monkeypatch):
     """A helper started on the endpoint's second model came back on its default after a restart, which recorded its
     costs against the wrong model."""
@@ -745,6 +808,51 @@ def test_builtin_api_agent_matches_a_function(app, monkeypatch):
     assert api.API.run(manager, s, agent) is True
     assert net._function("func_800007F4", slug)["status"] == "matched"
     assert "byte-identical" in seen[-1]["messages"][-1]["content"]
+
+
+@needs_demo
+def test_builtin_api_agent_matches_a_function_through_anthropics_own_api(app, monkeypatch):
+    """The same scripted match through Anthropic's Messages API (agents/api_anthropic.py): the loop's conversation is
+    translated at the edge, the prefix is cached, and the model's thinking goes back with its calls."""
+    client, net, manager = app
+    slug = net.store.one("SELECT slug FROM projects")["slug"]
+    source = "s32 func_800007F4(s32 v) { return v < 0 ? -v : v; }"
+    script = iter([
+        [{"type": "thinking", "thinking": "Claim it first.", "signature": "sig1"},
+         {"type": "tool_use", "id": "toolu_1", "name": "claim_function", "input": {"function": "func_800007F4"}}],
+        [{"type": "tool_use", "id": "toolu_2", "name": "compile_and_diff", "input": {"function": "func_800007F4", "source": source}}],
+        [{"type": "text", "text": "Matched."}],
+    ])
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        assert request.url.path == "/v1/messages" and request.headers["x-api-key"] == "test-key"
+        assert "authorization" not in request.headers and body["tools"] and body["system"][0]["cache_control"]
+        blocks = next(script)
+        stop = "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
+        return httpx.Response(200, json={"id": "msg", "model": body["model"], "content": blocks, "stop_reason": stop,
+                                         "usage": {"input_tokens": 5, "cache_read_input_tokens": 100, "output_tokens": 3}})
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    s = agents.Session("api-a", "api", "Test", slug, "api-anthropic", {
+        "provider": "anthropic", "base_url": "https://api.anthropic.com/v1/messages", "model": "claude-opus-5-5",
+        "api_key": "test-key", "effort": "high"})
+    agent, _ = net.local_agent("api-anthropic")
+    # the module's app is shared: the OpenAI-compatible test before this one matched the same function
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='open' WHERE name='func_800007F4'")
+    net.claim(agent, slug, "func_800007F4")
+    manager._session_begin(s)
+    assert api.API.run(manager, s, agent) is True
+    assert net._function("func_800007F4", slug)["status"] == "matched"
+    assert all(b["output_config"] == {"effort": "high"} for b in seen)
+    assert seen[1]["messages"][1]["content"][0] == {"type": "thinking", "thinking": "Claim it first.", "signature": "sig1"}
+    last = seen[-1]["messages"][-1]
+    assert last["role"] == "user" and "byte-identical" in last["content"][0]["content"]
+    assert s.usage["cache_read"] >= 300
 
 
 def test_an_agent_nobody_signed_in_to_stops_and_says_so(tmp_path, monkeypatch):
@@ -1215,3 +1323,37 @@ def test_compiler_profile_jobs_stream_progress_and_reuse_active_task(app, monkey
         release.set()
     bad = client.post('/api/compiler/test-default', headers={'X-Decomp': '1'}, json={**data, 'action': 'unsupported'})
     assert bad.status_code == 400
+
+
+def test_your_own_try_in_the_gui_is_not_held_to_an_agents_compile_limit(app, monkeypatch):
+    """#286: the claim's compile limit is for agents spending a plan's tokens. Try claims the function as "you", so
+    past a small function's limit every Try came back "Not compiled: … Call release_function now …", which the GUI
+    showed as a bare "It didn't compile:"."""
+    from decompnet import network
+    from decompnet.network import compile_limit, stall_budget
+
+    from .test_loading import tiny_game
+
+    client, net, _ = app
+    slug = "try-limit"
+    tiny_game(net, slug)
+    you, _ = net.local_agent("you")
+    net.claim_row(you, slug, "func_0")
+    fn = net._function("func_0", slug)
+    with net.store.tx() as db:  # a claim past an agent's limit: none of its compiles built
+        for _ in range(compile_limit(stall_budget(fn["n_insns"]))):
+            db.execute("INSERT INTO attempts(function_id,agent_id,score,compiled,context_version,source,created_at) "
+                       "VALUES(?,?,NULL,0,1,'int func_0(){}',?)", (fn["id"], you.id, time.time()))
+    built = []
+    monkeypatch.setattr(network.Network, "attempt", lambda self, agent, name, source, project=None: (
+        built.append((agent.name, name)) or {"text": "❌ COMPILE ERROR (context v1)\nfunc_0.c:1: error",
+                                            "score": None, "matched": False}))
+    response = client.post("/api/try", headers={"X-Decomp": "1"},
+                           json={"slug": slug, "name": "func_0", "source": "int func_0(void) { return 0; }"})
+    assert response.status_code == 200, response.text
+    assert built == [("you", "func_0")]  # it was built
+    assert "Not compiled" not in response.json()["text"]
+    # and your compile results don't count down a limit you don't have
+    assert "left on this claim" not in net.stall_note(fn["id"], you.id)
+    assert "last compile without a better score" not in net.stall_note(fn["id"], you.id)
+    net.remove_project(slug)

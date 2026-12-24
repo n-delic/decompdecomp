@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .. import __version__, agents, arch, consoles
 from ..network import CLAIM_ORDERS, Agent, NetworkError
+from . import compile_tools
 from .engine import RomNetwork
 
 # The guides every console shares (app/guide/); each console's own are in its package (consoles/<id>/guides/)
@@ -69,7 +70,8 @@ one claim; one function back is normal.)
    structs you worked out, rename_symbol for functions/data whose purpose is now clear, and share_knowledge
    for a convention every agent on this game should know (it reaches them once a model other than yours agrees).
    Right C that can't match because the project's compiler or flags look wrong? search_flags(function) tries
-   its compiler's flags at once, try_compiler(...) other compilers; then suggest(...) what matches to the user.
+   its compiler's flags at once (flags="..." only the ones you name), try_compiler(...) other compilers; then
+   suggest(...) what matches to the user.
 5. compile_and_diff says when to move on ({budget}): then
    release_function with precise notes (what you tried, what is left) and claim the next one. Before
    that, compile the next step instead of releasing. Needs another function done first (a callee, an inlined
@@ -144,7 +146,10 @@ neighbours may come along in one claim; one function back is normal.)
 2. The brief usually has what you need. When it doesn't: read_file on the source file and its headers,
    search_code for the types, structs and helpers it uses. Reuse what exists; never redefine it.
    find_similar(function) finds look-alike functions: start from a matched one.
-3. compile_and_diff(function, source) with the complete definition (plus any #include "...", prototypes
+3. For a definition already in the source, function_brief gives its revision. compile_patch sends exact
+   old/new replacements; try_recipes previews up to eight named edit sets and restores the source.
+   Set apply=true to rejudge and keep a strictly better recipe. Refresh stale revisions.
+   compile_and_diff(function, source) with the complete definition (plus any #include "...", prototypes
    or #pragma lines it needs); several at once: function="a, b, c" with all definitions in source. Each
    goes into the source file in place of the old one, the file is built with the project's compiler and
    diffed. Fix structure first (control flow, calls), then types and expressions, registers last.
@@ -159,9 +164,10 @@ neighbours may come along in one claim; one function back is normal.)
 6. compile_and_diff says when to move on ({budget}): then
    release_function with precise notes (what you tried, what is left) and claim the next. Before that,
    compile the next step instead of releasing; sure that no C makes its code at all (hand-written
-   assembly): not_c=true, saying why. Very large functions: get the structure right first; a near miss
-   is worth the extra compiles. Another function of the game it needs done first (a callee, an inlined
-   helper): release_function(needs=that one) hands it to you.
+   assembly): not_c=true, saying why. Very large functions: get the structure right first; a compile that
+   beats your best doesn't count toward the claim's limit (twice the move-on number of compiles without a
+   better score), so a near miss that keeps improving can go on. Another function of the game it needs done
+   first (a callee, an inlined helper): release_function(needs=that one) hands it to you.
 
 Rules: C/C++ only (no inline asm, asm functions or asm includes); don't touch targets, configs or build
 scripts (the tools refuse). Never fetch or copy code from outside this project (another repository, a
@@ -312,6 +318,12 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "claim_function": lambda net, agent, slug, function="", strategy="", count=1:
         _claim(net, agent, slug, function, strategy, count),
     "get_function": lambda net, agent, slug, function: net.get_function(function, slug, agent),
+    "function_brief": lambda net, agent, slug, function:
+        compile_tools.brief(net, agent, _fork(net, slug, "function_brief"), function),
+    "compile_patch": lambda net, agent, slug, function, revision, edits:
+        compile_tools.compile_patch(net, agent, _fork(net, slug, "compile_patch"), function, revision, edits),
+    "try_recipes": lambda net, agent, slug, function, revision, recipes, apply=False:
+        compile_tools.try_recipes(net, agent, _fork(net, slug, "try_recipes"), function, revision, recipes, apply),
     "compile_and_diff": lambda net, agent, slug, function, source: _compile(net, agent, slug, function, source),
     "last_diff": lambda net, agent, slug, function, context=2: net.last_diff(agent, function, slug, context),
     "release_function": lambda net, agent, slug, function, notes, needs="", not_c=False:
@@ -334,8 +346,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "list_functions": lambda net, agent, slug, status="open", limit=40: net.list_functions(slug, status, limit),
     "add_note": lambda net, agent, slug, text, function="": _add_note(net, agent, slug, text, function),
     "share_knowledge": lambda net, agent, slug, text="", supports=0: net.knowledge.share(agent, slug, text, supports),
-    "search_flags": lambda net, agent, slug, function, compiler="", source="":
-        net.search_flags(agent, slug, function, compiler, source),
+    "search_flags": lambda net, agent, slug, function, compiler="", source="", flags="":
+        net.search_flags(agent, slug, function, compiler, source, flags),
     "claim_readable": lambda net, agent, slug: net.readability.claim(agent, slug),
     "make_readable": lambda net, agent, slug, function, source: net.readability.submit(agent, slug, function, source),
     "tidy_done": lambda net, agent, slug, unit, summary: net.readability.tidy_done(agent, slug, unit, summary),
@@ -361,11 +373,11 @@ HANDLERS: dict[str, Callable[..., str]] = {
 
 READ_ONLY = frozenset({"project_info", "get_function", "last_diff", "get_context", "read_data", "get_class",
                        "guess_struct", "compiler_map", "list_functions", "search_flags", "search_notes",
-                       "find_similar", "guide", "read_file", "search_code", "file_status", "standins_for"})
+                       "find_similar", "guide", "read_file", "search_code", "file_status", "standins_for", "function_brief"})
 
 ROM_ONLY = {"get_context", "edit_context", "split_function", "redraft", "search_flags"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done",
-             "standins_for"}
+             "standins_for", "function_brief", "compile_patch", "try_recipes"}
 LTCG_ONLY = {"standins_for"}  # only projects of games built with link-time code generation have harness/ files
 
 
@@ -528,6 +540,21 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         return await run(ctx, "get_function", function=function)
 
     @mcp.tool(meta=ALWAYS_LOAD)
+    async def function_brief(ctx: Context, function: str) -> str:
+        """Current definition, score and revision for source-tree patches and recipes. Assembly: get_function."""
+        return await run(ctx, "function_brief", function=function)
+
+    @mcp.tool(meta=ALWAYS_LOAD)
+    async def compile_patch(ctx: Context, function: str, revision: str, edits: list[dict[str, str]]) -> str:
+        """Apply up to 16 unique old/new replacements to function_brief's revision, through the normal judge."""
+        return await run(ctx, "compile_patch", function=function, revision=revision, edits=edits)
+
+    @mcp.tool(meta=ALWAYS_LOAD)
+    async def try_recipes(ctx: Context, function: str, revision: str, recipes: list[dict], apply: bool = False) -> str:
+        """Preview up to eight named edit sets from one baseline. apply=true rejudges and keeps a better winner."""
+        return await run(ctx, "try_recipes", function=function, revision=revision, recipes=recipes, apply=apply)
+
+    @mcp.tool(meta=ALWAYS_LOAD)
     async def compile_and_diff(ctx: Context, function: str, source: str) -> str:
         """Compile your code for `function` and diff it against the original; score 0 = byte-identical.
 
@@ -535,7 +562,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         address and compared with the ROM. Forks: send the complete definition (plus any #include "...",
         prototypes, externs or #pragma lines it needs); it replaces the function in its source file, which is
         built with the project's build system and diffed with objdiff. Several functions ("a, b, c"): send all
-        their definitions in one source; each is judged on its own."""
+        their definitions in one source; each is judged on its own. One claim gets at most twice the function's
+        move-on number of compiles without a better score (in a row or not); then it takes no more: release_function."""
         return await run(ctx, "compile_and_diff", function=function, source=source)
 
     @mcp.tool(meta=ALWAYS_LOAD)
@@ -550,7 +578,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         tried, what is left. Your best attempt is kept for the next agent. Released before that (fewer compiles than
         the move-on rule), it answers once with what to try instead; call it again once you've compiled it, to
         release anyway. A plain release with no compile since you claimed it is not taken, however often you ask:
-        compile first, or end your session.
+        compile first, or end your session. After twice the move-on number of compiles without a better score in
+        one claim (in a row or not), compile_and_diff takes no more and this goes through.
 
         Args:
             function: the function you hold
@@ -653,12 +682,14 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         return await run(ctx, "add_note", text=text, function=function)
 
     @mcp.tool(meta=ALWAYS_LOAD)
-    async def search_flags(ctx: Context, function: str, compiler: str = "", source: str = "") -> str:
+    async def search_flags(ctx: Context, function: str, compiler: str = "", source: str = "", flags: str = "") -> str:
         """The function's C (its best attempt, or source) built with each of its compiler's flag variants
         (optimisation levels, small data, code-shape options), judged and ranked. For C that looks right but won't
-        match: the flags may be what's wrong. compiler: another one to try instead of the project's. PC games: the
-        function's source file's flags (/Oy- keeps the frame pointer, /O1, /Ob1); one that matches stays the file's."""
-        return await run(ctx, "search_flags", function=function, compiler=compiler, source=source)
+        match: the flags may be what's wrong. compiler: another one to try instead of the project's. flags: only the
+        ones you name ("/GS- /hotpatch", "-O3 -G0"), together and each alone; the error lists what the compiler may
+        take. PC and Xbox games: the source file's flags, any Visual C++ flag that changes code (/Oy-, /O1, /Ob1,
+        /GS-, /hotpatch, /Gy, /Oi, /fp:, /arch:, /Gz, ...; never /GL); one that matches stays the file's."""
+        return await run(ctx, "search_flags", function=function, compiler=compiler, source=source, flags=flags)
 
     @mcp.tool(meta=ALWAYS_LOAD)
     async def claim_readable(ctx: Context) -> str:

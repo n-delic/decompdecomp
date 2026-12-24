@@ -105,7 +105,8 @@ drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.ad
 drop.addEventListener("dragleave", () => drop.classList.remove("over"));
 drop.addEventListener("drop", (e) => {
   e.preventDefault(); drop.classList.remove("over");
-  // a folder doesn't come through the browser: the path dialog reads it where it is (a PC game's .exe and its DLLs)
+  // a folder doesn't come through the browser: the path dialog reads it where it is (a PC game's .exe and its DLLs, or
+  // the one game file in it: consoles.game_in)
   if (e.dataTransfer.items?.[0]?.webkitGetAsEntry?.()?.isDirectory) return askPath("That's a folder: give its path here, and decompdecomp reads the game from it where it is.");
   pickFiles(e.dataTransfer.files);
 });
@@ -158,17 +159,17 @@ const platformName = (p) => ({ gcwii: "GameCube or Wii", playstation: "PlayStati
 const CW_PACK = {
   mwcc: { title: "CodeWarrior", text: "Install CodeWarrior, the compilers GameCube and Wii games were built with (about 80 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "Not sure? Keep the default; you can change it later in configure.py if functions don't match." },
-  msvc: { title: "Visual C++", text: "Install Visual C++ 6.0, 7.0 and 7.1, the compilers most PC games of 1998-2005 were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
+  msvc: { title: "Visual C++", text: "Install Visual C++ 6.0, .NET 2002 (7.0) and .NET 2003 (7.1), the compilers most PC games of 1998-2005 were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself when it can; you can change it later in tools/configure.py. The functions are found by Ghidra (installed once, 540 MB, needs Java 21+)." },
-  msvc2015: { title: "Visual C++ 2017",
-    text: "Install Visual C++ 2017 and its Windows 10 SDK, the compiler PC games of 2015-2019 were built with (about "
+  msvc2015: { title: "Visual C++ 2017 (14.16)",
+    text: "Install Visual C++ 2017 (14.16) and its Windows 10 SDK, the compiler PC games of 2015-2019 were built with (about "
       + "220 MB): this game's program says it builds with it. It's proprietary software, kept by the decomp "
       + "community: only if you accept that. On Linux and macOS it runs through wine, which you install.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself (a version it doesn't have yet "
       + "builds with the nearest it has, and the import says so); you can change it later in tools/configure.py. The "
       + "functions are found by Ghidra (installed once, 540 MB, needs Java 21+); a 64-bit program lists its own, and "
       + "Ghidra names them." },
-  msvc2005: { title: "Visual C++ 2005-2010", text: "Install Visual C++ 2005, 2008 and 2010, the compilers PC games of 2005-2012 were built with (about 600 MB): this game's program says it's one of them. It's proprietary software, kept by the decomp community: only if you accept that.",
+  msvc2005: { title: "Visual C++ 2005 (8.0) to 2010 (10.0)", text: "Install Visual C++ 2005 (8.0), 2008 (9.0) and 2010 (10.0), the compilers PC games of 2005-2012 were built with (about 600 MB): this game's program says it's one of them. It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself; you can change it later in tools/configure.py. The functions are found by Ghidra (installed once, 540 MB, needs Java 21+)." },
   mwccarm: { title: "CodeWarrior for DS", text: "Install CodeWarrior for DS, the 24 compiler versions DS games were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "Not sure? Keep the default. Games mix versions: a file the game built with another one gets it later, when a helper finds the version its functions match with." },
@@ -374,11 +375,31 @@ function notSupported(head, file) {
   return null;
 }
 // 1.0.3 rewrote most of the app: every platform is being tested again, and reports are how a platform moves up
-const TRY_AND_TELL = `This version is new, so <a href="https://github.com/n-delic/decompdecomp/issues" target="_blank" rel="noopener">tell us how it goes</a> on your game.`;
+const TRY_AND_TELL = `This version is new, so <a href="https://github.com/decompteam/decompdecomp/issues" target="_blank" rel="noopener">tell us how it goes</a> on your game.`;
 const NOT_A_GAME = "That isn't a game file decompdecomp can start from scratch (yet). For other platforms, continue a public decomp.";
+
+// A game bigger than this is read where it is, never copied through the window: WebView2's browser process dies on a
+// copy that large, which ended the window (#154: a 2 GB disc image). A dropped or picked file carries no path, so the
+// user gives one instead (askPath, whose dialog says the same). A PC game's debug files and a PS4 game's function map
+// ride the same copy (runImport sends them with the game, and the import cuts them out of the body), so they count
+// too. Only the app's own Windows window is WebView2 (pywebview's bridge is chrome.webview): the macOS and Linux
+// windows, and `decomp serve`'s browsers, whose dropped file may be on another computer, copy as before.
+const COPY_LIMIT = 64 * 1024 * 1024;
+const tooBigForWebView2 = (bytes) => Boolean(globalThis.chrome?.webview) && bytes > COPY_LIMIT;
+
+function tooBigToCopy(file, copied, sidecars = 0) {
+  resetDrop();
+  const what = sidecars ? `${file.name} with the files sent beside it` : file.name;
+  return askPath(`${what} comes to ${MB(copied)}: too big to copy through this window, whose browser engine can die on `
+    + `a copy that large. Give the game's path below and decompdecomp reads it from where it is, copying nothing.`);
+}
 
 async function pickFile(file, extras = []) {
   const head = new Uint8Array(await file.slice(0, 0x9400).arrayBuffer());
+  if (tooBigForWebView2(file.size)) {  // (a big archive or other non-game still hears what it is, not "give its path")
+    const why = notSupported(head, file);
+    return why ? toast(esc(why), "err") : tooBigToCopy(file, file.size);
+  }
   // dropped before the page finished loading: the state first, as what the file is needs it (a PC program's pack is
   // the server's table: pcPack), and so do the compiler lists
   if (!S.st) await loadState().catch(() => {});
@@ -391,9 +412,13 @@ async function pickFile(file, extras = []) {
       return toast(esc(NOT_A_GAME), "err");
     }
   }
-  // Send only the sidecars this console reads beside its uploaded program.
-  picked = { buf, info, name: file.name, extras: extras.filter((f) => info.platform === "win32" ? /\.(pdb|map)$/i.test(f.name)
-    : info.platform === "ps4" && /(?:^|\.)functions\.jsonl$/i.test(f.name)) };
+  // Send only the sidecars this console reads beside its uploaded program. They ride the same copy, so they count
+  // towards the copy limit too.
+  const sidecars = extras.filter((f) => info.platform === "win32" ? /\.(pdb|map)$/i.test(f.name)
+    : info.platform === "ps4" && /(?:^|\.)functions\.jsonl$/i.test(f.name));
+  const copied = sidecars.reduce((n, f) => n + f.size, file.size);
+  if (tooBigForWebView2(copied)) return tooBigToCopy(file, copied, sidecars.length);
+  picked = { buf, info, name: file.name, extras: sidecars };
   $("romFile").textContent = file.name;
   $("romTitle").textContent = info.title;
   const p = info.platform;
@@ -586,8 +611,8 @@ $("pathPick").onclick = (e) => { e.stopPropagation(); askPath(); };
 function askPath(why = "") {
   // the game isn't known yet: the scope question shows when any platform's import recognises library code
   const asks = (S.st?.consoles || []).some((c) => c.sets_aside);
-  const body = dialog("Use a file or folder on this computer", `${why ? `<p>${esc(why)}</p>` : ""}<p class="muted">For big disc images, and for a Windows game with DLLs of its own: decompdecomp reads the game where it is instead of copying it through the browser. A Windows game's folder, or its .exe, brings the game's own DLLs along (the import says which it found, and which it left out).</p>
-    <label class="field"><span>Path to the game file, or a Windows game's folder</span><span class="pick-row"><input id="ppPath" class="mono" placeholder="/home/me/games/my-game.iso"><button class="ghost small-btn" type="button" data-pick="file" data-for="ppPath" data-title="Your copy of the game">File…</button><button class="ghost small-btn" type="button" data-pick="folder" data-for="ppPath" data-title="The game's folder">Folder…</button></span></label>
+  const body = dialog("Use a file or folder on this computer", `${why ? `<p>${esc(why)}</p>` : ""}<p class="muted">For big disc images, and for a Windows game with DLLs of its own: decompdecomp reads the game where it is instead of copying it through the browser. A Windows game's folder, or its .exe, brings the game's own DLLs along (the import says which it found, and which it left out). Any other game is one file: give its path, or the path of a folder with only that game in it.</p>
+    <label class="field"><span>Path to the game file, or the folder it is in</span><span class="pick-row"><input id="ppPath" class="mono" placeholder="/home/me/games/my-game.iso"><button class="ghost small-btn" type="button" data-pick="file" data-for="ppPath" data-title="Your copy of the game">File…</button><button class="ghost small-btn" type="button" data-pick="folder" data-for="ppPath" data-title="The game's folder">Folder…</button></span></label>
     ${asks ? `<label class="field"><span>What should this project cover? (where decompdecomp recognises library code)</span><select id="ppScope">
       <option value="game" selected>The game's own code: library and middleware code it recognises is left out of agents' work and progress</option>
       <option value="program">The whole program: every function is decompiled and counted</option></select></label>` : ""}

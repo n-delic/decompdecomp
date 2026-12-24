@@ -161,15 +161,22 @@ class Restorer:
         # a reference, where only a declaration can have it: after a type, before the name it declares
         text = re.sub(rf"\b((?:{typed})\s*(?:\bconst\b\s*)?)&\s*([A-Za-z_]\w*)(?=\s*[,)=;\[])", r"\1*DDref_\2", text)
         depths = _body_depths(text)
-        out, last = [], 0
+        out, last, prototype_end = [], 0, 0
         # in a body: `T t(args);` builds a local, `T(args)` is a temporary (sizeof(T), (T *) and `T x` aren't these)
         for m in re.finditer(rf"(?<![\w.>])({typed})(\s+[A-Za-z_]\w*)?\s*\(", text):
+            if m.start() < prototype_end:  # a prototype's parameter list: `T (*cb)(...)`, `T(x)` are declarators
+                continue
             if depths[m.start()] < 1 or m.group(1) in C_TYPE_WORDS and not m.group(2):
                 continue
             head = text[max(0, m.start() - 1):m.start()].strip()
             if m.group(2) and head not in ("", ";", "{", "}"):
                 continue
             if m.group(2) and _prototype(text, m, types):  # #301: a prototype isn't a constructor call
+                call = _call_args(text, m.end() - 1)
+                prototype_end = call[1] if call else len(text)
+                continue
+            if not m.group(2) and (end := _function_pointer(text, m, types)):  # `T (*cb)(...)` isn't a temporary
+                prototype_end = end
                 continue
             out.append(text[last:m.start()])
             out.append(f"{m.group(1)}{m.group(2)} = DDctor(" if m.group(2) else f"DDnew_{m.group(1)}(")
@@ -377,10 +384,15 @@ def expand_macros(header: str) -> str:
 
 def _call_args(text: str, at: int) -> tuple[list[str], int] | None:
     """The arguments of the call whose `(` is at `at` (split at its own commas), and where it ends; None if it
-    doesn't close on this text."""
-    depth, args, start = 0, [], at + 1
-    for i in range(at, len(text)):
+    doesn't close on this text. A bracket or comma in a string, a character or a comment isn't the call's
+    (`f(char s[sizeof("(")])`, `f(s32 a /* don't */, s32 b)`). The permuter's own text has no comments by then
+    (plain_c takes them out before a Restorer reads it): this is for one given raw C, as the tests give it."""
+    depth, args, start, i = 0, [], at + 1, at
+    while i < len(text):
         ch = text[i]
+        if ch in "\"'/" and (skipped := _COMMENT.match(text, i)):
+            i = skipped.end()
+            continue
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -390,6 +402,7 @@ def _call_args(text: str, at: int) -> tuple[list[str], int] | None:
         elif ch == "," and depth == 1:
             args.append(text[start:i])
             start = i + 1
+        i += 1
     return None
 
 
@@ -428,13 +441,40 @@ def _parameter_list(arguments: list[str], types: set[str]) -> bool:
     return all(_parameter(argument, types) for argument in arguments)
 
 
+def _statement(text: str, at: int) -> str:
+    """The text of the statement `at` is in, from its start (after the last `;`, `{` or `}`) up to `at`."""
+    return text[max(text.rfind(c, 0, at) for c in ";{}") + 1:at]
+
+
+# a pointer declarator in parentheses, `T (*cb)(...)`'s `*cb` (`**cb`, `* const cb`, `*table[4]`)
+_POINTER_DECLARATOR = re.compile(r"\s*(?:\*\s*(?:(?:const|volatile)\s+)*)+[A-Za-z_]\w*(?:\s*\[[^\]]*\])*\s*")
+_DECLARATION_START = re.compile(r"\s*(?:(?:extern|static|const|volatile|register)\s+)*")
+
+
+def _function_pointer(text: str, match: re.Match, types: set[str]) -> int | None:
+    """Where `T (*name)(parameters)` at `match` ends, if it declares a pointer to a function: on its own
+    (`s32 (*cb)(s32, s32);`) or as a parameter (`extern s32 *fn(s32 (*cb)(s32, s32));`, whose `T *name(` the
+    prototype check never sees). It had the shape of a temporary, `s32(*cb)`, and became `DDnew_s32(*cb)(s32, s32)`,
+    which pycparser refused. A parameter list of types can't be a call's arguments; an empty one can
+    (`Foo(*p)()` calls the temporary), so then it must start a statement, where C++ reads a declaration too."""
+    inner = _call_args(text, match.end() - 1)
+    if inner is None or len(inner[0]) != 1 or not _POINTER_DECLARATOR.fullmatch(inner[0][0]):
+        return None
+    after = re.match(r"\s*\(", text[inner[1]:])
+    parameters = _call_args(text, inner[1] + after.end() - 1) if after else None
+    if parameters is None or not _parameter_list(parameters[0], types):
+        return None
+    if not "".join(parameters[0]).strip() and not _DECLARATION_START.fullmatch(_statement(text, match.start())):
+        return None
+    return parameters[1]
+
+
 def _prototype(text: str, match: re.Match, types: set[str]) -> bool:
     """Whether `T t(...)` at `match` declares a function instead of building a local. #301: agent-written and
     m2c-derived C has prototypes in a body (`extern s32 OSDisableInterrupts(void);`, `void fn_8011176C(void **,
     void *, void *)`), which this took for `T t = DDctor(...)`: one such line made the permuter unable to read the
     whole function."""
-    line = text[text.rfind("\n", 0, match.start()) + 1:match.start()]
-    if match.group(1) == "void" or re.match(r"\s*extern\b", line):
+    if match.group(1) == "void" or re.match(r"\s*extern\b", _statement(text, match.start())):
         return True
     call = _call_args(text, match.end() - 1)
     return call is not None and _parameter_list(call[0], types)

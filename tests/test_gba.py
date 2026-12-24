@@ -19,6 +19,7 @@ import pytest
 from elftools.elf.elffile import ELFFile
 
 from decompnet import consoles, toolchains
+from decompnet.app import saves
 from decompnet.app.engine import RomNetwork
 from decompnet.consoles.gba import GBA, candidates, header
 from decompnet.consoles.gba import split as gba_split
@@ -177,6 +178,88 @@ def test_the_gba_tools_are_pinned_free_builds():
     assert agbcc.license == "GPL-2.0" and not agbcc.proprietary and agbcc.requires == ["arm-gnu"]
     assert all(part["sha256"] for part in agbcc.parts)
     assert luvdis.license == "MIT" and luvdis.commit and not luvdis.proprietary
+
+
+def test_old_agbcc_comes_from_agbccs_own_release_and_can_be_picked():
+    """old_agbcc is the older build in agbcc's release (some early games, and the SDK's sound engine): the same
+    archive, downloaded once, run the same way, and a compiler of the console beside agbcc, so try_compiler and the
+    compiler comparison can give it to a function."""
+    agbcc, old = toolchains.get("agbcc"), toolchains.get("old_agbcc")
+    mine = ("keep", "program")  # (what each keeps of the release, and which program a Mac builds)
+    assert [{k: v for k, v in p.items() if k not in mine} for p in old.parts] == \
+        [{k: v for k, v in p.items() if k not in mine} for p in agbcc.parts]
+    assert [p.get("program") for p in old.parts] == ["old_agbcc", None]
+    assert old.parts[1]["keep"] == {"bin/old_agbcc": "bin/old_agbcc", "include": "include"}  # (no bin/agbcc beside it)
+    assert old.license == agbcc.license and old.requires == agbcc.requires
+    assert old.flags == agbcc.flags and old.platform == agbcc.platform
+    script = agbcc.cmd[2].replace('"{tc}/bin/agbcc"', '"{tc}/bin/old_agbcc"')
+    assert script != agbcc.cmd[2] and old.cmd == [*agbcc.cmd[:2], script, "old_agbcc", *agbcc.cmd[4:]]
+    assert [c.id for c in consoles.get("gba").fixed_compilers] == ["agbcc", "old_agbcc"]
+
+
+@pytest.mark.skipif(toolchains.installed("old_agbcc") is None or toolchains.installed("arm-gnu") is None,
+                    reason="needs old_agbcc and the Arm GNU toolchain")
+def test_old_agbcc_loads_the_constant_before_the_memory(tmp_path):
+    """What tells old_agbcc's code from agbcc's (guides/agbcc.md): changing memory with a constant, old_agbcc puts
+    the constant in a register first and agbcc loads the memory first."""
+    from io import BytesIO
+
+    import capstone
+
+    from decompnet.compiler import compile_source
+    from decompnet.project import compiler_config
+
+    source = "struct S { int a; unsigned char flags; };\nvoid set_flag(struct S *s) { s->flags |= 0x80; }\n"
+    first = {}
+    for tc in ("agbcc", "old_agbcc"):
+        res = compile_source(compiler_config(tmp_path, {"compiler": {"toolchain": tc}}), "", source, trusted=True)
+        assert res.ok, res.log
+        text = ELFFile(BytesIO(res.obj)).get_section_by_name(".text").data()
+        insn = next(capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB).disasm(text, 0))
+        first[tc] = insn.mnemonic
+    assert first == {"agbcc": "ldrb", "old_agbcc": "movs"}
+
+
+def _search_flags_flags(tc: str) -> tuple[list[list[str]], list[str]]:
+    """The flag variants search_flags tries on `tc` from its default flags, and the flags an agent may name there."""
+    from decompnet.app.engine.compilers import CompilerMixin
+
+    base = toolchains.get(tc).flags
+    with pytest.raises(Exception, match="name some of") as named:
+        CompilerMixin.named_flag_variants(None, tc, base, "-nothing")
+    return CompilerMixin.flag_variants(None, tc, base), str(named.value).split("name some of ")[1].split()
+
+
+def test_search_flags_tries_only_flags_agbcc_and_old_agbcc_take():
+    """Both refuse GCC's -fno-schedule-insns and -G ("Invalid option"), so search_flags dropped that variant as C
+    that doesn't compile, and offered -G0/-G8 to agents. agbcc's -fprologue-bugfix gives old_agbcc's prologue
+    (guides/agbcc.md); old_agbcc refuses it. A user's own agbcc gets agbcc's flags."""
+    agbcc, agbcc_named = _search_flags_flags("agbcc")
+    old, old_named = _search_flags_flags("old_agbcc")
+    assert agbcc_named == ["-O1", "-O2", "-O3", "-Os", "-fno-strength-reduce", "-fprologue-bugfix"]
+    assert old_named == ["-O1", "-O2", "-O3", "-Os", "-fno-strength-reduce"]
+    assert ["-mthumb-interwork", "-O2", "-fprologue-bugfix"] in agbcc
+    assert not any(f in v for v in agbcc + old for f in ("-fno-schedule-insns", "-G0", "-G8", "-fprologue-bugfix")
+                   if not (f == "-fprologue-bugfix" and v in agbcc))
+    from decompnet.app.engine.compilers import CompilerMixin
+    assert CompilerMixin.flag_variants(None, "agbcc-own-0123abcd", ["-mthumb-interwork", "-O2"]) == agbcc
+
+
+@pytest.mark.parametrize("tc", ["agbcc", "old_agbcc"])
+def test_each_flag_search_flags_tries_compiles(tmp_path, tc):
+    """Each flag search_flags may try or name on agbcc and old_agbcc reaches a command line the compiler takes."""
+    if toolchains.installed(tc) is None or toolchains.installed("arm-gnu") is None:
+        pytest.skip(f"needs {tc} and the Arm GNU toolchain")
+    from decompnet.compiler import compile_source
+    from decompnet.project import compiler_config
+
+    variants, named = _search_flags_flags(tc)
+    base = toolchains.get(tc).flags
+    source = "int f(int *p, int n) { int s = 0; while (n--) s += *p++ * 3; return s; }\n"
+    for flags in variants + [[*base, f] for f in named]:
+        res = compile_source(compiler_config(tmp_path, {"compiler": {"toolchain": tc, "flags": flags}}), "", source,
+                             trusted=True)
+        assert res.ok, (flags, res.log)
 
 
 @pytest.mark.parametrize("reason", [
@@ -499,6 +582,39 @@ def test_splits_and_adds_fix_the_merged_and_missed_demo_functions(gba_project):
     assert net.store.one("SELECT 1 FROM functions WHERE project_id=? AND name='zError'", proj["id"])
 
 
+def test_a_function_added_where_the_import_found_none_comes_back_matched_from_a_save(tmp_path):
+    """#401: the import misses lerp; an agent adds it (split_function) and matches it. Opening that save on another
+    computer, whose import misses it too, puts it back from the game's bytes and judges its C a match again."""
+    if MILESTONE_MISSING:
+        pytest.skip("needs " + ", ".join(MILESTONE_MISSING))
+    _build_demo()
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "home")
+    slug = net.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-save")
+    said = net.edit_context(agent, slug, "", _game_context(), "the demo's types")
+    assert said.startswith("✅"), said
+    _name_demo(net, slug)
+    pid = net.project_row(slug)["id"]
+    addr = _demo_functions()["lerp"]
+    assert net.store.one("SELECT 1 FROM functions WHERE project_id=? AND vram=?", pid, addr) is None
+    anchor = net.store.one("SELECT name FROM functions WHERE project_id=? AND status='open' ORDER BY vram", pid)["name"]
+    said = net.split_function(agent, slug, anchor, f"0x{addr:08X}", "lerp")
+    assert said.startswith("✅ new function"), said
+    name, source = _game_function(net, slug, "lerp")
+    result = net.attempt(agent, name, source, slug)
+    assert result["matched"], result["text"]
+    added = net.store.one("SELECT size, target FROM functions WHERE project_id=? AND name='lerp'", pid)
+    saves.save(net, slug, tmp_path / "save")
+
+    fresh = RomNetwork(tmp_path / "fresh.db", tmp_path / "fresh")
+    said = []
+    saves.restore(fresh, str(tmp_path / "save"), ROM, log=said.append)
+    row = fresh.store.one("SELECT size, target, status FROM functions WHERE name='lerp'")
+    assert row is not None, said
+    assert (row["size"], row["target"], row["status"]) == (added["size"], added["target"], "matched"), said
+    assert not any("left out the saved function" in line for line in said), said
+
+
 def test_all_demo_functions_with_their_own_c(gba_project):
     """The real measure: every function the splitter found and the demo has C for is submitted as its own C.
 
@@ -593,8 +709,10 @@ unsigned int udivmod(unsigned int n, unsigned int d, unsigned int *rem);
     assert len(matched) + found_failed + no_source + not_found == len(real)
 
 
-@pytest.mark.skipif(toolchains.installed("agbcc") is None or toolchains.installed("arm-gnu") is None,
-                    reason="needs agbcc (agbcc_arm) and the Arm GNU toolchain")
+@pytest.mark.skipif(toolchains.installed("agbcc") is None or toolchains.installed("arm-gnu") is None
+                    or not (toolchains.path("agbcc") / "bin" / "agbcc_arm").is_file(),
+                    reason="needs agbcc_arm (pret's Linux release has it; a Mac's agbcc is built without it) and the "
+                           "Arm GNU toolchain")
 def test_the_arm_judge_matches_arm_code_too(tmp_path):
     """The demo's C is Thumb, but the judge handles ARM code: compile a small function with agbcc_arm, assemble it
     with the pinned Arm GNU as, and link it against its own bytes."""
@@ -629,7 +747,64 @@ def test_the_export_rebuilds_the_demo(gba_project):
     assert not any("no longer matches" in why for _, why in result.get("fallback", []))
 
 
+@pytest.mark.parametrize("demo_name, toolchain, own", [
+    ("abs_s32", "agbcc", ["-O2", "-mthumb-interwork"]),
+    pytest.param("entity_collides", "old_agbcc", ["-mthumb-interwork", "-O2"],
+                 marks=pytest.mark.skipif(toolchains.installed("old_agbcc") is None, reason="needs old_agbcc")),
+])
+def test_the_export_builds_a_function_with_its_own_compiler(gba_project, demo_name, toolchain, own):
+    """A function given its own compiler or flags (old_agbcc, or a comparison's function-only result) is built with
+    them in the exported tree too: build.json says which, and the tree still rebuilds the demo byte for byte. The
+    demo is built with agbcc, so each case keeps the function matching: agbcc's own flags in another order, and a
+    function old_agbcc compiles to the same code."""
+    net, slug = gba_project
+    agent, _ = net.local_agent("gba-export-own")
+    name, source = _game_function(net, slug, demo_name)
+    if net._function(name, slug)["status"] != "matched":
+        assert net.attempt(agent, name, source, slug)["matched"]
+    fn = net._function(name, slug)
+    span = [[fn["vram"], fn["vram"] + fn["size"]]]
+    net.set_compiler_ranges(slug, span, toolchain, own, split=True)
+    try:
+        assert net._function(name, slug)["status"] == "matched"
+        result = net.export_rom(slug, log=lambda *_: None)
+        assert result["identical"], result.get("log")
+        build = json.loads((Path(result["path"]) / "build.json").read_text(encoding="utf-8"))
+        entry = next(f for f in build["functions"] if f["name"] == name)
+        assert entry.get("c") and entry["compiler"]["toolchain"] == toolchain and entry["compiler"]["flags"] == own
+        assert not any("compiler" in f for f in build["functions"] if f["name"] != name)
+        assert [(r["start"], r["end"], r["toolchain"]) for r in build["compiler_ranges"]] == [(*span[0], toolchain)]
+    finally:
+        net.set_compiler_ranges(slug, span, None)
+
+
+def test_the_exported_build_picks_each_functions_compiler(tmp_path, monkeypatch):
+    """build.py builds a function with the compiler build.json gives it, else with its address range's (so a function
+    written later in an old_agbcc range builds with old_agbcc), else with the project's; and installs a free compiler
+    on first use, as it does the Arm GNU toolchain."""
+    import importlib.util
+    import shutil
+
+    project = {"toolchain": "agbcc", "flags": ["-mthumb-interwork", "-O2"]}
+    ranges = [{"start": 0x8000100, "end": 0x8000200, "toolchain": "old_agbcc", "flags": ["-mthumb-interwork", "-O2"]}]
+    shutil.copyfile(Path(header.__file__).with_name("export_build.py"), tmp_path / "build.py")  # (it reads build.json)
+    (tmp_path / "build.json").write_text(json.dumps({"compiler": project, "compiler_ranges": ranges, "functions": []}),
+                                         encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("exported_build", tmp_path / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    installed = []
+    monkeypatch.setattr(build, "compiler_config", lambda root, cfg: cfg["compiler"])
+    monkeypatch.setattr(build.toolchains, "ensure", lambda tid, log: installed.append(tid))
+    assert build.compiler_of({"name": "f", "addr": 0x8000000}) == project
+    assert build.compiler_of({"name": "g", "addr": 0x8000180})["toolchain"] == "old_agbcc"
+    own = {"toolchain": "agbcc", "flags": ["-O2", "-mthumb-interwork"]}
+    assert build.compiler_of({"name": "h", "addr": 0x8000180, "compiler": own}) == own
+    assert installed == ["agbcc", "old_agbcc", "agbcc"]
+
+
 def test_the_permuter_uses_the_gcc_weights_for_agbcc():
     from decompnet.app.permute import weight_family
 
     assert weight_family({"compiler": {"toolchain": "agbcc"}}, None, False) == "gcc"
+    assert weight_family({"compiler": {"toolchain": "old_agbcc"}}, None, False) == "gcc"

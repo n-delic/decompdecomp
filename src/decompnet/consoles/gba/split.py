@@ -324,22 +324,25 @@ def _return_end(rom: bytes, off: int, limit: int) -> int | None:
     return None
 
 
-def function_at(rom: bytes, addr: int, limit: int, name: str) -> GbaFunction | None:
-    """A function the splitter missed at `addr`: a Thumb prologue run to its return, with its literal pool."""
+def function_at(rom: bytes, addr: int, limit: int, name: str, exact: bool = False) -> GbaFunction | None:
+    """A function the splitter missed at `addr`: a Thumb prologue run to its return, with its literal pool. With
+    `exact`, Thumb code at `addr` runs to `limit` instead: a saved function's end, past early returns and its pool."""
     off = addr - BASE
-    if not BASE <= addr < BASE + len(rom):
+    if not BASE <= addr < BASE + len(rom) or (exact and not addr < limit <= BASE + len(rom)):
         return None
     literals = candidates.literal_words(rom, [addr])
     body = next(candidates.bodies(rom, [addr], literals), None)
+    if body is not None and not body[2]:
+        body = None  # (nothing decodes at `addr`: bodies gives an empty body that ends where it starts)
     if candidates.plausible_function(rom, off):
         end = _return_end(rom, off, min(limit - BASE, len(rom))) or (body[1] if body else None)
     else:
         end = body[1] if body else None
     if end is None:
         return None
-    end = min(end, limit - BASE)
-    while end + 4 <= limit - BASE and (end in literals or (end % 4 == 2 and end + 2 in literals and
-                                                          rom[end:end + 2] in (b"\0\0", b"\xc0\x46"))):
+    end = limit - BASE if exact else min(end, limit - BASE)
+    while not exact and end + 4 <= limit - BASE and (end in literals or (
+            end % 4 == 2 and end + 2 in literals and rom[end:end + 2] in (b"\0\0", b"\xc0\x46"))):
         end += 2 if end % 4 == 2 and end not in literals else 4
     code = rom[off:end]
     helper = call_via(code)

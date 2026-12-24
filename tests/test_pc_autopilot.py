@@ -132,6 +132,15 @@ def test_ghidras_callees_and_globals_are_declared_by_their_conventions():
     assert drafts.compilable(GHIDRA_CALLS.replace("param_1;", "unaff_ESI;"), "_func_00401000", SYMBOLS) is None
 
 
+def test_ghidras_draft_of_a_call_through_an_imports_pointer_is_not_compilable():
+    """A call through an import's pointer (`call [__imp__Sleep@4]`) is one no C stands for as Ghidra writes it, a C++
+    import's (__imp_?start@App@@QAEXXZ, a method a game's DLL exports) as much as a C one's: its decorated name
+    isn't even a C name, so the draft would never compile."""
+    for slot in ("__imp__Sleep", "__imp_Sleep", "__imp_?start@App@@QAEXXZ", "__imp_??0App@@QAE@XZ"):
+        draft = GHIDRA_CALLS.replace("  return;", f"  (*(code *){slot})();\n  return;")
+        assert drafts.compilable(draft, "_func_00401000", SYMBOLS) is None, slot
+
+
 def _tiny_pe(code: bytes) -> scratch_pe.PE:
     return scratch_pe.PE(b"\0" * 0x400 + code, 0x400000, 0x2000, AT, 0,
                          [scratch_pe.Section(".text", AT, len(code), 0x400, len(code), True)])
@@ -166,7 +175,10 @@ def test_files_whose_functions_keep_a_frame_build_with_oy_minus():
 
 def test_pc_search_flags_tries_the_frame_pointer_size_and_inlining():
     pc = consoles.get("pc")
-    assert pc.flag_variants([]) == [[], ["/Oy-"], ["/O1"], ["/Ob1"], ["/O1", "/Oy-"]]
+    # first what files differ in most, then the rest of 6.0's catalogue one choice at a time (consoles/pc/clflags.py)
+    assert pc.flag_variants([])[:5] == [[], ["/Oy-"], ["/O1"], ["/Ob1"], ["/O1", "/Oy-"]]
+    rest = {f for v in pc.flag_variants([])[5:] for f in v}
+    assert {"/G6", "/Gz", "/Zp1", "/GR", "/J", "/Op"} <= rest and not {"/GS-", "/hotpatch"} & rest  # (2005's)
     assert pc.flag_variants(["/Oy-"])[:2] == [["/Oy-"], []]  # the file's own first, then without it
     assert consoles.get("gc").flag_variants(["-O4"]) == [["-O4"]] and consoles.get("gc").file_flags(None, "x") is None
 
@@ -303,6 +315,43 @@ def test_search_flags_finds_the_flags_a_file_was_built_with(demo):
         net.search_flags(agent, slug, fn["name"], source=code)
 
 
+@needs_tools
+def test_search_flags_tries_the_flags_an_agent_names(demo, monkeypatch):
+    """A file built with the wrong flag (/Od) for C that matches with the project's /O2: a named flag that's wrong
+    leaves the file as it is, one the compiler doesn't take is refused before anything builds, and the right one is
+    found and kept. Out of time, the sweep says what it didn't try."""
+    from decompnet.app import forkengine
+
+    net, slug = demo
+    agent, _ = net.local_agent("pc-agent")
+    _, fp, _ = net.forks.get(slug)
+    pc = consoles.get("pc")
+    rename = _addresses()
+    fn = net._function(next(n for n in (r["name"] for r in net.store.all(
+        "SELECT name FROM functions WHERE project_id=?", net.project_row(slug)["id"])) if rename["mix_score"] in n),
+        slug)  # (a __fastcall function's name: @func_...@8)
+    code = f"int __fastcall {rename['mix_score']}(int a, int b) {{\n    return (a * 31) ^ (b >> 3);\n}}\n"
+    source = fp.unit(fn["unit"]).source
+    pc.set_file_flags(fp, source, ["/Od"])
+    assert not net.forks.attempt(agent, slug, fn["name"], code, keep=False)["matched"]
+    with pytest.raises(Exception, match="isn't taken by Visual C\\+\\+ 6.0"):
+        net.search_flags(agent, slug, fn["name"], source=code, flags="/GS-")
+    with pytest.raises(Exception, match="isn't a flag search_flags may try"):
+        net.search_flags(agent, slug, fn["name"], source=code, flags="/FIwindows.h")
+    said = net.search_flags(agent, slug, fn["name"], source=code, flags="/Ob0")
+    assert "none matches" in said and "/Od /Ob0" in said, said
+    assert pc.file_flags(fp, source) == ["/Od"]
+    monkeypatch.setattr(forkengine, "TRY_ALL_SECONDS", 0)  # (only the file's own flags, then time's up)
+    said = net.search_flags(agent, slug, fn["name"], source=code)
+    assert "Not tried yet (time ran out): /Oy-, /O1, /Ob1" in said and "without /Od" in said, said
+    assert 'search_flags(function, flags="...")' in said and pc.file_flags(fp, source) == ["/Od"]
+    monkeypatch.undo()
+    said = net.search_flags(agent, slug, fn["name"], source=code, flags="-O2")
+    assert "is built with them from now on" in said and "/O2:" in said, said
+    assert pc.file_flags(fp, source) == ["/O2"] and net._function(fn["name"], slug)["status"] == "matched"
+    assert json.loads((fp.root / "config" / fp.manifest["version"] / "file_flags.json").read_text())[source] == ["/O2"]
+
+
 def test_on_start_reads_frames_only_for_files_without_matched_code(tmp_path):
     root = tmp_path
     code = FRAMED * 3 + FRAMED * 3
@@ -323,6 +372,104 @@ def test_on_start_reads_frames_only_for_files_without_matched_code(tmp_path):
     assert scratch_pe.set_frame_flags(root, "g") == 1  # b now; a keeps what it has
     exe.unlink()
     assert scratch_pe.set_frame_flags(root, "g") is None  # without the program: next start
+
+
+def _split_project(tmp_path, parts: dict[str, list[bytes]], flags: dict[str, list[str]], subjects: list[str]):
+    """A one-program project whose units are `parts` (their functions' code, in order), with `flags` in
+    file_flags.json and `subjects` committed after "start" (oldest first), as split_file or search_flags left them."""
+    root = tmp_path / "p"
+    code, units = b"", {}
+    for unit, bodies in parts.items():
+        units[unit] = []
+        for body in bodies:
+            units[unit].append({"name": f"_func_{AT + len(code):08X}", "addr": AT + len(code),
+                                "offset": 0x200 + len(code), "size": len(body), "relocs": []})
+            code += body
+    (root / "orig").mkdir(parents=True)
+    (root / "orig" / "game.exe").write_bytes(_tiny_exe(code))
+    (root / "config" / "g").mkdir(parents=True)
+    (root / "config" / "g" / "functions.json").write_text(json.dumps({"exe": "orig/game.exe", "units": units}))
+    (root / "src" / "auto").mkdir(parents=True)
+    for u in units:
+        (root / "src" / "auto" / f"{u}.cpp").write_text("")
+    scratch_pe.flags_file(root, "g").write_text(json.dumps(flags))
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, capture_output=True)
+    for message in ("start", *subjects):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "--allow-empty",
+                        "-m", message], cwd=root, check=True, capture_output=True)
+    return root
+
+
+def test_a_split_file_that_does_not_say_follows_its_sources_flags(tmp_path):
+    """A file whose own functions don't say (all tiny) and which a Split commit says was split off another takes its
+    source's /Oy- from file_flags.json, not the whole program's answer (mostly frameless here)."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMELESS] * 3}, {"src/auto/a.cpp": ["/Oy-"]},
+                          ["Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 1
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/a.cpp": ["/Oy-"], "src/auto/b.cpp": ["/Oy-"]}
+
+
+def test_a_split_file_follows_the_nearest_file_up_its_splits_that_says(tmp_path):
+    """c was split off b, b off a. b has no entry but its own functions keep no frame: that decides for c, not a's
+    /Oy- further up. An entry without /Oy- on b decides the same way, in a program that mostly keeps frames."""
+    splits = ["Split a.cpp at _func_00401022: b.cpp", "Split b.cpp at _func_00401044: c.cpp"]
+    root = _split_project(tmp_path / "own", {"a": [FRAMED], "b": [FRAMELESS], "c": [TINY], "d": [FRAMELESS] * 3},
+                          {"src/auto/a.cpp": ["/Oy-"]}, splits)
+    assert scratch_pe.set_frame_flags(root, "g") == 0
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/a.cpp": ["/Oy-"]}
+    flags = {"src/auto/a.cpp": ["/Oy-"], "src/auto/b.cpp": ["/GS-"]}
+    root = _split_project(tmp_path / "entry", {"a": [FRAMED], "b": [TINY], "c": [TINY], "d": [FRAMED] * 3}, flags,
+                          ["Split a.cpp at _func_00401022: b.cpp", "Split b.cpp at _func_00401027: c.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 1
+    assert scratch_pe.file_flags(root, "g") == {**flags, "src/auto/d.cpp": ["/Oy-"]}
+
+
+def test_a_split_file_follows_a_source_this_run_gives_oy(tmp_path):
+    """a has no entry yet but its functions keep a frame, so this run gives it /Oy-: b, split off it, takes the same,
+    though the program mostly keeps none."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMELESS] * 3}, {},
+                          ["Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 2
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/a.cpp": ["/Oy-"], "src/auto/b.cpp": ["/Oy-"]}
+
+
+def test_a_split_file_whose_sources_do_not_say_follows_the_program(tmp_path):
+    """No file up the chain says (no entry, no match, functions all tiny): the split file takes the whole program's
+    answer, as one with no Split commit does."""
+    root = _split_project(tmp_path, {"a": [TINY], "b": [TINY], "c": [FRAMED] * 3}, {},
+                          ["Split a.cpp at _func_00401005: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 3
+    assert set(scratch_pe.file_flags(root, "g")) == {"src/auto/a.cpp", "src/auto/b.cpp", "src/auto/c.cpp"}
+
+
+def test_a_split_file_whose_source_matched_without_oy_gets_none(tmp_path):
+    """a has matched code and no entry: it matches with the project's flags, so without /Oy-. b, split off it, says
+    nothing itself and takes that, in a program that mostly keeps frames."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMED] * 3}, {},
+                          ["Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g", keep={"src/auto/a.cpp"}) == 1
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/c.cpp": ["/Oy-"]}
+
+
+def test_flags_search_flags_chose_are_left_alone(tmp_path):
+    """search_flags matched a function of a with the project's flags only (no entry left), and the match was lost
+    since: a keeps no /Oy- though its functions keep a frame, and b, split off it, follows it. try_compiler's commit
+    names no flags and changes nothing."""
+    root = _split_project(tmp_path, {"a": [FRAMED], "b": [TINY], "c": [FRAMED] * 3}, {},
+                          ["Build src/auto/c.cpp with MSVC/7.1", "Build src/auto/a.cpp with (the project's flags only)",
+                           "Split a.cpp at _func_00401022: b.cpp"])
+    assert scratch_pe.set_frame_flags(root, "g") == 1
+    assert scratch_pe.file_flags(root, "g") == {"src/auto/c.cpp": ["/Oy-"]}
+
+
+def test_split_commits_pair_files_by_name_only_where_one_has_it():
+    """Both forms of split commit pair the files (a function's name or an address); two current files of one name
+    can't be told apart, so neither is paired; the newest commit naming a file wins."""
+    sources = {"src/auto/a.cpp", "src/auto/b.cpp", "src/auto/c.cpp", "src/auto/x/d.cpp", "src/auto/y/d.cpp",
+               "src/auto/e.cpp"}
+    subjects = ["Split c.cpp at 0x401040: b.cpp", "Split a.cpp at _func_00401020: b.cpp", "Split a.cpp at f: d.cpp",
+                "Split d.cpp at g: e.cpp", "Split a.cpp at h: gone.cpp", "Split a.cpp: c.cpp", "start"]
+    assert scratch_pe._split_parents(subjects, sources) == {"src/auto/b.cpp": "src/auto/c.cpp"}
 
 
 def test_the_ghidra_header_is_what_drafts_include():

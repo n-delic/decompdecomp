@@ -1,6 +1,6 @@
 [project]
 name = "decompnet"
-version = "1.0.10-alpha.3"
+version = "1.0.11-alpha.4"
 description = "A desktop app where AI agents decompile the games you own into C that rebuilds them byte for byte. Runs locally."
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -18,6 +18,7 @@ dependencies = [
     "spimdisasm>=1.42.4",
     "rabbitizer>=1.16.2",
     "httpx>=0.28",
+    "truststore>=0.10",  # downloads trust the computer's own certificates (toolchains._tls)
     "uvicorn>=0.30",
     "ninja>=1.11",  # builds GameCube/Wii (dtk) and other ninja-based decomp projects
     "zstandard>=0.23; sys_platform == 'linux' or sys_platform == 'win32'",  # .zst toolchains: Linux's 32-bit runtime and Windows IDO's MSYS2 runtime, without the zstd command
@@ -25,11 +26,12 @@ dependencies = [
     "pyobjc-framework-Cocoa>=11.0; sys_platform == 'darwin'",  # native macOS window, dialogs, and Finder launcher
     "pyobjc-framework-WebKit>=11.0; sys_platform == 'darwin'",  # WKWebView with the private window user agent
     "tzdata>=2025.2; sys_platform == 'win32'",  # Windows has no IANA timezone database for helpers' reset times
+    "textual>=8.0,<9",  # decomp serve's terminal front end; a new major version is checked first (tests/test_tui.py)
 ]
 
 [project.urls]
-Homepage = "https://github.com/n-delic/decompdecomp"
-Source = "https://github.com/n-delic/decompdecomp"
+Homepage = "https://github.com/decompteam/decompdecomp"
+Source = "https://github.com/decompteam/decompdecomp"
 
 [project.scripts]
 decomp = "decompnet.app.cli:main"

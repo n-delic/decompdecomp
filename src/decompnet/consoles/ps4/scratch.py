@@ -573,7 +573,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print) ->
                                      ".ninja_*\nbuild.ninja.lock\nobjdiff.json\n__pycache__/\n.decomp-wtf/\n", encoding="utf-8")
     (root / "README.md").write_text(f"""# {info['title']} decompilation
 
-Started from scratch with [decompdecomp](https://github.com/n-delic/decompdecomp): the game's functions are cut out of
+Started from scratch with [decompdecomp](https://github.com/decompteam/decompdecomp): the game's functions are cut out of
 your own `eboot.elf` into ELF64 objects and compared, function by function, with what `src/` compiles to, with objdiff.
 
 1. Your copy of the game's program is here as `orig/{version}.elf` (never commit it).

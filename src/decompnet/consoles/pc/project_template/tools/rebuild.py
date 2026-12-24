@@ -7,7 +7,9 @@ Every function's code goes back to its address in the program: what src/ compile
 <unit>.obj) where that is the game's code once its relocations are filled in, else the function as tools/delink.py
 cut it out of your copy (build/<version>/target/<unit>.obj), its relocations filled in again. Relocations are filled
 in from the project's own symbols: every function's address (functions.json), data by the address in its name
-(D_00402034), imports by their slot. A constant the C has of its own (a string, a float) is used where your copy has
+(D_00402034), imports by their slot; a call the game's code makes through one of its thunks (a program Visual C++
+linked incrementally starts with a `jmp` to each function, which it calls through; functions.json's "thunks") goes to
+the thunk again, as the game's does. A constant the C has of its own (a string, a float) is used where your copy has
 the same bytes, at the address the game's code reads it from. The rest of the program (its headers, data, imports
 and resources) is your copy's: only the code is decompiled so far, and the program is rebuilt at the addresses the
 game has, which is what lets it come out identical (a linker would have to place every object, library and resource
@@ -33,7 +35,11 @@ ADDR64, ADDR32, ADDR32NB, REL32_64, REL32_64_LAST = 1, 2, 3, 4, 9
 FUNCTION = 0x20  # a symbol's type when it's a function
 XBE_MARK = 0x28  # where an Xbox game's view says where its XBE is (decompdecomp's consoles/xbox/scratch.py pe_view)
 PADDING = b"\x90\xcc"  # what pads a function (Visual C++ 6's nops) or aligns the next one (the linker's int3)
+EH_CODE = ".text$x"  # the section Visual C++ puts a function's exception handler and unwind funclets in
 DATA_SYMBOL = re.compile(r"_?D_([0-9A-F]{8,16})")  # (_D_00402034 on 32-bit x86, D_140003000 on x64)
+# an import's name that is a symbol's too: a C name, or Visual C++'s decorated one for a C++ function or method
+# (?start@App@@QAEXXZ); any other goes by its DLL and index, as decompdecomp's analysis names them
+IMPORT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\?\S+")
 # symbols the C runtime defines as numbers, not places: __except_list is the thread's exception handler chain, fs:[0],
 # which every function with C++ exception handling (/GX) reads and writes
 ABSOLUTE = {"__except_list": 0}
@@ -81,6 +87,11 @@ class Program:
         self.where = {fn["name"]: fn["addr"] for fns in info["units"].values() for fn in fns}
         self.where.update(self._imports(exe, at, base))
         self.where.setdefault("__ImageBase", base)
+        # a function's address -> the thunks the game's code calls it through (functions.json's "thunks" has them the
+        # other way about); a project made before the analysis found them has none
+        self.thunk_of = {}
+        for thunk, function in (info.get("thunks") or {}).items():
+            self.thunk_of.setdefault(int(function, 16), []).append(int(thunk, 16))
 
     def offset(self, addr: int) -> int | None:
         return next((offset + addr - va for va, size, offset in self.sections if va <= addr < va + size), None)
@@ -90,9 +101,17 @@ class Program:
         return b"" if off is None else self.exe[off:off + n]
 
     def _imports(self, exe: bytes, at: int, base: int) -> dict[str, int]:
-        """__imp__<name> (x64: __imp_<name>) -> its import address table slot, as the project's analysis names them."""
+        """__imp__<name> (x64: __imp_<name>) -> its import address table slot, as the project's analysis names them
+        (decompdecomp's scratch._imports and import_symbol); a C++ name's (?start@App@@QAEXXZ, a method a DLL exports)
+        is __imp_?start@App@@QAEXXZ on both, as the compiler refers to it. functions.json written before the analysis
+        kept such a name says __imp__engine_3 for it: that stays as another name of its slot, so a project made then
+        rebuilds until it's imported again."""
+
+        def symbol(name: str) -> str:
+            return f"__imp_{'_' if not self.x64 and not name.startswith('?') else ''}{name}"
+
         out, rva = {}, struct.unpack_from("<I", exe, at + 24 + (120 if self.x64 else 104))[0]
-        width, form, ordinal, prefix = (8, "<Q", 1 << 63, "__imp_") if self.x64 else (4, "<I", 0x80000000, "__imp__")
+        width, form, ordinal = (8, "<Q", 1 << 63) if self.x64 else (4, "<I", 0x80000000)
         desc = base + rva
         while rva and len(d := self.read(desc, 20)) == 20 and d != bytes(20):
             lookup, _, _, name_rva, iat = struct.unpack("<IIIII", d)
@@ -104,15 +123,19 @@ class Program:
                     name = f"{Path(dll).stem}_{value & 0xFFFF}"
                 else:
                     name = self.read(base + (value & 0x7FFFFFFF) + 2, 256).split(b"\0", 1)[0].decode("latin-1")
-                out[f"{prefix}{name if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) else f'{Path(dll).stem}_{k}'}"] = \
-                    base + iat + width * k
+                    if not IMPORT_NAME.fullmatch(name):
+                        name = f"{Path(dll).stem}_{k}"
+                slot = base + iat + width * k
+                if name.startswith("?"):
+                    out.setdefault(symbol(f"{Path(dll).stem}_{k}"), slot)  # (how functions.json named it before)
+                out[symbol(name)] = slot
                 k += 1
             desc += 20
         return out
 
     def address(self, name: str) -> int | None:
         """The address a symbol names: a function, data by its address, an import (as C declares it too:
-        __imp__Sleep@4 is the slot of Sleep)."""
+        __imp__Sleep@4 is the slot of Sleep, __imp_?start@App@@QAEXXZ the slot of a method a DLL exports)."""
         if name in self.where:
             return self.where[name]
         if name in ABSOLUTE:
@@ -147,6 +170,21 @@ class Program:
             return at + off + 4 if kind == REL32 else 0
         return self.base if kind == ADDR32NB else at + off + 4 + kind - REL32_64 if kind >= REL32_64 else 0
 
+    def reached(self, target: int, kind: int, at: int, off: int) -> int:
+        """Where a call or jump to the function at `target` goes in the game's code, for the relocation of kind `kind`
+        at `off` of the function placed at `at`: through one of its thunks when the game's instruction there goes so.
+        A program Visual C++ linked incrementally (/INCREMENTAL, on with /DEBUG) starts its code with a `jmp` to each
+        function and calls it through that; the analysis names such a call after the function, and it goes to the thunk
+        again here, in the delinked function and in C's call alike, or neither would be the game's bytes. A call
+        straight to the function is as it is. (Such a program takes a function's address through the table too:
+        `push offset`, x64's `lea`. The analysis doesn't name those after the function yet, so none comes here.)"""
+        thunks, end = self.thunk_of.get(target), self.relative(at, off, kind)
+        if thunks and end:
+            to = end + struct.unpack("<i", self.read(at + off, 4).ljust(4, b"\0"))[0]  # where the game's code goes
+            if to in thunks:
+                return to
+        return target
+
 
 def fill(code: bytearray, at: int, off: int, kind: int, address: int) -> None:
     """A relocation at `off` of the code placed at `at`, filled in with the address it names (32-bit x86's; a 64-bit
@@ -171,6 +209,8 @@ def delinked(program: Program, obj: bytes) -> list[tuple[str, int, bytes]]:
             if target is None:
                 code = None
                 break
+            if section == 0:
+                target = program.reached(target, kind, start, off)  # (a call through a thunk: to the thunk again)
             program.fill(code, start, off, kind, target + program.inline(code, off, kind))
         out.append((name, start, None if code is None else bytes(code)))
     return out
@@ -185,7 +225,10 @@ def from_c(program: Program, obj: bytes, extents: dict[str, int]) -> dict[str, b
     for i, sec in enumerate(sections):
         defined = sorted((s[1], s[0]) for s in symbols if s and s[2] == i + 1 and s[3] & FUNCTION)
         for k, (value, name) in enumerate(defined):
-            if name in extents:
+            # a second definition of a name never replaces the first, unless the first is in .text$x (a function's
+            # exception handler and unwind funclets, which an older names.py gave the function's name): the
+            # function's own code is the one compared
+            if name in extents and (name not in mine or sections[mine[name][0] - 1]["name"] == EH_CODE != sec["name"]):
                 mine[name] = (i + 1, value, defined[k + 1][0] if k + 1 < len(defined) else sec["size"])
 
     def placed(section: int, offset: int) -> int | None:
@@ -221,7 +264,7 @@ def from_c(program: Program, obj: bytes, extents: dict[str, int]) -> dict[str, b
             elif target is None:
                 break  # a symbol the program has no address for
             else:
-                program.fill(code, at, off, kind, target + inline)
+                program.fill(code, at, off, kind, program.reached(target, kind, at, off) + inline)
         else:
             if bytes(code) == program.read(at, end):
                 out[name] = bytes(code)

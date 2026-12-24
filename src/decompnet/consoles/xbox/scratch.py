@@ -32,6 +32,7 @@ from pathlib import Path
 
 from ... import kits
 from ...forks.project import ForkError
+from .. import compiler_name
 from . import xboxkrnl
 
 MAGIC = b"XBEH"
@@ -230,6 +231,9 @@ def pe_view(data: bytes) -> bytes:
     xbe = read_xbe(data)
     image = xbe.base - PE_HEADERS
     rows = [("XBEH", xbe.base, xbe.headers, 0, min(xbe.headers, len(data)), DATA)]
+    # (each section's VirtualSize is at least its bytes in the file: the XBE's own VirtualSize here would change the
+    # view's bytes, and their SHA-1 is the game's identity. The PC path's read_pe reads the XBE's own from the XBE
+    # inside the view instead, for its bound at the loaded code, Section.loaded_size)
     rows += [(s.name, s.va, max(s.vsize, s.size), s.offset, s.size, CODE if s.code else DATA if s.size else BSS)
              for s in xbe.sections]
     end = max(va + size for _, va, size, _, _, _ in rows)
@@ -317,14 +321,14 @@ def game_info(path: Path) -> dict:
     build = xdk_build(xbe)
     compiler = DEFAULT_COMPILER if build is None or build >= FIRST_71 else "7.0"
     if build is None:
-        why = f"the program has no library version table to say which XDK built it: most were Visual C++ {compiler}"
+        why = f"the program has no library version table to say which XDK built it: most were {compiler_name(f'MSVC/{compiler}')}"
     elif build >= FIRST_71 or build == EXACT_70:
-        why = f"its libraries come from XDK {build}, which ships Visual C++ {compiler}"
+        why = f"its libraries come from XDK {build}, which ships {compiler_name(f'MSVC/{compiler}')}"
     elif (own := _xdk_compiler(build)) is not None:  # (its own 7.0 build)
         compiler, why = own.version, f"its libraries come from XDK {build}: your XDK {build}'s own Visual C++ builds it"
     else:
-        why = (f"its libraries come from XDK {build}, whose compiler is an early Visual C++ 7.0 build: the nearest "
-               f"decompdecomp has is Visual C++ 7.0 (13.00.9466), so some functions may differ by an instruction; "
+        why = (f"its libraries come from XDK {build}, whose compiler is an early build of "
+               f"{compiler_name('MSVC/7.0')}: the nearest decompdecomp has is build 13.00.9466, so some functions may differ by an instruction; "
                f"set up your own XDK {build} in Setup to build with its own")
     if compiler == DEFAULT_COMPILER and sys.platform == "win32":
         # the pack's 7.1 cl.exe doesn't start on Windows itself: its runtime (MSVCR71.dll) isn't in the pack, where
@@ -333,7 +337,7 @@ def game_info(path: Path) -> dict:
         if (own := _own_71(build)) is not None:
             compiler, why = own.version, f"{why}; on Windows your XDK's own copy of it builds ({own.name})"
         else:
-            why += ("; on Windows the msvc pack's Visual C++ 7.1 can't start (its runtime, MSVCR71.dll, isn't in the "
+            why += (f"; on Windows the msvc pack's {compiler_name('MSVC/7.1')} can't start (its runtime, MSVCR71.dll, isn't in the "
                     "pack): set up your own XDK in Setup, whose copy of 7.1 has it")
     regions = ", ".join(n for bit, n in REGIONS.items() if xbe.region & bit) or "unknown region"
     title = xbe.title or path.stem
@@ -358,6 +362,10 @@ def set_aside_libraries(root: Path, info: dict) -> str | None:
     lib = xdk and kits.find(xdk, xdklib.XAPILIB).parent
     if lib is not None and (n := xdklib.set_aside_xdk_functions(root, info["id"], lib, info["libraries"])):
         said.append(f"{n} functions in .text are the XDK's library code, as your XDK's libraries match them")
+    if said:  # (the import listed Function ID's matches among them before they were marked: the reasons are these)
+        from ..pc import scratch as pc
+
+        pc.unlist_generated(root, info["id"])
     return "; ".join(said) + ": set aside" if said else None
 
 

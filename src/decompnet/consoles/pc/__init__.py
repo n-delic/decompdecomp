@@ -14,7 +14,8 @@ x64 one (own-<version>-x64), each before the pack's build.
   off them back to them (merge_pieces, by arch/x86.piece) and cuts each one out of the program into a COFF object
   of its own (the target objdiff compares with); which Visual C++ built it comes from the program's Rich header,
   which also says (with its sections) whether decompdecomp can start it at all: for ARM, mostly whole-program
-  optimised, or wrapped in DRM (scratch.describe). The rebuild check, which is also the
+  optimised, or wrapped in DRM (scratch.describe; a 32-bit game built with /GL starts in harness mode, as an Xbox
+  game does). The rebuild check, which is also the
   project's export, puts the whole program back together from the project (`ninja rebuild`, check_code): each
   function from its C where that compiles to the game's code, else from those objects. Visual C++'s
   exception-handling stubs are set aside (exception_stubs), and so are the import thunks, named after their imports
@@ -33,6 +34,8 @@ x64 one (own-<version>-x64), each before the pack's build.
   the code, and Ghidra's drafts made into C++ that compiles in the project (also in briefs, the background drafter and
   redraft). Each file may be built with more flags (file_flags: /Oy- where its functions keep an ebp frame, found by
   the import: scratch.frame_flags), which search_flags tries.
+- clflags.py: every Visual C++ flag that changes code, by version and target: what search_flags tries on a file (its
+  sweep) and what an agent may name to it.
 - project_template/: what that project starts as (tools/configure.py writes its ninja build).
 - guides/x86.md: what agents read about x86 and matching Visual C++'s code.
 
@@ -44,15 +47,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ...kits.visualcpp import missing_copy_name, pack_name
 from ...network import NetworkError
 from .. import BETA, PROJECT, REBUILD_CHECK, Compiler, Console
 
 MSVC_VERSIONS = ["MSVC/6.0", "MSVC/7.0", "MSVC/7.1",  # the `msvc` pack
                  "MSVC/8.0", "MSVC/8.0SP1", "MSVC/9.0", "MSVC/9.0SP1", "MSVC/10.0", "MSVC/10.0SP1",  # `msvc2005`
                  "MSVC/14.16", "MSVC/14.16-x64"]  # `msvc2015`: its 32-bit compiler and its 64-bit one
-# what the app calls a version whose number alone doesn't say it: 2017's (Visual Studio's year, and its target)
-MSVC_NAMES = {"14.16": "Visual C++ 14.16 (2017)", "14.16-x64": "Visual C++ 14.16 (2017, 64-bit)"}
 X64_SUFFIX = "-x64"  # a 64-bit compiler's version: the rest are 32-bit x86's (Compiler.target)
+# what a project made before Function ID's names were kept is told, once (on_start, ANALYSIS 8)
+REIMPORT_FOR_LIBRARY = ("Reimport to name and set aside library code (Settings, Reimport): decompdecomp now names the "
+                        "Visual C++ runtime, MFC and ATL functions Ghidra's Function ID knows in a game, and leaves them "
+                        "out of agents' work and the game's progress")
 
 
 PE_HEAD_BYTES, X64_MACHINE = 4096, (0x8664).to_bytes(2, "little")  # where a program's headers are; AMD64's machine
@@ -67,14 +73,13 @@ class WindowsPC(Console):
     arch = "x86"
     mode = PROJECT
     layout = "Ghidra + objdiff"
-    compilers = tuple(Compiler(v, MSVC_NAMES.get(v.removeprefix("MSVC/"),
-                                                 f"Visual C++ {v.removeprefix('MSVC/').replace('SP', ' SP')}"),
-                               target="x64" if v.endswith(X64_SUFFIX) else "x86")
+    compilers = tuple(Compiler(v, pack_name(v), target="x64" if v.endswith(X64_SUFFIX) else "x86")
                       for v in MSVC_VERSIONS)
-    packs = (("msvc", "Visual C++ 6.0, 7.0 and 7.1, the compilers of PC games (proprietary)"),
-             ("msvc2005", "Visual C++ 2005, 2008 and 2010, the compilers of newer PC games (proprietary, 600 MB)"),
-             ("msvc2015", "Visual C++ 2017, 32- and 64-bit, with its Windows 10 SDK (proprietary, 220 MB; runs "
-                          "through wine on Linux and macOS, which you install)"),
+    packs = (("msvc", "Visual C++ 6.0, .NET 2002 (7.0) and .NET 2003 (7.1), the compilers of PC games (proprietary)"),
+             ("msvc2005", "Visual C++ 2005 (8.0), 2008 (9.0) and 2010 (10.0), the compilers of newer PC games "
+                          "(proprietary, 600 MB)"),
+             ("msvc2015", "Visual C++ 2017 (14.16), 32- and 64-bit, with its Windows 10 SDK (proprietary, 220 MB; "
+                          "runs through wine on Linux and macOS, which you install)"),
              ("ghidra", "finds a PC game's functions, and drafts for platforms m2c can't read (540 MB, needs Java 21+)"))
     kits = ("visualcpp",)  # the user's own Visual C++ copies: games built with a build the packs don't have
     guides = ("x86", "cpp")
@@ -82,9 +87,14 @@ class WindowsPC(Console):
     ram = (0x00400000, 0x80000000)  # a 32-bit program's address space above its usual image base
     demo = "demo-pc"
     demo_tools = ("msvc", "objdiff-cli", "wibo", "ghidra", "java")  # Ghidra needs Java 21 or newer
+    import_options = (("ltcg", "Link-time code generation (/GL, /LTCG)", (
+        ("auto", "Detect it from the program (recommended)"),
+        ("on", "The game was built with it: build units through a harness"),
+        ("off", "The game wasn't: build every unit on its own"))),)
     # the whole program rebuilt from the project: like GameCube's and DS's, the project is the export
     own_features = frozenset({REBUILD_CHECK})
     reimports = True  # Ghidra again, read by the newest rules, matches kept (reimport)
+    partial_rebuild_check = True  # (check_rebuild: a source that no longer compiles keeps the object it had)
     # what a project's config holds, in its manifest's "analysis" (on_start brings one with less up, step by step):
     # 1 (or none: every project made before 2) Ghidra's functions as it found them; 2 no jump table's entries
     # relocated twice (scratch.drop_repeated_relocations), no far call relocated (drop_far_call_relocations) and
@@ -97,9 +107,18 @@ class WindowsPC(Console):
     # {}` block that only says where to go on is joined to its function: x86.resumes), which games of any version
     # have. (Two more rules of #138 read where a function starts and ends, the code before the first function
     # Ghidra found and, from 2015 on, the int3 after a call that never returns: they come from Ghidra's list, so they
-    # reach a project made before them by Reimport.) Its build tools have a version of their own (the manifest's "tools":
-    # scratch.tools_version), so each change to them reaches it
-    ANALYSIS = 7
+    # reach a project made before them by Reimport. So do the relocations a program's base relocation table lists,
+    # scratch.PE.base_relocations, in place of the guess from the image's range: they change what the delinked objects
+    # hold, and a matched function keeps the ones its C matches with. Before that, a function agents join or cut, or
+    # one whose last instruction is completed, is read again (scratch.join) and gets them alone, beside its
+    # neighbours' guessed ones.) 8: a line in the project's feed (REIMPORT_FOR_LIBRARY) saying Reimport names and
+    # sets aside the library code Ghidra's Function ID knows (scratch.name_library_functions): that needs Ghidra's
+    # analysis again, minutes a game, too long for the app's start. 9 the frame flags again: files split off before
+    # split_flags gave flags get /Oy- as their functions keep a frame, or the nearest file up their splits that says
+    # does (scratch.set_frame_flags), but for files with an entry, matched code or flags search_flags chose. Its build
+    # tools have a version of their own (the manifest's "tools": scratch.tools_version), so each change to them
+    # reaches it
+    ANALYSIS = 9
 
     def target(self, fp) -> str:
         """The project's program's processor: x86 (a 32-bit program: every game started so far), or x64."""
@@ -119,7 +138,8 @@ class WindowsPC(Console):
         """With the pack each Visual C++ version's games build with (by what the Rich header or the linker names; "":
         none), and where 2015 and newer's builds start, for the drop zone (home.js pcPack): no numbers of its own. A
         64-bit game's pack is `pack_x64`, whichever version built it (the packs have one 64-bit compiler)."""
-        from .scratch import MSVC_DEFAULT, VC14_BUILDS, VISUAL_STUDIO, X64_DEFAULT, X86, Build, compiler_pack
+        from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO
+        from .scratch import MSVC_DEFAULT, X64_DEFAULT, X86, Build, compiler_pack
 
         return {**super().describe(), "vc14_builds": [list(b) for b in VC14_BUILDS],
                 "pack_by_version": {"": compiler_pack(MSVC_DEFAULT),
@@ -144,10 +164,16 @@ class WindowsPC(Console):
     def default_compiler(self, info: dict, splat_guess: str) -> str:
         return ""  # the program's Rich header says which Visual C++ built it (scratch.guess_compiler)
 
-    def create_project(self, root: Path, game: Path, *, compiler: str | None = None, log=print) -> dict:
+    def create_project(self, root: Path, game: Path, *, compiler: str | None = None, ltcg: str | None = None,
+                       log=print) -> dict:
+        """`ltcg`: the import's answer on link-time code generation: "auto" (None), from the program's Rich header;
+        "on" (True); "off" (False). A game built with /GL starts in harness mode (scratch._whole_program_plan). A
+        game the answer refuses is told so before anything is installed or looked for (tool_args)."""
         from . import scratch
 
-        return scratch.create(root, game, compiler=compiler, log=log, args=self.tool_args())
+        choice = {"on": True, "off": False}.get(ltcg, ltcg if isinstance(ltcg, bool) else None)
+        info = scratch.game_info(game, choice)
+        return scratch.create(root, game, compiler=compiler, log=log, args=self.tool_args(), ltcg=choice, info=info)
 
     def game_info(self, game: Path) -> dict:
         from . import scratch
@@ -159,6 +185,15 @@ class WindowsPC(Console):
 
         return scratch.tool_args(self.kits)
 
+    def compiler_asked(self, asked: str, compilers: list[Compiler]) -> str | None:
+        """By its version alone too, "Visual C++ 9.0 SP1" for MSVC/9.0SP1: its name before it had its product's."""
+        _, product, version = asked.strip().lower().partition("visual c++ ")
+        return super().compiler_asked(asked, compilers) or (
+            super().compiler_asked(f"MSVC/{version.replace(' ', '')}", compilers) if product else None)
+
+    def missing_compiler_name(self, compiler_id: str) -> str | None:
+        return missing_copy_name(compiler_id)
+
     def kit_compilers(self) -> tuple[Compiler, ...]:
         from ... import kits
 
@@ -169,10 +204,12 @@ class WindowsPC(Console):
     def build_env(self) -> dict[str, str]:
         """Where wine and the app's prefix are, which tools/compile.py reads when a Visual C++ 2015+ file builds: read
         then, not written into build.ninja, so a project configured before the pack or wine was installed builds such
-        a file as soon as they are, and an older configure.py is never given an argument it doesn't know."""
+        a file as soon as they are, and an older configure.py is never given an argument it doesn't know. Always, as
+        for an Xbox game's builds: a game built with /GL links through Visual C++'s own linker, which runs under wine
+        (tools/ltcg.py), whether or not an installed pack needs wine to compile."""
         from ... import wine
 
-        return wine.build_env()
+        return wine.build_env(always=True)
 
     def on_start(self, net, slug: str, log=print) -> None:
         """A project made by an older decompdecomp gets what its import has learnt since, one step at a time from the
@@ -185,7 +222,9 @@ class WindowsPC(Console):
         are open again, with a note: what set them aside, and older notes, were about a part. A project without the
         user's copy of the program in it yet waits for the next start: every step reads it. Last, a project whose
         build tools aren't the template's (its manifest's "tools", scratch.tools_version) gets them, the same way:
-        one commit and feed line, kept only when the rebuild check stays as it was, and tried once per version."""
+        one commit and feed line, kept only when the rebuild check stays as it was and every matched function still
+        matches, and tried once per version; taken back because the project didn't build without them either, or
+        objdiff couldn't measure it, they're tried again at the next start."""
         from . import scratch
 
         if not net.fork_slug(slug):
@@ -264,9 +303,23 @@ class WindowsPC(Console):
                 if not (level == 7 and 4 in kept):  # (7 is 3 and 4 again, by their rules now: not when they just ran)
                     kept[level] = net.forks.reanalyse(slug, step, fix=fix, log=log)
                 net.forks.get(slug)[1].update_manifest(analysis=level)  # tried: a step taken back isn't tried again
+        if manifest.get("analysis", 1) < 8:  # (only a line: no step to take back, and none once a Reimport did it)
+            if not scratch.function_id_named(fp.root, version):
+                with net.store.tx() as db:
+                    net._event(db, net.project_row(slug)["id"], None, "hint", REIMPORT_FOR_LIBRARY)
+            net.forks.get(slug)[1].update_manifest(analysis=8)
+        # (the manifest as the start found it, as 8 reads it: a project under 8 gets 8's line first, then this step)
+        if manifest.get("analysis", 1) < 9:
+            net.forks.reanalyse(slug, frames, fix=True, log=log)
+            net.forks.get(slug)[1].update_manifest(analysis=9)  # tried: a step taken back isn't tried again
         if manifest.get("tools") != scratch.tools_version():
-            net.forks.reanalyse(slug, tools, paths=("tools",), log=log)
-            net.forks.get(slug)[1].update_manifest(tools=scratch.tools_version())  # (tried: not again until they change)
+            # (a matched function that no longer matches with the new tools takes them back: forkengine.reanalyse)
+            again: list[str] = []
+            net.forks.reanalyse(slug, tools, paths=("tools",), log=log, matches=True, again=again)
+            # tried, so not again until they change: kept, or taken back for what they did. Taken back because the
+            # project doesn't build without them either, or objdiff couldn't measure it: again at the next start
+            if not again:
+                net.forks.get(slug)[1].update_manifest(tools=scratch.tools_version())
         # (a step taken back joined nothing)
         grew = {**(joined if kept.get(4) else {}), **(rejoined if kept.get(7) else {})}
         if grew:
@@ -313,7 +366,8 @@ class WindowsPC(Console):
         keeps the object it had, whose functions are checked against the game's code as any)."""
         from . import scratch
 
-        fp.run(["ninja", "prepare"], log=lambda *_: None, timeout=scratch.TOOL_SECONDS)
+        # -k 0: a broken source never stops delink or the other sources from being brought up to date
+        fp.run(["ninja", "-k", "0", "prepare"], log=lambda *_: None, timeout=scratch.TOOL_SECONDS)
         return scratch.check_code(fp.root, version, log=log)
 
     def join_functions(self, fp, first: str, last: str, keep: set[str], log=print) -> str:
@@ -336,10 +390,10 @@ class WindowsPC(Console):
     # shortcut: a unit's .c renamed .cpp changes no file here (shows after the next change), name src/ if it matters
     compiler_config = (".decomp.wtf.json", "config/**/*")  # file_compilers.json and functions.json
 
-    def split_source(self, fp, version: str, source: str, at: str, new: str) -> dict:
+    def split_source(self, fp, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
         from . import scratch
 
-        return scratch.split_unit(fp.root, version, source, at, new)
+        return scratch.split_unit(fp.root, version, source, at, new, keep)
 
     # Each source file can have its own Visual C++ (config/<version>/file_compilers.json, which tools/configure.py
     # reads): a game's Rich header often counts objects of two versions (6.0 and 7.1), as DS games mix CodeWarrior's
@@ -376,18 +430,14 @@ class WindowsPC(Console):
         scratch.set_file_flags(fp.root, version, source, flags)
         return scratch.flags_file(fp.root, version).relative_to(fp.root).as_posix()
 
-    # What search_flags tries on a file: the frame pointer kept or not (/Oy-: about half of a 2010 game's code keeps
-    # it), optimised for size (/O1: some of a game's libraries were), and inlining only what's marked inline (/Ob1)
-    FLAG_TOGGLES = (("/Oy-",), ("/O1",), ("/Ob1",), ("/O1", "/Oy-"))
+    def flag_variants(self, flags: list[str], fp=None, source: str = "", named: str = "") -> list[list[str]]:
+        """Every flag of the file's Visual C++ that changes code, for the program's target (clflags.py): the agent's
+        `named` ones (checked against that list), else one choice changed at a time. Without a project: 6.0's, x86."""
+        from . import clflags, scratch
 
-    def flag_variants(self, flags: list[str]) -> list[list[str]]:
-        out = [list(flags)]
-        for toggle in self.FLAG_TOGGLES:
-            new = [f for f in flags if f not in toggle] if all(f in flags for f in toggle) else \
-                [*flags, *(f for f in toggle if f not in flags)]
-            if new not in out:
-                out.append(new)
-        return out
+        compiler = (self.file_compiler(fp, source) if fp is not None else None) or f"MSVC/{scratch.MSVC_DEFAULT}"
+        target = self.target(fp) if fp is not None else "x86"
+        return clflags.variants(flags, compiler, target, clflags.parse(named, compiler, target) if named.strip() else [])
 
     def file_ranges(self, fp) -> dict[str, list[tuple[int, int]]]:
         from . import scratch

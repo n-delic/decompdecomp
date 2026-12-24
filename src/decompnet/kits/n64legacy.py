@@ -55,7 +55,7 @@ class N64LegacyCompiler(Kit):
     def locate(self, folder: Path) -> Path | None:
         return folder.resolve() if self.compilers(folder) else None
 
-    def compilers(self, folder: Path) -> list[OwnCompiler]:
+    def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:
         from .. import toolchains
 
         host = toolchains.current_platform()

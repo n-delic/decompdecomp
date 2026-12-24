@@ -166,6 +166,14 @@ def test_vm_transfers_headers_and_only_requested_outputs(vm, monkeypatch):
     assert (vm / 'out.o').read_bytes() == b'object'
 
 
+def test_containers_keep_no_docker_log_of_what_they_print(vm):
+    # A compile's answer is its container's stdout; Docker's default log driver would write it to a file in the VM too.
+    compile_command = linuxvm._container('decomp-compile-x')
+    prepare_command = linuxvm._container('decomp-tools-x', write_tools=True)
+    assert compile_command[compile_command.index('--log-driver') + 1] == 'none'
+    assert prepare_command[prepare_command.index('--log-driver') + 1] == 'none'
+
+
 @pytest.mark.parametrize('bad', ['../outside.o', '/tmp/outside.o'])
 def test_vm_refuses_output_path_escape(vm, monkeypatch, bad):
     monkeypatch.setattr(linuxvm, '_invoke', lambda *a: subprocess.CompletedProcess([], 0,
