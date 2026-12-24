@@ -6379,12 +6379,18 @@ def test_build_env_survives_an_unreadable_own_copy(tmp_path, monkeypatch):
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
     copy = make_vc(tmp_path, "19.29.30133.0", "VC/bin/Hostx86/x86")
     toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
+    monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
+    assert wine.build_env().get("DECOMPNET_WINE") == "/opt/wine/bin/wine"  # readable, the copy needs wine
     broken = copy / "bin" / "Hostx86" / "x86"  # where cl.exe and c2.dll are
-    broken.chmod(0o000)
-    try:
-        assert wine.build_env() == {}  # no wine packs installed and the only copy is unreadable: nothing to do
-    finally:
-        broken.chmod(0o755)
+    iterdir = Path.iterdir
+
+    def denied(self):  # (raised here, not left to chmod: root lists a folder whatever its mode)
+        if self == broken:
+            raise PermissionError(13, "Permission denied", str(self))
+        return iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    assert wine.build_env() == {}  # no wine packs installed and the only copy is unreadable: nothing to do
 
 
 def test_x86_pack_does_not_hide_a_matching_own_x64_copy(tmp_path, monkeypatch):
