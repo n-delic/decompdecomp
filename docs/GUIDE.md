@@ -401,6 +401,9 @@ matches, helpers that stopped, what waits for you.
 ## Problems
 
 If an import fails, the app shows the reason. **Copy for a bug report** copies the version, the error and the log for an [issue](https://github.com/decompteam/decompdecomp/issues).
+When a GameCube, Wii, PC, Xbox, PS4 or DS import fails after its analysis began, the error also says where the
+analysis's files are kept (`~/Decomp/.decomp/failed-import`). They have names and addresses, not the game's code: attach
+them too.
 **Report a problem**, at the bottom of the sidebar, opens a new issue in your browser with your version and system, and
 copies a report with the log to paste into it. The full log is `~/Decomp/.decomp/logs/decomp.log`. Read
 [CONTRIBUTING.md](../CONTRIBUTING.md) before you attach a log. Not sure it's a bug, or just stuck? Ask on [Discord](https://discord.gg/hhEm3zZagB).

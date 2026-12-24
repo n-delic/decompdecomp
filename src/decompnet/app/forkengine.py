@@ -43,7 +43,7 @@ from ..forks import (
 )
 from ..forks.objdiff import MappingConflict, ObjdiffError
 from ..forks.project import EDITABLE, GAME, PROGRAM, SCOPES, STATE, ForkError, ForkProject, keep_going, project_macro
-from ..hostenv import NO_WINDOW
+from ..hostenv import NO_WINDOW, shown_path
 from ..network import (
     GAME_CODE,
     IN_BUILD,
@@ -64,6 +64,10 @@ from ..scoring import percent_text
 from ..textedit import replace_once
 
 _REPO = re.compile(r"^(https://(github\.com|gitlab\.com|codeberg\.org|git\.[\w.-]+)/[\w.-]+/[\w.-]+?)(\.git)?/?$")
+# What a failed import's config/ folder is kept of: the text the app and its tools write there, never the game's bytes.
+KEPT_CONFIG = {".yml", ".yaml", ".txt", ".json", ".sha1"}
+
+
 # A match has to come from C/C++: no inline assembly, asm functions, asm includes or embedded binaries.
 def _path_glob(glob: str) -> str:
     """A shell-style pattern an agent wrote, as pathlib takes it: `**` only as a whole path component
@@ -847,7 +851,13 @@ class ForkEngine:
             facts = console.create_project(dest, game, compiler=compiler, log=log, **scoped, **(options or {}))
             if scoped:  # (before the first measuring, which reads it)
                 ForkProject(dest).update_manifest(**scoped)
-        except BaseException:
+        except BaseException as e:
+            if kept := self._keep_failed_import(dest):
+                said = (f"What the analysis wrote is kept in {shown_path(kept)}: attach its files to a bug report "
+                        "(they have names and addresses, none of the game's code)")
+                logging.getLogger("decompdecomp").info(said)  # (not `log`: a cancelled import's raises)
+                if e.args == (str(e),):  # a sentence, which the user reads as it is
+                    e.args = (f"{e}\n\n{said}",)
             shutil.rmtree(dest, ignore_errors=True)
             raise
         cfg = {"kind": "fork", "origin": "scratch", "repo_url": None, "platform": facts["platform"],
@@ -860,6 +870,28 @@ class ForkEngine:
                        dest, cfg, f"started {facts['id']} from scratch")
         self.check(slug, log=log)
         return slug
+
+    def _keep_failed_import(self, root: Path) -> Path | None:
+        """Copy the config/ folder of a project whose import failed to .decomp/failed-import/<slug>, in place of that
+        game's last one: the project's folder is deleted, and with it went the files that say why an analysis failed
+        (#316: its reporter was asked for them three times). Only that folder: the project also holds the game, and
+        left in place it would make the next try's slug end in -2. None: there's nothing to keep, or it couldn't be
+        copied (only logged: the import's own error is the one to show)."""
+        config, kept = root / "config", self.net.workspace / ".decomp" / "failed-import" / root.name
+        try:
+            files = [p for p in config.rglob("*") if p.suffix in KEPT_CONFIG and p.is_file()]
+            if not files:
+                return None
+            if kept.exists():
+                shutil.rmtree(kept)
+            for path in files:
+                to = kept / path.relative_to(config)
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, to)
+        except OSError as e:
+            logging.getLogger("decompdecomp").warning("couldn't keep what the failed import wrote: %s", e)
+            return None
+        return kept
 
     def needs(self, slug: str) -> dict:
         _, fp, cfg = self.get(slug)

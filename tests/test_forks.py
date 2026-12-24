@@ -18,6 +18,7 @@ import pytest
 from decompnet import toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.forks import csource
+from decompnet.hostenv import shown_path
 from decompnet.network import NetworkError
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1820,3 +1821,62 @@ def test_fork_unmatch_rolls_back_on_build_error_regression_still_matched_or_link
     with pytest.raises(NetworkError, match="linked file"):
         net.unmatch("bad", slug)
     assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+
+
+def _failing_import(tmp_path, error=None):
+    """A GameCube import that writes its analysis's files, next to the game, and then fails: (net, run)."""
+    from types import SimpleNamespace
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    tries = []
+
+    def create_project(root, game, *, compiler, log):
+        tries.append(root)
+        for path, text in {"config/GABC01/symbols.txt": f"try {len(tries)}",
+                           f"config/GABC01/rels/m{len(tries)}/splits.txt": "s",
+                           "config/GABC01/main.dol": "the game's bytes", "orig/GABC01/sys/main.dol": "the game"}.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        raise error or NetworkError("the first build failed")
+
+    console = SimpleNamespace(sets_aside=False, create_project=create_project,
+                              game_info=lambda game: {"title": "A Game", "id": "GABC01", "kind": "dol", "sha1": "0"})
+
+    def run() -> str:
+        with pytest.raises(type(error) if error else NetworkError) as raised:
+            net.forks.create_scratch(tmp_path / "main.dol", console, log=lambda *_: None)
+        assert not tries[-1].exists()  # no folder left, which would name the next try -2
+        return str(raised.value)
+
+    return net, run
+
+
+def test_a_failed_import_keeps_what_its_analysis_wrote_and_says_where(tmp_path):
+    """The project's folder is deleted when its import fails, and the files that say why went with it (#316: a
+    reporter was asked for them three times). They're kept, without the game; the next failure replaces them."""
+    net, run = _failing_import(tmp_path)
+    kept = tmp_path / "ws" / ".decomp" / "failed-import" / "a-game"
+    said = run()
+    assert said.startswith("the first build failed\n")
+    assert shown_path(kept) in said  # (the home folder as ~: on Windows the tests' folder is in it)
+    files = lambda: sorted(p.relative_to(kept).as_posix() for p in kept.rglob("*") if p.is_file())  # noqa: E731
+    assert files() == ["GABC01/rels/m1/splits.txt", "GABC01/symbols.txt"]
+    run()
+    assert files() == ["GABC01/rels/m2/splits.txt", "GABC01/symbols.txt"]
+    assert (kept / "GABC01" / "symbols.txt").read_text() == "try 2"
+    assert net.store.all("SELECT slug FROM projects") == []
+
+
+def test_a_failed_import_whose_files_cant_be_kept_still_says_why_it_failed(tmp_path):
+    _, run = _failing_import(tmp_path)
+    (tmp_path / "ws" / ".decomp").mkdir(parents=True)
+    (tmp_path / "ws" / ".decomp" / "failed-import").write_text("a file where the folder goes")
+    assert run() == "the first build failed"
+
+
+def test_an_error_that_isnt_a_sentence_is_left_as_it_is(tmp_path):
+    """The app words these itself, from their parts (support.job_error)."""
+    error = subprocess.TimeoutExpired(["dtk"], 600)
+    _, run = _failing_import(tmp_path, error)
+    assert run() == "Command '['dtk']' timed out after 600 seconds"
+    assert (tmp_path / "ws" / ".decomp" / "failed-import" / "a-game" / "GABC01" / "symbols.txt").exists()
