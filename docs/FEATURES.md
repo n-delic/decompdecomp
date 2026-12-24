@@ -1825,16 +1825,19 @@ has a project of the game, its copy are filled in. Only a computer that `tailsca
 and only on a tailnet address, gets the list; a tunnel never does, and other people's computers and the LAN still need
 the invite link. The game is checked the same way as for any member: it has to be this computer's own copy.
 
-Your other computers' rooms also appear in the sidebar under **Your computers** (refreshed every 30 s, hidden without
-Tailscale or a shared room). Click one to join it: if this computer has no project of that game, the game file is
-copied from the sharing computer over the tailnet (`/collab/game`, same account only; the join still checks it is the
-host's game and the copy is removed once imported). The project then opens as a normal one here, so its agents,
-matchers and the Deep Permuter run on this computer's processors while the host checks every match.
+Your other computers' projects are rows of the sidebar's project list like this computer's own: same look, sorted,
+filtered and counted together, with the computer's name beside the console (refreshed every 30 s). A click opens one here:
+that computer shares it if it hadn't, the game file is copied over the tailnet when this computer has no project of it
+(`/collab/game`, same account only; the join still checks it is the host's game, and the copy is removed once imported),
+and the row shows the progress (click it again for the log and Stop). From then on it is a normal project here, so its
+agents, matchers and the Deep Permuter run on this computer's processors while the other checks every match. There is
+one ROM project per game on a computer, so when this one already has its own project of the game the app asks before
+joining the two.
 
 **Seeing every project, not only the shared ones.** Rooms have to be opened one by one, so Settings has **Projects on your
 other computers → Show my projects to my computers** (off by default). While it is on, your other computers list all of
-this computer's projects (those joined to someone else's room, broken, unbuilt or empty ones are left out) under **Your
-computers** as "not shared yet", and a click there asks this computer to open that project's room (`/collab/share`:
+this computer's projects (those joined to someone else's room, broken, unbuilt or empty ones are left out) in
+their project list, and a click there asks this computer to open that project's room (`/collab/share`:
 private, at its tailnet address, so it also appears in its own Decompile together panel) and then joins it as above.
 Nothing is shared until a computer asks for a project; only computers of your own Tailscale account can ask.
 

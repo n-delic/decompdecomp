@@ -295,6 +295,32 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   assert.deepEqual(slugs(), ["g1", "g0"]);  // the selected order survives a refresh
   assert.equal(count.textContent, " (2)");
   assert.equal(document.getElementById("navControls").hidden, false);
+  // projects of your other computers are rows like any other: sorted, filtered and counted with them
+  ctx.remoteRow = { slug: "@mini.ts.net/volt", title: "Game 0b", room: "volt", remote: true, computer: "mini", colour: 2, functions: 10, bytes: 10,
+    matched_bytes: 5, platform_short: "N64" };
+  vm.runInContext("S.remote = [remoteRow]; renderNav()", ctx);
+  assert.deepEqual(slugs(), ["g1", "@mini.ts.net/volt", "g0"]);
+  assert.equal(count.textContent, " (3)");
+  const far = nav.children[1], near = nav.children[0];
+  assert.equal(far.className, near.className);
+  const shape = (html) => html.replace(/title="[^"]*"/g, "").match(/<\w+ class="[a-z-]+/g).join();
+  assert.equal(shape(far.innerHTML), shape(near.innerHTML));  // the same parts in the same order
+  assert.match(far.innerHTML, /N64 · mini/);
+  assert.match(far.innerHTML, /50\.0%/);
+  vm.runInContext("S.remote = [{ ...remoteRow, opening: 'Copying the game… 40%' }]; renderNav()", ctx);
+  assert.strictEqual(nav.children[1], far);  // the row stays put while it is being opened
+  assert.match(far.innerHTML, /Copying the game… 40%/);
+  // it is imported before it is joined: the unfinished project isn't a second row meanwhile
+  vm.runInContext("S.remote = [{ ...remoteRow, title: 'Game 1', opening: 'Opening…', before: new Set(['g0']) }]; renderNav()", ctx);
+  assert.deepEqual(slugs().sort(), ["@mini.ts.net/volt", "g0"]);
+  vm.runInContext("S.remote = [remoteRow]; renderNav()", ctx);
+  sortBox.value = "oldest";
+  navEvents.change();
+  assert.equal(slugs().at(-1), "@mini.ts.net/volt");  // its age isn't known here: last either way
+  sortBox.value = "za";
+  vm.runInContext("S.remote = []; renderNav()", ctx);
+  assert.deepEqual(slugs(), ["g1", "g0"]);
+
   filterBox.value = "game 0";
   navEvents.input();
   assert.equal(count.textContent, " (1 of 2)");

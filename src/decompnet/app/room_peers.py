@@ -10,10 +10,15 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
+from ..network import NetworkError
 from . import collab, forkroom, lend
 
 ROOM_PORT = collab.ROOM_PORT
@@ -36,18 +41,75 @@ def ask(address: str) -> list[dict] | None:
             and (r.get("shared") is False or (r.get("invite") and r.get("address")))]
 
 
-def local_games(net) -> dict[str, dict]:
-    """sha1 -> {"slug", "rooms": {room: slug of the project joined to it}} for this computer's projects, read
-    without opening any project that isn't open already (a game this computer has is joined without choosing a file)."""
-    found: dict[str, dict] = {}
+def local_projects(net) -> tuple[dict[str, str], list[dict]]:
+    """(sha1 -> slug of this computer's project of that game, [{"slug", "room", "host", "sha1"}] for the projects joined
+    to a room), read without opening any project that isn't open already."""
+    games: dict[str, str] = {}
+    links = []
     for row in net.store.all("SELECT id, slug FROM projects"):
         cfg = net.peek_project(row["id"], "SELECT config FROM projects WHERE id=?", row["id"])
         cfg = json.loads(cfg["config"]) if cfg else {}
-        if sha1 := forkroom.project_identity(cfg):
-            item = found.setdefault(sha1, {"slug": row["slug"], "rooms": {}})
-            if room := (cfg.get("link") or {}).get("room"):
-                item["rooms"][room] = row["slug"]
-    return found
+        sha1 = forkroom.project_identity(cfg)
+        if sha1:
+            games.setdefault(sha1, row["slug"])
+        link = cfg.get("link") or {}
+        if link.get("room"):
+            links.append({"slug": row["slug"], "room": link["room"], "sha1": sha1,
+                          "host": urlsplit(link.get("url") or "").hostname or ""})
+    return games, links
+
+
+def joined_here(links: list[dict], computer: str, item: dict, others: set[str]) -> str | None:
+    """This computer's project already joined to `item`, a project of `computer`. Two of your computers can each have a
+    room of the same name for the same game, so the link's address says whose it is; an address that is none of your
+    computers' (a tunnel, the LAN) counts when the game is the same."""
+    for link in links:
+        if link["room"] != item["room"]:
+            continue
+        if link["host"] == computer or (link["host"] not in others and link["sha1"] and link["sha1"] == item.get("sha1")):
+            return link["slug"]
+    return None
+
+
+def invite(computer: str, item: dict) -> str | None:
+    """The link for a shared project, at the computer's tailnet name whatever address its room uses: the server that
+    listed it serves its rooms there too, and sends the game to a tailnet address only."""
+    return f"http://{computer}:{ROOM_PORT}/join/{item['invite']}#room={item['room']}" if item.get("invite") else None
+
+
+def open_project(net, uploads: Path, computer: str, room: str, *, merge: bool = False, log=print,
+                 status: dict | None = None, ask=ask) -> str:
+    """Open `room`, a project of `computer` (another of your computers, by its tailnet name), as a project here and
+    return its slug: shared by that computer if it wasn't yet, the game copied from it unless this computer has it.
+    One already joined is only looked up. A ROM project of the same game here would be joined to it (one project per
+    game), its work sent along: only with `merge`, when the user said so."""
+    status = (collab.tailscale_status() if status is None else status) or {}
+    peers = {c["address"]: c["name"] for c in lend.own_computers(status)}
+    if computer not in peers:
+        raise NetworkError("That computer isn't online on your tailnet right now.")
+    item = next((r for r in ask(computer) or [] if r["room"] == room), None)
+    if item is None:
+        raise NetworkError(f"{peers[computer]} isn't showing that project right now. Is decompdecomp open there?")
+    games, links = local_projects(net)
+    if (slug := joined_here(links, computer, item, set(peers))):
+        return slug
+    local = games.get(item.get("sha1") or "")
+    if local and item.get("kind") != "fork" and not merge:
+        raise NetworkError("This computer has its own project of this game. Open it from the list to join the two.")
+    link = invite(computer, item) or collab.request_share(f"http://{computer}:{ROOM_PORT}", room)
+    me = suggested_name((status.get("Self") or {}).get("DNSName") or "") or "my-computer"
+    game, copied = None, uploads / uuid.uuid4().hex[:8]
+    try:
+        if local:
+            try:
+                game = collab.project_game(net, local)
+            except NetworkError:
+                pass  # its game file is gone: the other computer's is as good
+        if game is None:
+            game = collab.fetch_game(link, copied, log=log)
+        return collab.join_room(net, link, me, game, log=log)
+    finally:
+        shutil.rmtree(copied, ignore_errors=True)
 
 
 def suggested_name(self_name: str) -> str:
@@ -64,20 +126,20 @@ def mine(net, status: dict | None = None, ask=ask) -> dict:
     if status is None:
         return {"tailscale": False, "name": "", "computers": [], "quiet": []}
     found = lend.own_computers(status)
-    games = local_games(net) if found else {}
+    games, links = local_projects(net) if found else ({}, [])
+    addresses = {computer["address"] for computer in found}
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
         answers = list(pool.map(lambda computer: ask(computer["address"]), found))
     computers, quiet = [], []
     for computer, rooms in zip(found, answers):
         out = []
         for r in rooms or []:
-            mine_ = games.get(r.get("sha1") or "")
-            out.append({k: r.get(k) for k in ("room", "title", "game_code", "region", "kind", "functions", "matched")}
+            here = joined_here(links, computer["address"], r, addresses)
+            out.append({k: r.get(k) for k in ("room", "title", "game_code", "region", "kind", "functions", "matched",
+                                              *collab.ROW_FACTS)}
                        | {"shared": bool(r.get("invite")), "computer_address": computer["address"],
-                          "link": f"{r['address']}/join/{r['invite']}#room={r['room']}" if r.get("invite") else None,
-                          "have": mine_["slug"] if mine_ else None,
-                          "joined": bool(mine_ and r["room"] in mine_["rooms"]),
-                          "project": mine_["rooms"].get(r["room"]) if mine_ else None})
+                          "link": invite(computer["address"], r), "have": games.get(r.get("sha1") or ""),
+                          "joined": here is not None, "project": here})
         if out:
             computers.append({"name": computer["name"], "rooms": out})
         else:  # said in the sidebar, so a computer that doesn't show up is explained

@@ -53,18 +53,27 @@ function colourOf(slug) {
    dropped in-progress clicks and reset off-screen row layout. Rows are reconciled in place by slug instead. */
 const navTitleOrder = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 let navEmptyState = "";
+/* This computer's projects, then those of your other computers (computers.js), which look and behave the same. */
+function navAll() {
+  if (!S.remote?.length) return S.projects;
+  // one being opened is imported before it is joined: its unfinished project isn't a second row meanwhile
+  const opening = S.remote.filter((r) => r.opening && r.before);
+  const half = (p) => opening.some((r) => p.title === r.title && !r.before.has(p.slug));
+  return [...(opening.length ? S.projects.filter((p) => !half(p)) : S.projects), ...S.remote];
+}
 function navShown() {
   const words = String($("navFilter").value).trim().toLowerCase();
+  const all = navAll();
   const projects = words
-    ? S.projects.filter((p) => `${p.title} ${p.slug} ${p.platform_short || ""} ${p.platform_name || ""}`.toLowerCase().includes(words))
-    : S.projects;
+    ? all.filter((p) => `${p.title} ${p.slug} ${p.platform_short || ""} ${p.platform_name || ""} ${p.computer || ""}`.toLowerCase().includes(words))
+    : all;
   const shown = projects.map((project) => {
     const selected = project.variants?.find(v => v.project === S.slug);
     const p = selected ? {...project, ...selected.summary, slug:project.slug, title:project.title, working:project.working} : project;
     return {p, pct: codePct(p), showPct: !p.missing && !p.broken && !(p.kind === "fork" && !p.ready)};
   });
   const order = $("navSort").value;
-  if (order === "oldest") return shown.reverse();
+  if (order === "oldest") return [...shown.filter((x) => !x.p.remote).reverse(), ...shown.filter((x) => x.p.remote)];
   if (order === "newest") return shown;
   const byTitle = (a, b) => navTitleOrder.compare(a.p.title, b.p.title)
     || a.p.slug.localeCompare(b.p.slug);
@@ -91,19 +100,21 @@ function navRowSpec({p, pct, showPct}) {
     ? `<span class="np-pub" title="Public decomp" aria-label="Public decomp"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="2"/><circle cx="12" cy="3.5" r="2"/><circle cx="8" cy="12.5" r="2"/><path d="M3.25 5h1.5v1.5a.75.75 0 0 0 .75.75h5a.75.75 0 0 0 .75-.75V5h1.5v1.5a2.25 2.25 0 0 1-2.25 2.25H8.75V11h-1.5V8.75H5.5A2.25 2.25 0 0 1 3.25 6.5V5Z"/></svg></span>`
     : "";
   const deep = p.deep_permuter ? `<span class="np-deep" title="Deep permuter running">deep</span>` : "";
-  const state = p.working ? `<span class="dot on" title="${p.working} agent${p.working === 1 ? "" : "s"} working"></span>`
+  const about = p.opening || (p.failed ? "couldn't open: click to try again" : p.progress_error ? "progress needs attention"
+    : p.remote ? [p.platform_short, p.computer].filter(Boolean).join(" · ") : short);
+  const state = p.opening ? `<span class="dot work" title="Opening"></span>` : p.working ? `<span class="dot on" title="${p.working} agent${p.working === 1 ? "" : "s"} working"></span>`
     : p.autopilot === "running" ? `<span class="dot work" title="${p.autopilot_phase === "queued" ? "autopilot waiting for its turn" : "autopilot running"}"></span>` : "";
   return {
     broken: false,
-    title: p.progress_error || p.title,
-    inner: `<span class="np-top"><span class="swatch pc-${colourOf(p.slug)}" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${state}${deep}${p.room ? `<span class="np-room" title="${p.room === "host" ? "you share this project" : "in a team room"}">●●</span>` : ""}</span>`
-      + `<span class="np-meta"><span>${p.progress_error ? "progress needs attention" : esc(short)}</span>${pub}<span class="grow"></span><span>${showPct ? pctNum(pct) + "%" : "set up"}</span></span>`
+    title: p.failed || p.progress_error || (p.remote ? `${p.title}, on ${p.computer}` : p.title),
+    inner: `<span class="np-top"><span class="swatch pc-${p.remote ? p.colour : colourOf(p.slug)}" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${state}${deep}${p.room && !p.remote ? `<span class="np-room" title="${p.room === "host" ? "you share this project" : "in a team room"}">●●</span>` : ""}</span>`
+      + `<span class="np-meta"><span class="np-about">${esc(about)}</span>${pub}<span class="grow"></span><span>${showPct ? pctNum(pct) + "%" : "set up"}</span></span>`
       + `<span class="np-bar"><i data-w="${pct.toFixed(2)}"></i></span>`,
   };
 }
 function renderNav() {
   const box = $("navProjects"), count = $("navCount");
-  const shown = navShown(), total = S.projects.length;
+  const shown = navShown(), total = navAll().length;
   $("navControls").hidden = !total;
   const label = shown.length === total ? ` (${total})` : ` (${shown.length} of ${total})`;
   if (count.textContent !== label) count.textContent = label;
@@ -129,7 +140,7 @@ function renderNav() {
     if (!el) {
       el = document.createElement("a");
       el.className = "nav-proj";
-      el.href = `#/p/${slug}`;
+      el.href = item.p.remote ? "#/" : `#/p/${slug}`;  // (a click on another computer's project: computers.js)
       el.dataset.slug = slug;
     }
     const sig = `${spec.broken ? 1 : 0}\u0000${spec.title}\u0000${spec.inner}`;

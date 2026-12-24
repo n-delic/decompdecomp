@@ -237,3 +237,74 @@ def test_the_projects_are_listed_once_for_a_while(monkeypatch):
     net.summary_batch = lambda: calls.append(1) or real()
     assert len(collab.own_projects(net)) == 1 and len(collab.own_projects(net)) == 1
     assert len(calls) == 1  # the second ask, a few seconds later, is answered from the first
+
+
+def two_computers(monkeypatch, configs, items, tmp_path):
+    """open_project's surroundings: this computer's project configs and what `studio` answers; records what is called."""
+    did = []
+    net = SimpleNamespace(store=SimpleNamespace(all=lambda sql: [{"id": i, "slug": f"p{i}"} for i in configs]),
+                          peek_project=lambda pid, sql, *args: {"config": json.dumps(configs[pid])})
+    monkeypatch.setattr(collab, "request_share", lambda address, room: did.append(("share", address, room)) or
+                        f"{address}/join/fresh#room={room}")
+
+    def fetch(link, folder, log=print):
+        did.append(("copy", link))
+        folder.mkdir(parents=True)
+        (folder / "game.z64").write_bytes(b"GAME")
+        return folder / "game.z64"
+
+    monkeypatch.setattr(collab, "fetch_game", fetch)
+    monkeypatch.setattr(collab, "project_game", lambda net, slug: did.append(("own copy", slug)) or tmp_path / "own.z64")
+    monkeypatch.setattr(collab, "join_room", lambda net, link, name, rom, log=print: did.append(("join", link, name)) or "opened")
+
+    def open_it(room="demo", computer="studio.tail.ts.net", **more):
+        return room_peers.open_project(net, tmp_path / "uploads", computer, room, log=lambda *_: None, status=status(),
+                                       ask=lambda address: items, **more)
+    return open_it, did
+
+
+def test_opening_another_computers_project_shares_it_copies_the_game_and_joins(tmp_path, monkeypatch):
+    items = [{"room": "demo", "sha1": "ab", "kind": "rom", "shared": False},
+             {"room": "open", "sha1": "cd", "kind": "rom", "shared": True, "invite": "code", "address": "http://192.168.1.9:7000"}]
+    open_it, did = two_computers(monkeypatch, {}, items, tmp_path)
+    assert open_it() == "opened"
+    link = "http://studio.tail.ts.net:6481/join/fresh#room=demo"
+    assert did == [("share", "http://studio.tail.ts.net:6481", "demo"), ("copy", link), ("join", link, "work")]
+    assert not list((tmp_path / "uploads").iterdir())  # the copied game is not left behind
+    did.clear()
+    open_it("open")  # shared already: not shared again (its invite would change), and reached over the tailnet
+    assert [d[0] for d in did] == ["copy", "join"] and did[0][1] == "http://studio.tail.ts.net:6481/join/code#room=open"
+    with pytest.raises(NetworkError, match="isn't online"):
+        open_it(computer="evil.example.org")
+    with pytest.raises(NetworkError, match="isn't showing"):
+        open_it("gone")
+
+
+def test_a_project_of_the_same_game_here_is_only_joined_when_the_user_agreed(tmp_path, monkeypatch):
+    items = [{"room": "demo", "sha1": "ab", "kind": "rom", "shared": False}]
+    open_it, did = two_computers(monkeypatch, {1: {"rom": {"sha1": "ab"}}}, items, tmp_path)
+    with pytest.raises(NetworkError, match="its own project"):
+        open_it()
+    assert did == []  # nothing shared, copied or joined
+    assert open_it(merge=True) == "opened"
+    assert [d[0] for d in did] == ["share", "own copy", "join"]
+
+
+def test_a_project_already_joined_is_recognised_by_the_computer_it_is_on(tmp_path, monkeypatch):
+    """A source project may not know its game (no sha1), and two computers can have a room of the same name."""
+    items = [{"room": "tree", "sha1": None, "kind": "fork", "shared": False}]
+    link = {"room": "tree", "url": "http://studio.tail.ts.net:6481"}
+    open_it, did = two_computers(monkeypatch, {4: {"kind": "fork", "link": link}}, items, tmp_path)
+    assert open_it("tree") == "p4" and did == []
+    assert open_it("tree", computer="mini.tail.ts.net") == "opened"  # the mini's own project of that name is another
+
+
+def test_a_listed_project_carries_what_its_row_in_the_list_shows(monkeypatch):
+    monkeypatch.setattr(collab, "same_account", lambda ip: True)
+    net = FakeNet([project("alpha", platform_short="N64", bytes=400, matched_bytes=100, set_aside_bytes=0)])
+    app = collab.host_app(net, {}, own_computers=True, everything=lambda: True)
+    (row,) = TestClient(app, client=("100.64.0.9", 5)).get("/collab/mine").json()["rooms"]
+    assert (row["platform_short"], row["bytes"], row["matched_bytes"], row["set_aside_bytes"]) == ("N64", 400, 100, 0)
+    found = room_peers.mine(SimpleNamespace(store=SimpleNamespace(all=lambda sql: [])), status=status(),
+                            ask=lambda address: [row] if address.startswith("studio") else [])
+    assert found["computers"][0]["rooms"][0]["platform_short"] == "N64"

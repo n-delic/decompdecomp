@@ -40,11 +40,20 @@ def register(app: App) -> None:
 
     def share_with_own(slug: str) -> str:
         """A click on one of this computer's projects from another of your computers: open its room at this computer's
-        tailnet address (private, no approval: only your own computers get its link) and return the link."""
+        tailnet address (private: only your own computers get its link) and return the link. A room that is already
+        open (through a tunnel) stays as it is, so teammates' links keep working: the tailnet server serves it too."""
         me = collab.tailscale_self()
         if me is None or not (me[0] or me[1]):
             raise NetworkError("Tailscale isn't running on this computer")
-        return open_room(slug, "address", f"http://{me[0] or me[1][0]}:{collab.ROOM_PORT}", collab.ROOM_PORT)
+        address = f"http://{me[0] or me[1][0]}:{collab.ROOM_PORT}"
+        with room_lock:
+            room = net.rooms.get(slug)
+            cfg = (room.cfg.get("collab") or {}) if room else {}
+            if cfg.get("open"):
+                collab_server(collab.ROOM_PORT)
+                return f"{address}/join/{'open' if cfg.get('visibility') == 'public' else cfg['code']}#room={slug}"
+            (room or collab.Room(net, slug)).configure(visibility="private")
+            return open_room(slug, "address", address, collab.ROOM_PORT)
 
     def collab_server(public_port: int | None = None) -> int:
         """The room server: on 127.0.0.1 behind a quick tunnel, or on every network interface at `public_port` for
@@ -211,7 +220,43 @@ def register(app: App) -> None:
         def look():
             with net.progress.view():
                 return room_peers.mine(net)
-        return JSONResponse(await call(look))
+        found = await call(look)
+        for computer in found["computers"]:  # a project being opened shows its progress again after a reload
+            for r in computer["rooms"]:
+                r["job"] = opening_job(r["computer_address"], r["room"])
+        return JSONResponse(found)
+
+    opening_lock = threading.Lock()
+
+    def opening_job(computer: str, room: str) -> str | None:
+        scope = {"task": "open-remote", "computer": computer, "room": room}
+        with jobs._lock:
+            return next((j["id"] for j in jobs.jobs.values() if j.get("scope") == scope and j["state"] == "running"), None)
+
+    @mcp.custom_route("/api/collab/open", methods=["POST"])
+    async def api_collab_open(request: Request) -> Response:
+        """Open a project of another of your computers here, in one job (room_peers.open_project). `merge`: the user
+        agreed to join this computer's own project of the same game to it."""
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        computer, room, merge = str(data.get("computer", "")), str(data.get("room", "")), data.get("merge") is True
+
+        def work(log):
+            slug = room_peers.open_project(net, home / "uploads", computer, room, merge=merge, log=log)
+            settings.data["last_project"] = slug
+            settings.save()
+            return {"slug": slug}
+
+        def begin():
+            with opening_lock:  # two clicks, or two windows, follow one job
+                if (running := opening_job(computer, room)):
+                    return running
+                identity = jobs.start("open a project of another computer", work,
+                                      cancel_message="Stopped. Click the project to open it again.")
+                jobs.jobs[identity]["scope"] = {"task": "open-remote", "computer": computer, "room": room}
+                return identity
+        return JSONResponse({"job": await app.control(begin)})
 
     @mcp.custom_route('/api/collab/matches', methods=['GET','POST'])
     async def api_room_matches(request: Request) -> Response:

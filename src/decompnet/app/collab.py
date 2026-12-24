@@ -657,6 +657,7 @@ def host_app(net, rooms: dict[str, Room], own_computers: bool = False, everythin
                 continue
             found.append({k: info.get(k) for k in ("room", "kind", "title", "game_code", "region", "sha1",
                                                    "functions", "matched", "members")}
+                         | row_facts(net, room.slug)
                          | {"address": c["address"].rstrip("/"), "invite": code, "shared": True})
         if everything and everything():
             listed = {item["room"] for item in found}
@@ -1532,6 +1533,7 @@ def fetch_game(link: str, folder: Path, log=print, client: httpx.Client | None =
             total, done, shown = int(r.headers.get("content-length") or 0), 0, 0.0
             with open(dest, "wb") as out:
                 for chunk in r.iter_bytes(1 << 20):
+                    getattr(log, "check_cancel", lambda: None)()
                     out.write(chunk)
                     done += len(chunk)
                     if time.time() - shown > 1:
@@ -1801,6 +1803,18 @@ def own_projects(net) -> list[dict]:
         return kept
 
 
+# what a project's line in the project list shows (sidebar.js), so one on another computer looks the same there
+ROW_FACTS = ("platform_short", "platform_name", "origin", "ready", "bytes", "matched_bytes", "set_aside", "set_aside_bytes")
+
+
+def row_facts(net, slug: str, summary: dict | None = None) -> dict:
+    try:
+        summary = summary or net.summary(slug)
+    except Exception:  # noqa: BLE001  (the project is still listed, without its console and progress)
+        return {}
+    return {k: summary[k] for k in ROW_FACTS if summary.get(k) is not None}
+
+
 def own_listing(net) -> list[dict]:
     """Every project of this computer that another of your computers could join, as /collab/mine lists them:
     {"room" (the project's slug), "kind", "title", "game_code", "region", "sha1", "functions", "matched", "members",
@@ -1821,7 +1835,7 @@ def own_listing(net) -> list[dict]:
             found.append({"room": s["slug"], "kind": s.get("kind") or "rom", "title": s["title"],
                           "game_code": rom.get("game_code") or "", "region": rom.get("region") or "",
                           "sha1": forkroom.project_identity(cfg), "functions": s["functions"], "matched": s["matched"],
-                          "members": 0, "address": None, "invite": None, "shared": False})
+                          "members": 0, "address": None, "invite": None, "shared": False} | row_facts(net, s["slug"], s))
     return found
 
 
