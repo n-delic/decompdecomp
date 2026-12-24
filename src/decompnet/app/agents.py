@@ -106,6 +106,9 @@ ROOM_STALE = 30
 PREP_WAIT = 15 * 60  # longest wait for start_files before the helpers start anyway
 ORDER_WAIT = 2 * 60  # longest wait for the twins' first ordering
 STOP_GRACE = 5  # seconds between asking a helper's processes to end (SIGTERM) and ending them (SIGKILL)
+# seconds to wait, after a helper exits, for the last of its stderr (why it stopped): a process it left running can
+# keep stderr open, so not long
+STDERR_WAIT = 5
 
 # Every process a helper starts carries this in its environment, set to the app's home: quitting ends them, even one
 # that left the helper's process group (opencode 2 starts a background `opencode serve --service`, which outlived
@@ -348,12 +351,13 @@ class Session:
     error: str = ""  # the last error
     feed: collections.deque = field(default_factory=lambda: collections.deque(maxlen=FEED_LINES))
     seq: int = 0
+    _feed_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     prompt_config: dict | None = field(default=None, repr=False)
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     proc: subprocess.Popen | None = None
     pid_start: int | None = None
-    usd: float = 0.0  # what the agent's provider charged, as the agent reports it
+    usd: float = 0.0  # what the agent reports for its tokens, at its model's prices: an estimate, not a bill
     tokens: int = 0
     usage: dict = field(default_factory=_fresh_usage)  # this session's counts (helper_sessions)
     signed_out: bool = False  # the agent CLI isn't signed in: trying again won't help
@@ -367,14 +371,23 @@ class Session:
         return str(self.options.get("model") or "")
 
     def push(self, kind: str, text: str) -> None:
-        self.seq += 1
-        self.feed.append({"seq": self.seq, "t": time.time(), "type": kind, "text": text[:FEED_TEXT]})
+        with self._feed_lock:
+            self.seq += 1
+            self.feed.append({"seq": self.seq, "t": time.time(), "type": kind, "text": text[:FEED_TEXT]})
         if kind == "text":
             self.last_message = text[:LAST_WORDS]
         if kind in ("info", "error"):  # starts, waits, stops and errors outlive the session: why a night went as it did
             log.info("helper %s (%s): %s", self.agent_name, self.slug, text[:500])
 
+    def clear_feed(self) -> int:
+        """Clear this helper's in-memory output log, keeping seq monotonic so older polls can't re-add lines."""
+        with self._feed_lock:
+            self.feed.clear()
+            return self.seq
+
     def snapshot(self, since: int = 0) -> dict:
+        with self._feed_lock:
+            feed = [f for f in self.feed if f["seq"] > since]
         return {"id": self.id, "kind": self.kind, "kind_name": agents.get(self.kind).name, "label": self.label,
                 "account_id": self.options.get("account_id") or "", "account_name": self.options.get("account_name") or "",
                 "task": self.options.get("task") or "",  # "readable": it polishes matched code
@@ -382,7 +395,7 @@ class Session:
                 "todo": self.todo, "until": self.until, "stopped_by": self.stopped_by,
                 "last_message": self.last_message, "runs": self.runs, "restarts": self.restarts, "error": self.error,
                 "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens,
-                "feed": [f for f in self.feed if f["seq"] > since]}
+                "feed": feed}
 
 
 def spin_advice(recent: list[dict]) -> dict[tuple[str, str], str]:
@@ -815,6 +828,14 @@ class Manager:
                 self.remove(sid)
         return len(paused)
 
+    def clear_feed(self, sid: str) -> int:
+        """Clear one helper's in-memory output log; its record, stats and app log stay untouched."""
+        with self._lock:
+            s = self.sessions.get(sid)
+            if s is None:
+                raise ValueError("no such helper")
+        return s.clear_feed()
+
     def costs(self, slug: str) -> list[dict]:
         """What each model's helpers spent on a project and what they matched (helper_sessions): which models to run
         more of. Cheapest per match first; models with no match last. A model spinning in the last SPIN_WINDOW gets
@@ -1006,7 +1027,7 @@ class Manager:
         return [dict(r) for r in rows if r["kind"] in supported]
 
     def over_budget(self, slug: str) -> float | None:
-        """The budget (USD) when the project's agents have spent it, else None."""
+        """The budget (USD) once what the project's agents report for their tokens reaches it, else None."""
         cap = self.budget()
         spent = (self.net.spend(slug) or {}).get("usd", 0)
         return cap if cap and spent >= cap else None
@@ -1079,7 +1100,7 @@ class Manager:
                                 "or start a helper of another model to look")
                 break
             if (cap := self.over_budget(s.slug)) is not None:
-                self._finish(s, f"the agents on this project have spent the ${cap:.2f} budget (Setup)")
+                self._finish(s, f"the agents on this project report ≈ ${cap:.2f} in tokens, its budget (Setup)")
                 break
             if self._room_away(s):
                 continue
@@ -1340,6 +1361,7 @@ class Manager:
         s.proc, s.pid_start = proc, _proc_start(proc.pid)
         self._save(s)  # its process, should the app crash: the next start ends it
         errors: collections.deque = collections.deque(maxlen=20)
+        errors_lock = threading.Lock()  # the reader below can still be adding to it after STDERR_WAIT
 
         def feed_prompt():
             try:
@@ -1349,10 +1371,13 @@ class Manager:
 
         def drain_err():
             for line in proc.stderr:
-                if (text := k.clean_stderr(line)) and (not errors or errors[-1] != text):
-                    errors.append(text)
+                if text := k.clean_stderr(line):
+                    with errors_lock:
+                        if not errors or errors[-1] != text:
+                            errors.append(text)
         threading.Thread(target=feed_prompt, daemon=True).start()
-        threading.Thread(target=drain_err, daemon=True).start()
+        err_reader = threading.Thread(target=drain_err, daemon=True)
+        err_reader.start()
         saw_tool = False
         said: collections.deque = collections.deque(maxlen=20)
         state: dict = {}
@@ -1378,7 +1403,10 @@ class Manager:
         s.proc = None
         if s.stop.is_set():
             return True
-        everything = " ".join([*said, *errors])
+        err_reader.join(timeout=STDERR_WAIT)
+        with errors_lock:
+            stderr_said = list(errors)  # what every check below reads, even if the reader is still going
+        everything = " ".join([*said, *stderr_said])
         if refused:
             raise Fatal(refused)  # every retry would meet it the same way
         if LIMIT.search(everything):
@@ -1395,17 +1423,17 @@ class Manager:
             return False
         if (code != 0 or not saw_tool) and AUTH_FAILED.search(everything):
             s.auth_failed = True
-            said_it = next((t for t in [*errors, *said] if AUTH_FAILED.search(t)), "")
+            said_it = next((t for t in [*stderr_said, *said] if AUTH_FAILED.search(t)), "")
             s.error = said_it.strip()[:200] or "its sign-in failed"
             s.push("error", f"{k.name}'s sign-in failed (exit code {code}): {s.error}")
             return False
         if code != 0:
-            tail =" · ".join(list(errors)[-3:]) or last_error or f"exited with code {code}"
+            tail =" · ".join(stderr_said[-3:]) or last_error or f"exited with code {code}"
             s.error = tail[:300]
             s.push("error", f"exited with code {code}: {tail[:600]}" if tail != f"exited with code {code}" else tail)
             return False
         if not saw_tool:
-            s.error = "the agent never used the decomp tools" + (f": {list(errors)[-1]}" if errors else "")
+            s.error = "the agent never used the decomp tools" + (f": {stderr_said[-1]}" if stderr_said else "")
             s.push("error", s.error)
             return False
         s.error = ""

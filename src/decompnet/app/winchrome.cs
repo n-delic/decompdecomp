@@ -8,7 +8,9 @@ using System.Windows.Forms;
 namespace Decompdecomp {
     public sealed class WindowChrome : NativeWindow {
         const int WM_NCCALCSIZE = 0x83, WM_NCHITTEST = 0x84, WM_GETMINMAXINFO = 0x24;
+        const int WM_WINDOWPOSCHANGING = 0x46, WM_WINDOWPOSCHANGED = 0x47;
         const int WM_DPICHANGED = 0x2E0;
+        const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
         const int WM_NCLBUTTONDOWN = 0xA1, WM_NCLBUTTONUP = 0xA2, WM_NCLBUTTONDBLCLK = 0xA3;
         const int WM_MOUSEMOVE = 0x200, WM_LBUTTONUP = 0x202, WM_CANCELMODE = 0x1F, WM_CAPTURECHANGED = 0x215;
         const int HTCLIENT = 1, HTCAPTION = 2, HTMINBUTTON = 8, HTMAXBUTTON = 9, HTCLOSE = 20;
@@ -20,20 +22,28 @@ namespace Decompdecomp {
         readonly CaptionButton[] buttons;
         CaptionButton pressedButton;
         bool pressArmed;
-        int border, captionHeight, buttonWidth, buttonInset;
+        int border, captionHeight, buttonWidth, buttonInset, restoringDepth;
+        FormWindowState lastState;
+        Size lastNormalSize;
         Color hover = Color.FromArgb(48, 47, 42), danger = Color.FromArgb(196, 43, 28);
 
         [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr hwnd, int index);
+        [DllImport("user32.dll")] static extern bool AdjustWindowRectEx(ref Rect rect, uint style, bool menu, uint exStyle);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
         [StructLayout(LayoutKind.Sequential)] struct Margins { public int left, right, top, bottom; }
         [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+        [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct WindowPos { public IntPtr hwnd, after; public int x, y, cx, cy; public uint flags; }
         [StructLayout(LayoutKind.Sequential)] struct MinMaxInfo {
             public Point reserved, maxSize, maxPosition, minTrackSize, maxTrackSize;
         }
 
         public WindowChrome(Form form) {
             this.form = form;
+            lastState = form.WindowState;
+            lastNormalSize = lastState == FormWindowState.Normal ? form.Size : Size.Empty;
             AssignHandle(form.Handle);
             caption = new Caption(form);
             buttons = new CaptionButton[] {
@@ -169,7 +179,41 @@ namespace Decompdecomp {
             return HTCLIENT;
         }
 
+        bool IsPhantomFrameResize(WindowPos wp) {
+            // #384: with WM_NCCALCSIZE removing the non-client area while keeping WS_CAPTION | WS_THICKFRAME,
+            // WinForms saves ClientSize (the full window size) on minimize/maximize, then calls
+            // AdjustWindowRectEx in RestoreWindowBoundsIfNecessary() and adds the standard frame back on restore.
+            if ((wp.flags & SWP_NOSIZE) != 0 || lastNormalSize.IsEmpty) return false;
+            Rect frame = new Rect();
+            uint style = unchecked((uint)GetWindowLongW(Handle, GWL_STYLE));
+            uint exStyle = unchecked((uint)GetWindowLongW(Handle, GWL_EXSTYLE));
+            if (!AdjustWindowRectEx(ref frame, style, false, exStyle)) return false;
+            return wp.cx == lastNormalSize.Width + (frame.right - frame.left)
+                && wp.cy == lastNormalSize.Height + (frame.bottom - frame.top);
+        }
+
         protected override void WndProc(ref Message message) {
+            if (message.Msg == WM_WINDOWPOSCHANGING && restoringDepth > 0) {
+                WindowPos wp = (WindowPos)Marshal.PtrToStructure(message.LParam, typeof(WindowPos));
+                if (IsPhantomFrameResize(wp)) {
+                    wp.flags |= SWP_NOSIZE | SWP_NOMOVE;
+                    Marshal.StructureToPtr(wp, message.LParam, false);
+                }
+            }
+            if (message.Msg == WM_WINDOWPOSCHANGED) {
+                FormWindowState current = form.WindowState;
+                bool leaving = lastState != FormWindowState.Normal && current == FormWindowState.Normal;
+                if (leaving) restoringDepth++;
+                lastState = current;
+                try {
+                    base.WndProc(ref message);
+                } finally {
+                    if (leaving) restoringDepth--;
+                    lastState = form.WindowState;
+                    if (lastState == FormWindowState.Normal && !leaving) lastNormalSize = form.Size;
+                }
+                return;
+            }
             if (message.Msg == WM_NCLBUTTONDOWN || message.Msg == WM_NCLBUTTONDBLCLK) {
                 int hit = unchecked((int)message.WParam.ToInt64());
                 if (ButtonForHit(hit) != null) { BeginPress(hit); message.Result = IntPtr.Zero; return; }

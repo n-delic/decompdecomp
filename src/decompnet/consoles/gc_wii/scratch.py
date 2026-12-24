@@ -38,7 +38,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from ... import toolchains
 from ...forks import dtksplits
-from ...forks.project import ForkError, ForkProject
+from ...forks.project import ForkError, ForkProject, mark_ninja_stale, write_whole
 from ...limits import capped
 from . import GAMECUBE, WII
 
@@ -57,6 +57,7 @@ GAME_ID_CHARS = 6  # GP6E01: game, region, maker
 TITLE_START, TITLE_END = 0x20, 0x400
 # a program (DOL): 7 text and 11 data sections, as three tables of 18 words (file offsets, addresses, sizes)
 DOL_SECTIONS = 18
+DOL_TEXT_SECTIONS = 7  # the first of them; the rest are data
 DOL_TABLE_BYTES = DOL_SECTIONS * 4
 DOL_OFFSETS_AT, DOL_ADDRESSES_AT, DOL_SIZES_AT = 0, DOL_TABLE_BYTES, 2 * DOL_TABLE_BYTES
 DOL_ENTRY_AT = 0xE0
@@ -384,6 +385,8 @@ def _write(path: Path, text: str) -> None:
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     tmp.replace(path)
+    if path.name == "configure.py":
+        mark_ninja_stale(path.parent, path)
 
 
 def configured_compiler(root: Path) -> str | None:
@@ -497,16 +500,99 @@ def set_own_compiler(root: Path, source_dir: str, compiler: str, own: str, sourc
 
 
 def file_ranges(root: Path, version: str, source_dir: str) -> dict[str, list[tuple[int, int]]]:
-    """{source file (relative to the project): [(start, end)]} of its .text, from the splits.txt of the program and of
-    every module (Settings switches the files whose code is in an address range). A module's addresses are offsets in
-    the module, as its splits.txt has them."""
+    """{source file (relative to the project): [(start, end)]} of its .text (or .textN), from the splits.txt of the
+    program and of every module (Settings switches the files whose code is in an address range). A module's addresses
+    are offsets in the module, as its splits.txt has them."""
     out: dict[str, list[tuple[int, int]]] = {}
     prefix = source_dir.strip("/") + "/"
     for path in sorted((root / "config" / version).rglob("splits.txt")):
         for f in dtksplits.Splits.parse(_read(path)).files:
-            if ".text" in f.sections:
-                out.setdefault(prefix + f.name, []).append(f.sections[".text"])
+            for sec, rng in f.sections.items():
+                if re.fullmatch(r"\.text\d*", sec):
+                    out.setdefault(prefix + f.name, []).append(rng)
     return out
+
+
+_LIBRARY_LINE = re.compile(r"^(\S+) = \.?(\S+):0x([0-9A-Fa-f]+); // type:function\b(.*)")
+
+
+def library_functions(root: Path, version: str, imported: set[str] | None = None) -> dict[str, str]:
+    """The project's functions decomp-toolkit named from its signatures (dtklib), as symbol -> reason. The names are
+    in the symbols.txt files its split wrote, the program's and every module's (a module often links its own copy of
+    the library, so a name can name a function in several of them): a function whose name the table has is library
+    code, which the game's authors didn't write. `main`, `__init_user`, `OSReport` and `OSPanic` are not in the
+    table: signatures name them, but they are often the game's own. `imported`: only these names count, the ones
+    dtk wrote at the import (imported_functions), so that a name an agent gave since isn't taken for dtk's.
+
+    A file-local function is listed under both names its object can give it: dtk adds the address to a local that
+    another object refers to (`stateBusy_8023FC14`; in a module, `stateBusy_<module id>_text_1A0`) and leaves the
+    others as they are, and which is which changes as files are split."""
+    from . import dtklib
+
+    config = root / "config" / version
+    try:
+        built = json.loads((root / "build" / version / "config.json").read_text(encoding="utf-8"))
+        ids = {m["name"]: m["module_id"] for m in built.get("modules") or []}
+    except (OSError, ValueError, KeyError):  # (not built here yet: a module's locals keep their bare names only)
+        ids = {}
+    out = {}
+    for path in sorted(config.rglob("symbols.txt")):
+        for m in filter(None, map(_LIBRARY_LINE.match, _read(path).splitlines())):
+            name, section, address = m.group(1), m.group(2), int(m.group(3), 16)
+            if name not in dtklib.SIGNATURES or (imported is not None and name not in imported):
+                continue
+            out[name] = why = f"library code: {name} ({dtklib.SIGNATURES[name]}), {dtklib.DTK_WHY}"
+            if "scope:local" not in m.group(4):
+                continue
+            if path.parent == config:
+                out[f"{name}_{address:08X}"] = why
+            elif path.parent.name in ids:
+                out[f"{name}_{ids[path.parent.name]}_{section}_{address:X}"] = why
+    return out
+
+
+def imported_functions(fp: ForkProject, version: str) -> set[str] | None:
+    """The function names of the symbols.txt files as the import wrote them: the project's first commit (create
+    commits the project as dtk's split left it). None when they can't be read (no git, or a git error)."""
+    ok, roots = fp.git("rev-list", "--max-parents=0", "HEAD")
+    if not ok or not roots:
+        return None
+    first = roots.split()[-1]  # (the oldest, should a project's history have joined another's)
+    ok, files = fp.git("ls-tree", "-r", "--name-only", first, "--", f"config/{version}")
+    if not ok:
+        return None
+    names = set()
+    for path in files.splitlines():
+        if path.endswith("symbols.txt"):
+            ok, text = fp.git("show", f"{first}:{path}")
+            if not ok:
+                return None
+            names.update(m.group(1) for m in map(_LIBRARY_LINE.match, text.splitlines()) if m)
+    return names
+
+
+def set_aside_library_functions(root: Path, version: str, imported: set[str] | None = None) -> int:
+    """Write config/<version>/set_aside.json with the functions of `library_functions` (of `imported` only, when
+    given), the entries the user wrote kept and this module's own replaced (DTK_WHY ends them). Returns how many
+    functions it set aside that weren't. The file is nothing the project's build reads, so the rebuild stays as it
+    was; forkengine._set_aside reads it as symbol -> reason, the form a dtk project has (it has no functions.json,
+    whose names the file's address forms need)."""
+    from . import dtklib
+
+    ours = library_functions(root, version, imported)
+    listed = root / "config" / version / "set_aside.json"
+    try:
+        was = json.loads(listed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        was = {}
+    if not isinstance(was, dict):  # (the user's file to keep: anything but a mapping is replaced)
+        was = {}
+    theirs = {k: why for k, why in was.items()
+              if not (isinstance(why, str) and why.endswith(dtklib.DTK_WHY))}
+    now = dict(sorted({**ours, **theirs}.items()))
+    if now != was:
+        write_whole(listed, json.dumps(now, indent=1))
+    return len({why for name, why in ours.items() if name not in was})  # (a local's two names are one function)
 
 
 def _build(fp: ForkProject, log) -> tuple[bool, str]:
@@ -542,12 +628,9 @@ def _standard_module_sections(root: Path, game_id: str) -> list[str]:
     dtk analyse the module again. Returns the names given."""
     named = []
     for path in sorted((root / "config" / game_id / "rels").glob("*/splits.txt")):
-        text = path.read_text(encoding="utf-8")
-        m = re.search(r"^Sections:\n((?:\t.*\n?)+)", text, re.M)
-        if not m:
+        lines, names = _splits_sections(path)
+        if not lines:
             continue
-        lines = m.group(1).rstrip("\n").split("\n")
-        names = [(_SECTION_LINE.match(line) or [None, None])[1] for line in lines]
         changed = False
         for i, name in enumerate(names):
             k = re.fullmatch(r"\.section(\d+)", name or "")
@@ -564,16 +647,77 @@ def _standard_module_sections(root: Path, game_id: str) -> list[str]:
     return named
 
 
-def _unique_in(path: Path) -> list[str]:
+def _splits_sections(path: Path) -> tuple[list[str], list[str | None]]:
+    """The section lines and their names from a splits.txt `Sections:` block, in index order."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        return []
+        return [], []
     m = re.search(r"^Sections:\n((?:\t.*\n?)+)", text, re.M)
     if not m:
-        return []
+        return [], []
     lines = m.group(1).rstrip("\n").split("\n")
     names = [(_SECTION_LINE.match(line) or [None, None])[1] for line in lines]
+    return lines, names
+
+
+def _splits_section(root: Path, game_id: str, index: int) -> str | None:
+    """The section name at `index` in `splits.txt`, when present (#316: dtk errors identify sections by index,
+    and a program with multiple `.text` sections renames earlier ones to `.text3` etc. in `splits.txt`)."""
+    _, names = _splits_sections(root / "config" / game_id / "splits.txt")
+    if 0 <= index < len(names) and names[index]:
+        return names[index]
+    return None
+
+
+def _section_name(root: Path, game_id: str, index: int) -> str:
+    """Resolve dtk's section `index` to its name in `splits.txt`, else `.text`."""
+    return _splits_section(root, game_id, index) or ".text"
+
+
+def _is_function_list(dol: bytes, end: int) -> bool:
+    """Whether the program's last section before address `end` is what CodeWarrior links as .ctors: addresses of
+    code, then only nulls."""
+    sections = list(zip(*_dol_tables(dol)))
+    code = [(start, start + size) for _, start, size in sections[:DOL_TEXT_SECTIONS]]
+    _, offset, size = max(((start, offset, size) for offset, start, size in sections if size and start < end),
+                          default=(0, 0, 0))
+    words = struct.unpack_from(f">{size // 4}I", dol, offset)
+    listed = words[:words.index(0)] if 0 in words else words
+    return bool(words) and not any(words[len(listed):]) and all(any(lo <= w < hi for lo, hi in code) for w in listed)
+
+
+def _name_ctors_dtors(root: Path, game_id: str, dol: bytes, log_tail: str) -> list[str] | None:
+    """dtk calls the program's first list of functions .ctors and its second .dtors. When the real .ctors ends in more
+    than one null it isn't taken for a list, so .dtors gets its name: the first analysis then labels one address both
+    _dtors and _ctors, the next reads only the second of them back, and stops at a cyclic link order (#316). Give the
+    section with the _dtors label its name, and .ctors to the one before it when it's a list of functions, as
+    CodeWarrior's layout has them, and let dtk analyse the program again (its symbols name sections, so they start
+    over). Returns the names given; None when that isn't what's wrong."""
+    config = root / "config" / game_id
+    lines, names = _splits_sections(config / "splits.txt")
+    if _CYCLE not in log_tail or not _DOL_ERROR.search(log_tail) or ".dtors" in names or names.count(".ctors") != 1:
+        return None
+    symbols = config / "symbols.txt"
+    label = re.search(r"^_dtors = \.ctors:0x([0-9A-Fa-f]{8});", _read(symbols) if symbols.exists() else "", re.M)
+    if not label:
+        return None
+    at = names.index(".ctors")
+    named = {at: ".dtors"}
+    if at and _is_function_list(dol, int(label.group(1), 16)):
+        named[at - 1] = ".ctors"
+    for i, name in named.items():
+        align = re.search(r"align:\d+", lines[i])
+        lines[i] = f"\t{name:<11} type:rodata" + (f" {align.group(0)}" if align else "")
+    (config / "splits.txt").write_text("Sections:\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    symbols.unlink()
+    return [named[i] for i in sorted(named)]
+
+
+def _unique_in(path: Path) -> list[str]:
+    lines, names = _splits_sections(path)
+    if not lines:
+        return []
     renamed = []
     for i, name in enumerate(names):
         if name and names.count(name) > 1 and name in names[i + 1:]:
@@ -599,13 +743,15 @@ def _name_entry(root: Path, game_id: str, dol: bytes) -> bool:
     if re.search(r"^__start = ", text, re.M):
         return False
     entry = struct.unpack_from(">I", dol, DOL_ENTRY_AT)[0]
-    new, n = re.subn(rf"^\w+ = (\.init|\.text):0x{entry:08X};", rf"__start = \1:0x{entry:08X};", text, count=1, flags=re.M)
+    new, n = re.subn(rf"^\w+ = (\.(?:init|text)\d*):0x{entry:08X};", rf"__start = \1:0x{entry:08X};", text, count=1, flags=re.M)
     if n:
         path.write_text(new, encoding="utf-8")
     return bool(n)
 
 
 _OVERLAP = re.compile(r"Overlapping functions (\d+):0x([0-9A-Fa-f]+)-\d+:0x([0-9A-Fa-f]+) -> \d+:0x([0-9A-Fa-f]+)")
+_DOL_ERROR = re.compile(r"While processing object '[^']*' \(module ID 0\)")
+_DOL_LOAD_ERROR = re.compile(r"While loading object '[^']*\.dol'")
 
 
 def differing_files(root: Path, game_id: str, log_tail: str) -> list[str] | None:
@@ -632,36 +778,64 @@ def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
     that ends right where A starts gets A's code too (up to B); otherwise A is declared to end where C starts.
     Returns the address it changed, or None when there's nothing left to try."""
     m = _OVERLAP.search(log_tail)
-    if not m:
+    if not m or not _DOL_LOAD_ERROR.search(log_tail):
         return None
+    sec_idx = int(m.group(1))
     start, end, inner = int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
+    # #316: resolve the section index from splits.txt (e.g. `.text3` on a DOL with multiple `.text` sections)
+    # instead of hardcoding `.text`, which would point at the last `.text` range after `_unique_sections`.
+    section = _section_name(root, game_id, sec_idx)
     path = root / "config" / game_id / "symbols.txt"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    line_re = r"^(\S+) = \.text:0x([0-9A-Fa-f]{8});(.*?)size:0x([0-9A-Fa-f]+)(.*)$"
+    line_re = rf"^(\S+) = {re.escape(section)}:0x([0-9A-Fa-f]{{8}});(.*?)size:0x([0-9A-Fa-f]+)(.*)$"
     lines = text.splitlines()
     at = next((i for i, ln in enumerate(lines) if (mm := re.match(line_re, ln)) and int(mm.group(2), 16) == start), None)
     before = next((i for i, ln in enumerate(lines) if (mm := re.match(line_re, ln))
                    and int(mm.group(2), 16) + int(mm.group(4), 16) == start and "type:function" in ln), None)
     if before is not None:  # one function: the one before takes A's code
         mm = re.match(line_re, lines[before])
-        lines[before] = f"{mm.group(1)} = .text:0x{mm.group(2)};{mm.group(3)}size:0x{end - int(mm.group(2), 16):X}{mm.group(5)}"
+        lines[before] = f"{mm.group(1)} = {section}:0x{mm.group(2)};{mm.group(3)}size:0x{end - int(mm.group(2), 16):X}{mm.group(5)}"
         if at is not None:
             del lines[at]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return f"0x{int(mm.group(2), 16):08X}"
     size = f"size:0x{inner - start:X}"
     if at is not None:
-        if f" {size}" in lines[at]:
+        if re.search(rf"\b{size}\b", lines[at]):
             return None  # already said: dtk didn't take it
         mm = re.match(line_re, lines[at])
-        lines[at] = f"{mm.group(1)} = .text:0x{mm.group(2)};{mm.group(3)}{size}{mm.group(5)}"
+        lines[at] = f"{mm.group(1)} = {section}:0x{mm.group(2)};{mm.group(3)}{size}{mm.group(5)}"
     else:
-        lines.append(f"fn_{start:08X} = .text:0x{start:08X}; // type:function {size}")
+        lines = [ln for ln in lines if not re.match(rf"^\S+ = \S+:0x{start:08X};", ln)]
+        lines.append(f"fn_{start:08X} = {section}:0x{start:08X}; // type:function {size}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return f"0x{start:08X}"
 
 
-_MISSING_FUNCTION = re.compile(r"Failed to find function symbol @ \d+:0x([0-9A-Fa-f]{8})")
+_CYCLE = "Cyclic dependency encountered while resolving link order"
+_LINK_ORDER_LINE = re.compile(r"Adding dependency |Skipping split |[._][cd]tors\b|^Failed: |" + _CYCLE)
+
+
+def _explain_cycle(root: Path, game_id: str, log_tail: str, log) -> None:
+    """dtk couldn't put the program's files in one order (#316). Its error names the files of the cycle, not the
+    sections that disagree: only its debug log has those. Analyse once more with it, and keep what it says of the link
+    order as link-order.txt beside the files it read, which the app keeps of a failed import. Not the whole log: that
+    also prints the game's strings."""
+    if _CYCLE not in log_tail:
+        return
+    log("asking decomp-toolkit which sections disagree")
+    try:
+        res = subprocess.run(capped([_dtk(), "-L", "debug", "--no-color", "dol", "split", "--no-update",
+                                     f"config/{game_id}/config.yml", f"build/{game_id}"]), cwd=root, capture_output=True,
+                             text=True, timeout=DTK_SECONDS, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        lines = [re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in (res.stdout + res.stderr).splitlines()]
+        (root / "config" / game_id / "link-order.txt").write_text(
+            "".join(f"{ln}\n" for ln in lines if _LINK_ORDER_LINE.search(ln)), encoding="utf-8")
+    except (OSError, subprocess.SubprocessError) as e:  # (the import's own error is the one to show)
+        log(f"decomp-toolkit didn't say: {e}")
+
+
+_MISSING_FUNCTION = re.compile(r"Failed to find function symbol @ (\d+):0x([0-9A-Fa-f]{8})")
 
 
 def _dol_read(dol: bytes, address: int, size: int) -> bytes:
@@ -691,20 +865,21 @@ def _declare_function(root: Path, game_id: str, dol: bytes, log_tail: str) -> tu
     at 0x8004C13C), and then the function its exception table lists doesn't exist ("Failed to find function symbol").
     Declare it in symbols.txt with the table's size (dtk keeps the symbols it's given). Returns (address, size)."""
     m = _MISSING_FUNCTION.search(log_tail)
-    if not m or not re.search(r"While processing object '[^']*' \(module ID 0\)", log_tail):
+    if not m or not _DOL_ERROR.search(log_tail):
         return None  # (a module's table is relocated at load time: its addresses aren't in the file)
-    address = int(m.group(1), 16)
+    sec_idx, address = int(m.group(1)), int(m.group(2), 16)
     sections = _dtk_sections(dol)
     size = _exception_table_size(dol, address, sections)
     section = next((s for s in sections if s[1] <= address < s[1] + s[2]), None)
     if size is None or section is None:
         return None
+    sec_name = _splits_section(root, game_id, sec_idx) or section[0]
     path = root / "config" / game_id / "symbols.txt"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    if re.search(rf"^\S+ = {re.escape(section[0])}:0x{address:08X}; // type:function size:0x{size:X}\b", text, re.M):
+    if re.search(rf"^\S+ = {re.escape(sec_name)}:0x{address:08X}; // type:function size:0x{size:X}\b", text, re.M):
         return None  # already declared, and dtk still fails: something else is wrong
     lines = [ln for ln in text.splitlines() if not re.match(rf"^\S+ = \S+:0x{address:08X};", ln)]
-    lines.append(f"fn_{address:08X} = {section[0]}:0x{address:08X}; // type:function size:0x{size:X}")
+    lines.append(f"fn_{address:08X} = {sec_name}:0x{address:08X}; // type:function size:0x{size:X}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return f"0x{address:08X}", size
 
@@ -731,14 +906,15 @@ def _code_units(root: Path, game_id: str) -> list[tuple[str | None, int, int, st
                           *[(m.get("name"), m.get("units") or []) for m in (cfg.get("modules") or [])]]:
         for unit in units:
             m = re.match(r"auto_\d+_([0-9A-F]{8})_(\w+)$", unit.get("name", ""))
-            if not m or m.group(2) != "text":
+            if not m or not re.fullmatch(r"text\d*", m.group(2)):
                 continue
+            sec_name = f".{m.group(2)}"
             with open(root / unit["object"], "rb") as f:
-                sec = ELFFile(f).get_section_by_name(".text")
+                sec = ELFFile(f).get_section_by_name(sec_name)
                 size = sec["sh_size"] if sec is not None else 0
             if size:
                 start_ = int(m.group(1), 16)
-                out.append((module, start_, start_ + size, ".text"))
+                out.append((module, start_, start_ + size, sec_name))
     return sorted(out, key=lambda u: (u[0] or "", u[1]))
 
 
@@ -780,6 +956,31 @@ def _drop_module(root: Path, game_id: str, log_tail: str) -> list[str] | None:
         sha.write_text("".join(ln for ln in sha.read_text(encoding="utf-8").splitlines(keepends=True)
                                if not any(f"/{n}/{n}.rel" in ln for n in names)), encoding="utf-8")
     return names
+
+
+def _create_code_sources(root: Path, game_id: str) -> list[str]:
+    """Give each auto code unit from `config.json` a source file and its entry in `splits.txt`. REL addresses are
+    section offsets, so a renamed code section (e.g. `.text1`) keeps its section name in the file path to avoid
+    colliding with `.text` at offset 0."""
+    config = root / "config" / game_id
+    sources = []
+    splits: dict[str | None, str] = {}
+    for module, start, end, section in _code_units(root, game_id):
+        path = config / "splits.txt" if module is None else config / "rels" / module / "splits.txt"
+        if module not in splits:
+            splits[module] = path.read_text(encoding="utf-8").rstrip("\n") + "\n"
+        sec = section.lstrip(".")
+        name = f"auto/text_{start:08X}.c" if module is None else f"auto/{module}/{sec}_{start:08X}.c"
+        sources.append(name)
+        splits[module] += f"\n{name}:\n\t{section:<11} start:0x{start:08X} end:0x{end:08X}\n"
+        src = root / "src" / name
+        src.parent.mkdir(parents=True, exist_ok=True)
+        where = "" if module is None else f" of {module}"
+        src.write_text(f'/* Functions from 0x{start:08X} to 0x{end:08X}{where}, found by decomp-toolkit. */\n'
+                       f'#include "common.h"\n', encoding="utf-8")
+    for module, text in splits.items():
+        (config / "splits.txt" if module is None else config / "rels" / module / "splits.txt").write_text(text, encoding="utf-8")
+    return sources
 
 
 def create(root: Path, game: Path, *, compiler: str | None = None, log=print) -> dict:
@@ -849,6 +1050,8 @@ write_asm: true
             log(f"code at {hint} is hand-written, with branch targets of its own: analysing again")
         elif (renamed := _unique_sections(root, gid)):
             log(f"the program has sections of its own (named {', '.join(renamed)} here): analysing again")
+        elif (named := _name_ctors_dtors(root, gid, info["dol"], tail)):
+            log(f"decomp-toolkit took the program's .dtors section for .ctors: named {' and '.join(named)}, analysing again")
         elif (named := _standard_module_sections(root, gid)):
             log(f"named module sections decomp-toolkit couldn't ({', '.join(named[:4])}{', ...' if len(named) > 4 else ''}): "
                 "analysing again")
@@ -879,35 +1082,26 @@ write_asm: true
         ok, tail = _build(fp, log)
         diff = None if ok else differing_files(root, gid, tail)
     if not ok and diff is None:
+        _explain_cycle(root, gid, tail, log)
         raise ForkError(f"the first build failed:\n{tail[-1500:]}")
     if diff:  # decompiling works per function; the whole game doesn't rebuild into its bytes yet (link order...)
         log(f"note: {len(diff)} of the game's files don't rebuild byte for byte yet ({', '.join(diff[:5])}"
             f"{', ...' if len(diff) > 5 else ''}). Decompiling works anyway: every function is compared with your copy's.")
 
-    units = _code_units(root, gid)
-    sources = []
-    splits: dict[str | None, str] = {}
-    for module, start, end, section in units:
-        path = config / "splits.txt" if module is None else config / "rels" / module / "splits.txt"
-        if module not in splits:
-            splits[module] = path.read_text(encoding="utf-8").rstrip("\n") + "\n"
-        name = f"auto/text_{start:08X}.c" if module is None else f"auto/{module}/text_{start:08X}.c"
-        sources.append(name)
-        splits[module] += f"\n{name}:\n\t{section:<11} start:0x{start:08X} end:0x{end:08X}\n"
-        src = root / "src" / name
-        src.parent.mkdir(parents=True, exist_ok=True)
-        where = "" if module is None else f" of {module}"
-        src.write_text(f'/* Functions from 0x{start:08X} to 0x{end:08X}{where}, found by decomp-toolkit. */\n'
-                       f'#include "common.h"\n', encoding="utf-8")
-    for module, text in splits.items():
-        (config / "splits.txt" if module is None else config / "rels" / module / "splits.txt").write_text(text, encoding="utf-8")
+    sources = _create_code_sources(root, gid)
     _write_configure(root, gid, compiler, sources, rels=bool(modules))
     log(f"{len(sources)} source files for agents to write into")
     ok, tail = _build(fp, log)
     if not ok and (differing_files(root, gid, tail) is None or not diff):
+        _explain_cycle(root, gid, tail, log)
         raise ForkError(f"the project didn't rebuild the game identically after adding source files:\n{tail[-1500:]}")
     rebuild = {"identical": True, "detail": "identical"} if ok else {
         "identical": False, "detail": f"{len(diff)} files differ: {', '.join(diff[:8])}{', ...' if len(diff) > 8 else ''}"}
+
+    aside = set_aside_library_functions(root, gid)
+    if aside:
+        log(f"{aside} functions are library code decomp-toolkit's signatures know (Nintendo's SDK, MetroTRK, "
+            "Metrowerks' runtime and MSL): set aside, out of the agents' way and the progress")
 
     (root / ".decomp.wtf.json").write_text(json.dumps({
         "created": "from scratch", "platform": platform, "version": gid, "compiler": compiler,
@@ -916,13 +1110,14 @@ write_asm: true
         # a project that doesn't rebuild identically yet builds what decompiling needs (not its checksum step)
         "setup": [["python", "configure.py", *tool_args()], ["ninja"] if ok else ["ninja", "all_source", f"build/{gid}/report.json"]],
         "rebuild": rebuild,
+        "analysis": 1,  # what on_start gives a project made before (GameCube.ANALYSIS): the library code set aside
     }, indent=2), encoding="utf-8")
     (root / "README.example.md").unlink(missing_ok=True)
     with open(root / ".gitignore", "a", encoding="utf-8") as f:
         f.write("\n# decompdecomp\n.decomp-wtf/\n")
     (root / "README.md").write_text(f"""# {info['title']} ({gid}) decompilation
 
-Started from scratch with [decompdecomp](https://github.com/n-delic/decompdecomp) on [dtk-template](https://github.com/encounter/dtk-template),
+Started from scratch with [decompdecomp](https://github.com/decompteam/decompdecomp) on [dtk-template](https://github.com/encounter/dtk-template),
 the layout GameCube and Wii decomps use. Every build rebuilds `main.dol` and checks it against your copy, byte for byte.
 
 1. Put your own copy of the game in `orig/{gid}/` (never commit it).

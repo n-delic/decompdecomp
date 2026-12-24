@@ -45,6 +45,10 @@ DRIVER = """// Harness driver for src/auto/{unit}.cpp. This game was built with 
 // - linker flags for the unit (d3d8ltcg.lib, /d2:-inlT56 ...) go on a line of their own in any of these files:
 //   the comment marker, HARNESS-LINK and a colon, then the flags.
 // The unit is built this way once HarnessEntry is defined (uncomment it); until then it compiles without /GL.
+// A function whose address the original takes (a callback, a method in a vtable) should have its address taken here
+// too, so the linker emits it with the original's standard convention instead of one chosen from the calls alone:
+// extern "C" __declspec(dllexport) void *keep_<address> = reinterpret_cast<void *>(&func_<address>);
+// (name the pointer without func_<address>: dll2coff finds functions in the link's map by it).
 // Functions are found in the link's map by func_<address> in their names, or by an annotation before the
 // definition: `// FUNCTION: 0x<address> [map symbol substring]`.
 #include "common.h"

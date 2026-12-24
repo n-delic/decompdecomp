@@ -288,6 +288,22 @@ def test_a_definition_the_build_leaves_out_is_said_and_compiled_where_the_build_
     assert "// FUNCTION: 0x80000010\n" + SCALE in text  # the annotation went with it, outside the block
 
 
+def test_a_match_the_compiler_never_read_is_refused(fork):
+    """A rewrite placed under `#ifdef _WIN32`, which the app can't rule out, "still matched" by the definition in the
+    `#else`. With an `#error` on it the build says whether it reads it, and the object is the file's own again."""
+    net, slug, agent = fork
+    path = Path(net.project_row(slug)["root"]) / "src" / "lit.c"
+    head, tidier = path.read_text() + "\n", SCALE.replace("x", "value")
+    assert net.compile_and_diff(agent, "scale", SCALE, slug).startswith("✅ MATCH")
+    path.write_text(both := head + "#ifdef _WIN32\n" + SCALE.replace("1.1", "1.3") + "#else\n" + SCALE + "#endif\n")
+    assert net.compile_and_diff(agent, "scale", tidier, slug).startswith("❌ NOT COMPILED")
+    assert path.read_text() == both
+    path.write_text(head + "#ifndef _WIN32\n" + SCALE + "#endif\n")
+    assert "still matches" in net.compile_and_diff(agent, "scale", tidier, slug)
+    assert path.read_text() == head + "#ifndef _WIN32\n" + tidier + "#endif\n"
+    assert net.forks.function_diff(slug, "scale")["kind"] == "matched"
+
+
 def test_a_function_only_declared_in_the_build_is_not_built_yet(tmp_path, monkeypatch):
     """objdiff lists an extern the source calls on the build's side, with no size and no code: read as built, that
     was a "100% match", and a DS game's agents were told so of a function no file defined, again and again."""

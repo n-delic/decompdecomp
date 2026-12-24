@@ -51,6 +51,8 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check src tests projects
       - name: Demo linker and object tools
+        # Homebrew builds no Intel bottles: there llvm builds from source for hours, then fails to link
+        if: runner.arch == 'ARM64'
         run: |
           brew install llvm lld
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
@@ -64,6 +66,10 @@ jobs:
         run: >-
           uv run python -c "from decompnet import toolchains; [toolchains.install(t) for t in
           ['gcc-2.7.2-kmc', 'binutils-mips', 'm2c', 'decomp-permuter', 'objdiff-cli']]"
+      - name: Free pinned GBA tools (agbcc and old_agbcc built on macOS)
+        run: >-
+          uv run python -c "from decompnet import toolchains; [toolchains.install(t) for t in
+          ['agbcc', 'old_agbcc', 'arm-gnu', 'luvdis']]"
       - uses: actions/setup-java@v5  # Ghidra runs on a Java 21+ JDK
         with:
           distribution: temurin

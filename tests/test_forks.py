@@ -5,8 +5,10 @@ decompiled src/), for Demo Quest 64. The test clones it like a repository from d
 builds it and has an agent work through the guarded tools.
 """
 
+import dataclasses
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +19,7 @@ import pytest
 from decompnet import toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.forks import csource
+from decompnet.hostenv import shown_path
 from decompnet.network import NetworkError
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -184,6 +187,36 @@ def test_decomp_wtfs_own_tries_leave_no_claim_behind(fork):
         db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], autopilot.id, 0, 1))
         net._expire_claims(db)
     assert net.store.one("SELECT abandons FROM functions WHERE id=?", fn["id"])["abandons"] == fn["abandons"]
+
+
+@needs_tools
+def test_a_try_leaves_a_hold_that_is_long_enough_as_it_is(fork):
+    """Each try wrote its claim's hold again: a database commit for every variant a permuter tried, on the disk, and a
+    Deep permuter search's longer hold was cut back to the agents' 30 minutes, so the search wrote its own back on the
+    next variant."""
+    import time
+
+    net, slug, _ = fork
+    searcher, _ = net.local_agent("deep-permuter")
+    name = "checksum_save"
+    fn = net.store.one("SELECT id, status FROM functions WHERE name=?", name)
+    if fn["status"] != "open" or net.store.one("SELECT 1 FROM claims WHERE function_id=?", fn["id"]):
+        pytest.skip("checksum_save isn't open and free in this run")
+    far = time.time() + 2 * 3600
+    with net.store.tx() as db:
+        db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], searcher.id, time.time(), far))
+    try:
+        variant = _ref(name).replace("return", "return 1 +", 1)
+        net.forks.attempt(searcher, slug, name, variant, keep=False, quiet=0)
+        assert net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"] == far
+        with net.store.tx() as db:  # a hold about to run out is made longer, as before
+            db.execute("UPDATE claims SET expires_at=? WHERE function_id=?", (time.time() + 60, fn["id"]))
+        net.forks.attempt(searcher, slug, name, variant, keep=False, quiet=0)
+        held = net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"]
+        assert held > time.time() + net.claim_ttl - 60
+    finally:
+        with net.store.tx() as db:
+            db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
 
 
 @needs_tools
@@ -535,6 +568,118 @@ def test_a_source_is_rewritten_from_its_first_change_only(tmp_path, monkeypatch)
         assert not written and p.stat().st_mtime > 1
     forkengine._rewrite(tmp_path / "new.c", "int x;\n")
     assert (tmp_path / "new.c").read_text() == "int x;\n"
+
+
+TRIPLE = "int triple(int x) {\n    return x * 3;\n}\n"
+TIDIER = "int triple(int value) {\n    return value * 3;\n}\n"
+
+
+@pytest.fixture
+def tripled(tmp_path, monkeypatch):
+    """A project whose one function matches, with a stand-in build (no compiler): its object is what the source has
+    outside `#ifdef _WIN32`, an `#error` in that fails it, and `triple` matches while something there is times 3."""
+    from decompnet.forks import objdiff
+    from decompnet.forks.project import ForkProject, Unit
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "src").mkdir(parents=True)
+    (root / "include").mkdir()
+    (root / "include" / "a.h").write_text("extern int a;\n")
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    path = root / "src" / "a.c"
+    path.write_text(TRIPLE)
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "platform": "n64", "ready": True}, "x")
+    obj = root / "a.o"
+    unit, commits = Unit("a", None, obj, "src/a.c", False, None), []
+
+    def build(self, *args, **kwargs):
+        text = re.sub(r"#ifdef _WIN32\n.*?#else\n(.*?)#endif\n", r"\1", path.read_text(), flags=re.S)
+        obj.write_text(text)
+        return "#error" not in text, "#error"
+
+    def scores():
+        return {"triple": 100.0 if "* 3;" in obj.read_text() else 50.0}
+
+    monkeypatch.setattr(ForkProject, "report", lambda self: {"units": [{"name": "a", "functions": [
+        {"name": "triple", "size": "8", "fuzzy_match_percent": 100.0}]}]})
+    monkeypatch.setattr(ForkProject, "units", lambda self: [unit])
+    monkeypatch.setattr(ForkProject, "units_for", lambda self, rel: [unit] if rel == unit.source else [])
+    monkeypatch.setattr(ForkProject, "unit", lambda self, name: unit)
+    monkeypatch.setattr(ForkProject, "linkable", lambda self: False)
+    monkeypatch.setattr(ForkProject, "build_problem", lambda self: None)
+    monkeypatch.setattr(ForkProject, "build_unit", build)
+    monkeypatch.setattr(ForkProject, "build_units", lambda self, units: [build(self) for _ in units])
+    monkeypatch.setattr(ForkProject, "build_all", build)
+    monkeypatch.setattr(ForkProject, "diff", lambda self, u, symbol: objdiff.FunctionDiff(
+        "triple", scores()["triple"], [], 8, scores(), [], {}))
+    monkeypatch.setattr(ForkProject, "git", lambda self, *args: commits.append(args) or (True, ""))
+    net.forks.sync("p", log=lambda *_: None)
+    commits.clear()
+    agent, _ = net.local_agent("claude-1")
+    assert net._function("triple", "p")["status"] == "matched"
+    return net, agent, path, commits
+
+
+def _attempts(net):
+    return net.store.one("SELECT COUNT(*) AS n FROM attempts")["n"]
+
+
+@pytest.mark.parametrize("theirs", [None, TRIPLE + "/* typed in an editor */\n"], ids=["lost", "editor"])
+@pytest.mark.parametrize("how", ["compile", "polish", "source", "header"])
+def test_code_that_isnt_in_the_file_after_its_build_is_refused(tripled, monkeypatch, how, theirs):
+    """A write that didn't land (`theirs` None), or an editor's save over it while it was built, was judged as the
+    agent's code: the file's old code matched, so the result said "still matches" and the database kept code the file
+    never had. It's refused, nothing is recorded or committed, and an editor's text isn't written over."""
+    from decompnet.app import forkengine
+
+    net, agent, path, commits = tripled
+    if how == "header":
+        path = path.parent.parent / "include" / "a.h"
+    before, write = path.read_text(), forkengine._rewrite
+    monkeypatch.setattr(forkengine, "_rewrite", lambda p, text: write(p, theirs) if theirs else None)
+    with pytest.raises(NetworkError, match=path.name + " doesn't have"):
+        if how == "compile":
+            net.attempt(agent, "triple", TIDIER, "p")
+        elif how == "polish":
+            net.readability.submit(agent, "p", "triple", "// Three times value.\n" + TIDIER)
+        elif how == "source":
+            net.forks.edit_file(agent, "p", "src/a.c", "int x", "int y")
+        else:
+            net.forks.edit_file(agent, "p", "include/a.h", "int a", "int b")
+    assert path.read_text() == (theirs or before)
+    fn = net._function("triple", "p")
+    assert not commits and not _attempts(net) and not fn["readable"] and "value" not in (fn["matched_source"] or "")
+
+
+def test_a_match_of_a_definition_the_build_leaves_out_is_refused(tripled):
+    """`#ifdef _WIN32` may or may not be taken, as far as the app can tell: a rewrite went into the first branch, the
+    build compiled the `#else`, and it "still matched". The build itself says which one it reads."""
+    net, agent, path, commits = tripled
+    both = "#ifdef _WIN32\n" + TRIPLE.replace("3", "4") + "#else\n" + TRIPLE + "#endif\n"
+    path.write_text(both)
+    res = net.attempt(agent, "triple", TIDIER, "p")
+    assert not res["matched"] and "NOT COMPILED" in res["text"], res["text"]
+    assert path.read_text() == both and not commits
+    # the same doubt about code the build does read: kept, with no trace of the question
+    path.write_text("#ifndef _WIN32\n" + TRIPLE + "#endif\n")
+    res = net.attempt(agent, "triple", TIDIER, "p")
+    assert res["matched"] and commits, res["text"]
+    assert path.read_text() == "#ifndef _WIN32\n" + TIDIER + "#endif\n"
+
+
+@pytest.mark.parametrize("sent", ["// Three times value.\n\n" + TIDIER, "// Three times value.\nextern int b;\n" + TIDIER,
+                                  TIDIER + "// Three times value.\n"], ids=["blank line", "declaration", "below"])
+def test_a_polished_comment_that_wouldnt_reach_the_file_is_refused(tripled, sent):
+    """Only the comment touching the definition goes into the file: with a blank line between, it was dropped without a
+    word, and the function counted as readable with a comment only the database had."""
+    net, agent, path, commits = tripled
+    with pytest.raises(NetworkError, match="Three times value"):
+        net.readability.submit(agent, "p", "triple", sent)
+    assert path.read_text() == TRIPLE and not commits and not net._function("triple", "p")["readable"]
+    kept = "// Three times value.\n" + TIDIER
+    assert "readable now" in net.readability.submit(agent, "p", "triple", "// FUNCTION: 0x401000\n" + kept)
+    assert path.read_text() == kept
 
 
 @pytest.mark.skipif(toolchains.installed("m2c") is None, reason="needs m2c")
@@ -1603,3 +1748,275 @@ def test_project_briefs_and_compiles_get_the_consoles_processor_observations(for
     finally:
         with net.store.tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
+
+
+@needs_tools
+def test_a_fork_function_whose_compiles_built_nothing_is_not_not_started(fork, monkeypatch):
+    """#286: find_similar and the brief of a project-mode game say "N compiles, no best yet" for
+    a function whose compiles all failed, as the GUI does since #288, and a failed build says where it stands
+    against the move-on number. The demo game's functions are too unlike for a look-alike, so similarity says
+    they all look alike; the rows and the text are the real ones. The module's other tests compile and match
+    here, so the function is one nobody has compiled or claimed, found when the test runs."""
+    from decompnet.app import forkengine
+    net, slug, _ = fork
+    monkeypatch.setattr(forkengine.similarity, "rank", lambda target, cands, top: [(k, 0.9) for k in cands][:top])
+    proj = net._project(slug)
+    free = [r["name"] for r in net.store.all(
+        "SELECT name FROM functions f WHERE project_id=? AND status='open' AND best_score IS NULL AND attempts=0 "
+        "AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.function_id=f.id) ORDER BY name", proj["id"])]
+    if len(free) < 2:
+        pytest.skip("the module's other tests compiled every function of the demo fork")
+    seen, name = free[0], free[1]
+    agent, _ = net.local_agent("tester-286")
+
+    def line():
+        return next(x for x in net.find_similar(slug, seen, 15).splitlines() if x.startswith(f"- {name} "))
+
+    assert "not started" in line()  # nobody compiled it yet
+    head = _ref(name).split("{", 1)[0]
+    out = net.compile_and_diff(agent, name, head + "{ return no_such_name; }", slug)
+    assert "BUILD ERROR" in out and "Move-on count: no better in 1/" in out
+    assert "1 compile, no best yet" in line() and "not started" not in line()
+    assert "tried before: 1 compile, no best yet" in net.get_function(name, slug)
+    net.release(agent, name, "test only", slug)
+
+
+def _uncompiled(net, slug):
+    """An open function of the demo fork nobody has compiled or claimed: the module's other tests compile here."""
+    proj = net._project(slug)
+    free = [r["name"] for r in net.store.all(
+        "SELECT name FROM functions f WHERE project_id=? AND status='open' AND best_score IS NULL AND attempts=0 "
+        "AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.function_id=f.id) ORDER BY name", proj["id"])]
+    if not free:
+        pytest.skip("the module's other tests compiled every function of the demo fork")
+    return free[0]
+
+
+@needs_tools
+def test_a_fork_rejection_says_where_it_stands_against_the_move_on_number(fork, monkeypatch):
+    """#286: a compile rejected for breaking a matched function, or for leaving a linked file not byte for byte,
+    counts against the move-on number and the claim's limit, so it says so like every other result. The demo
+    game can't get there on its own (a prototype is placed so the matched functions compile the same, and it isn't
+    linked), so each case makes one input say so: the diff's score of a matched function, or the link check. The
+    build, the record and the note are the real ones."""
+    from decompnet.forks import project as fork_project
+    net, slug, _ = fork
+    agent, _ = net.local_agent("tester-286-rejects")
+    name = _uncompiled(net, slug)
+    head = _ref(name).split("{", 1)[0]
+
+    real_diff = fork_project.ForkProject.diff
+    def neighbour_breaks(self, unit, symbol):
+        d = real_diff(self, unit, symbol)
+        if symbol == name:  # (the baseline before the compile is a diff too, with no symbol: left as it is)
+            d.unit_scores = {**d.unit_scores, "clamp_s32": 50.0}
+        return d
+    with monkeypatch.context() as m:
+        m.setattr(fork_project.ForkProject, "diff", neighbour_breaks)
+        res = net.attempt(agent, name, head + "{ return 0; }", slug)
+    assert res["score"] is None and res["broken"] == ["clamp_s32"]
+    assert "breaks matched function(s)" in res["text"] and "Move-on count: no better in 0/" in res["text"]
+
+    real_unit = fork_project.ForkProject.unit
+    with monkeypatch.context() as m:
+        m.setattr(fork_project.ForkProject, "unit", lambda self, n: dataclasses.replace(real_unit(self, n),
+                                                                                       complete=True))
+        m.setattr(fork_project.ForkProject, "linkable", lambda self: True)
+        m.setattr(net.forks, "_verify", lambda proj, fp: (False, "ld: the game's checksum differs"))
+        res = net.attempt(agent, name, _ref(name), slug)
+    assert res["score"] is None
+    assert "no longer builds byte for byte" in res["text"] and "Move-on count: no better in 1/" in res["text"]
+    net.release(agent, name, "test only", slug)
+
+
+def _mini_git_fork(tmp_path, source_text: str):
+    """A minimal git-backed fork project with two matched functions (`keep` and `bad`) in src/game.c."""
+    import subprocess
+
+    from decompnet.app.engine import RomNetwork
+    from decompnet.forks.project import Unit
+
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    src = root / "src" / "game.c"
+    src.write_text(source_text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+    subprocess.run(["git", "add", "src/game.c"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=root, check=True)
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    cfg = {"kind": "fork", "platform": "gc", "ready": True, "origin": "scratch", "measures": {}}
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,config) VALUES('game','Game',?,?)",
+                         (str(root), json.dumps(cfg))).lastrowid
+        for name, sym in (("keep", "keep"), ("bad", "bad")):
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta,asm,"
+                       "matched_source,matched_at,best_source,best_score,readable) "
+                       "VALUES(?,?,16,4,'matched','src/game.c',?,'','int f(void){return 0;}',1.0,"
+                       "'int f(void){return 0;}',0,1)",
+                       (pid, name, json.dumps({"symbol": sym, "source": "src/game.c", "held": "abc"})))
+    unit = Unit(name="src/game.c", target=root / "orig.o", base=root / "build.o", source="src/game.c", complete=False,
+                scratch={})
+    unit.base.write_bytes(b"")
+    return net, "game", root, src, unit
+
+
+def _git_log(root):
+    import subprocess
+    return subprocess.check_output(["git", "log", "--format=%s"], cwd=root, text=True).splitlines()
+
+
+def test_fork_unmatch_removes_definition_commits_and_reopens(tmp_path, monkeypatch):
+    """In fork mode, unmatching removes the definition (plus its comment and marker), verifies the unit builds and
+    keeps matched neighbours intact, commits forward, clears DB match state and `held`, and emits a reopen event."""
+    from decompnet.forks import objdiff
+    from decompnet.forks import project as fork_project
+
+    initial = (
+        "int keep(void) {\n"
+        "    return 1;\n"
+        "}\n\n"
+        "// FUNCTION: 0x00001000\n"
+        "// accidentally matched data\n"
+        "int bad(void) {\n"
+        "    return 2;\n"
+        "}\n"
+    )
+    net, slug, root, src, unit = _mini_git_fork(tmp_path, initial)
+    monkeypatch.setattr(fork_project.ForkProject, "unit", lambda self, name: unit)
+    monkeypatch.setattr(fork_project.ForkProject, "linkable", lambda self: False)
+    monkeypatch.setattr(net.forks, "_build_unit", lambda proj, fp, u: (True, ""))
+
+    def fake_diff(self, u, symbol):
+        text = src.read_text(encoding="utf-8")
+        has_bad = "int bad(" in text
+        scores = {"keep": 100.0, "bad": 100.0 if has_bad else None}
+        return objdiff.FunctionDiff("bad", 100.0 if has_bad else None, [], 16, scores, ["keep", "bad"], {})
+
+    monkeypatch.setattr(fork_project.ForkProject, "diff", fake_diff)
+    net.unmatch("bad", slug)
+
+    after = src.read_text(encoding="utf-8")
+    assert "int keep(" in after
+    assert "int bad(" not in after and "FUNCTION: 0x00001000" not in after and "accidentally matched data" not in after
+    log = _git_log(root)
+    assert log[0] == "Unmatch bad" and len(log) == 2
+    row = net.store.one("SELECT status, matched_source, matched_at, best_source, best_score, readable, meta "
+                        "FROM functions WHERE name='bad'")
+    assert row["status"] == "open" and row["matched_source"] is None and row["matched_at"] is None
+    assert row["best_source"] is None and row["best_score"] is None and row["readable"] == 0
+    assert "held" not in json.loads(row["meta"])
+    ev = net.store.one("SELECT kind, detail FROM events ORDER BY id DESC LIMIT 1")
+    assert ev["kind"] == "reopen" and "unmatched" in ev["detail"]
+    # User can immediately set it aside after unmatching
+    net.set_aside_by_you("bad", slug, "misidentified data")
+    assert net.store.one("SELECT status FROM functions WHERE name='bad'")["status"] == "asm"
+
+
+def test_fork_unmatch_rolls_back_on_build_error_regression_still_matched_or_linked(tmp_path, monkeypatch):
+    """Any unsafe removal in fork mode rolls back the source file, leaves the DB matched, and makes no commit."""
+    from decompnet.forks import objdiff
+    from decompnet.forks import project as fork_project
+    from decompnet.network import NetworkError
+
+    initial = "int keep(void) {\n    return 1;\n}\n\nint bad(void) {\n    return 2;\n}\n"
+    net, slug, root, src, unit = _mini_git_fork(tmp_path, initial)
+    monkeypatch.setattr(fork_project.ForkProject, "unit", lambda self, name: unit)
+    monkeypatch.setattr(fork_project.ForkProject, "linkable", lambda self: False)
+
+    # 1. Build failure after removing definition
+    builds = iter([(True, ""), (False, "error: undeclared"), (True, "")])
+    monkeypatch.setattr(net.forks, "_build_unit", lambda proj, fp, u: next(builds))
+    monkeypatch.setattr(fork_project.ForkProject, "diff", lambda self, u, sym: objdiff.FunctionDiff(
+        "bad", 100.0, [], 16, {"keep": 100.0, "bad": 100.0}, ["keep", "bad"], {}))
+    with pytest.raises(NetworkError, match="broke the build"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+    assert net.store.one("SELECT status FROM functions WHERE name='bad'")["status"] == "matched"
+
+    # 2. Neighbor regression after removing definition
+    monkeypatch.setattr(net.forks, "_build_unit", lambda proj, fp, u: (True, ""))
+    monkeypatch.setattr(fork_project.ForkProject, "diff", lambda self, u, sym: (
+        objdiff.FunctionDiff("bad", 100.0, [], 16, {"keep": 100.0, "bad": 100.0}, ["keep", "bad"], {})
+        if sym is None else
+        objdiff.FunctionDiff("bad", None, [], 16, {"keep": 80.0, "bad": None}, ["keep", "bad"], {})
+    ))
+    with pytest.raises(NetworkError, match="broke matched function"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+
+    # 3. Still matches even after removing definition
+    monkeypatch.setattr(fork_project.ForkProject, "diff", lambda self, u, sym: objdiff.FunctionDiff(
+        "bad", 100.0, [], 16, {"keep": 100.0, "bad": 100.0}, ["keep", "bad"], {}))
+    with pytest.raises(NetworkError, match="still matches"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+
+    # 4. Linked unit refuses before touching disk
+    linked_unit = dataclasses.replace(unit, complete=True)
+    monkeypatch.setattr(fork_project.ForkProject, "unit", lambda self, name: linked_unit)
+    monkeypatch.setattr(fork_project.ForkProject, "linkable", lambda self: True)
+    with pytest.raises(NetworkError, match="linked file"):
+        net.unmatch("bad", slug)
+    assert src.read_text(encoding="utf-8") == initial and len(_git_log(root)) == 1
+
+
+def _failing_import(tmp_path, error=None):
+    """A GameCube import that writes its analysis's files, next to the game, and then fails: (net, run)."""
+    from types import SimpleNamespace
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    tries = []
+
+    def create_project(root, game, *, compiler, log):
+        tries.append(root)
+        for path, text in {"config/GABC01/symbols.txt": f"try {len(tries)}",
+                           f"config/GABC01/rels/m{len(tries)}/splits.txt": "s",
+                           "config/GABC01/main.dol": "the game's bytes", "orig/GABC01/sys/main.dol": "the game"}.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        raise error or NetworkError("the first build failed")
+
+    console = SimpleNamespace(sets_aside=False, create_project=create_project,
+                              game_info=lambda game: {"title": "A Game", "id": "GABC01", "kind": "dol", "sha1": "0"})
+
+    def run() -> str:
+        with pytest.raises(type(error) if error else NetworkError) as raised:
+            net.forks.create_scratch(tmp_path / "main.dol", console, log=lambda *_: None)
+        assert not tries[-1].exists()  # no folder left, which would name the next try -2
+        return str(raised.value)
+
+    return net, run
+
+
+def test_a_failed_import_keeps_what_its_analysis_wrote_and_says_where(tmp_path):
+    """The project's folder is deleted when its import fails, and the files that say why went with it (#316: a
+    reporter was asked for them three times). They're kept, without the game; the next failure replaces them."""
+    net, run = _failing_import(tmp_path)
+    kept = tmp_path / "ws" / ".decomp" / "failed-import" / "a-game"
+    said = run()
+    assert said.startswith("the first build failed\n")
+    assert shown_path(kept) in said  # (the home folder as ~: on Windows the tests' folder is in it)
+    files = lambda: sorted(p.relative_to(kept).as_posix() for p in kept.rglob("*") if p.is_file())  # noqa: E731
+    assert files() == ["GABC01/rels/m1/splits.txt", "GABC01/symbols.txt"]
+    run()
+    assert files() == ["GABC01/rels/m2/splits.txt", "GABC01/symbols.txt"]
+    assert (kept / "GABC01" / "symbols.txt").read_text() == "try 2"
+    assert net.store.all("SELECT slug FROM projects") == []
+
+
+def test_a_failed_import_whose_files_cant_be_kept_still_says_why_it_failed(tmp_path):
+    _, run = _failing_import(tmp_path)
+    (tmp_path / "ws" / ".decomp").mkdir(parents=True)
+    (tmp_path / "ws" / ".decomp" / "failed-import").write_text("a file where the folder goes")
+    assert run() == "the first build failed"
+
+
+def test_an_error_that_isnt_a_sentence_is_left_as_it_is(tmp_path):
+    """The app words these itself, from their parts (support.job_error)."""
+    error = subprocess.TimeoutExpired(["dtk"], 600)
+    _, run = _failing_import(tmp_path, error)
+    assert run() == "Command '['dtk']' timed out after 600 seconds"
+    assert (tmp_path / "ws" / ".decomp" / "failed-import" / "a-game" / "GABC01" / "symbols.txt").exists()

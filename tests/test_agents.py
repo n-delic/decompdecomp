@@ -265,8 +265,10 @@ def test_omp_sessions_read_only_through_decomp_and_write_no_secret_to_argv(tmp_p
     assert stdin == m.prompt(s) and not any("line one" in arg for arg in cmd)
     assert cmd[:3] == [cmd[0], "-p", "--mode"] and cmd[cmd.index("--mode") + 1] == "json"
     for flag in ("--no-session", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp",
-                 "--no-tools", "--no-title"):
+                 "--no-title"):
         assert flag in cmd, flag
+    # --tools "" gives no built-in tool but keeps MCP loaded: --no-tools would drop the app's own server too
+    assert "--no-tools" not in cmd and cmd[cmd.index("--tools") + 1] == ""
     assert cmd[cmd.index("--model") + 1] == "opencode-go/deepseek-v4.1-flash"
     assert cmd[cmd.index("--thinking") + 1] == "high"
     assert not any("tok" in arg for arg in cmd)
@@ -379,6 +381,43 @@ def test_an_omp_nobody_signed_in_to_stops_and_says_so(tmp_path, monkeypatch, cha
     s = agents.Session("omp-1", "omp", "Oh My Pi #1", "game", "omp-1", {})
     assert manager._run_cli(s, "token", tmp_path) is False
     assert s.signed_out and "isn't signed in" in s.error and "omp login" in s.error
+
+
+def test_why_a_helper_stopped_is_read_before_it_is_judged(tmp_path, monkeypatch):
+    """omp says it isn't signed in on stderr and exits at once. The stderr reader is its own thread: when it is
+    slow (a busy machine), the line must still reach the sign-in check, or the helper is retried as if it had
+    failed for some other reason. Here a slow reader makes that race happen every time."""
+    manager = agents.Manager(RomNetwork(tmp_path / "app.db", tmp_path), tmp_path, "http://127.0.0.1:9/mcp")
+    code = "import sys; print('No default model selected. Use /login, set an API key environment variable'," \
+           " file=sys.stderr); raise SystemExit(1)"
+    monkeypatch.setattr(manager, "_command",
+                        lambda s, token, workdir: ([sys.executable, "-c", code], dict(os.environ), ""))
+    clean = ohmy.OhMyPi.clean_stderr
+
+    def slow_clean(self, line):
+        time.sleep(0.5)
+        return clean(self, line)
+    monkeypatch.setattr(ohmy.OhMyPi, "clean_stderr", slow_clean)
+    s = agents.Session("omp-1", "omp", "Oh My Pi #1", "game", "omp-1", {})
+    assert manager._run_cli(s, "token", tmp_path) is False
+    assert s.signed_out and "isn't signed in" in s.error
+
+
+def test_a_process_left_holding_stderr_does_not_hold_up_the_helper(tmp_path, monkeypatch):
+    """A process the helper started can outlive it with stderr still open (opencode 2's `opencode serve --service`
+    does). The wait for the last of stderr gives up after STDERR_WAIT, and what was read by then still counts."""
+    manager = agents.Manager(RomNetwork(tmp_path / "app.db", tmp_path), tmp_path, "http://127.0.0.1:9/mcp")
+    code = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'], " \
+           "stdout=subprocess.DEVNULL); print('No default model selected. Use /login', file=sys.stderr); " \
+           "raise SystemExit(1)"
+    monkeypatch.setattr(manager, "_command",
+                        lambda s, token, workdir: ([sys.executable, "-c", code], dict(os.environ), ""))
+    monkeypatch.setattr(agents, "STDERR_WAIT", 0.5)
+    s = agents.Session("omp-1", "omp", "Oh My Pi #1", "game", "omp-1", {})
+    started = time.monotonic()
+    assert manager._run_cli(s, "token", tmp_path) is False
+    assert time.monotonic() - started < 2.5  # not the 3 seconds the leftover process holds stderr open
+    assert s.signed_out and "isn't signed in" in s.error
 
 
 def test_opencode_2_starts_and_its_quota_error_says_so(tmp_path, monkeypatch):
@@ -1203,6 +1242,23 @@ def test_a_helper_stops_when_all_that_is_open_is_what_it_said_no_c_makes(tmp_pat
     assert m._ruled_out("game", "api-m-2") == 0  # (another helper's sessions go on)
 
 
+def test_a_helper_over_the_budget_says_the_figure_is_what_the_agents_report_for_tokens(tmp_path, monkeypatch):
+    """A user on a subscription read "$14 spent" as a charge on their card. The budget is checked against the same
+    figure, what the agents report for their tokens, so the helper that stops at it says that, not "spent"."""
+    _no_agent_settings(monkeypatch)
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    m.prompt = lambda s: "task"
+    m.budget = lambda: 20.0
+    net.add_spend("game", 20.5, 2400000)
+    s = m._record("game", "api", "api-m-1", "box #1", {"base_url": "http://mock/v1", "model": "m"})
+    s.stop = Quick()
+    m._run(s)
+    assert s.state == "stopped" and s.stopped_by == agents.BY_ITSELF and s.runs == 0
+    assert s.why == "the agents on this project report ≈ $20.00 in tokens, its budget (Setup)"
+    assert "spent" not in s.why
+
+
 def test_the_api_helper_folds_each_finished_function_into_a_line(tmp_path, monkeypatch):
     """Ridge Racer V's API helper used 240K tokens per match: it trimmed old tool output wherever the conversation grew,
     so every request changed near its start and the provider's prompt cache never served it. Now what led up to a
@@ -1503,3 +1559,55 @@ def test_an_api_helper_asks_its_model_for_the_effort_it_was_given(tmp_path, monk
         s.stop = Quick()
         m._run(s)
         assert sent[-1].get("reasoning_effort") == effort  # none at all without one: the model's default
+
+
+def test_clear_feed_clears_only_one_helper_and_keeps_seq_monotonic(tmp_path):
+    """#414: clearing one helper's output log empties its feed without touching other helpers, last_message, or seq."""
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    first = m._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    second = m._record("game", "api", "api-two-1", "two #1", {"model": "m"})
+    first.push("info", "session 1 started")
+    first.push("text", "last words")
+    second.push("info", "other helper line")
+
+    cleared = m.clear_feed(first.id)
+    assert cleared == 2
+    assert first.snapshot(0)["feed"] == []
+    assert first.last_message == "last words"
+    assert [f["text"] for f in second.snapshot(0)["feed"]] == ["other helper line"]
+
+    first.push("info", "session 2 started")
+    newer = first.snapshot(cleared)["feed"]
+    assert [(f["seq"], f["text"]) for f in newer] == [(3, "session 2 started")]
+    assert first.snapshot(0)["feed"] == newer
+
+    with pytest.raises(ValueError, match="no such helper"):
+        m.clear_feed("9999")
+
+
+def test_clear_log_route_clears_one_helpers_feed(tmp_path):
+    """#414: POST /api/agents/clear-log clears the selected helper's in-memory feed and returns its cleared seq."""
+    from starlette.testclient import TestClient
+
+    from decompnet.app import server, window
+
+    net = _game(tmp_path)
+    mcp, manager, security, _quit = server.build(net, tmp_path, 6474, "test-secret")
+    app = mcp.streamable_http_app(transport_security=security, host="127.0.0.1")
+    first = manager._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    second = manager._record("game", "api", "api-two-1", "two #1", {"model": "m"})
+    first.push("info", "old session line")
+    second.push("info", "keep this line")
+
+    headers = {"User-Agent": f"{window.TOKEN_AGENT}test-secret", "X-Decomp": "1"}
+    with TestClient(app, base_url="http://127.0.0.1:6474") as client:
+        res = client.post("/api/agents/clear-log", json={"id": first.id}, headers=headers)
+        assert res.status_code == 200
+        assert res.json() == {"ok": True, "seq": 1}
+        assert first.snapshot(0)["feed"] == []
+        assert [f["text"] for f in second.snapshot(0)["feed"]] == ["keep this line"]
+
+        missing = client.post("/api/agents/clear-log", json={"id": "9999"}, headers=headers)
+        assert missing.status_code == 400
+        assert "no such helper" in missing.json()["error"]

@@ -5,7 +5,8 @@ Cocoa/WebKit through the app's Python on macOS. The app starts it, talks to it o
 the app asking (it crashed, or the page couldn't answer a close), the app quits, unless helpers or a job are still
 working; then they carry on in the background, the tray icon or `decomp` opens the window again.
 
-No browser is involved: the page is served only to a window whose user agent carries the per-launch secret.
+No browser is involved: the page is served only to a window whose user agent carries the per-launch secret. The one
+exception is `decomp serve` (sessions.py), which pairs a browser once through a link shown in its terminal.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -30,6 +32,9 @@ WIN_WINDOW_PROGRAM = Path(__file__).with_name("winwindow.py")
 TOKEN_AGENT = "decompdecomp-window/"  # gtkwindow.py puts this, then the secret, in its user agent
 CHECK_SECONDS = 20
 CLOSE_SECONDS = 5  # a window told to close that's still there after this long is ended
+BROWSER_FAILED = 75  # winwindow.py's exit code when WebView2's browser process died (#154): a new window, not a quit
+REOPEN_SECONDS = 60  # browser failures this close together are a crash loop: a window that keeps dying isn't reopened
+REOPEN_TRIES = 3
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
 MAC_WINDOW_PROGRAM = Path(__file__).with_name("macwindow.py")
@@ -90,7 +95,8 @@ def missing() -> str | None:
         return None
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):  # over ssh, or a text console
         return ("decompdecomp opens its own window, and there's no desktop here to show it on. "
-                "Start decompdecomp from a terminal in your desktop session (or from the apps menu).")
+                "Start decompdecomp from a terminal in your desktop session (or from the apps menu), or run "
+                "`decomp serve` to use it from a browser through an SSH tunnel.")
     probe = 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("WebKit2", "4.1")'
     try:
         ok = subprocess.run([SYSTEM_PYTHON, "-I", "-c", probe], capture_output=True, timeout=CHECK_SECONDS).returncode == 0
@@ -153,6 +159,8 @@ class Window:
     def __init__(self, internal: Path, url: str, secret: str, on_close: Callable[[], None]):
         self.internal, self.url, self.secret, self.on_close = internal, url, secret, on_close
         self.proc: subprocess.Popen | None = None
+        self.exit_code: int | None = None  # how the window ended by itself (BROWSER_FAILED: its browser died, #154)
+        self.browser_failures: list[float] = []  # when those happened, to tell a crash loop from a one-off
         self._lock = threading.Lock()
 
     def is_open(self) -> bool:
@@ -221,11 +229,23 @@ class Window:
         for line in proc.stdout:
             log.info("window: %s", line.rstrip())
 
+    def reopen_after_browser_failure(self) -> bool:
+        """A new window after WebView2's browser process died (#154): the app and its jobs carry on, and the user gets
+        a window back instead of watching the app vanish. False when the window keeps dying (a crash loop, which
+        reopening would only repeat), and then the app stays up without a window: the tray icon or `decomp` opens one.
+        """
+        now = time.monotonic()
+        self.browser_failures = [t for t in self.browser_failures if now - t < REOPEN_SECONDS] + [now]
+        if len(self.browser_failures) > REOPEN_TRIES:
+            return False
+        return self.open()
+
     def _watch(self, proc: subprocess.Popen) -> None:
         proc.wait()
         if proc.returncode:
             log.warning("the window ended with exit code %s", proc.returncode)
         if proc is self.proc:
+            self.exit_code = proc.returncode
             self.proc = None
             self.on_close()
 
@@ -265,5 +285,6 @@ def token_of(user_agent: str) -> str:
 
 
 def request_token(request) -> str:
-    """The window secret a request's user agent carries; URLs and cookies must not grant access to the app."""
+    """The window secret a request's user agent carries; URLs and cookies must not grant access to the app — the one
+    exception is `decomp serve`, where a one-time link's cookie is all a browser can carry (sessions.py, cli.py)."""
     return token_of(request.headers.get("user-agent", ""))

@@ -40,6 +40,7 @@ JUDGES = {ROM: "link and compare", PROJECT: "objdiff"}
 # features a console has beyond the basics (with its processor's, arch.COMPILER_MAP and the rest)
 EXPORT = "export"  # "Export project" writes a tree that rebuilds the game byte for byte
 REBUILD_CHECK = "rebuild_check"  # the project's build can be checked against the user's copy (Overview: rebuild)
+GAMES_NAMED = 5  # how many of a folder's games the error for several names (game_in)
 HEAD_BYTES = 0x10000  # how much of a file sniff sees: a CD's file system starts at 0x9318 in a raw image
 
 
@@ -60,7 +61,7 @@ class Console:
     def __init_subclass__(cls, **kw) -> None:
         """A console that takes kits lists the compilers it has itself (`fixed_compilers`) and gets those of the
         user's copies besides, so `compilers` is the list for the computer it runs on (every caller then sees a project's
-        MSVC/own-9.0.30729 as a compiler of its console, with no caller knowing about kits)."""
+        MSVC/own-15.0.30729 as a compiler of its console, with no caller knowing about kits)."""
         super().__init_subclass__(**kw)
         if "compilers" in cls.__dict__ and cls.kits:
             cls.fixed_compilers = cls.compilers
@@ -201,6 +202,13 @@ class Console:
         and its DLLs); None: not one of its games."""
         return None
 
+    @property
+    def game_is_folder(self) -> bool:
+        """Whether its game is a folder (program_in is its own, not this default's): a PC game's .exe and its DLLs.
+        The page offers a dropped one its path, for what the file leaves out; any other game's folder only holds its
+        file (game_in). The Xbox inherits the PC's program_in, so it takes this default's back."""
+        return type(self).program_in is not Console.program_in
+
     # ROM mode
 
     def read_game(self, file: bytes | Path, name: str = "") -> Picked:
@@ -303,8 +311,10 @@ class Console:
 
         return split.split_function(self.function_from_row(fn), at, new_name)
 
-    def function_at(self, rom: bytes, addr: int, limit: int, name: str):
-        """ROM mode: a function the splitter missed, at `addr`, or None when the bytes there aren't code."""
+    def function_at(self, rom: bytes, addr: int, limit: int, name: str, exact: bool = False):
+        """ROM mode: a function the splitter missed, at `addr`, or None when the bytes there aren't code. It ends where
+        the console reads the code's end (GBA: its first return), at most at `limit`; with `exact`, at `limit` (a
+        saved function's end, which a restore puts back)."""
         return None
 
     def join_saved_functions(self, rows: list[dict], start: int, end: int, read):
@@ -429,6 +439,9 @@ class Console:
         raise RomError(f"{self.name} projects can't be reimported yet: their own build sets their functions")
 
     reimports = False  # reimport is its own (Settings shows Reimport for its projects)
+    # check_rebuild works while a source doesn't compile (PC: such a source keeps the object it had); a check that
+    # links the whole game (DS's `ninja rom`, GameCube's checksum) fails then, whatever a change did (reanalyse)
+    partial_rebuild_check = False
 
     def check_rebuild(self, fp, version: str, log=print) -> dict:
         """Build the project and compare what it makes with the user's copy: {"identical", "detail"}."""
@@ -447,6 +460,16 @@ class Console:
         """The compilers a project's files can be built with (Settings, try_compiler): those for its target."""
         target = self.target(fp)
         return [c for c in self.compilers if not target or not c.target or c.target == target]
+
+    def compiler_asked(self, asked: str, compilers: list[Compiler]) -> str | None:
+        """The id of the one of `compilers` an agent names, by its id or its name; None: none of them."""
+        asked = asked.strip().lower()
+        return next((c.id for c in compilers if asked in (c.id.lower(), c.name.lower())), None)
+
+    def missing_compiler_name(self, compiler_id: str) -> str | None:
+        """What to call a compiler of a copy of the user's own that isn't set up here (any more), from its id alone;
+        None: the id isn't such a one of this console's."""
+        return None
 
     def file_compiler(self, fp, source: str) -> str | None:
         """The compiler (one of `compilers`) the project builds a source file with, when its build lets each file have
@@ -489,10 +512,11 @@ class Console:
         """A regex for how source files spell `old`, which rename_symbol replaces with the new name."""
         return rf"\b{re.escape(old)}\b"
 
-    def split_source(self, fp, version: str, source: str, at: str, new: str) -> dict:
+    def split_source(self, fp, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
         """Divide `source` (relative to the project) at function `at` (its symbol) in the project's config: its code
-        from there on becomes `new`'s, which builds with the compiler `source` has. Returns each config file changed,
-        with what it held before (to take it back)."""
+        from there on becomes `new`'s, which builds with the compiler `source` has (and its flags, where the console
+        keeps them per file: `keep`, the matched functions, may decide them). Returns each config file changed, with
+        what it held before (to take it back)."""
         raise RomError(f"{self.name} projects divide their source files in their own way")
 
     def join_functions(self, fp, first: str, last: str, keep: set[str], log=print) -> str:
@@ -537,8 +561,10 @@ class Console:
         """Build a source file with `flags` on top of the project's; returns the file that says so (to commit)."""
         raise RomError(f"{self.name} projects set their flags in their own build")
 
-    def flag_variants(self, flags: list[str]) -> list[list[str]]:
-        """A source file's flags (first) and the variants of them search_flags tries."""
+    def flag_variants(self, flags: list[str], fp=None, source: str = "", named: str = "") -> list[list[str]]:
+        """A source file's flags (first) and the variants of them search_flags tries, for the file `source` of `fp`:
+        `named`, the flags an agent named (checked against what the file's compiler takes; NetworkError otherwise),
+        else the console's own sweep."""
         return [flags]
 
     def file_ranges(self, fp) -> dict[str, list[tuple[int, int]]]:
@@ -642,7 +668,7 @@ class Console:
                 "sets_aside": self.mode == PROJECT and self.sets_aside,
                 "import_options": [{"id": i, "label": q, "choices": [{"value": v, "text": t} for v, t in c]}
                                    for i, q, c in self.import_options] if self.mode == PROJECT else [],
-                "games_in_folders": type(self).program_in is not Console.program_in}  # (a dropped file comes alone)
+                "games_in_folders": self.game_is_folder}  # (a dropped file comes alone)
 
 
 def _registry() -> list[Console]:
@@ -719,12 +745,31 @@ def identify(file: bytes | Path) -> Console:
 
 
 def game_in(folder: Path) -> Path:
-    """The game's file in a folder the user pointed at (Console.program_in), or a RomError saying there's none."""
+    """The game's file in a folder the user pointed at: a PC game's program (Console.program_in: its folder holds its
+    DLLs too), else the one file directly in it that is a game of any console, as if the user had picked that file
+    (#316: the folder holding a GameCube disc image, and an extracted disc's sys folder with its main.dol, were
+    refused). A RomError says what it holds instead: several games, which only the user can tell apart, or none."""
     found = next((path for console in startable() if (path := console.program_in(folder)) is not None), None)
-    if found is None:
-        raise RomError(f"{folder} holds no game file decompdecomp starts from a folder (a Windows game's .exe): "
-                       "pick the game's file itself")
-    return found
+    if found is not None:
+        return found
+    games = []
+    for path in sorted(folder.glob("*")):
+        if path.is_file():
+            try:
+                console = identify(path)
+            except (RomError, OSError):  # not a game, or not readable
+                continue
+            if not console.game_is_folder:  # (its program_in said no already: a Windows DLL is no game)
+                games.append(path)
+    if len(games) == 1:
+        return games[0]
+    if games:
+        named = ", ".join(path.name for path in games[:GAMES_NAMED])
+        more = f" and {len(games) - GAMES_NAMED} more" if len(games) > GAMES_NAMED else ""
+        raise RomError(f"{folder} holds more than one game file: {named}{more}. Give the path of the one to start from")
+    raise RomError(f"{folder} holds no game file decompdecomp starts from (only the files directly in it were looked "
+                   "at, not its subfolders). Give the path of the game's ROM, disc image or program itself, or of the "
+                   "folder it is in")
 
 
 def compiler(compiler_id: str) -> tuple[Console, Compiler] | None:
@@ -733,14 +778,15 @@ def compiler(compiler_id: str) -> tuple[Console, Compiler] | None:
 
 
 def compiler_name(compiler_id: str) -> str:
-    """A compiler's short name, from the console that lists it (its toolchain's name otherwise)."""
+    """A compiler's short name, from the console that lists it (its toolchain's name otherwise, or what its id says of
+    a copy that isn't set up)."""
     found = compiler(compiler_id)
     if found:
         return found[1].name
     try:
         return toolchains.get(compiler_id).name
     except (KeyError, toolchains.ToolchainError):
-        return compiler_id
+        return next((name for c in CONSOLES if (name := c.missing_compiler_name(compiler_id))), compiler_id)
 
 
 def guide_dirs() -> list[Path]:

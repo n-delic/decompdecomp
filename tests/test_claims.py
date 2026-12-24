@@ -554,13 +554,42 @@ def test_nothing_to_claim_says_who_holds_what_and_what_you_set_aside(tmp_path):
     net.claim_row(b, "game", "theirs")
     said = net.claim(a, "game")
     assert "2 functions are open" in said, said
-    assert "theirs (b, 29 min left)" in said, said
+    assert "theirs (b, 30 min left)" in said, said
     assert "1 you released yourself" in said and 'function="mine"' in said, said
     assert net.claim_row(a, "game", "mine")["name"] == "mine"  # by name: at once
     with net.store.tx() as db:
         db.execute("UPDATE functions SET status='matched'")
         db.execute("DELETE FROM claims")
     assert "every function matches" in net.claim(a, "game")
+
+
+def test_nothing_to_claim_reports_full_lease_on_coarse_and_fine_clocks(tmp_path, monkeypatch):
+    """#341: on Python 3.12 on Windows, time.time() moves in ~15.6 ms ticks, so a claim and an empty claim right
+    after it saw exactly 1800 s left ("30 min") while high-resolution clocks saw 1799.99 s ("29 min")."""
+    for step in (0.0, 0.0001):  # 0.0 = same coarse tick; 0.0001 = fine clock advancing microseconds later
+        now = 1_700_000_000.0
+        def fake_time(dt=step):
+            nonlocal now
+            val = now
+            now += dt
+            return val
+        monkeypatch.setattr(network.time, "time", fake_time)
+        sub = tmp_path / f"step_{step}"
+        sub.mkdir()
+        net, _ = _game(sub, [("theirs", 6, "open")])
+        a, _ = net.local_agent("a")
+        b, _ = net.local_agent("b")
+        net.claim_row(b, "game", "theirs")
+        said = net.claim(a, "game")
+        assert "theirs (b, 30 min left)" in said, (step, said)
+    assert network.minutes_left(1800.0, 0.0) == 30
+    assert network.minutes_left(1741.0, 0.0) == 30
+    assert network.minutes_left(1740.0, 0.0) == 29
+    assert network.minutes_left(59.0, 0.0) == 1
+    assert network.minutes_left(1.0, 0.0) == 1
+    assert network.minutes_left(0.5, 0.0) == 1
+    assert network.minutes_left(0.0, 0.0) == 0
+    assert network.minutes_left(0.0, 5.0) == 0
 
 
 def test_you_set_a_function_aside_at_once_and_give_it_back(tmp_path):
@@ -582,6 +611,36 @@ def test_you_set_a_function_aside_at_once_and_give_it_back(tmp_path):
         raise AssertionError("a matched function set aside")
     except network.NetworkError as e:
         assert "isn't open" in str(e)
+
+
+def test_you_unmatch_a_matched_function_and_can_set_it_aside(tmp_path):
+    """The user manually removes a bad match: it becomes open again (matched and best sources cleared, attempt history
+    kept, claim removed, reopen event emitted) so it can immediately be set aside. Non-matched functions are rejected."""
+    net = _one_function_game(tmp_path)
+    agent, _ = net.local_agent("opencode-beam-free-1")
+    fn = net.store.one("SELECT id, project_id FROM functions WHERE name='piece'")
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched', matched_source='int piece(){return 0;}', "
+                   "matched_agent_id=?, matched_at=1.0, best_source='int piece(){return 0;}', best_score=0, "
+                   "best_agent_id=?, readable=1 WHERE id=?", (agent.id, agent.id, fn["id"]))
+        db.execute("INSERT INTO attempts(function_id,agent_id,score,source,created_at) VALUES(?,?,0,'int piece(){return 0;}',1.0)",
+                   (fn["id"], agent.id))
+        db.execute("INSERT INTO claims VALUES(?,?,1.0,9999999999.0)", (fn["id"], agent.id))
+    net.unmatch("piece", "game")
+    row = net.store.one("SELECT status, matched_source, matched_agent_id, matched_at, best_source, best_score, "
+                        "best_agent_id, readable FROM functions WHERE id=?", fn["id"])
+    assert row["status"] == "open"
+    assert row["matched_source"] is None and row["matched_agent_id"] is None and row["matched_at"] is None
+    assert row["best_source"] is None and row["best_score"] is None and row["best_agent_id"] is None
+    assert row["readable"] == 0
+    assert not net.store.all("SELECT * FROM claims WHERE function_id=?", fn["id"])
+    assert len(net.store.all("SELECT * FROM attempts WHERE function_id=?", fn["id"])) == 1
+    ev = net.store.one("SELECT kind, detail FROM events WHERE project_id=? ORDER BY id DESC LIMIT 1", fn["project_id"])
+    assert ev["kind"] == "reopen" and "unmatched" in ev["detail"]
+    net.set_aside_by_you("piece", "game", "misidentified data")
+    assert net.store.one("SELECT status FROM functions WHERE id=?", fn["id"])["status"] == "asm"
+    with pytest.raises(network.NetworkError, match="isn't matched"):
+        net.unmatch("piece", "game")
 
 
 def _notes_no_c_makes(net, pid, function_id, names):
@@ -733,3 +792,136 @@ def test_a_starred_function_on_a_fork_is_handed_out_first(tmp_path):
     net.set_priority("game", "big", True)
     agent, _ = net.local_agent("a0")
     assert net.claim_row(agent, "game", None, "easiest")["name"] == "big"
+
+
+@pytest.mark.parametrize("kind", ["rom", "fork"])
+def test_smallest_first_claim_order_does_not_skip_to_huge_functions(tmp_path, kind):
+    """#418: choosing 'Smallest first' (claim_order='easiest') used the same heuristic as default ROM claims, so
+    failing regions, twins, abandons and strong-model escalation pushed 1000+-instruction functions ahead of open
+    sub-100-instruction functions."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    strong, _ = net.local_agent("claude-opus-1")
+    weak, _ = net.local_agent("opencode-beam-free-1")
+    good, bad = 0x100000, 0x100000 + network.REGION_BYTES
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": kind, "claim_order": "easiest"}))).lastrowid
+        # Make `bad` a failing region (>= 20 tries, 0% matched).
+        for i in range(20):
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,attempts) "
+                       "VALUES(?,?,?,?,?,?,?)", (pid, f"bad_tried_{i}", 400, 100, "open", bad + 0x100 * i, 3))
+        candidates = [
+            ("tiny_failing", bad + 0x8000, 12, 0, 0),
+            ("small_abandoned", good + 0x100, 40, 1, 0),
+            ("small_escalated", good + 0x200, 60, 4, 0),
+            ("medium_twin", good + 0x300, 350, 0, 3),
+            ("huge_fresh", good + 0x400, 1200, 0, 0),
+            ("huge_escalated", good + 0x500, 1500, 5, 0),
+        ]
+        for name, vram, n, abandons, boost in candidates:
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,abandons,boost) "
+                       "VALUES(?,?,?,?,?,?,?,?)", (pid, name, n * 4, n, "open", vram, abandons, boost))
+        # Activate model routing: strong clearly outperforms weak.
+        for agent, won in ((strong, 15), (weak, 2)):
+            for i in range(20):
+                db.execute("INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
+                           (pid, agent.id, "claim", f"old_{agent.id}_{i}", time.time()))
+            for i in range(won):
+                db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,matched_agent_id) "
+                           "VALUES(?,?,?,?,?,?,?)", (pid, f"won_{agent.id}_{i}", 40, 10, "matched", good + 0x9000 + i * 0x100, agent.id))
+    got = []
+    for k in range(3):
+        a = strong if k == 0 else net.local_agent(f"claude-opus-{k + 1}")[0]
+        got.append(net.claim_row(a, "game", None, "finish")["name"])
+    assert got == ["tiny_failing", "small_abandoned", "small_escalated"], got
+
+
+def test_explicit_claim_order_disables_model_routing_for_strong_and_weak(tmp_path):
+    """#418: an explicit claim_order ('hardest', 'easiest', etc.) disables model routing wholly: neither strong-model
+    escalation nor weak-model abandonment filtering overrides the owner's order."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    strong, _ = net.local_agent("claude-opus-1")
+    weak, _ = net.local_agent("opencode-beam-free-1")
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": "rom", "claim_order": "hardest"}))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "tiny_escalated", 16, 4, "open", "a", 5))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "huge_escalated", 4800, 1200, "open", "a", 5))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "medium_fresh", 400, 100, "open", "a", 0))
+        for agent, won in ((strong, 15), (weak, 2)):
+            for i in range(20):
+                db.execute("INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
+                           (pid, agent.id, "claim", f"old_{agent.id}_{i}", time.time()))
+            for i in range(won):
+                db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,matched_agent_id) "
+                           "VALUES(?,?,?,?,?,?,?)", (pid, f"won_{agent.id}_{i}", 40, 10, "matched", "a", agent.id))
+    # Weak model is not filtered away from huge_escalated under claim_order="hardest".
+    assert net.claim_row(weak, "game", None, "easiest")["name"] == "huge_escalated"
+    # Strong model is not pulled to tiny_escalated either.
+    assert net.claim_row(strong, "game", None, "easiest")["name"] == "medium_fresh"
+
+
+@pytest.mark.parametrize("claim_order", ["", "easiest"])
+def test_functions_with_null_n_insns_sort_last_in_easiest_and_smallest(tmp_path, claim_order):
+    """Functions without a recorded instruction count sort last in both default easiest and strict Smallest first."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    config = {"kind": "rom"}
+    if claim_order:
+        config["claim_order"] = claim_order
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path), json.dumps(config))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit) VALUES(?,?,?,?,?,?)",
+                   (pid, "unsized", 40, None, "open", "a"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit) VALUES(?,?,?,?,?,?)",
+                   (pid, "known", 40, 10, "open", "a"))
+    first, _ = net.local_agent("a1")
+    second, _ = net.local_agent("a2")
+    assert net.claim_row(first, "game", None, "easiest")["name"] == "known"
+    assert net.claim_row(second, "game", None, "easiest")["name"] == "unsized"
+
+
+def test_starred_priority_skips_zero_byte_released_and_not_c_functions(tmp_path):
+    """Automatic priority pickup applies the same eligibility guards as the normal queue: it skips 0-byte
+    functions, functions the agent marked not_c, and functions the agent released in this run."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    agent, _ = net.local_agent("helper-1")
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": "rom", "priority": ["empty", "vetoed", "just_released", "ok"]}))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "empty", 0, 1, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "vetoed", 40, 10, "open", "a", json.dumps({"not_c": {"helper-1": {"why": "asm"}}})))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "just_released", 40, 10, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "ok", 40, 10, "open", "a", "{}"))
+        net._event(db, pid, agent.id, "release", "just_released")
+    assert net.claim_row(agent, "game", None, "easiest")["name"] == "ok"
+
+
+def test_starred_priority_falls_through_to_normal_queue_when_all_filtered(tmp_path):
+    """When every starred function is filtered out, claiming falls through to the normal unstarred queue."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    agent, _ = net.local_agent("helper-1")
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": "rom", "priority": ["empty", "vetoed", "just_released"]}))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "empty", 0, 1, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "vetoed", 40, 10, "open", "a", json.dumps({"not_c": {"helper-1": {"why": "asm"}}})))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "just_released", 40, 10, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "fallback", 40, 10, "open", "a", "{}"))
+        net._event(db, pid, agent.id, "release", "just_released")
+    assert net.claim_row(agent, "game", None, "easiest")["name"] == "fallback"

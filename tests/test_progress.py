@@ -465,13 +465,16 @@ def test_an_invalid_merged_rename_does_not_write_the_manifest(project):
 def test_a_failed_edited_match_keeps_the_last_match_as_a_best_backup(project):
     net, folder, _ = project
     with net.store.tx() as db:
-        db.execute("UPDATE functions SET status='matched',matched_source='known match',matched_at=1 WHERE name='f'")
+        db.execute("UPDATE functions SET status='matched',matched_source='the known match',matched_at=1 "
+                   "WHERE name='f'")
     net.progress.sync("game", force=True)
     path = folder / "src/f.c"
+    # The edit's size differs from the synced file's on every platform (Windows writes "\n" as "\r\n"): a same-size
+    # rewrite in the sync's clock tick would keep the file's stats, and this test is not about that.
     path.write_text("compile error", encoding="utf-8")
     net.progress.sync("game", force=True)
     fn = net._function("f", "game")
-    assert fn["status"] == "open" and fn["best_source"] == "known match"
+    assert fn["status"] == "open" and fn["best_source"] == "the known match"
     assert path.read_text() == "compile error"
 
 
@@ -810,9 +813,10 @@ def test_a_best_attempt_can_be_edited_and_deleted(project):
     path = folder / "best/f.c"
     path.write_text("first attempt", encoding="utf-8")
     net.progress.sync("game", force=True)
-    path.write_text("worse attempt", encoding="utf-8")
+    # A different size from the first attempt: a same-size rewrite in one Windows clock tick would keep its stats.
+    path.write_text("a worse attempt", encoding="utf-8")
     net.progress.sync("game", force=True)
-    assert net._function("f", "game")["best_source"] == "worse attempt"
+    assert net._function("f", "game")["best_source"] == "a worse attempt"
     path.unlink()
     net.progress.sync("game", force=True)
     assert net._function("f", "game")["best_source"] is None
@@ -1094,6 +1098,95 @@ def test_two_overlays_at_one_address_keep_their_rows_and_matches_on_the_first_sy
     net.progress.sync(slug, force=True)
     assert [dict(row) for row in net.store.all(
         "SELECT name,vram,unit,status,matched_source FROM functions WHERE project_id=? ORDER BY name", pid)] == snapshot
+
+
+@pytest.mark.parametrize("kind", ["best", "matched"])
+def test_an_overlay_split_landing_on_another_overlays_address_survives_first_sync(tmp_path, kind):
+    """#169: a split in one overlay can land on an address another overlay already uses; the first sync must keep
+    the new tail in the layout and must not try to rejoin it across the stale parent entry in the folder."""
+    net, pid = _overlay_project(tmp_path)
+    with net.store.tx() as db:
+        db.execute("DELETE FROM functions WHERE project_id=?", (pid,))
+        for name, address, size, unit in (
+            ("ovl_a_func", 0x1000, 16, "ovl_a"),
+            ("ovl_b_func", 0x0FF0, 32, "ovl_b"),
+        ):
+            function = split.RomFunction(name, address, address - 0x0FF0, "", [
+                split.AsmLine(address, address, 0x24020001, "addiu", "$v0, $zero, 1")], Path("unused.s"))
+            db.execute("INSERT INTO functions(project_id,name,vram,size,n_insns,status,unit,asm) "
+                       "VALUES(?,?,?,?,1,'open',?,?)", (pid, name, address, size, unit, net._asm_source(function)))
+    net.reader = lambda proj: lambda address, n: b"\0\0\0\1"  # non-zero gap between the split pieces
+    saves.save(net, "game")
+
+    # Simulate an agent splitting ovl_b_func into a shorter head (leaving a 4-byte gap) and a tail at 0x1000,
+    # the address ovl_a_func already uses in the saved folder's layout.
+    tail_src = "int ovl_b_tail(void) { return 2; }\n"
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET size=12 WHERE project_id=? AND name='ovl_b_func'", (pid,))
+        tail_fn = split.RomFunction("ovl_b_tail", 0x1000, 0x10, "", [
+            split.AsmLine(0x10, 0x1000, 0x24020002, "addiu", "$v0, $zero, 2")], Path("unused.s"))
+        db.execute("INSERT INTO functions(project_id,name,vram,size,n_insns,status,unit,asm,matched_source,"
+                   "best_source,best_score,matched_at) VALUES(?, 'ovl_b_tail', ?, 16, 1, ?, 'ovl_b', ?, ?, ?, ?, ?)",
+                   (pid, 0x1000, kind if kind == "matched" else "open", net._asm_source(tail_fn),
+                    tail_src if kind == "matched" else None, tail_src, 0 if kind == "matched" else 10,
+                    time.time() + 10 if kind == "matched" else None))
+        db.execute("DELETE FROM progress_state WHERE project_id=?", (pid,))
+
+    def attempt(agent, name, source, slug):
+        matched = name == "ovl_b_tail" and kind == "matched" and source == tail_src
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status=?,matched_source=?,best_source=?,best_score=? "
+                       "WHERE project_id=? AND name=?",
+                       ("matched" if matched else "open", source if matched else None, source,
+                        0 if matched else 10, pid, name))
+        return {"matched": matched}
+
+    net.attempt = attempt
+    net.progress = Progress(net)
+    net.progress.sync("game", force=True)
+
+    folder = saves.default_folder(net, "game")
+    saved_manifest = json.loads((folder / saves.MANIFEST).read_text())
+    names = [entry["name"] for entry in saved_manifest["layout"]]
+    assert {"ovl_a_func", "ovl_b_func", "ovl_b_tail"} <= set(names)
+    source_dir = "src" if kind == "matched" else "best"
+    assert (folder / source_dir / "ovl_b_tail.c").read_text(encoding="utf-8") == tail_src
+    rows = {r["name"]: (r["vram"], r["size"], r["unit"], r["status"])
+            for r in net.store.all("SELECT name,vram,size,unit,status FROM functions WHERE project_id=?", pid)}
+    assert rows == {
+        "ovl_a_func": (0x1000, 16, "ovl_a", "open"),
+        "ovl_b_func": (0x0FF0, 12, "ovl_b", "open"),
+        "ovl_b_tail": (0x1000, 16, "ovl_b", "matched" if kind == "matched" else "open"),
+    }
+
+
+@pytest.mark.parametrize("kind", ["best", "matched"])
+def test_a_renamed_function_on_first_sync_does_not_leave_an_orphan_source_in_pending(project, kind):
+    """#169: when a first sync skips a DB layout entry because the folder renamed that address, it must not still
+    stage that skipped function's src/ or best/ file into pending (which fails manifest validation)."""
+    net, folder, _ = project
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status=?,matched_source=?,best_source=?,best_score=?,matched_at=? "
+                   "WHERE name='f'",
+                   ("matched" if kind == "matched" else "open",
+                    "good db source" if kind == "matched" else None,
+                    "db source",
+                    0 if kind == "matched" else 10,
+                    time.time() + 10 if kind == "matched" else None))
+        db.execute("DELETE FROM progress_state WHERE project_id=(SELECT id FROM projects WHERE slug='game')")
+    data = json.loads((folder / saves.MANIFEST).read_text())
+    data["layout"][0]["name"] = "f_renamed"
+    (folder / saves.MANIFEST).write_text(json.dumps(data), encoding="utf-8")
+    (folder / "src/f.c").unlink(missing_ok=True)
+    (folder / "best/f.c").unlink(missing_ok=True)
+
+    net.progress = Progress(net)
+    net.progress.sync("game", force=True)
+
+    saved_names = [entry["name"] for entry in json.loads((folder / saves.MANIFEST).read_text())["layout"]]
+    assert "f_renamed" in saved_names and "f" not in saved_names
+    assert not (folder / "src/f.c").exists()
+    assert not (folder / "best/f.c").exists()
 
 
 def test_a_layout_that_cannot_be_applied_changes_neither_database_nor_folder(tmp_path):

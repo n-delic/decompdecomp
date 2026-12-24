@@ -38,6 +38,14 @@ def setup(tmp_path):
     return net
 
 
+def edit_header(net, header):
+    """A header edit as the app makes one: a new version, the old rows left as they were."""
+    with net.store.tx() as db:
+        pid = net.project_row("game")["id"]
+        db.execute("INSERT INTO context_versions(project_id,version,header,created_at) VALUES(?,?,?,0)",
+                   (pid, net._next_version(db, pid), header))
+
+
 @pytest.mark.parametrize("minutes,variants", [(0, 10), (121, 10), (True, 10), (1, 0), (1, 1_000_001), (1, 1.5)])
 def test_search_rejects_invalid_budgets(tmp_path, minutes, variants):
     net = setup(tmp_path)
@@ -116,8 +124,7 @@ def test_duplicate_misses_and_compile_failures_do_not_spend_more_compiles(tmp_pa
         search._score(agent, proj, fn, source, 40, None)
     assert len(calls) == search.tested == 2
     assert search.skipped == 2
-    with net.store.tx() as db:
-        db.execute("UPDATE context_versions SET header='new header'")
+    edit_header(net, "new header")
     search._score(agent, proj, fn, "candidate", 40, None)
     assert search.tested == 3  # changed inputs invalidate the earlier result
 
@@ -133,8 +140,7 @@ def test_baseline_rebases_a_stale_score_and_blocks_changed_inputs(tmp_path, monk
     assert search.baseline(agent, proj, fn, None) == 80
     assert net._function("f", "game")["best_score"] == search.starting_score == 80
     assert search.tested == 1
-    with net.store.tx() as db:
-        db.execute("UPDATE context_versions SET header='changed'")
+    edit_header(net, "changed")
     with pytest.raises(deep_permuter.SearchLimit, match="header or target changed"):
         search._score(agent, proj, fn, "candidate", 80, None)
     assert search.tested == 1
@@ -254,7 +260,8 @@ def test_real_compile_input_changes_still_stop_the_search(tmp_path, monkeypatch,
             config["compiler"] = {"toolchain":"different","flags":["-O2"]}
             db.execute("UPDATE projects SET config=?",(json.dumps(config),))
         elif field == "header":
-            db.execute("UPDATE context_versions SET header='typedef int Changed;'")
+            db.execute("INSERT INTO context_versions(project_id,version,header,created_at) "
+                       "VALUES(?,2,'typedef int Changed;',0)", (proj["id"],))
         else:
             db.execute("UPDATE functions SET target=?",(b"different target",))
     with pytest.raises(deep_permuter.SearchLimit,match="Compiler, header or target changed"):
@@ -385,3 +392,51 @@ def test_the_automatic_permuters_claim_between_turns_is_waited_out(tmp_path, mon
 def test_deep_searches_leave_a_worker_for_the_rest(monkeypatch, cores, searches):
     monkeypatch.setattr(deep_permuter.workers, "WORKERS", cores)
     assert deep_permuter.max_searches() == searches
+
+
+def test_a_search_writes_its_claim_once_not_for_every_variant(tmp_path, monkeypatch):
+    """Each variant checks the search still holds its function. Its deadline is fixed, so the hold it wants hardly
+    moves: that's a read, not a database commit (a write to the disk) per compile, millions in a long search."""
+    from decompnet.app.permute import Permuter
+
+    net = setup(tmp_path)
+    agent, _ = net.local_agent(deep_permuter.AGENT)
+    proj, fn = net.project_row("game"), net._function("f", "game")
+    search = deep_permuter.Search(net, 10, 100, Log())
+    monkeypatch.setattr(Permuter, "_score", lambda *args: 40)
+    assert search._hold(agent, fn)
+    try:
+        held = net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"]
+        writes = []
+        tx = net.store.tx
+        monkeypatch.setattr(net.store, "tx", lambda *a, **k: writes.append(1) or tx(*a, **k))
+        for n in range(20):
+            assert search._score(agent, proj, fn, f"candidate {n}", 40, None) == 40
+        assert not writes and search.tested == 20
+        assert net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"] == held
+        with tx() as db:  # a hold that ran short is written again
+            db.execute("UPDATE claims SET expires_at=?", (time.time() + 30,))
+        assert search._renew(agent, fn) and len(writes) == 1
+        assert net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"] > time.time() + 500
+    finally:
+        search._let_go(agent, fn)
+
+
+def test_a_variants_checks_name_the_header_without_reading_it(tmp_path, monkeypatch):
+    """Before and after each compile the search checks its inputs haven't changed. The header is named by its unit and
+    version from the index: its text, megabytes in a busy project, is read only for the compile itself."""
+    from decompnet.app.permute import Permuter
+
+    net = setup(tmp_path)
+    edit_header(net, "typedef int Big;" * 1000)
+    agent, _ = net.local_agent(deep_permuter.AGENT)
+    proj, fn = net.project_row("game"), net._function("f", "game")
+    search = deep_permuter.Search(net, 10, 100, Log())
+    monkeypatch.setattr(Permuter, "_score", lambda *args: 40)
+    seen = []
+    net.store._reader().set_trace_callback(seen.append)
+    for n in range(3):
+        assert search._score(agent, proj, fn, f"candidate {n}", 40, None) == 40
+    net.store._reader().set_trace_callback(None)
+    headers = [q for q in seen if "FROM context_versions" in q]
+    assert len(headers) == 6 and all(q.startswith("SELECT unit,version FROM") for q in headers), headers
