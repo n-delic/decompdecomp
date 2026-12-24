@@ -174,6 +174,25 @@ function renderSessions(sessions) {
   });
 }
 $("helperLogClose").onclick = () => { S.logFor = null; renderLog(); renderSessions(S.sessions || []); $("feedTitle").focus(); };
+$("helperLogClear").onclick = async () => {
+  const sid = S.logFor, gen = S.gen;
+  if (!sid) return;
+  const button = $("helperLogClear");
+  button.disabled = true;
+  try {
+    const res = await api("/api/agents/clear-log", { method: "POST", body: { id: sid } });
+    if (gen !== S.gen) return;
+    const seq = Number(res && res.seq) || 0;
+    const cleared = (S.clearedSeq[sid] = Math.max(S.clearedSeq[sid] || 0, seq));
+    S.seq[sid] = Math.max(S.seq[sid] || 0, cleared);
+    S.feeds[sid] = (S.feeds[sid] || []).filter((f) => f.seq > cleared);
+    if (S.logFor === sid) renderLog();
+  } catch (e) {
+    if (gen === S.gen) toast(esc(e.message), "err");
+  } finally {
+    if (gen === S.gen && S.logFor === sid) button.disabled = !(S.feeds[sid] || []).length;
+  }
+};
 $("stopAll").onclick = async () => {
   await api("/api/agents/stop", { method: "POST", body: { slug: S.slug } }).catch((e) => toast(esc(e.message), "err"));
   toast("Stopping every agent on this project.");
@@ -798,28 +817,33 @@ function logLine(f, fresh) {
 }
 function renderLog() {
   const s = (S.sessions || []).find((x) => x.id === S.logFor);
-  $("activity").hidden = !!s; $("thoughts").hidden = !s; $("helperLogClose").hidden = !s;
+  $("activity").hidden = !!s; $("thoughts").hidden = !s; $("helperLogActions").hidden = !s;
   $("feedTitle").textContent = s ? `What ${s.label} said and did` : "What's happening";
   $("feedHint").textContent = s ? "its own words, its thinking and the tools it called, newest first" : "every agent's work on this game, newest first";
   if (!s) return;
+  const feed = S.feeds[s.id] || [];
+  $("helperLogClear").disabled = !feed.length;
   const list = $("thoughts");
   list.innerHTML = "";
-  for (const f of S.feeds[s.id] || []) list.prepend(logLine(f, false));
-  if (!list.children.length) list.innerHTML = `<li class="placeholder"><time></time><span class="muted">Nothing since decompdecomp started. What it says and does shows here as it works.</span></li>`;
+  for (const f of feed) list.prepend(logLine(f, false));
+  if (!list.children.length) list.innerHTML = `<li class="placeholder"><time></time><span class="muted">Nothing to show yet. What it says and does shows here as it works.</span></li>`;
 }
 /* The live poll's new lines of every helper's log (the name is from when they all went into one list). */
 function addThoughts(sessions, first) {
   if (first) S.feeds = {};  // a project opened again: the app sends each helper's whole log once more
   for (const s of sessions) {
-    if (!s.feed.length) continue;
+    const minSeq = S.clearedSeq[s.id] || 0;
+    const fresh = s.feed.filter((f) => f.seq > minSeq);
+    if (!fresh.length) continue;
     const kept = (S.feeds[s.id] ||= []);
-    kept.push(...s.feed);
+    kept.push(...fresh);
     kept.splice(0, Math.max(0, kept.length - FEED_KEEP));
     if (s.id !== S.logFor || first) continue;
     const list = $("thoughts");
     list.querySelector(".placeholder")?.remove();
-    for (const f of s.feed) list.prepend(logLine(f, true));
+    for (const f of fresh) list.prepend(logLine(f, true));
     while (list.children.length > FEED_KEEP) list.lastChild.remove();
+    $("helperLogClear").disabled = false;
   }
   if (first) renderLog();
 }

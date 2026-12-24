@@ -472,6 +472,14 @@ def test_manual_mcp_connections_handle_failed_project_loads():
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_clearing_one_helpers_log_leaves_others_and_ignores_stale_polls():
+    """#414: the Clear log button next to Back to everything clears only the selected helper's output log."""
+    if NODE is None:
+        pytest.skip("needs node")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_agent_log.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_unmatch_button_is_human_only_and_guarded():
     root = Path(__file__).resolve().parent.parent / "src" / "decompnet" / "app"
     routes_src = (root / "routes" / "projects.py").read_text(encoding="utf-8")

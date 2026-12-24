@@ -1559,3 +1559,55 @@ def test_an_api_helper_asks_its_model_for_the_effort_it_was_given(tmp_path, monk
         s.stop = Quick()
         m._run(s)
         assert sent[-1].get("reasoning_effort") == effort  # none at all without one: the model's default
+
+
+def test_clear_feed_clears_only_one_helper_and_keeps_seq_monotonic(tmp_path):
+    """#414: clearing one helper's output log empties its feed without touching other helpers, last_message, or seq."""
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    first = m._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    second = m._record("game", "api", "api-two-1", "two #1", {"model": "m"})
+    first.push("info", "session 1 started")
+    first.push("text", "last words")
+    second.push("info", "other helper line")
+
+    cleared = m.clear_feed(first.id)
+    assert cleared == 2
+    assert first.snapshot(0)["feed"] == []
+    assert first.last_message == "last words"
+    assert [f["text"] for f in second.snapshot(0)["feed"]] == ["other helper line"]
+
+    first.push("info", "session 2 started")
+    newer = first.snapshot(cleared)["feed"]
+    assert [(f["seq"], f["text"]) for f in newer] == [(3, "session 2 started")]
+    assert first.snapshot(0)["feed"] == newer
+
+    with pytest.raises(ValueError, match="no such helper"):
+        m.clear_feed("9999")
+
+
+def test_clear_log_route_clears_one_helpers_feed(tmp_path):
+    """#414: POST /api/agents/clear-log clears the selected helper's in-memory feed and returns its cleared seq."""
+    from starlette.testclient import TestClient
+
+    from decompnet.app import server, window
+
+    net = _game(tmp_path)
+    mcp, manager, security, _quit = server.build(net, tmp_path, 6474, "test-secret")
+    app = mcp.streamable_http_app(transport_security=security, host="127.0.0.1")
+    first = manager._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    second = manager._record("game", "api", "api-two-1", "two #1", {"model": "m"})
+    first.push("info", "old session line")
+    second.push("info", "keep this line")
+
+    headers = {"User-Agent": f"{window.TOKEN_AGENT}test-secret", "X-Decomp": "1"}
+    with TestClient(app, base_url="http://127.0.0.1:6474") as client:
+        res = client.post("/api/agents/clear-log", json={"id": first.id}, headers=headers)
+        assert res.status_code == 200
+        assert res.json() == {"ok": True, "seq": 1}
+        assert first.snapshot(0)["feed"] == []
+        assert [f["text"] for f in second.snapshot(0)["feed"]] == ["keep this line"]
+
+        missing = client.post("/api/agents/clear-log", json={"id": "9999"}, headers=headers)
+        assert missing.status_code == 400
+        assert "no such helper" in missing.json()["error"]
