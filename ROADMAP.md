@@ -47,7 +47,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Range checks: a range applies after its neighbours confirm it | ✓ | ✓ | ✓ | — | — | ✓ | ✓ (the judge only) | ✓ from scratch: per source file; else the project's build | ✓ over source files | ✓ | ✓ from scratch: per source file; else the project's build | — |
 | C++ classes from the code (`get_class`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ (named by RTTI where the program has it) | ✓ (RTTI where the program has it) | — | — |
 | Struct layouts from loads and stores (`guess_struct`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ | ✓ | — | — |
-| Processor observations in briefs and compile feedback (stack frames, register chains, blocks, return paths) | ✓ | ✓ (not run on a PS1 game yet) | ✓ | — | — | ✓ (not run on a PSP game yet) | — | — | — | — | — | MIPS projects (objdiff's rows read as the ROM judge's; no argument-register shifts) |
+| Processor observations in briefs and compile feedback (both: blocks, return paths; where there is a diff: stack frames, register chains, branch destinations, delay slots) | ✓ | ✓ (not run on a PS1 game yet) | ✓ | — | — | ✓ (not run on a PSP game yet) | — | — | — | — | — | MIPS projects (objdiff's rows read as the ROM judge's; no argument-register shifts) |
 | The game's own debug symbols: names, types, prototypes | — | — | ✓ symbol table, STABS, DWARF 1; the compiler of each object file | names (types and prototypes: —) | — | ✓ symbol table, DWARF 1 | — | — | ✓ PDB (Visual C++ 6.0's PDB 2.0, MSF 7.00), linker map, COFF symbols (64-bit games': untested) | — (an XBE has none) | — | — |
 | Twins across your games | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | ✓ (between project-mode games; not run on two GameCube games yet) | ✓ (between PC projects) | ✓ (as PC's; not run on two Xbox games yet) | ✓ (between project-mode games; not run on two DS games yet) | — |
 | Named Claude accounts, assigned per helper; recorded usage per account | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -79,7 +79,8 @@ Where to start on a gap:
 - **Processor observations** (`arch/advice.py`) read MIPS only: PowerPC, x86 and ARM need their own stack-frame,
   register-chain, block and return-path readers (the `Arch` fields `stack_layout`, `repair_search_hints`,
   `instruction_regions`, `source_return_paths`). In project mode the argument-register shift reader has no candidate
-  and target bytes to compare: objdiff gives the diff as text.
+  and target bytes to compare: objdiff gives the diff as text. A public decomp whose files name no console (no Splat
+  config with a `platform`, `ForkProject.detect_platform`) gets none: its `objdiff.json` could say.
 - **C++ method drafts on N64 and PS1 (#232).** Their packed compilers build C only, so their briefs keep m2c's C
   instead of a `Class::method` draft that can never compile. Packing a C++-capable build (its `cc1plus`) and marking
   it `cplusplus` in `toolchains.toml` would give them method drafts, as the PS2's compilers already do.
@@ -135,12 +136,15 @@ Where to start on a gap:
 
 ## Recently done
 
-- **MIPS processor observations** in ROM and MIPS project-mode briefs and compile feedback: stack-frame and
-  saved-register shifts, register mismatch chains, delay-slot/control-flow observations, and bounded return paths.
+- **MIPS processor observations** (`arch/advice.py`). Briefs and compile feedback, in ROM and project mode, give the
+  target's control-flow blocks and what reaches the return register at each return. Compile feedback adds what the diff's
+  mismatches have in common: stack-frame and saved-register shifts, register mismatch chains, branches that go
+  elsewhere, a change in a delay slot. A project brief has those too, for the build as it is; a ROM brief has no diff
+  to read them from. ROM feedback also describes consistent argument-register shifts, which need both versions' bytes.
   Project mode reads objdiff's rows as the ROM judge's (registers, register and stack-offset differences, branch
-  destinations from the function's start). Raw ROM comparisons can also describe consistent argument-register
-  position shifts. These readers supply
-  advisory evidence through `Arch`; they do not edit source, infer a C ABI, change scores or accept a match.
+  destinations from the function's start). A function with a jump table, or a branch whose destination can't be told,
+  gets no block or return line. These readers supply advisory evidence through `Arch`; they do not edit source, infer
+  a C ABI, change scores or accept a match.
 
 - **PC games built with whole-program optimisation (/GL, /LTCG).** A 32-bit PC game whose compiled files were built
   with /GL (counted from the Rich header, or said by the import's LTCG question) starts and builds in harness mode

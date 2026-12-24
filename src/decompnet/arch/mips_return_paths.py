@@ -1,120 +1,96 @@
-"""Bounded MIPS return-register paths, including delay slots; hypotheses, never C contracts."""
-import re
+"""Which instruction last wrote $v0 on each path to a MIPS function's returns, delay slots included.
+
+Register state only: a function returning void leaves scratch values in $v0 too, so this never says what the C returns.
+"""
+
 from collections import deque
 
 from . import mips_regions as flow
-from .mips_returns import instructions
 
-LIMIT = 4096
-
-
-def graph(asm):
-    rows=instructions(asm)
-    if not rows or len(rows)>8192:return None
-    labels={};addresses={};index=0
-    for line in asm.splitlines():
-        label=re.fullmatch(r'\s*([.$\w]+):\s*',line)
-        if label:labels[label[1]]=index
-        address=re.search(r'/\*\s*[0-9A-Fa-f]+\s+([0-9A-Fa-f]{8})\s+[0-9A-Fa-f]{8}\s*\*/',line)
-        if address:addresses[int(address[1],16)]=index;index+=1
-    destinations={};delays=set()
-    for i,row in enumerate(rows):
-        parts=row.split()
-        if not parts:return None
-        op=parts[0]
-        if op in {'eret','deret','syscall','teq','tne','tge','tlt'}:return None
-        if op=='jr' and not re.fullmatch(r'jr\s+\$ra',row):return None
-        if op in flow.CONDITIONAL|flow.CALLS|flow.JUMPS:
-            if i+1>=len(rows):return None
-            delays.add(i+1)
-        if op in flow.CONDITIONAL|{'b','j'}:
-            dest=row.replace(',',' ').split()[-1]
-            target=labels.get(dest)
-            if target is None:
-                try:target=addresses.get(int(dest,0))
-                except ValueError:return None
-            if target is None or target>=len(rows):return None
-            destinations[i]=target
-        elif op.startswith(('b','j')) and op not in flow.CALLS|flow.JUMPS|{'break'}:return None
-        if op in flow.CALLS-{'jal','jalr','bal'}:return None
-    if set(destinations.values())&delays:return None
-    if any(rows[i].split()[0] in flow.CONDITIONAL|flow.CALLS|flow.JUMPS|{'break'} for i in delays):return None
-    return rows,destinations
+MAX_STATES = 4096  # (instruction, definition) pairs walked before giving up on a function with too many paths
+RETURN_REGISTER = "v0"
+UNKNOWN = -1  # $v0 as the caller left it, or as a call or an instruction this doesn't read may have
+_WRITES = flow.ALU | flow.LOADS | {"mfc1", "cfc1"}
+_KEEPS = flow.TRANSFERS | flow.STORES | {"nop", "mtc1", "mult", "multu", "div", "divu", "mthi", "mtlo"}
+_PLAIN_CALLS = {"jal", "jalr", "bal"}  # the others call only when a condition holds
 
 
-def transfer(origin, row, index):
-    op=row.split()[0];regs=re.findall(r'\$(\w+)',row)
-    if op in flow.ALU|flow.LOADS|{'mfc1','cfc1'}:
-        if regs and regs[0]=='v0':return index
-    elif op not in flow.CONDITIONAL|flow.CALLS|flow.JUMPS|flow.STORES|{'nop','mtc1','mult','multu','div','divu','mthi','mtlo'}:
-        return -1  # unknown implicit clobber
-    return origin
+def graph(targets: list[str], function: str | None = None, start: int = 0) -> dict[int, int | str] | None:
+    """Each branch's and jump's destination (an instruction's number, or flow.LEAVES for a tail call), or None when
+    the paths can't be followed."""
+    if not targets or len(targets) > flow.MAX_INSTRUCTIONS:
+        return None
+    destinations, delay_slots = {}, set()
+    for i, text in enumerate(targets):
+        op = flow.opcode(text)
+        if (not op or op in flow.TRAPS or op in flow.CALLS - _PLAIN_CALLS
+                or op[0] in "bj" and op not in flow.TRANSFERS | {"break"}):
+            return None
+        if op == "jr" and flow.registers(text) != ["ra"]:
+            return None
+        if op not in flow.TRANSFERS:
+            continue
+        if i + 1 >= len(targets):
+            return None
+        delay_slots.add(i + 1)
+        if op in flow.CONDITIONAL | {"b", "j"}:
+            goes = flow.destination_index(text, len(targets), function, start)
+            if goes is None:
+                return None
+            destinations[i] = goes
+    if set(destinations.values()) & delay_slots:
+        return None
+    if any(flow.opcode(targets[i]) in flow.TRANSFERS | {"break"} for i in delay_slots):
+        return None
+    return destinations
 
 
-def read(asm, caller='', name=''):
-    decoded=graph(asm)
-    if not decoded:return None
-    rows,destinations=decoded
-    queue=deque([(0,-1)]);seen=set();exits={};branch_values={}
+def transfer(origin: int, text: str, index: int) -> int:
+    """What defines $v0 after instruction `index`, `origin` having defined it before."""
+    op = flow.opcode(text)
+    if op in _WRITES:
+        return index if flow.registers(text)[:1] == [RETURN_REGISTER] else origin
+    return origin if op in _KEEPS else UNKNOWN
+
+
+def read(targets: list[str], function: str | None = None, start: int = 0) -> dict | None:
+    """`exits`: each `jr $ra` a path reaches, with the instructions whose value $v0 may hold there (UNKNOWN among
+    them); `tail_calls`: how many jumps to another function a path reaches, whose returns aren't here. None when the
+    paths can't be followed or none returns."""
+    destinations = graph(targets, function, start)
+    if destinations is None:
+        return None
+    queue, seen = deque([(0, UNKNOWN)]), set()
+    exits: dict[int, set[int]] = {}
+    tail_calls = set()
     while queue:
-        position,origin=queue.popleft()
-        if (position,origin) in seen:continue
-        seen.add((position,origin))
-        if len(seen)>LIMIT or position>=len(rows):return None
-        op=rows[position].split()[0]
-        if op=='break':continue  # traps terminate; they are not C-return paths
-        if op in flow.CONDITIONAL|flow.CALLS|flow.JUMPS:
-            delayed=transfer(origin,rows[position+1],position+1)
-            if op=='jr':exits.setdefault(position,set()).add(delayed)
-            elif op in flow.CALLS:queue.append((position+2,-1))
-            elif op in {'b','j'}:queue.append((destinations[position],delayed))
-            else:
-                branch_values.setdefault(position,set()).add(origin)
-                queue.append((destinations[position],delayed))
-                likely=op.endswith('l')
-                queue.append((position+2,origin if likely else delayed))
-        else:queue.append((position+1,transfer(origin,rows[position],position)))
-    if not exits:return None
-    guarded=[]
-    for branch,target in destinations.items():
-        match=re.fullmatch(r'(bgtz|blez)\s+\$v0,\s*(\S+)',rows[branch])
-        if not match or target<=branch or not branch_values.get(branch) or -1 in branch_values[branch]:continue
-        if transfer(branch,rows[branch+1],branch+1)!=branch:continue
-        position=target;valid=False
-        for _ in range(64):
-            if position>=len(rows):break
-            op=rows[position].split()[0]
-            if op=='jr':
-                valid=transfer(branch,rows[position+1],position+1)==branch
-                break
-            if op in flow.CONDITIONAL|flow.CALLS|flow.JUMPS|{'break'}:break
-            if transfer(branch,rows[position],position)!=branch:break
-            position+=1
-        if valid:guarded.append(dict(instruction=branch,condition='> 0' if match[1]=='bgtz' else '<= 0',exit=position))
-    return dict(register='v0',bits=32,truncated=len(exits)>8 or any(len(v)>8 for v in exits.values()),exits=[dict(instruction=i,definitions=sorted(v)[:8],ambiguous=len(v)>1) for i,v in sorted(exits.items())][:8],
-                guarded_exits=guarded[:4],caller_uses=caller_use(caller,name) if caller and name else [],
-                note='Reaching definitions and observed direct calls only; scratch results and indirect callers do not establish a defined C return on every path.')
-
-
-def caller_use(asm,name):
-    rows=instructions(asm);out=[]
-    for i,row in enumerate(rows):
-        if not re.fullmatch(r'jal\s+'+re.escape(name),row):continue
-        status='unknown'
-        for at,after in enumerate(rows[i+2:i+66],i+2):
-            op=after.split()[0];regs=re.findall(r'\$(\w+)',after)
-            if op in flow.CALLS:
-                slot=rows[at+1] if at+1<len(rows) else ''
-                parts=slot.split();registers=re.findall(r'\$(\w+)',slot)
-                if not parts or parts[0] not in flow.ALU|flow.LOADS|flow.STORES|{'nop','mtc1'}:break
-                reads=registers[1:] if parts[0] in flow.ALU|flow.LOADS else registers
-                status='consumed' if 'v0' in reads else 'discarded'
-                break
-            if op in flow.CONDITIONAL|flow.STORES|{'mtc1'} and 'v0' in regs:status='consumed';break
-            if op in flow.ALU|flow.LOADS:
-                if 'v0' in regs[1:]:status='consumed';break
-                if regs and regs[0]=='v0':status='discarded';break
-            elif op in flow.JUMPS|flow.CONDITIONAL:break
-            elif op not in flow.STORES|{'nop','mtc1'}:break
-        out.append(dict(call=i,use=status))
-    return out[:8]
+        position, origin = queue.popleft()
+        if (position, origin) in seen:
+            continue
+        seen.add((position, origin))
+        if len(seen) > MAX_STATES or position >= len(targets):
+            return None
+        op = flow.opcode(targets[position])
+        if op == "break":
+            continue  # it traps: not a path to a return
+        if op not in flow.TRANSFERS:
+            queue.append((position + 1, transfer(origin, targets[position], position)))
+            continue
+        delayed = transfer(origin, targets[position + 1], position + 1)
+        after = position + 2
+        if op == "jr":
+            exits.setdefault(position, set()).add(delayed)
+        elif op in flow.CALLS:
+            queue.append((after, UNKNOWN))
+        elif destinations[position] == flow.LEAVES:
+            tail_calls.add(position)
+        else:
+            queue.append((destinations[position], delayed))
+            if op in flow.CONDITIONAL:
+                # a branch-likely that isn't taken skips its delay slot
+                queue.append((after, origin if op.endswith("l") else delayed))
+    if not exits:
+        return None
+    return {"exits": [{"instruction": i, "definitions": sorted(found), "ambiguous": len(found) > 1}
+                      for i, found in sorted(exits.items())],
+            "tail_calls": len(tail_calls)}

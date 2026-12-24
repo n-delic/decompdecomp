@@ -1738,14 +1738,23 @@ def test_project_briefs_and_compiles_get_the_consoles_processor_observations(for
     net.release(agent, name, "testing processor observations", slug)
     assert not res["matched"] and "Processor observations (advisory" in res["text"], res["text"]
     assert "control-flow blocks" in res["text"], res["text"]
+    assert "Observed 1 return site(s)" in res["text"], res["text"]
     proj = net.project_row(slug)
+    config = Path(proj["root"]) / "splat.yaml"
     cfg = json.loads(proj["config"])
     with net.store.tx() as db:
         db.execute("UPDATE projects SET config=? WHERE id=?",
                    (json.dumps({k: v for k, v in cfg.items() if k != "platform"}), proj["id"]))
     try:
         assert "Target assembly" in net.forks.get_function(agent, slug, name)
+        # its Splat config says which console it is (setup() looks again, for one its first step writes)
+        net.forks._platforms.clear()
+        config.write_text("options:\n  platform: n64\nsegments: []\n")
+        text = net.forks.get_function(agent, slug, name)
+        assert text.count("control-flow blocks") == 1 and text.count("Observed 1 return site(s)") == 1, text
     finally:
+        config.unlink(missing_ok=True)
+        net.forks._platforms.clear()
         with net.store.tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
 

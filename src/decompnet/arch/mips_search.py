@@ -1,51 +1,94 @@
-"""Bounded MIPS search clues; displayed rows never authorize register or branch rewrites."""
+"""What a MIPS diff's mismatches have in common: registers swapped in a chain, a branch that goes elsewhere, a change in
+a delay slot. Clues for the next compile; they never say which source change is right."""
+
 import re
 
-REG = re.compile(r'\$[A-Za-z0-9]+\b')
-GPRS = {f'${p}{n}' for p,ns in [('v',range(2)),('a',range(4)),('t',range(10)),('s',range(8))] for n in ns}
-BRANCHES = {'j','b','beq','bne','beqz','bnez','bgtz','blez','bltz','bgez',
-            'beql','bnel','bgtzl','blezl','bltzl','bgezl','bc1t','bc1f','bc1tl','bc1fl'}
+from . import mips_regions as flow
 
-SLOTS = BRANCHES | {'jr','jal','jalr'}
+MAX_ROWS = 16384
+MAX_CHAINS = 4
+MAX_CHAIN_LENGTH = 8  # registers; a longer one is allocation gone another way altogether
+CHAIN_ROWS = range(2, 17)  # one row alone shows no chain; past sixteen, unrelated swaps read as one
+
+_REGISTER = re.compile(r"\$[A-Za-z0-9]+\b")
+# those a compiler allocates: a chain through $sp or $ra isn't an allocation difference
+_ALLOCATED = {f"${kind}{n}" for kind, count in (("v", 2), ("a", 4), ("t", 10), ("s", 8)) for n in range(count)}
+_BRANCHES = flow.CONDITIONAL | {"b", "j"}
+# the markers that make a delay slot worth a look. Not "r" and "s": a register or stack-offset difference has its own
+# line, and every frame difference puts an "s" after `jr $ra`
+_DELAY_SLOT_MARKERS = frozenset("oi<>|")
 
 
-def read(rows):
-    empty=dict(register_chains=[],branch_target=False,delay_slot=False)
-    if not rows or len(rows)>16384 or any(not isinstance(r,(list,tuple)) or len(r)!=3
-            or any(not isinstance(c,str) for c in r) for r in rows):return empty
-    def opcode(text):return text.split()[0] if text.split() else ''
-    # Legacy callers lack a processor argument. Require canonical MIPS register spelling
-    # or its direct-jump opcode so ARM/PPC branch mnemonics do not invent delay slots.
-    if not any(REG.search(text) or opcode(text)=='j' for r in rows for text in r[1:]):return empty
-    target=False;slots=False
-    for side in (1,2):
-        previous=''
-        for marker,left,right in rows:
-            text=(left,right)[side-1]
-            if not text:continue
-            if marker!=' ':
-                slots |= previous in SLOTS and marker in {'o','<','>','|'}
-                if opcode(left) in BRANCHES and opcode(right) in BRANCHES:
-                    target |= left.rsplit(',',1)[-1].split()[-1:] != right.rsplit(',',1)[-1].split()[-1:]
-                elif opcode(text) in BRANCHES:target=True
-            previous=opcode(text)
-    chains=[];run=[]
-    def flush():
-        if not 2<=len(run)<=16:return
-        edges={};reverse={}
-        for _,left,right in run:
-            if REG.sub('$reg',left)!=REG.sub('$reg',right):return
-            for a,b in zip(REG.findall(left),REG.findall(right)):
-                if a==b:continue
-                if a not in GPRS or b not in GPRS or edges.get(a,b)!=b or reverse.get(b,a)!=a:return
-                edges[a]=b;reverse[b]=a
-        for start in sorted(edges.keys()-reverse.keys()):
-            path=[start]
-            while path[-1] in edges and len(path)<=8:
-                path.append(edges[path[-1]])
-            if 2<=len(path)<=8 and path[-1] not in edges and path not in chains:chains.append(path)
-    for row in rows:
-        if row[0]=='r':run.append(row)
-        else:flush();run=[]
-    flush()
-    return dict(register_chains=chains[:4],branch_target=bool(target),delay_slot=bool(slots))
+def read(rows, function: str | None = None) -> dict:
+    """{"register_chains": [[register, ...]], "branch_target": bool, "delay_slot": bool} of a scored diff's rows."""
+    if (not rows or len(rows) > MAX_ROWS or any(not isinstance(row, (list, tuple)) or len(row) != 3
+            or any(not isinstance(cell, str) for cell in row) for row in rows)):
+        return {"register_chains": [], "branch_target": False, "delay_slot": False}
+    return {"register_chains": _register_chains(rows), "branch_target": _branches_part(rows, function),
+            "delay_slot": _delay_slot_changed(rows)}
+
+
+def _delay_slot_changed(rows) -> bool:
+    for side in (1, 2):
+        previous = ""
+        for row in rows:
+            if not row[side].strip():
+                continue
+            if row[0] in _DELAY_SLOT_MARKERS and previous in flow.TRANSFERS:
+                return True
+            previous = flow.opcode(row[side])
+    return False
+
+
+def _branches_part(rows, function: str | None) -> bool:
+    """Whether two paired branches go to different places. Only a diff that pairs every instruction can say: one
+    missing or extra moves the offsets after it though no branch goes anywhere else, and where it stands among equal
+    neighbours is the diff's guess."""
+    if not all(row[side].strip() for row in rows for side in (1, 2)):
+        return False
+    for marker, target, candidate in rows:
+        if marker == " " or flow.opcode(target) not in _BRANCHES or flow.opcode(candidate) not in _BRANCHES:
+            continue
+        wanted, found = (flow.destination_index(text, len(rows), function) for text in (target, candidate))
+        if wanted is None or found is None:
+            continue
+        if wanted != found or wanted == flow.LEAVES and target.split()[-1] != candidate.split()[-1]:
+            return True
+    return False
+
+
+def _register_chains(rows) -> list[list[str]]:
+    chains, run = [], []
+    for row in [*rows, (" ", "", "")]:  # (the last closes a run that reaches the end)
+        if row[0] == "r":
+            run.append(row)
+            continue
+        chains += [chain for chain in _chains_of(run) if chain not in chains]
+        run = []
+    return chains[:MAX_CHAINS]
+
+
+def _chains_of(run) -> list[list[str]]:
+    """The chains ($t0 is $t1 in yours, $t1 is $t2...) in consecutive register-only rows, when every row agrees on
+    one renaming; a swap that comes back to its start isn't one."""
+    if len(run) not in CHAIN_ROWS:
+        return []
+    renamed, renamed_from = {}, {}
+    for _, target, candidate in run:
+        if _REGISTER.sub("$reg", target) != _REGISTER.sub("$reg", candidate):
+            return []
+        for old, new in zip(_REGISTER.findall(target), _REGISTER.findall(candidate)):
+            if old == new:
+                continue
+            if (old not in _ALLOCATED or new not in _ALLOCATED or renamed.get(old, new) != new
+                    or renamed_from.get(new, old) != old):
+                return []
+            renamed[old], renamed_from[new] = new, old
+    chains = []
+    for first in sorted(renamed.keys() - renamed_from.keys()):
+        chain = [first]
+        while chain[-1] in renamed and len(chain) <= MAX_CHAIN_LENGTH:
+            chain.append(renamed[chain[-1]])
+        if len(chain) <= MAX_CHAIN_LENGTH:
+            chains.append(chain)
+    return chains

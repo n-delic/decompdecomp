@@ -29,6 +29,12 @@ def asm(*lines):
     return '\n'.join(f'/* {i*4:06X} {0x80001000+i*4:08X} 00000000 */ {line}' for i, line in enumerate(lines))
 
 
+def listed(*lines):
+    """A function's instructions as the readers of a target get them, and where it starts."""
+    start, code = advice._listing(asm(*lines))
+    return code, 'f', start
+
+
 def words(values, big=True):
     return b''.join(word.to_bytes(4, 'big' if big else 'little') for word in values)
 
@@ -73,6 +79,30 @@ def test_register_chains_and_delay_slot_mismatches_are_advisory():
     assert not mips_search.read([('|', 'beq label', 'beq other')])['delay_slot']
 
 
+def test_an_operand_changed_in_a_delay_slot_is_pointed_at():
+    """#246 review: `return x + 1` against `return x + 2` differ in the delay slot of `jr $ra`, and got no hint. Register
+    and stack-offset differences have their own lines: every frame difference puts one after `jr $ra`."""
+    after_return = lambda mark, target, yours: mips_search.read(  # noqa: E731
+        [(' ', 'jr $ra', 'jr $ra'), (mark, target, yours)])['delay_slot']
+    assert after_return('i', 'addiu $v0, $a0, 1', 'addiu $v0, $a0, 2')
+    assert not after_return('s', 'addiu $sp, $sp, 0x28', 'addiu $sp, $sp, 0x20')
+    assert not after_return('r', 'move $v0, $a0', 'move $v0, $a1')
+
+
+def test_branch_destinations_differ_only_when_both_branches_land_elsewhere():
+    part = lambda rows, name='f': mips_search.read(rows, name)['branch_target']  # noqa: E731
+    tail = [(' ', 'nop', 'nop'), (' ', 'li $v0, 1', 'li $v0, 1'), (' ', 'jr $ra', 'jr $ra'), (' ', 'nop', 'nop')]
+    assert part([('i', 'beqz $a0, 0x8', 'beqz $a0, 0xc'), *tail])
+    # #246 review: a branch the candidate doesn't have goes nowhere to compare
+    assert not part([('|', 'beqz $a0, 0x8', 'nop'), *tail])
+    assert not part([('<', 'beqz $a0, 0x8', ''), *tail])
+    # an instruction missing before the place both go to moves the offset, not the branch
+    assert not part([('i', 'beqz $a0, 0xc', 'beqz $a0, 0x8'), (' ', 'nop', 'nop'), ('<', 'move $a1, $a0', ''),
+                     *tail[1:]])
+    assert part([('i', 'j g', 'j h'), *tail])
+    # the ROM judge's rows drop where a relocated jump inside the function goes
+    assert not part([('i', 'j f', 'b .L8'), *tail])
+
 @pytest.mark.parametrize('big', [True, False])
 def test_argument_reader_requires_a_consistent_ordinary_register_shift(big):
     before, after = words([0x00808021, 0x03e00008, 0], big), words([0x00a08021, 0x03e00008, 0], big)
@@ -87,27 +117,23 @@ def test_argument_reader_requires_a_consistent_ordinary_register_shift(big):
 
 
 def test_return_paths_distinguish_ambiguous_register_values_and_likely_delay_slots():
-    target = asm('addiu $v0, $a0, 1', 'bgtz $v0, 0x80001014', 'move $a1, $v0',
-                 'li $v0, 3', 'sw $v0, 0($a0)', 'jr $ra', 'nop')
-    paths = mips_return_paths.read(target)
-    assert paths['exits'][0]['definitions'] == [0, 3]
-    assert paths['exits'][0]['ambiguous']
-    assert paths['guarded_exits'][0]['condition'] == '> 0'
-    likely = asm('li $v0, 1', 'beql $a0, $zero, 0x80001014', 'li $v0, 2',
-                 'b 0x80001014', 'nop', 'jr $ra', 'nop')
-    assert mips_return_paths.read(likely)['exits'][0]['definitions'] == [0, 2]
-    assert mips_return_paths.read(target.replace('jr $ra', 'jr $t9')) is None
-    assert mips_return_paths.read(target.replace('0x80001014', 'missing_label')) is None
+    target = ['addiu $v0, $a0, 1', 'bgtz $v0, 0x80001014', 'move $a1, $v0',
+              'li $v0, 3', 'sw $v0, 0($a0)', 'jr $ra', 'nop']
+    paths = mips_return_paths.read(*listed(*target))
+    assert paths['exits'] == [{'instruction': 5, 'definitions': [0, 3], 'ambiguous': True}]
+    likely = listed('li $v0, 1', 'beql $a0, $zero, .L80001014', 'li $v0, 2', 'b .L80001014', 'nop', 'jr $ra', 'nop')
+    assert mips_return_paths.read(*likely)['exits'][0]['definitions'] == [0, 2]
+    assert mips_return_paths.read(*listed(*target[:5], 'jr $t9', 'nop')) is None
+    assert mips_return_paths.read(*listed(target[0], 'bgtz $v0, missing_label', *target[2:])) is None
 
 
-def test_calls_clobber_return_evidence_and_caller_consumption_stays_distinct():
-    assert mips_return_paths.read(asm('jal g', 'li $v0, 3', 'jr $ra', 'nop'))['exits'][0]['definitions'] == [-1]
-    for tail, expected in [('sw $v0, 0($s0)', 'consumed'), ('li $v0, 1', 'discarded'), ('nop', 'unknown')]:
-        assert mips_return_paths.caller_use(asm('jal f', 'nop', tail, 'jr $ra', 'nop'), 'f')[0]['use'] == expected
-    assert mips_returns.result(asm('move $v0, $s0', 'jr $ra', 'nop'))['caller_consumes'] is False
-    assert mips_returns.result(asm('lw $v0, 0($a0)', 'jr $ra', 'nop'))['requires_caller']
-    assert mips_returns.result(asm('jr $ra', 'addiu $v0, $a0, 1'))
-    assert mips_returns.result(asm('jr $ra', 'addu $v0, $a0, $zero'))
+def test_calls_clobber_return_evidence_and_loads_are_told_apart():
+    assert mips_return_paths.read(['jal g', 'li $v0, 3', 'jr $ra', 'nop'])['exits'][0]['definitions'] == [-1]
+    assert mips_returns.result(['jal g', 'li $v0, 3', 'jr $ra', 'nop']) is None
+    assert mips_returns.result(['move $v0, $s0', 'jr $ra', 'nop']) == {'loaded': False}
+    assert mips_returns.result(['lw $v0, 0($a0)', 'jr $ra', 'nop']) == {'loaded': True}
+    assert mips_returns.result(['jr $ra', 'addiu $v0, $a0, 1']) == {'loaded': False}
+    assert mips_returns.result(['jr $ra', 'addu $v0, $a0, $zero']) == {'loaded': False}
 
 
 def test_objdiff_mips_text_gets_register_normalisation_for_advice():
@@ -120,7 +146,7 @@ def test_objdiff_mips_text_gets_register_normalisation_for_advice():
     assert 'within-block register dependencies' in text
     assert '0 explicit within-block' not in text
     assert advice.assembly_lines('mips', 'jr ra\naddiu v0, a0, 1', objdiff=True)
-    assert mips_return_paths.read(asm('jr $ra', '')) is None
+    assert mips_return_paths.read(['jr $ra', '']) is None
 
 
 def test_objdiff_operand_rows_are_sorted_into_register_and_stack_differences():
@@ -197,3 +223,66 @@ def test_objdiff_branch_to_a_symbol_is_left_alone():
     assert advice._objdiff_mips('beqz v0, 272', 0x100) == 'beqz $v0, 0x10'
     rows = [('i', 'j func_00100108', 'j func_00100108x'), (' ', 'nop', 'nop')]
     advice.diff_lines('mips', rows, objdiff=True, addresses=(0x100, 0x100))
+
+
+# if (a) g(); return: `b` is what scoring shows as a label, for the whole operand is the destination
+BRANCHY = [0x10800003, 0x00000000, 0x10000002, 0x24020001, 0x24020002, 0x03E00008, 0x00000000]
+
+
+def test_rom_rows_with_labels_get_their_blocks():
+    """#246 review: scoring writes a `b`'s destination as `.L14`, which the block reader took for unreadable, so ROM
+    feedback had no block line for such a function. Read here from the judge's own rows."""
+    changed = [*BRANCHY[:4], 0x24020003, *BRANCHY[5:]]
+    target, candidate = (FunctionObj('f', 'mips', True, words(code)) for code in (BRANCHY, changed))
+    rows = scoring.diff(target, candidate).rows
+    assert any('.L' in row[1] for row in rows), rows
+    text = '\n'.join(advice.diff_lines('mips', rows, function='f'))
+    assert 'Target partitions into 4 control-flow blocks' in text, text
+    assert 'Observed 1 return site(s); 0 have a single explicit' in text, text
+    assert 'Branch destinations differ' not in text
+
+
+def test_a_relocated_jump_inside_the_function_is_not_a_tail_call():
+    """GCC writes a loop's or an else's jump as `j` with a relocation: the judge's rows name the function itself and
+    drop the offset, objdiff keeps it. Counted as a tail call, it would lose a block and a return path."""
+    code = ['beqz $a0, 0x10', 'nop', 'j %s', 'li $v0, 1', 'li $v0, 2', 'jr $ra', 'nop']
+    shown = lambda jump: [line.replace('%s', jump) for line in code]  # noqa: E731
+    assert mips_regions.read(shown('f'), 'f') is None and mips_return_paths.read(shown('f'), 'f') is None
+    assert mips_regions.read(shown('g')) is None  # whose name isn't known could be the function's
+    assert mips_regions.read(shown('f+0x14'), 'f')['successors'] == {'0': [2, 4], '2': [5], '4': [5], '5': []}
+    assert mips_return_paths.read(shown('f+0x14'), 'f')['exits'][0]['definitions'] == [3, 4]
+    assert mips_regions.read(shown('g+0x14'), 'f') is None
+    # the target's assembly says where it goes, so ROM feedback reads that
+    rows = [('i' if i == 4 else ' ', line, line.replace(', 2', ', 3')) for i, line in enumerate(shown('f'))]
+    assert not any('blocks' in line for line in advice.diff_lines('mips', rows, function='f'))
+    listing = asm('beqz $a0, .L80001010', 'nop', 'j .L80001014', *code[3:])
+    assert any('4 control-flow blocks' in line
+               for line in advice.diff_lines('mips', rows, function='f', assembly=listing))
+
+
+def test_a_tail_call_leaves_the_function_and_the_rest_is_still_read():
+    """#246 review: one `j func_00100108` declined the whole function."""
+    code = ['beqz $a0, 0x10', 'nop', 'j func_00100108', 'nop', 'li $v0, 2', 'jr $ra', 'nop']
+    assert mips_regions.read(code, 'f')['successors'] == {'0': [2, 4], '2': [], '4': []}
+    assert mips_return_paths.read(code, 'f') == {
+        'exits': [{'instruction': 5, 'definitions': [4], 'ambiguous': False}], 'tail_calls': 1}
+    text = '\n'.join(advice.assembly_lines('mips', asm(code[0].replace('0x10', '.L80001010'), *code[1:]), function='f'))
+    assert '3 control-flow blocks' in text and '1 tail call(s) leave the function' in text
+    assert 'Observed 1 return site(s); 1 have' in text
+    assert mips_regions.read(['beqz $a0, func_00100108', 'nop', 'jr $ra', 'nop'], 'f') is None
+
+
+def test_a_jump_table_or_a_place_outside_the_function_declines():
+    """A jump table's targets start blocks nothing here names, and a branch out of the function isn't one inside it."""
+    assert mips_regions.read(['jr $t9', 'nop', 'jr $ra', 'nop'], 'f') is None
+    assert advice.assembly_lines('mips', asm('b .L80001100', 'nop', 'jr $ra', 'nop'), function='f') == []
+    # (objdiff: a destination before the function's own start, which read as one inside it)
+    assert advice._objdiff_mips('b 0x8', 0x100) == 'b -0xf8'
+    assert advice.assembly_lines('mips', 'b 0x8\nnop\njr ra\nnop', objdiff=True, address=0x100, function='f') == []
+    assert advice._objdiff_mips('j f+0x110', 0x100) == 'j f+0x110'
+
+
+def test_an_incomplete_listing_gives_no_observation():
+    listing = asm('move $v0, $s0', 'nop', 'jr $ra', 'nop')
+    assert advice.assembly_lines('mips', listing, function='f')
+    assert advice.assembly_lines('mips', '\n'.join(listing.splitlines()[:1] + listing.splitlines()[2:]), function='f') == []

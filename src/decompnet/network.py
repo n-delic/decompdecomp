@@ -1143,7 +1143,7 @@ class Network:
                       "```c", fn["matched_source"].strip(), "```"]
         assembly = self._asm_text(fn, proj)
         lines += ["", "### Target assembly", "```asm", scoring.compact_asm(assembly), "```"]
-        lines += arch_advice.assembly_lines(proj['arch'], assembly)
+        lines += arch_advice.assembly_lines(proj['arch'], assembly, function=fn['name'])
         lines += self._extra_brief(fn, proj)
         if fn["status"] != "matched":
             if fn["best_source"]:
@@ -1262,7 +1262,8 @@ class Network:
         text = f"{head}\n{d.render()}{warn}"
         relocated = {r[0] for r in json.loads(fn['relocs'])} | {r.offset for r in cand.relocs}
         text += "\n".join(arch_advice.diff_lines(proj['arch'], d.rows, candidate=cand.code,
-                                              target=fn['target'], relocated=relocated, big_endian=bool(proj['big_endian'])))
+                                              target=fn['target'], relocated=relocated, big_endian=bool(proj['big_endian']),
+                                              function=fn['name'], assembly=self._asm_text(fn, proj)))
         if not scratch:
             self.remember_compile(key, agent, fn, text, d.score)
             text += self.same_score_note(fn["id"], agent.id, d.score, source)
