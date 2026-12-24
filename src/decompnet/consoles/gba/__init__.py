@@ -71,6 +71,16 @@ class GameBoyAdvance(Console):
     image_ext = ".gba"
     asm_preamble = '.syntax unified\n.text\n'
 
+    def asset_regions(self, image, *, context=None, check=lambda: None, progress=lambda _: None):
+        from decompassets import gba
+
+        return gba.regions(image, check=check)
+
+    def asset_preview(self, data, asset, selection):
+        from decompassets import gba
+
+        return gba.preview(data, asset, selection)
+
     def sniff(self, head: bytes, file) -> bool:
         from . import header
 

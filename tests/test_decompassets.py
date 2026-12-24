@@ -313,3 +313,22 @@ def test_indexed_archive_texture_reaches_console_preview(monkeypatch):
     result = get('n64').asset_preview(b'x', asset, {'texture': 0})
     assert result['media'] == 'image'
     assert (result['details']['width'], result['details']['height']) == (64, 64)
+
+
+def test_the_gba_console_maps_and_previews_cartridge_assets():
+    """A GBA game showed no unknown bytes only because every unrecognised one was "data": the console had no
+    recognisers."""
+    import struct
+
+    from decompnet.consoles import get
+
+    files = [b'abcd'*4, b'efgh'*2]
+    at, rows = 16+16*len(files), b''
+    for data in files:
+        rows += struct.pack('<4I', 4, at, len(data), 0)
+        at += len(data)
+    image = b'DPAK'+struct.pack('<HH', len(files), 101)+bytes(8)+rows+b''.join(files)
+    console = get('gba')
+    found = console.asset_regions(image)
+    assert [r['kind'] for r in found] == ['container', 'archive file', 'archive file']
+    assert console.asset_preview(image, found[0], {}) is None
