@@ -38,7 +38,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from ... import toolchains
 from ...forks import dtksplits
-from ...forks.project import ForkError, ForkProject, mark_ninja_stale
+from ...forks.project import ForkError, ForkProject, mark_ninja_stale, write_whole
 from ...limits import capped
 from . import GAMECUBE, WII
 
@@ -512,6 +512,88 @@ def file_ranges(root: Path, version: str, source_dir: str) -> dict[str, list[tup
     return out
 
 
+_LIBRARY_LINE = re.compile(r"^(\S+) = \.?(\S+):0x([0-9A-Fa-f]+); // type:function\b(.*)")
+
+
+def library_functions(root: Path, version: str, imported: set[str] | None = None) -> dict[str, str]:
+    """The project's functions decomp-toolkit named from its signatures (dtklib), as symbol -> reason. The names are
+    in the symbols.txt files its split wrote, the program's and every module's (a module often links its own copy of
+    the library, so a name can name a function in several of them): a function whose name the table has is library
+    code, which the game's authors didn't write. `main`, `__init_user`, `OSReport` and `OSPanic` are not in the
+    table: signatures name them, but they are often the game's own. `imported`: only these names count, the ones
+    dtk wrote at the import (imported_functions), so that a name an agent gave since isn't taken for dtk's.
+
+    A file-local function is listed under both names its object can give it: dtk adds the address to a local that
+    another object refers to (`stateBusy_8023FC14`; in a module, `stateBusy_<module id>_text_1A0`) and leaves the
+    others as they are, and which is which changes as files are split."""
+    from . import dtklib
+
+    config = root / "config" / version
+    try:
+        built = json.loads((root / "build" / version / "config.json").read_text(encoding="utf-8"))
+        ids = {m["name"]: m["module_id"] for m in built.get("modules") or []}
+    except (OSError, ValueError, KeyError):  # (not built here yet: a module's locals keep their bare names only)
+        ids = {}
+    out = {}
+    for path in sorted(config.rglob("symbols.txt")):
+        for m in filter(None, map(_LIBRARY_LINE.match, _read(path).splitlines())):
+            name, section, address = m.group(1), m.group(2), int(m.group(3), 16)
+            if name not in dtklib.SIGNATURES or (imported is not None and name not in imported):
+                continue
+            out[name] = why = f"library code: {name} ({dtklib.SIGNATURES[name]}), {dtklib.DTK_WHY}"
+            if "scope:local" not in m.group(4):
+                continue
+            if path.parent == config:
+                out[f"{name}_{address:08X}"] = why
+            elif path.parent.name in ids:
+                out[f"{name}_{ids[path.parent.name]}_{section}_{address:X}"] = why
+    return out
+
+
+def imported_functions(fp: ForkProject, version: str) -> set[str] | None:
+    """The function names of the symbols.txt files as the import wrote them: the project's first commit (create
+    commits the project as dtk's split left it). None when they can't be read (no git, or a git error)."""
+    ok, roots = fp.git("rev-list", "--max-parents=0", "HEAD")
+    if not ok or not roots:
+        return None
+    first = roots.split()[-1]  # (the oldest, should a project's history have joined another's)
+    ok, files = fp.git("ls-tree", "-r", "--name-only", first, "--", f"config/{version}")
+    if not ok:
+        return None
+    names = set()
+    for path in files.splitlines():
+        if path.endswith("symbols.txt"):
+            ok, text = fp.git("show", f"{first}:{path}")
+            if not ok:
+                return None
+            names.update(m.group(1) for m in map(_LIBRARY_LINE.match, text.splitlines()) if m)
+    return names
+
+
+def set_aside_library_functions(root: Path, version: str, imported: set[str] | None = None) -> int:
+    """Write config/<version>/set_aside.json with the functions of `library_functions` (of `imported` only, when
+    given), the entries the user wrote kept and this module's own replaced (DTK_WHY ends them). Returns how many
+    functions it set aside that weren't. The file is nothing the project's build reads, so the rebuild stays as it
+    was; forkengine._set_aside reads it as symbol -> reason, the form a dtk project has (it has no functions.json,
+    whose names the file's address forms need)."""
+    from . import dtklib
+
+    ours = library_functions(root, version, imported)
+    listed = root / "config" / version / "set_aside.json"
+    try:
+        was = json.loads(listed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        was = {}
+    if not isinstance(was, dict):  # (the user's file to keep: anything but a mapping is replaced)
+        was = {}
+    theirs = {k: why for k, why in was.items()
+              if not (isinstance(why, str) and why.endswith(dtklib.DTK_WHY))}
+    now = dict(sorted({**ours, **theirs}.items()))
+    if now != was:
+        write_whole(listed, json.dumps(now, indent=1))
+    return len({why for name, why in ours.items() if name not in was})  # (a local's two names are one function)
+
+
 def _build(fp: ForkProject, log) -> tuple[bool, str]:
     ok, tail = fp.run([sys.executable, "configure.py", *tool_args()], log=log)
     if not ok:
@@ -949,6 +1031,11 @@ write_asm: true
     rebuild = {"identical": True, "detail": "identical"} if ok else {
         "identical": False, "detail": f"{len(diff)} files differ: {', '.join(diff[:8])}{', ...' if len(diff) > 8 else ''}"}
 
+    aside = set_aside_library_functions(root, gid)
+    if aside:
+        log(f"{aside} functions are library code decomp-toolkit's signatures know (Nintendo's SDK, MetroTRK, "
+            "Metrowerks' runtime and MSL): set aside, out of the agents' way and the progress")
+
     (root / ".decomp.wtf.json").write_text(json.dumps({
         "created": "from scratch", "platform": platform, "version": gid, "compiler": compiler,
         "game": {"what": "your copy of the game", "path": f"orig/{gid}/" + ("sys/main.dol" if info["kind"] == "dol" else game.name),
@@ -956,6 +1043,7 @@ write_asm: true
         # a project that doesn't rebuild identically yet builds what decompiling needs (not its checksum step)
         "setup": [["python", "configure.py", *tool_args()], ["ninja"] if ok else ["ninja", "all_source", f"build/{gid}/report.json"]],
         "rebuild": rebuild,
+        "analysis": 1,  # what on_start gives a project made before (GameCube.ANALYSIS): the library code set aside
     }, indent=2), encoding="utf-8")
     (root / "README.example.md").unlink(missing_ok=True)
     with open(root / ".gitignore", "a", encoding="utf-8") as f:
