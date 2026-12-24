@@ -189,6 +189,7 @@ def jumps(code: bytes, thumb: bool, at: int) -> list[int]:
 # here the original bytes at each relocation say what the candidate must refer to (a Thumb `bl`'s destination, a
 # literal-pool word), so the target needs no relocation list of its own: only the function's bytes and its mode.
 R_ARM_PC24, R_ARM_ABS32, R_ARM_THM_CALL, R_ARM_CALL, R_ARM_JUMP24, R_ARM_V4BX = 1, 2, 10, 28, 29, 40
+R_ARM_THM_JUMP24, R_ARM_THM_JUMP19 = 30, 51  # Thumb-2 B.W, and its conditional form (which older LLVM calls 30 too)
 SHF_MERGE = 0x10  # a section of strings or constants of one size, which the linker may merge with others' copies
 
 
@@ -362,9 +363,9 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
                 else:  # data this function defines itself (a string, a table): the original's copy is at `original`
                     place((sym["st_shndx"], addend + (0 if is_section else sym["st_value"])), original)
                 code[at:at + 4] = tcode[at:at + 4]
-            elif rtype == 30 and target.thumb2:
+            elif rtype in (R_ARM_THM_JUMP24, R_ARM_THM_JUMP19) and target.thumb2:
                 from .arm_relocs import thumb_jump
-                thumb_jump(code, at, pc, target, sname, symbols, problem)
+                thumb_jump(code, at, pc, target, sname, symbols, problem, conditional=rtype == R_ARM_THM_JUMP19)
             elif rtype in (R_ARM_THM_CALL,):
                 decode = thumb2_bl_dest if target.thumb2 else thumb_bl_dest
                 dest = decode(tcode, at, pc)

@@ -96,27 +96,43 @@ def mov_relocation(kind, *, code, at, pc, target, sym, name, is_section, symbols
     code[at:at + 4] = encoded.to_bytes(4, 'little')
 
 
-def thumb_jump(code, at, pc, target, name, symbols, problem):
-    def decode(raw, address):
-        first = int.from_bytes(raw[:2], 'little')
-        second = int.from_bytes(raw[2:4], 'little')
-        if first & 0xF800 != 0xF000 or second & 0xD000 != 0x9000:
-            return None
-        sign = first >> 10 & 1
-        value = ((sign << 24) | ((~((second >> 13) ^ sign) & 1) << 23)
-                 | ((~((second >> 11) ^ sign) & 1) << 22) | ((first & 0x3FF) << 12) | ((second & 0x7FF) << 1))
-        return (address + 4 + value - ((1 << 25) if sign else 0)) & WORD
-    addend = decode(code[at:at + 4], 0)
-    destination = decode(target.code[at:at + 4], pc)
-    if addend is None or destination is None:
-        problem('R_ARM_THM_JUMP24 is not on a Thumb-2 B.W instruction.')
+# A B.W's displacement bits, which the linker fills in; the rest are the instruction's and must be the candidate's. The
+# conditional form (T3) keeps its condition in the first half-word's bits 6-9, where T4 has displacement.
+T4_DISPLACEMENT, T3_DISPLACEMENT = 0x2FFF07FF, 0x2FFF043F
+
+
+def thumb_branch(raw, address):
+    """A Thumb-2 B.W's (destination, displacement mask), T4 (always) or T3 (conditional), or None."""
+    first, second = int.from_bytes(raw[:2], 'little'), int.from_bytes(raw[2:4], 'little')
+    if first & 0xF800 != 0xF000:
+        return None
+    sign, j1, j2, low = first >> 10 & 1, second >> 13 & 1, second >> 11 & 1, (second & 0x7FF) << 1
+    if second & 0xD000 == 0x9000:
+        mask, width = T4_DISPLACEMENT, 25
+        value = sign << 24 | (j1 ^ sign ^ 1) << 23 | (j2 ^ sign ^ 1) << 22 | (first & 0x3FF) << 12 | low
+    elif second & 0xD000 == 0x8000 and first >> 7 & 7 != 7:  # conditions 111x are other instructions (MSR, DMB...)
+        mask, width = T3_DISPLACEMENT, 21
+        value = sign << 20 | j2 << 19 | j1 << 18 | (first & 0x3F) << 12 | low
+    else:
+        return None
+    return (address + 4 + value - (sign << width)) & WORD, mask
+
+
+def thumb_jump(code, at, pc, target, name, symbols, problem, conditional=False):
+    """A tail call's B.W. `conditional`: the relocation is the one only the conditional form takes."""
+    candidate, linked = thumb_branch(code[at:at + 4], 0), thumb_branch(target.code[at:at + 4], pc)
+    if candidate is None or linked is None or conditional and candidate[1] != T3_DISPLACEMENT:
+        problem('A Thumb jump relocation is not on a Thumb-2 B.W instruction.')
+        return
+    (addend, mask), (destination, original_mask) = candidate, linked
+    if mask != original_mask:
+        problem(f'Your branch to {name} is conditional where the original\'s is not, or the other way round.')
         return
     choices = target.image.destinations(name, symbols) if target.image else [symbols.resolve(name)]
     actual = target.image.through_veneer(destination) if target.image else destination
-    if not any(base is not None and ((base + addend) & 0xFFFFFFFE) == actual for base in choices):
+    if not any(base is not None and ((base + addend) & 0xFFFFFFFE) == actual & ~1 for base in choices):
         problem(f'Thumb tail call to {name} differs from the original destination.')
         return
     mine = int.from_bytes(code[at:at + 4], 'little')
     original = int.from_bytes(target.code[at:at + 4], 'little')
-    mask = 0x2FFF07FF
     code[at:at + 4] = ((mine & ~mask) | (original & mask)).to_bytes(4, 'little')

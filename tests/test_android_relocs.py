@@ -12,6 +12,7 @@ import pytest
 from decompnet import toolchains
 from decompnet.arch import arm
 from decompnet.arch.arm_image import Image, image, plt_entries
+from decompnet.arch.arm_relocs import thumb_branch
 from decompnet.compiler import compile_source
 from decompnet.consoles.android import ANDROID, elf
 from decompnet.limits import capped
@@ -399,3 +400,40 @@ def test_every_static_reached_from_a_sections_start_is_compared(tmp_path, low, h
     library = build(tmp_path, 'host-lld', original)
     result = judge(library, 'anchored', ANCHORED % dict(id=1, low=low, high=high, anchor='.data'))
     assert result.exact == exact, result.problems
+
+
+TAIL = '''__attribute__((visibility("hidden"))) int first_dest(int x) { return x + 1; }
+__attribute__((visibility("hidden"))) int second_dest(int x) { return x + 2; }
+__asm__(".syntax unified\\n.text\\n.globl tail\\n.type tail, %%function\\n.thumb_func\\ntail:\\n"
+        "cmp r0, #0\\n%s\\nmovs r0, #0\\nbx lr\\n.size tail, . - tail\\n");
+'''
+
+
+# The conditional B.W (T3): older LLVM gives it the unconditional form's relocation (30), others its own (51).
+@pytest.mark.parametrize('kind', [arm.R_ARM_THM_JUMP24, arm.R_ARM_THM_JUMP19])
+@pytest.mark.parametrize('branch,exact', [('bne.w first_dest', True), ('beq.w first_dest', False),
+                                          ('bne.w second_dest', False), ('b.w first_dest', False)])
+def test_a_conditional_tail_branch_keeps_its_condition_and_destination(tmp_path, kind, branch, exact):
+    from io import BytesIO
+
+    from elftools.elf.elffile import ELFFile
+    library = build(tmp_path, 'host-lld', TAIL % 'bne.w first_dest')
+    compile = library[1]
+    compiled = compile('', TAIL % branch)
+    assert compiled.ok, compiled.log
+    obj = bytearray(compiled.obj)
+    section = ELFFile(BytesIO(compiled.obj)).get_section_by_name('.rel.text')
+    for index, rel in enumerate(section.iter_relocations()):
+        if rel['r_info_type'] == arm.R_ARM_THM_JUMP19:
+            obj[section['sh_offset'] + 8 * index + 4] = kind
+    fn = next(f for f in library[4].functions if f.name == 'tail')
+    target = ANDROID.link_target(ANDROID.target_from_split(fn, library[5].resolve, False, 0), library[3])
+    result = arm.link(bytes(obj), 'tail', target, library[5], library[6])
+    assert result.exact == exact, result.problems
+
+
+def test_a_backward_conditional_branch_decodes():
+    # bne.w to itself, and to the next instruction
+    assert thumb_branch(bytes.fromhex('7ff4feaf'), 0x2000)[0] == 0x2000
+    assert thumb_branch(bytes.fromhex('40f00080'), 0x2000)[0] == 0x2004
+    assert thumb_branch(bytes.fromhex('bff35f8f'), 0x2000) is None  # dmb sy: condition 111x isn't a branch
