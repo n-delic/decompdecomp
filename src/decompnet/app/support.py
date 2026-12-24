@@ -15,7 +15,7 @@ import uuid
 from importlib import resources
 from pathlib import Path
 
-from .. import hostenv, toolchains
+from .. import compiler, hostenv, toolchains
 from ..agents import get as agent_kind
 from ..agents import kind_id
 from ..agents.api import API_PRESETS, endpoint_entry
@@ -312,6 +312,7 @@ class Settings:
                 "auto_update": bool(self.data.get("auto_update")), "check_updates": self.data.get("check_updates", True) is not False,
                 "auto_compiler": bool(self.data.get("auto_compiler")),
                 "rom_library": str(self.data.get("rom_library") or ""),
+                "compile_dir": str(self.data.get("compile_dir") or ""), "compile_dir_problem": compiler.compile_dir_problem(),
                 "bridges_removed_seen": bool(self.data.get("bridges_removed_seen")),
                 "launcher": _launcher(self.data.get("launcher") or {}), "recent_models": self.data.get("recent_models") or {}}
 
