@@ -289,7 +289,8 @@ class FileCompilers:
                     if (pct or 0) >= 100 and (mine.get(name) or 0) < 100 and name not in confirmed:
                         confirmed[name] = compiler
                         found += 1
-                        log(f"{name}: its C matches the game with {compiler}, not with {own}")
+                        log(f"{name}: its C matches the game with {consoles.compiler_name(compiler)}, "
+                            f"not with {consoles.compiler_name(own)}")
             tried[source] = digest
             state.update(tried=n, confirmed=found)
         self.net._update_cfg(slug, lambda c: c.__setitem__("file_survey", {"tried": tried, "confirmed": confirmed,
@@ -323,7 +324,7 @@ class FileCompilers:
         proj, fp, cfg = self.net.forks.get(slug)
         console = consoles.get(cfg.get("platform"))
         ours = console.project_compilers(fp)  # (a 32-bit PC game's: never a 64-bit compiler, which can't match it)
-        tc = next((c.id for c in ours if compiler.strip().lower() in (c.id.lower(), c.name.lower())), None)
+        tc = console.compiler_asked(compiler, ours)
         if tc is None:
             raise NetworkError(f"no compiler {compiler!r} for this game; its own: {', '.join(c.id for c in ours)}")
         spans = parse_ranges(ranges)

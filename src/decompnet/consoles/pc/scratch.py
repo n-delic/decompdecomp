@@ -60,6 +60,7 @@ from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
 from ...forks.project import ForkError, ForkProject, mark_ninja_stale
 from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO, product_name, rich_version
+from .. import compiler_name
 from . import debuginfo
 
 UNIT_BYTES = 0x1000
@@ -3576,10 +3577,11 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     from . import X64_SUFFIX, WindowsPC
 
     target = info.get("target", "x86")  # (another console's info may not say: its programs are 32-bit x86 ones)
+    shown = compiler_name(f"MSVC/{compiler}")  # (what the log and the errors call it, as Settings does)
     if (theirs := "x64" if compiler.endswith(X64_SUFFIX) else "x86") != target:
         # (review of #138: the import's list offered MSVC/14.16-x64 for a 32-bit game, whose project then built x64
         # objects that can never match its code)
-        raise ForkError(f"Visual C++ {compiler} makes {theirs} code, and this game is an {target} program: none of "
+        raise ForkError(f"{shown} makes {theirs} code, and this game is an {target} program: none of "
                         f"its functions could match. Choose a compiler for {target} (or let decompdecomp pick from "
                         "the program)")
     log(f"the program: {info['summary']}")
@@ -3589,15 +3591,15 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if not info["cannot_match"]:
         # (a console that doesn't track "exact" (consoles/xbox: always its own compiler) gets the plain word; a
         # copy of the user's own that's another build of the game's version says so whole in compiler_why)
-        log(f"it can match: decompdecomp builds with Visual C++ {compiler}" if info.get("exact", True) else
-            f"much of it can match: {info['compiler_why']}" + ("" if own else f" Visual C++ {compiler}"))
+        log(f"it can match: decompdecomp builds with {shown}" if info.get("exact", True) else
+            f"much of it can match: {info['compiler_why']}" + ("" if own else f" {shown}"))
     pack = "msvc" if own else compiler_pack(compiler)
     # (installed() is None too when a pack's headers aren't installed, or toolchains.toml changed it: install again)
     if not own and (toolchains.installed(pack) is None or not (toolchains.path(pack) / compiler).is_dir()):
-        raise ForkError(f"this game builds with Visual C++ {compiler}, which comes in {toolchains.get(pack).name}: "
+        raise ForkError(f"this game builds with {shown}, which comes in {toolchains.get(pack).name}: "
                         "install it in Setup (Compilers & tools) if you accept its licence, then try again")
     if not own and (problem := toolchains.runtime_error(pack)):  # (2017's runs through wine off Windows)
-        raise ForkError(f"this game builds with Visual C++ {compiler}, which needs what this computer lacks: {problem}")
+        raise ForkError(f"this game builds with {shown}, which needs what this computer lacks: {problem}")
     args = args or tool_args()
     pe = read_pe(game.read_bytes())
     modules, left_out = find_modules(game, pe)
@@ -3621,7 +3623,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     groups = _program_units(pe, found, log, debug.info.units if debug is not None else None)
     if not groups:  # (with no source file, build.ninja's delink rule makes nothing: "expected path", said ninja)
         raise ForkError(no_code(pe, found))
-    log(f"{sum(map(len, groups.values()))} functions; {info['compiler_why']}: Visual C++ {compiler}")
+    log(f"{sum(map(len, groups.values()))} functions; {info['compiler_why']}: {shown}")
     if plan is None and info.get("ltcg"):
         plan = _whole_program_plan()
     plan = plan(pe, [f for fns in groups.values() for f in fns]) if plan is not None else {}
@@ -3669,7 +3671,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
             if dll_own(m, compiler, args) or (toolchains.path(compiler_pack(version_of)) / version_of).is_dir():
                 file_compilers.update({f"src/auto/{u}.cpp": version_of for u in made})
             else:
-                log(f"{m.rel} was built with {m.built.compiler}: its files build with Visual C++ {compiler} until "
+                log(f"{m.rel} was built with {m.built.compiler}: its files build with {shown} until "
                     f"{toolchains.get(compiler_pack(version_of)).name} is installed (Setup), then with try_compiler")
         for why in m.built.cannot_match(ltcg):  # (the user's answer too: a /GL DLL is told harness mode can match it)
             log(f"what can't match in {m.rel}: {why}")
@@ -3743,7 +3745,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     _run([sys.executable, "tools/configure.py", version, *args], root, "the first build", log, platform)
     if (root / "include" / DEBUG_TYPES).exists() and \
             not _header_compiles(root, version, next(iter(groups)), log, platform):
-        log(f"the game's types don't compile with Visual C++ {compiler} as written: they're in include/{DEBUG_TYPES} "
+        log(f"the game's types don't compile with {shown} as written: they're in include/{DEBUG_TYPES} "
             "for agents to fix, and common.h doesn't include it yet")
         (root / "include" / "common.h").write_text(types, encoding="utf-8")
     _run(["ninja", "prepare"], root, "the first build", log, platform)
@@ -3775,9 +3777,9 @@ copy of its program and compared with what `src/` compiles to, function by funct
 4. `ninja rebuild` puts the whole program back together in `build/{version}/{version}.exe`, each function from its C
    where that compiles to the game's code (else from your copy's), and says whether it's your copy, byte for byte.
 
-Compiler: Visual C++ {compiler} (change `MSVC_VERSION` and `CL_FLAGS` in tools/configure.py if the game was built
-with another version or other flags; `config/{version}/file_compilers.json` names the files built with another
-version). `config/{version}/functions.json` holds what the analysis found: every function's address, size, symbol
+Compiler: {shown}. Change `MSVC_VERSION` and `CL_FLAGS` in tools/configure.py if the game was built with
+another version or other flags; `config/{version}/file_compilers.json` names the files built with another version.
+`config/{version}/functions.json` holds what the analysis found: every function's address, size, symbol
 and relocations, by source file.
 """ + (f"""
 The game's own DLLs are programs of this project too, each with its source files in `src/auto/<its name>/`:

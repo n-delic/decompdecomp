@@ -4594,7 +4594,7 @@ class ForkEngine:
 
     @staticmethod
     def _compiler_label(cfg: dict, facts: dict) -> str:
-        """The compiler the project header names, by its console's name for it ("Visual C++ 14.16 (2017)",
+        """The compiler the project header names, by its console's name for it ("Visual C++ 2017 (14.16)",
         "CodeWarrior GC/1.3.2"): the one the project builds with now, as Settings names it (_compiler_facts, which
         follows a compiler changed in Settings), else the one it was started with; "" when it has none.
         (`compiler_name` is that one's id: the header once put "CodeWarrior" before any id, from when every project
@@ -4816,7 +4816,7 @@ class ForkEngine:
                     self._build_unit(proj, fp, u)
                 why = (f"{', '.join(sorted(broken)[:8])} no longer match with it" if broken
                        else f"the file doesn't build with it:\n{_tail(log)}")
-                raise NetworkError(f"{source} stays with {own}: {why}")
+                raise NetworkError(f"{source} stays with {consoles.compiler_name(own)}: {why}")
             self._commit(proj, fp, rel, f"Build {source} with {compiler}\n\nChosen in decompdecomp's project settings.")
             self.net.bump_generation(proj["id"])  # (the file's compiler: earlier compiles aren't repeats any more)
             for u in units:

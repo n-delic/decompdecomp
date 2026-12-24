@@ -461,6 +461,16 @@ class Console:
         target = self.target(fp)
         return [c for c in self.compilers if not target or not c.target or c.target == target]
 
+    def compiler_asked(self, asked: str, compilers: list[Compiler]) -> str | None:
+        """The id of the one of `compilers` an agent names, by its id or its name; None: none of them."""
+        asked = asked.strip().lower()
+        return next((c.id for c in compilers if asked in (c.id.lower(), c.name.lower())), None)
+
+    def missing_compiler_name(self, compiler_id: str) -> str | None:
+        """What to call a compiler of a copy of the user's own that isn't set up here (any more), from its id alone;
+        None: the id isn't such a one of this console's."""
+        return None
+
     def file_compiler(self, fp, source: str) -> str | None:
         """The compiler (one of `compilers`) the project builds a source file with, when its build lets each file have
         its own: then try_compiler can switch it. None: the project's build decides alone."""
@@ -768,14 +778,15 @@ def compiler(compiler_id: str) -> tuple[Console, Compiler] | None:
 
 
 def compiler_name(compiler_id: str) -> str:
-    """A compiler's short name, from the console that lists it (its toolchain's name otherwise)."""
+    """A compiler's short name, from the console that lists it (its toolchain's name otherwise, or what its id says of
+    a copy that isn't set up)."""
     found = compiler(compiler_id)
     if found:
         return found[1].name
     try:
         return toolchains.get(compiler_id).name
     except (KeyError, toolchains.ToolchainError):
-        return compiler_id
+        return next((name for c in CONSOLES if (name := c.missing_compiler_name(compiler_id))), compiler_id)
 
 
 def guide_dirs() -> list[Path]:
