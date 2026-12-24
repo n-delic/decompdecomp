@@ -423,13 +423,22 @@ class JudgeMixin:
     def claim_row(self, agent: Agent, project: str | None = None, function: str | None = None, strategy: str = "easiest"):
         if function is None and project:  # a starred function goes first on ROM and fork projects alike
             proj = self._project(project)
-            for name in self.cfg(proj).get("priority", []):
-                row = self.store.one("SELECT f.id, f.status FROM functions f WHERE f.project_id=? AND f.name=?", proj["id"], name)
-                held = self.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id "
-                                      "WHERE c.agent_id=? AND f.status='open'", agent.id)  # #283: dead claims don't count
-                if row and row["status"] == "open" and not held and not self.store.one(
-                        "SELECT 1 FROM claims WHERE function_id=?", row["id"]):
-                    function = name
-                    break
+            prio = self.cfg(proj).get("priority", [])
+            if prio and not self.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id "
+                                           "WHERE c.agent_id=? AND f.status='open'", agent.id):  # #283: dead claims don't count
+                with self.store.tx() as db:
+                    cutoff = self._own_release_cutoff(db, agent.id, time.time())
+                for name in prio:
+                    row = self.store.one(
+                        "SELECT f.id, f.status, f.size FROM functions f WHERE f.project_id=? AND f.name=? "
+                        "AND (f.size IS NULL OR f.size > 0) "
+                        "AND f.name NOT IN (SELECT detail FROM events WHERE project_id=? AND agent_id=? "
+                        "                   AND kind='release' AND created_at > ?) "
+                        "AND json_extract(f.meta, '$.not_c.' || json_quote(?)) IS NULL",
+                        proj["id"], name, proj["id"], agent.id, cutoff, agent.name)
+                    if row and row["status"] == "open" and not self.store.one(
+                            "SELECT 1 FROM claims WHERE function_id=?", row["id"]):
+                        function = name
+                        break
         self._yield_autopilot(function, project)
         return Network.claim_row(self, agent, project, function, strategy)

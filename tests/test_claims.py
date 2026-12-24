@@ -792,3 +792,136 @@ def test_a_starred_function_on_a_fork_is_handed_out_first(tmp_path):
     net.set_priority("game", "big", True)
     agent, _ = net.local_agent("a0")
     assert net.claim_row(agent, "game", None, "easiest")["name"] == "big"
+
+
+@pytest.mark.parametrize("kind", ["rom", "fork"])
+def test_smallest_first_claim_order_does_not_skip_to_huge_functions(tmp_path, kind):
+    """#418: choosing 'Smallest first' (claim_order='easiest') used the same heuristic as default ROM claims, so
+    failing regions, twins, abandons and strong-model escalation pushed 1000+-instruction functions ahead of open
+    sub-100-instruction functions."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    strong, _ = net.local_agent("claude-opus-1")
+    weak, _ = net.local_agent("opencode-beam-free-1")
+    good, bad = 0x100000, 0x100000 + network.REGION_BYTES
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": kind, "claim_order": "easiest"}))).lastrowid
+        # Make `bad` a failing region (>= 20 tries, 0% matched).
+        for i in range(20):
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,attempts) "
+                       "VALUES(?,?,?,?,?,?,?)", (pid, f"bad_tried_{i}", 400, 100, "open", bad + 0x100 * i, 3))
+        candidates = [
+            ("tiny_failing", bad + 0x8000, 12, 0, 0),
+            ("small_abandoned", good + 0x100, 40, 1, 0),
+            ("small_escalated", good + 0x200, 60, 4, 0),
+            ("medium_twin", good + 0x300, 350, 0, 3),
+            ("huge_fresh", good + 0x400, 1200, 0, 0),
+            ("huge_escalated", good + 0x500, 1500, 5, 0),
+        ]
+        for name, vram, n, abandons, boost in candidates:
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,abandons,boost) "
+                       "VALUES(?,?,?,?,?,?,?,?)", (pid, name, n * 4, n, "open", vram, abandons, boost))
+        # Activate model routing: strong clearly outperforms weak.
+        for agent, won in ((strong, 15), (weak, 2)):
+            for i in range(20):
+                db.execute("INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
+                           (pid, agent.id, "claim", f"old_{agent.id}_{i}", time.time()))
+            for i in range(won):
+                db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,matched_agent_id) "
+                           "VALUES(?,?,?,?,?,?,?)", (pid, f"won_{agent.id}_{i}", 40, 10, "matched", good + 0x9000 + i * 0x100, agent.id))
+    got = []
+    for k in range(3):
+        a = strong if k == 0 else net.local_agent(f"claude-opus-{k + 1}")[0]
+        got.append(net.claim_row(a, "game", None, "finish")["name"])
+    assert got == ["tiny_failing", "small_abandoned", "small_escalated"], got
+
+
+def test_explicit_claim_order_disables_model_routing_for_strong_and_weak(tmp_path):
+    """#418: an explicit claim_order ('hardest', 'easiest', etc.) disables model routing wholly: neither strong-model
+    escalation nor weak-model abandonment filtering overrides the owner's order."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    strong, _ = net.local_agent("claude-opus-1")
+    weak, _ = net.local_agent("opencode-beam-free-1")
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": "rom", "claim_order": "hardest"}))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "tiny_escalated", 16, 4, "open", "a", 5))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "huge_escalated", 4800, 1200, "open", "a", 5))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "medium_fresh", 400, 100, "open", "a", 0))
+        for agent, won in ((strong, 15), (weak, 2)):
+            for i in range(20):
+                db.execute("INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
+                           (pid, agent.id, "claim", f"old_{agent.id}_{i}", time.time()))
+            for i in range(won):
+                db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,matched_agent_id) "
+                           "VALUES(?,?,?,?,?,?,?)", (pid, f"won_{agent.id}_{i}", 40, 10, "matched", "a", agent.id))
+    # Weak model is not filtered away from huge_escalated under claim_order="hardest".
+    assert net.claim_row(weak, "game", None, "easiest")["name"] == "huge_escalated"
+    # Strong model is not pulled to tiny_escalated either.
+    assert net.claim_row(strong, "game", None, "easiest")["name"] == "medium_fresh"
+
+
+@pytest.mark.parametrize("claim_order", ["", "easiest"])
+def test_functions_with_null_n_insns_sort_last_in_easiest_and_smallest(tmp_path, claim_order):
+    """Functions without a recorded instruction count sort last in both default easiest and strict Smallest first."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    config = {"kind": "rom"}
+    if claim_order:
+        config["claim_order"] = claim_order
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path), json.dumps(config))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit) VALUES(?,?,?,?,?,?)",
+                   (pid, "unsized", 40, None, "open", "a"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit) VALUES(?,?,?,?,?,?)",
+                   (pid, "known", 40, 10, "open", "a"))
+    first, _ = net.local_agent("a1")
+    second, _ = net.local_agent("a2")
+    assert net.claim_row(first, "game", None, "easiest")["name"] == "known"
+    assert net.claim_row(second, "game", None, "easiest")["name"] == "unsized"
+
+
+def test_starred_priority_skips_zero_byte_released_and_not_c_functions(tmp_path):
+    """Automatic priority pickup applies the same eligibility guards as the normal queue: it skips 0-byte
+    functions, functions the agent marked not_c, and functions the agent released in this run."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    agent, _ = net.local_agent("helper-1")
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": "rom", "priority": ["empty", "vetoed", "just_released", "ok"]}))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "empty", 0, 1, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "vetoed", 40, 10, "open", "a", json.dumps({"not_c": {"helper-1": {"why": "asm"}}})))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "just_released", 40, 10, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "ok", 40, 10, "open", "a", "{}"))
+        net._event(db, pid, agent.id, "release", "just_released")
+    assert net.claim_row(agent, "game", None, "easiest")["name"] == "ok"
+
+
+def test_starred_priority_falls_through_to_normal_queue_when_all_filtered(tmp_path):
+    """When every starred function is filtered out, claiming falls through to the normal unstarred queue."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    agent, _ = net.local_agent("helper-1")
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "mips", 0, str(tmp_path),
+                          json.dumps({"kind": "rom", "priority": ["empty", "vetoed", "just_released"]}))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "empty", 0, 1, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "vetoed", 40, 10, "open", "a", json.dumps({"not_c": {"helper-1": {"why": "asm"}}})))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "just_released", 40, 10, "open", "a", "{}"))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,meta) VALUES(?,?,?,?,?,?,?)",
+                   (pid, "fallback", 40, 10, "open", "a", "{}"))
+        net._event(db, pid, agent.id, "release", "just_released")
+    assert net.claim_row(agent, "game", None, "easiest")["name"] == "fallback"

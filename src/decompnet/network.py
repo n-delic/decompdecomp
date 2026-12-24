@@ -166,8 +166,11 @@ WAITING = ("SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_i
 READY = "SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_id WHERE n.status = 'matched'"
 WANTED = "SELECT w.needs_id FROM waits w JOIN functions b ON b.id=w.function_id WHERE b.status = 'open'"
 # (a failing part waits even for its twins: they'd fail the same way)
-_EASIEST = (f"{_FAILING}, " + _TWINS + f"f.abandons > 0, (f.n_insns + {SIZE_STEP - 1}) / {SIZE_STEP} ASC, "
-            f"{_SHARE} DESC, f.n_insns ASC")
+_EASIEST = (f"{_FAILING}, " + _TWINS + f"f.abandons > 0, f.n_insns IS NULL, "
+            f"(f.n_insns + {SIZE_STEP - 1}) / {SIZE_STEP} ASC, {_SHARE} DESC, f.n_insns ASC")
+# When the project's owner explicitly picks "Smallest first" (claim_order="easiest"), honor size strictly instead of
+# letting failing regions, twins, abandons, size buckets or strong-model escalation pull huge functions ahead (#418).
+_SMALLEST = f"f.n_insns IS NULL, f.n_insns ASC, f.abandons ASC, {_SHARE} DESC, f.vram ASC, f.id ASC"
 STRATEGIES = {
     "easiest": _EASIEST,
     # what nobody gave up on, small first; among functions of about the same size, the files closest to done (a
@@ -790,9 +793,12 @@ class Network:
                   strategy: str = "easiest"):
         """Claim (or renew) a function and return its row, or None when nothing is left."""
         proj = self._project(project) if (project or not function) else None
+        owner_order = ""
         if not function:  # the owner's order wins over the agent's, but a function asked for by name still comes
             order = json.loads(proj["config"]).get("claim_order") or ""
-            strategy = order if order in CLAIM_ORDERS else strategy
+            if order in CLAIM_ORDERS:
+                owner_order = order
+                strategy = order
         if strategy not in STRATEGIES:
             raise NetworkError(f"strategy must be one of {', '.join(STRATEGIES)}")
         now = time.time()
@@ -833,7 +839,8 @@ class Network:
                 db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], agent.id, now, now + self.claim_ttl))
                 self._event(db, fn["project_id"], agent.id, "claim", fn["name"])
             else:
-                route = self._route(db, proj["id"], agent, now)
+                # An explicit owner claim_order disables model routing (both weak filtering and strong escalation).
+                route = None if owner_order else self._route(db, proj["id"], agent, now)
                 family = model_family(agent.name)
                 kin = [r["id"] for r in db.execute("SELECT id, name FROM agents") if model_family(r["name"]) == family]
                 tried = db.execute("SELECT SUM(status = 'matched') AS won, SUM(status = 'matched' OR attempts > 0) "
@@ -843,6 +850,7 @@ class Network:
                 # verdict is counted: the same agent again only says it again); what it released before that last
                 # functions waiting for another to match come last (WAITING); the ones they wait for, and those whose
                 # wait is over, first (after what the release rules put back, before model routing's escalations)
+                order_sql = _SMALLEST if owner_order == "easiest" else STRATEGIES[strategy]
                 query = (
                     f"""SELECT f.* FROM functions f LEFT JOIN {_REGION} r ON r.region = f.vram / {REGION_BYTES}
                         WHERE f.project_id=:pid AND f.status='open' AND (f.size IS NULL OR f.size > 0)
@@ -861,11 +869,12 @@ class Network:
                                  f.name IN (SELECT detail FROM events WHERE project_id=:pid AND kind='release'
                                             AND created_at > :cooled),
                                  f.id IN ({READY}) DESC, f.id IN ({WANTED}) DESC,
-                                 :strong AND f.abandons >= :escalate DESC, {STRATEGIES[strategy]} LIMIT 1""")
+                                 :strong AND f.abandons >= :escalate DESC, {order_sql} LIMIT 1""")
                 escalate = self._escalation(db, proj["id"]) if route else ESCALATE_AFTER
                 args = {"pid": proj["id"], "agent": agent.id, "name": agent.name, "kin": json.dumps(kin),
                         "cooled": now - RELEASE_COOLDOWN,
-                        "overall": overall, "escalate": escalate, "weak": route == "weak", "strong": route == "strong",
+                        "overall": overall, "escalate": escalate, "weak": route == "weak",
+                        "strong": route == "strong",
                         "mine": self._own_release_cutoff(db, agent.id, now)}
                 fn = db.execute(query, args).fetchone()
                 if fn is None and route == "weak":  # only what stronger models are for is left: better tried than idle
