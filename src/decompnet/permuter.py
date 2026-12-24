@@ -9,7 +9,9 @@ import re
 
 TYPES_32 = ["int", "unsigned", "unsigned int", "long", "unsigned long", "s32", "u32", "uInt", "uLong"]
 CASTS = ["(int)", "(unsigned)", "(s32)", "(u32)", "(uInt)", "(uLong)", "(short)", "(unsigned short)"]
-_DECL = re.compile(r"^(\s+)(register\s+)?((?:unsigned\s+|signed\s+)?\w+)(\s*\**\s*)(\w+)(\s*(?:=[^;]*)?;)\s*$")
+# (a space or a `*` between the type and the name: without one, `D_80102ED4 = 0;` was the type `D_80102ED` and the name `4`)
+_DECL = re.compile(r"^(\s+)(register\s+)?((?:unsigned\s+|signed\s+)?(?!(?:return|goto)\b)\w+)(\s+\**\s*|\s*\*+\s*)(\w+)"
+                   r"(\s*(?:=[^;]*)?;)\s*$")
 _STMT = re.compile(r"^\s+[^\s{}#][^{}]*;\s*$")
 # statements that transfer control (or open blocks) are never moved; one-line `if (c) x;` statements may be
 _CONTROL = re.compile(r"\b(return|break|continue|goto|case|default)\b|^\s*(else|for|while|do|switch)\b")

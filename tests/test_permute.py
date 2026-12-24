@@ -4,6 +4,7 @@ stand-in generator do without any compiler; the end-to-end test on the demo ROM 
 
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -1004,3 +1005,15 @@ def test_the_ordering_candidates_of_a_project_are_found_by_its_cs_name(monkeypat
     batches(monkeypatch)
     p._permute(AGENT, net.project_row("game"), _near_miss(net, source, name="?Reset@Item@@QAEXPAU1@@Z"), State())
     assert p.judged == [SWAPPED.replace("void f(", "void Item::Reset(")]
+
+
+def test_a_store_to_a_global_isnt_read_as_a_declaration():
+    """`D_80102ED4 = 0;` was read as the type `D_80102ED` and the name `4`: it became `register D_80102ED4 = 0;`, a
+    new local, and the C that lost its store was kept when its bytes scored closer."""
+    source = "void f(void)\n{\n    D_80102ED4 = 0;\n    return;\n}"
+    variants = {permute.mutate(source, random.Random(seed)) for seed in range(200)} - {None}
+    assert not [v for v in variants if "register" in v]
+    declared = "void f(void)\n{\n    s32 a;\n    Item *p;\n    unsigned int n = 1;\n    char*q;\n}"
+    variants = {permute.mutate(declared, random.Random(seed)) for seed in range(400)} - {None}
+    for line in ("register s32 a;", "register Item *p;", "register unsigned int n = 1;", "register char*q;"):
+        assert any(line in v for v in variants), line
