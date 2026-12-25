@@ -383,7 +383,7 @@ def test_a_link_named_like_a_cache_is_left_alone(tmp_path, monkeypatch, no_temp_
     locked, real_lock = [], compiler._lock
     monkeypatch.setattr(compiler, "_lock", lambda path, create: locked.append(path.parent) or real_lock(path, create))
     assert _compile().ok
-    assert locked and link not in locked
+    assert locked and not any(folder.samefile(tmp_path / "theirs") for folder in locked)
     assert (link.is_symlink() or link.is_junction()) and (tmp_path / "theirs" / ".lock").is_file()
 
 
