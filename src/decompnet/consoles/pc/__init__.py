@@ -10,8 +10,8 @@ its Rich header's build picks the copy (scratch.own_copy) before the nearest pac
 MSVC/own-<version>. Both its x86 and x64 compilers are read: a 32-bit game takes the x86 copy, a 64-bit game the
 x64 one (own-<version>-x64), each before the pack's build.
 
-- scratch.py: a project for the user's .exe: Ghidra finds its functions, decompdecomp joins the pieces Ghidra cut
-  off them back to them (merge_pieces, by arch/x86.piece) and cuts each one out of the program into a COFF object
+- scratch.py: a project for the user's .exe (or a .dll): Ghidra finds its functions, decompdecomp joins the pieces
+  Ghidra cut off them back to them (merge_pieces, by arch/x86.piece) and cuts each one out of the program into a COFF object
   of its own (the target objdiff compares with); which Visual C++ built it comes from the program's Rich header,
   which also says (with its sections) whether decompdecomp can start it at all: for ARM, mostly whole-program
   optimised, or wrapped in DRM (scratch.describe; a 32-bit game built with /GL starts in harness mode, as an Xbox
@@ -23,7 +23,8 @@ x64 one (own-<version>-x64), each before the pack's build.
   ANALYSIS).
   Each source file can have its own Visual C++ (file_compiler, set_file_compiler: config/<version>/file_compilers.json)
   and split_file divides one (split_source: a unit of functions.json). The game's own DLLs beside the .exe are
-  programs of the project too (find_modules; a game given as its folder: program_in), each in a folder of src/auto/.
+  programs of the project too (find_modules; a game given as its folder: program_in), each in a folder of src/auto/;
+  a DLL picked itself is a project of its own, its files in the same folder (module_name).
 - rtti.py: the C++ classes the program's run-time type information names, those of its code built without it (from
   the vtables constructors store), their fields and the struct layouts of every function's pointers, read by
   arch/x86_fields.py (get_class, guess_struct, drafts as `Class::method`).
@@ -153,7 +154,9 @@ class WindowsPC(Console):
         return is_windows_program(head)
 
     def upload_name(self, data: bytes) -> str:
-        return "game.exe"
+        from .scratch import is_dll
+
+        return "game.dll" if is_dll(data) else "game.exe"
 
     def program_in(self, folder: Path) -> Path | None:
         """A PC game is a folder: its .exe, and the DLLs of its own create takes along (scratch.find_modules)."""
@@ -345,15 +348,17 @@ class WindowsPC(Console):
         fp = net.forks.get(slug)[1]
         manifest = fp.manifest or {}
         if hashlib.sha1(game.read_bytes()).hexdigest() != manifest.get("game", {}).get("sha1", ""):
-            raise NetworkError("that isn't this project's program (its SHA-1 differs): choose the same .exe, or start "
+            raise NetworkError("that isn't this project's program (its SHA-1 differs): choose the same file, or start "
                                "a new project for another one")
         if scratch.missing(fp.root, manifest["version"]):
             raise NetworkError("the project is missing the game's DLLs it was made with (in orig/): put your copies "
                                "there, then reimport")
         scratch.ensure_ghidra(log)  # (as the import does: a Mac's Ghidra without its decompiler is installed again)
         log(f"analysing {game.name} with Ghidra again (a big game takes a few minutes)")
-        found = {"": ghidra.functions(game)}
-        for m in _functions_json(fp, manifest["version"]).get("modules", []):
+        info = _functions_json(fp, manifest["version"])
+        module = info.get("module", "")  # (a project started from a DLL: named by its exports, as at import)
+        found = {module: scratch.module_rows(ghidra, game, 0) if module else ghidra.functions(game)}
+        for m in info.get("modules", []):
             log(f"analysing {m['exe'].removeprefix('orig/')} with Ghidra again")
             found[m["name"]] = scratch.module_rows(ghidra, fp.root / m["exe"], m["image_base"] - m["preferred_base"])
         matched = {r["name"] for r in net.store.all("SELECT name FROM functions WHERE project_id=? AND "

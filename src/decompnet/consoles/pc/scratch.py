@@ -58,7 +58,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
-from ...forks.project import ForkError, ForkProject, mark_ninja_stale
+from ...forks.project import FORBIDDEN_PARTS, NOT_SEARCHED, ForkError, ForkProject, mark_ninja_stale
 from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO, product_name, rich_version
 from .. import compiler_name
 from . import debuginfo
@@ -250,7 +250,7 @@ LINKER_FIELDS_BYTES = 4  # the optional header's magic and linker version, which
 # a program whose headers say more than the file holds: a download cut off, a damaged copy (headers_fit). Windows
 # runs some such (a hand-made 133-byte "tiny PE" whose data directories run past its end), but no game is one
 CUT_SHORT = ("its headers say more than the file holds, so it looks cut short or damaged: PC games start from the "
-             "game's own .exe, as its install put it")
+             "game's own .exe or .dll, as its install put it")
 # an Xbox game's view (consoles/xbox/scratch.py pe_view) holds its XBE whole, and says in the DOS header where: "XBEH",
 # then its place and size in the view. In the XBE: the base address at 0x104, the section count and the section
 # headers' address at 0x11C, and 56-byte section headers (flags, address, VirtualSize...)
@@ -316,6 +316,12 @@ def is_pe(head: bytes) -> bool:
          struct.unpack_from("<H", head, at + OPTIONAL_HEADER_AT)[0]) in PE_KINDS
 
 
+def is_dll(data: bytes) -> bool:
+    """Whether a Windows program is a DLL, by its header: its file's name says nothing."""
+    at = _pe_header(data)
+    return at is not None and bool(struct.unpack_from("<H", data, at + 4 + CHARACTERISTICS_AT)[0] & IMAGE_FILE_DLL)
+
+
 def headers_fit(data: bytes) -> bool:
     """Whether a Windows program's headers are in the file: the optional header (as long as the COFF header says, and
     at least to the data directories this reads, EXPORTS to BASE_RELOCATIONS), then the section table. A program
@@ -336,7 +342,8 @@ def headers_fit(data: bytes) -> bool:
 def read_pe(data: bytes) -> PE:
     at = _pe_header(data)
     if at is None or not is_pe(data[:max(PE_PROBE_BYTES, at + PE_HEADERS_BYTES)]):
-        raise ForkError("this isn't a 32-bit or 64-bit x86 Windows program (.exe): PC games start from their .exe")
+        raise ForkError("this isn't a 32-bit or 64-bit x86 Windows program: PC games start from their "
+                        ".exe or a .dll")
     if not headers_fit(data):
         raise ForkError(f"decompdecomp can't start this program: {CUT_SHORT}.")
     count, _, _, _, opt_size = struct.unpack_from("<HIIIH", data, at + SECTION_COUNT_AT)
@@ -641,7 +648,7 @@ def describe(data: bytes) -> Build:
     link-time code generation, the DRM or packer its sections show, and whether its headers fit in the file."""
     at = _pe_header(data)
     if at is None:
-        raise ForkError("this isn't a Windows program (.exe): PC games start from their .exe")
+        raise ForkError("this isn't a Windows program: PC games start from their .exe or a .dll")
     machine_id, count = struct.unpack_from("<HH", data, at + MACHINE_AT)
     opt_size = struct.unpack_from("<H", data, at + OPTIONAL_HEADER_SIZE_AT)[0]
     files: dict[tuple[str, int], int] = {}
@@ -750,7 +757,8 @@ def game_info(path: Path, ltcg: bool | None = None) -> dict:
 # address, and func_<address> and D_<address> stay names no two programs have.
 DLL_GRANULARITY = 0x10000  # where Windows puts a DLL it moves: its allocation granularity
 MODULE_DEPTH = 2  # folders below the game's a DLL is looked for in (a game's own: <game>/<mod>/dlls/)
-CHARACTERISTICS_AT, RELOCS_STRIPPED = 18, 0x0001  # the COFF header's flags; linked /FIXED: it can't move
+# the COFF header's flags: linked /FIXED (it can't move); a DLL
+CHARACTERISTICS_AT, RELOCS_STRIPPED, IMAGE_FILE_DLL = 18, 0x0001, 0x2000
 EXPORT_DIRECTORY_BYTES, MAX_EXPORTS = 40, 65536
 MODULE_YEAR = 365 * 24 * 3600
 PLAUSIBLE_TIMESTAMPS = (788918400, 2208988800)  # 1995 to 2040: a build's time (reproducible builds hash it instead)
@@ -818,6 +826,14 @@ def rebase(data: bytes, base: int) -> bytes:
 def unit_module(unit: str) -> str:
     """The program a unit is of: its folder, a DLL's name ("" for the .exe's)."""
     return _delink_tool().module(unit)
+
+
+def module_name(path: Path) -> str:
+    """The folder of a DLL's source files, src/auto/<name>/, by its file's name: one rule for a DLL beside a game's
+    .exe and for one a project was started from, so its files are in the same place in both. A name whose folder
+    agents may not write in, or that isn't searched (config.dll, tools.dll), gets an underscore."""
+    name = re.sub(r"[^a-z0-9_]+", "_", path.stem.lower()).strip("_") or "dll"
+    return f"{name}_" if name in FORBIDDEN_PARTS | NOT_SEARCHED else name
 
 
 def export_name(raw: str) -> str | None:
@@ -931,7 +947,7 @@ def find_modules(game: Path, main: PE) -> tuple[list[Module], list[tuple[str, st
                 continue
             pe = read_pe(rebase(data, base))
         taken.append((base, base + pe.image_size))
-        name = re.sub(r"[^a-z0-9_]+", "_", path.stem.lower()).strip("_") or "dll"
+        name = module_name(path)
         while name in names:
             name += "_"
         names.add(name)
@@ -947,7 +963,7 @@ def left_out_lines(left_out: list[tuple[str, str]]) -> list[str]:
 
 
 def missing(root: Path, version: str) -> list[str]:
-    """The user's copies a project's programs need that aren't in it (yet): its .exe, its DLLs."""
+    """The user's copies a project's programs need that aren't in it (yet): its .exe (or the DLL it's of), its DLLs."""
     try:
         info = json.loads((root / "config" / version / "functions.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -982,8 +998,8 @@ def program(root: Path, path: str, base: int | None) -> PE:
 
 
 def programs(root: Path, info: dict) -> dict[str, PE]:
-    """Each program of a project (functions.json's `info`) by its source files' folder ("" for the .exe), at the
-    address the project gives it."""
+    """Each program of a project (functions.json's `info`) by its source files' folder ("" for the .exe), the one it
+    was started from first, at the address the project gives it."""
     return {name: program(root, path, base) for name, (path, _, base) in _delink_tool().programs(info).items()}
 
 
@@ -2266,7 +2282,7 @@ def complete_last_instructions(root: Path, version: str, keep: set[str] = frozen
     11,877), which no C can match. Each gets the rest of that instruction, and the padding after it, as analyse
     gives them now; not one ending in data (a jump table), nor a matched one (`keep`). Returns how many grew."""
     path, info, pes, functions = _project_functions(root, version)
-    md = reader(pes[""])  # (the game's DLLs are of the program's processor: find_modules)
+    md = reader(next(iter(pes.values())))  # (the game's DLLs are of the program's processor: find_modules)
     names = {f.addr: f.name for f in functions}
     thunks = project_thunks(info)
     grown = 0
@@ -2619,15 +2635,15 @@ def cut_function(root: Path, version: str, name: str, at: int, keep: set[str] = 
 
 def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], keep: set[str] = frozenset()) -> str | None:
     """A new analysis of the programs in `found` (Ghidra's function list for each, by its source files' folder: "" the
-    .exe, a DLL's name; a DLL's rows at the address the project gives it: module_rows), read by this analyse, the
-    stubs set aside, the pieces joined, the thunks named, in place of the project's, keeping the work: every matched
-    function (`keep`) keeps its extent, and what the new analysis has there yields to it; each function goes to the
-    source file whose code held its address, so agents' C stays where it is; code no file held gets files of its own
-    (in its program's folder). A program not in `found` keeps its functions. The real names and each file's compiler
-    stay; the library functions Ghidra's Function ID knows get names where they have none, and are set aside again
-    (name_library_functions), on a project whose functions didn't change too; a new source file gets /Oy- as its
-    functions keep a frame (set_frame_flags), as the import's files do. Returns what changed, as a sentence;
-    None: nothing did."""
+    .exe, a DLL's name, the one a project was started from too; a DLL's rows at the address the project gives it:
+    module_rows), read by this analyse, the stubs set aside, the pieces joined, the thunks named, in place of the
+    project's, keeping the work: every matched function (`keep`) keeps its extent, and what the new analysis has
+    there yields to it; each function goes to the source file whose code held its address, so agents' C stays where
+    it is; code no file held gets files of its own (in its program's folder). A program not in `found` keeps its
+    functions. The real names and each file's compiler stay; the library functions Ghidra's Function ID knows get
+    names where they have none, and are set aside again (name_library_functions), on a project whose functions
+    didn't change too; a new source file gets /Oy- as its functions keep a frame (set_frame_flags), as the import's
+    files do. Returns what changed, as a sentence; None: nothing did."""
     path, info, pes, old = _project_functions(root, version)
     # matched functions, and those of a program not analysed again, stay as they are, in their files
     kept = [f for f in old if f.name in keep or unit_module(f.unit) not in found]
@@ -2665,7 +2681,7 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     stay = {id(f) for f in kept}
     homeless: dict[str, list[Function]] = {}
     for f in (f for f in new if id(f) not in stay):
-        program = next((name for name, pe in pes.items() if pe.section_at(f.addr) is not None), "")
+        program = next((name for name, pe in pes.items() if pe.section_at(f.addr) is not None), next(iter(pes)))
         f.unit = next((unit for start, end, unit in spans if start <= f.addr < end and unit_module(unit) == program), "")
         if not f.unit:
             k = bisect.bisect_right(starts, f.addr)
@@ -3524,6 +3540,26 @@ def own_symbols(functions: list[Function], taken: set[str]) -> None:
         f.relocs = [(off, kind, renamed.get(name, name), addend) for off, kind, name, addend in f.relocs]
 
 
+def name_dll(module: str, pe: PE, functions: list[Function], info, real: dict[str, str], taken: set[str]) -> int:
+    """Names a DLL's functions and data in `real` (functions.json's "names"): its debug information's names first
+    (`info`; None: it has none), then its exports'. A C name another program has too (`taken`: an engine's and a
+    game's DLL both export their interface) gets the DLL's name (`module`) in front; a method's other overloads stay
+    by address. Returns how many functions it named."""
+    starts = {f.addr for f in functions}
+    names = list(debug_names(info, functions).items()) if info is not None else []
+    names += [(f"func_{addr:08X}" if addr in starts else f"D_{addr:08X}", name)
+              for addr, name in sorted(exports(pe).items())]
+    named = 0
+    for key, name in names:
+        real_name = next((n for n in (name, *([f"{module}_{name}"] if "::" not in name else [])) if n not in taken),
+                         None)
+        if real_name is not None and key not in real:
+            real[key] = real_name
+            taken.add(real_name)
+            named += key.startswith("func_")
+    return named
+
+
 def ensure_ghidra(log) -> None:
     """Ghidra, and a JDK for it when this computer has none, installed where they aren't, for an import and a reimport
     alike. A Ghidra without its decompiler isn't installed (toolchains._unbuilt): a Mac's from before decompdecomp
@@ -3542,9 +3578,10 @@ def ensure_ghidra(log) -> None:
 
 
 def module_rows(ghidra, module: Path, moved: int) -> list[dict]:
-    """Ghidra's functions of one of the game's DLLs, at the address the project gives it (`moved` from the one its
-    header prefers, where Ghidra reads it). Its own names (its exports, its debug information) go to "names"
-    instead, as several DLLs export the same names (an engine's and a game's DLL both export their interface)."""
+    """Ghidra's functions of a DLL (one of the game's, or the one a project was started from), at the address the
+    project gives it (`moved` from the one its header prefers, where Ghidra reads it). Its own names (its exports,
+    its debug information) go to "names" instead, as several DLLs export the same names (an engine's and a game's
+    DLL both export their interface)."""
     return [{**r, "entry": r["entry"] + moved, **({"end": r["end"] + moved} if "end" in r else {}),
              "source": "DEFAULT"} for r in ghidra.functions(module)]
 
@@ -3558,7 +3595,7 @@ def _run(cmd: list[str], root: Path, what: str, log, platform: str = "pc") -> No
 
 
 def create(root: Path, game: Path, *, compiler: str | None = None, log=print, info: dict | None = None,
-           platform: str = "pc", what: str = "your copy of the game's program (.exe)",
+           platform: str = "pc", what: str | None = None,
            cl_flags: list[str] | None = None, game_step: str = "", args: list[str] | None = None, plan=None,
            ltcg: bool | None = None) -> dict:
     """Make the project in `root` (which must not exist yet) and build it once. Returns facts about the game. Another
@@ -3602,7 +3639,13 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
         raise ForkError(f"this game builds with {shown}, which needs what this computer lacks: {problem}")
     args = args or tool_args()
     pe = read_pe(game.read_bytes())
-    modules, left_out = find_modules(game, pe)
+    # (its source files' folder, `module`, isn't its id, which names config/<id>/ and orig/<id>.dll: My-Engine.dll's
+    # files are in src/auto/my_engine/, as they are beside an .exe, and its id is myengine)
+    module, ext = (module_name(game), ".dll") if is_dll(pe.data) else ("", ".exe")
+    program_file = f"{version}{ext}"
+    if module:
+        log(f"{game.name} is a DLL: this project is for it alone, not for the programs beside it")
+    modules, left_out = ([], []) if module else find_modules(game, pe)
     if modules or left_out:  # (before check_wine: its error may name one of them)
         log(f"the game's own DLLs beside {game.name}: {', '.join(m.rel for m in modules) or 'none'}")
     for line in left_out_lines(left_out):
@@ -3612,7 +3655,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     check_wine(wine_compilers(compiler, own, modules, args), log)
     ensure_ghidra(log)
     log(f"analysing {game.name} with Ghidra (finds every function; a big game takes a few minutes)")
-    found = ghidra.functions(game)
+    found = module_rows(ghidra, game, 0) if module else ghidra.functions(game)
     if not found:
         why = (info["cannot_match"] or ["a program that is packed or protected in a way decompdecomp doesn't recognise "
                                         "shows none: decompdecomp never unpacks or gets around protection"])[0]
@@ -3621,18 +3664,24 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if debug is not None:
         log(f"{debug.source}: {debug.info.summary()}")
     groups = _program_units(pe, found, log, debug.info.units if debug is not None else None)
+    if module:
+        groups = {f"{module}/{u}": fns for u, fns in groups.items()}
     if not groups:  # (with no source file, build.ninja's delink rule makes nothing: "expected path", said ninja)
         raise ForkError(no_code(pe, found))
     log(f"{sum(map(len, groups.values()))} functions; {info['compiler_why']}: {shown}")
     if plan is None and info.get("ltcg"):
         plan = _whole_program_plan()
-    plan = plan(pe, [f for fns in groups.values() for f in fns]) if plan is not None else {}
+    functions = [f for fns in groups.values() for f in fns]
+    plan = plan(pe, functions) if plan is not None else {}
     cl_flags = plan.get("cl_flags", cl_flags)
-    pes, file_compilers = {"": pe}, {}
+    pes, file_compilers = {module: pe}, {}
     debugs = [debug.info] if debug is not None else []
-    real = debug_names(debug.info, [f for fns in groups.values() for f in fns]) if debug is not None else {}
-    taken = {re.sub(r"^[_@]|@\d+$", "", f.name) for fns in groups.values() for f in fns} | set(real.values())
-    symbols = {f.name for fns in groups.values() for f in fns}
+    real = debug_names(debug.info, functions) if debug is not None and not module else {}
+    taken = {re.sub(r"^[_@]|@\d+$", "", f.name) for f in functions} | set(real.values())
+    if module:
+        named = name_dll(module, pe, functions, debug.info if debug is not None else None, real, taken)
+        log(f"{named} functions named by its " + ("debug information and " if debug is not None else "") + "exports")
+    symbols = {f.name for f in functions}
     rows_found = list(found)  # (every program's Ghidra rows, at the project's addresses: name_library_functions)
     for m in modules:
         pes[m.name] = m.pe
@@ -3651,21 +3700,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
             m.pe, rows, log, found_debug.info.units if found_debug is not None else None).items()}
         own_symbols([f for fns in made.values() for f in fns], symbols)
         groups.update(made)
-        starts = {f.addr for fns in made.values() for f in fns}
-        names = list(debug_names(found_debug.info, [f for fns in made.values() for f in fns]).items()) \
-            if found_debug is not None else []
-        names += [(f"func_{addr:08X}" if addr in starts else f"D_{addr:08X}", name)
-                  for addr, name in sorted(exports(m.pe).items())]
-        named = 0
-        for key, name in names:  # its debug information's names first, then its exports'
-            # a C name another program has too (an engine's and a game's DLL both export their interface) gets the
-            # DLL's name in front; a method's other overloads stay by address
-            real_name = next((n for n in (name, *([f"{m.name}_{name}"] if "::" not in name else [])) if n not in taken),
-                             None)
-            if real_name is not None and key not in real:
-                real[key] = real_name
-                taken.add(real_name)
-                named += key.startswith("func_")
+        its = [f for fns in made.values() for f in fns]
+        named = name_dll(m.name, m.pe, its, found_debug.info if found_debug is not None else None, real, taken)
         version_of = m.built.pack_version
         if version_of != compiler:  # a DLL built by another Visual C++ than the program builds with its own
             if dll_own(m, compiler, args) or (toolchains.path(compiler_pack(version_of)) / version_of).is_dir():
@@ -3677,12 +3713,12 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
         # can match a /GL DLL's functions)
         for why in m.built.cannot_match(bool(info.get("ltcg"))):
             log(f"what can't match in {m.rel}: {why}")
-        log(f"{m.rel}: {len(starts)} functions, {named} named by its "
+        log(f"{m.rel}: {len(its)} functions, {named} named by its "
             + ("debug information and " if found_debug is not None else "") + "exports")
 
     shutil.copytree(TEMPLATE, root)
     (root / "orig").mkdir()
-    for source, dest in ((game, root / "orig" / f"{version}.exe"), *((m.path, root / "orig" / m.rel) for m in modules)):
+    for source, dest in ((game, root / "orig" / program_file), *((m.path, root / "orig" / m.rel) for m in modules)):
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
             dest.hardlink_to(source)
@@ -3699,7 +3735,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     conf.mkdir(parents=True)
     thunks = thunk_calls(pes, [f for fns in groups.values() for f in fns])  # (an incrementally linked program's)
     (conf / "functions.json").write_text(json.dumps({
-        "exe": f"orig/{version}.exe", "sha1": info["sha1"], "image_base": pe.image_base,
+        "exe": f"orig/{program_file}", "sha1": info["sha1"], "image_base": pe.image_base,
+        **({"module": module} if module else {}),  # (a DLL's project: its source files' folder)
         **({"machine": "x64"} if pe.x64 else {}),  # (tools/delink.py, names.py and rebuild.py read x64's objects)
         **({"modules": [{"name": m.name, "exe": f"orig/{m.rel}", "sha1": hashlib.sha1(m.path.read_bytes()).hexdigest(),
                          "image_base": m.pe.image_base, "preferred_base": m.preferred} for m in modules]}
@@ -3742,7 +3779,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if plan.get("prepare") is not None:
         plan["prepare"](root, groups)
     log(f"{len(groups)} source files for agents to write into"
-        + (f" (each DLL's in src/auto/<its name>/: {', '.join(m.name for m in modules)})" if modules else ""))
+        + (f" (each DLL's in src/auto/<its name>/: {', '.join(m.name for m in modules)})" if modules else
+           f" (in src/auto/{module}/)" if module else ""))
 
     _run([sys.executable, "tools/configure.py", version, *args], root, "the first build", log, platform)
     if (root / "include" / DEBUG_TYPES).exists() and \
@@ -3759,7 +3797,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
         "created": "from scratch", "platform": platform, "version": version, "compiler": f"MSVC/{compiler}",
         "analysis": WindowsPC.ANALYSIS,  # (all of it: nothing to repair, stubs set aside, pieces joined, thunks named...)
         "tools": tools_version(),
-        "game": {"what": what, "path": f"orig/{version}.exe", "sha1": info["sha1"]},
+        "game": {"what": what or f"your copy of the game's program ({ext})", "path": f"orig/{program_file}",
+                 "sha1": info["sha1"]},
         "setup": [["python", "tools/configure.py", version, *args], ["ninja", "prepare"]],
         "rebuild": rebuild, **plan.get("manifest", {}),
     }, indent=2), encoding="utf-8")
@@ -3770,13 +3809,13 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
 Started from scratch with [decompdecomp](https://github.com/decompteam/decompdecomp): the game's functions, {FOUND_BY_X64 if pe.x64 else 'found by Ghidra'}, are cut out of your
 copy of its program and compared with what `src/` compiles to, function by function, with objdiff.
 
-1. {game_step or f"Put your own copy of the game's program here as `orig/{version}.exe`"} (never commit it).
+1. {game_step or f"Put your own copy of the game's program here as `orig/{program_file}`"} (never commit it).
 2. `python tools/configure.py {version} --msvc <Visual C++ folder> [--wibo <wibo>]` (or the arguments recorded in
    `.decomp.wtf.json`'s `setup`, when the project builds with your own Visual C++), then `ninja`. A file built with
    Visual C++ 2017 on Linux or macOS runs it through wine: set `DECOMPNET_WINE` (or have wine on the PATH) and
    `DECOMPNET_WINE_PREFIX` (a wine prefix of its own) first.
 3. Decompiled code goes in `src/`; `objdiff.json` shows each function's progress in [objdiff](https://github.com/encounter/objdiff).
-4. `ninja rebuild` puts the whole program back together in `build/{version}/{version}.exe`, each function from its C
+4. `ninja rebuild` puts the whole program back together in `build/{version}/{program_file}`, each function from its C
    where that compiles to the game's code (else from your copy's), and says whether it's your copy, byte for byte.
 
 Compiler: {shown}. Change `MSVC_VERSION` and `CL_FLAGS` in tools/configure.py if the game was built with
@@ -3789,7 +3828,9 @@ The game's own DLLs are programs of this project too, each with its source files
 
 Put your copies of them there too. A DLL at another address than its own (the program or a DLL before it has that
 one) is moved by its base relocations at build time, as Windows moves it.
-""" if modules else ""), encoding="utf-8")
+""" if modules else f"""
+This project is of one DLL alone, not of the game's other programs: its source files are in `src/auto/{module}/`.
+""" if module else ""), encoding="utf-8")
     if shutil.which("git"):
         for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A"],
                     ["git", "-c", "user.name=decompdecomp", "-c", "user.email=noreply@decompdecomp.invalid", "commit", "-q", "-m",

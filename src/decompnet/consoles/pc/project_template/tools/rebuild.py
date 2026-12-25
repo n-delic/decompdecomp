@@ -297,16 +297,17 @@ def _delink():
 def rebuild(config: Path, build: Path, root: Path = Path(".")) -> dict:
     """Rebuild every program of the project (build/<program>.exe, and each DLL) and compare each with your copy:
     {"identical", "c" (the functions from C), "differ" (what doesn't come out as your copy's), "functions", "bytes"
-    (of code), "size", "output"} for all of them (the .exe's output and size), and the same for each program, by its
-    source files' folder ("" for the .exe), in "programs"."""
+    (of code), "size", "output"} for all of them (the output and size of the one the project was started from), and
+    the same for each program, by its source files' folder ("" for the .exe), in "programs"."""
     info = json.loads((root / config).read_text(encoding="utf-8"))
     delink = _delink()
     each = {name: _rebuild_program(info, root, build, name, path, base, delink)
             for name, (path, _, base) in delink.programs(info).items()}
+    first = next(iter(each.values()))  # (the program the project was started from: delink.programs)
     report = {"identical": all(r["identical"] for r in each.values()),
               **{key: sorted(n for r in each.values() for n in r[key]) for key in ("c", "differ")},
               **{key: sum(r[key] for r in each.values()) for key in ("functions", "bytes")},
-              "size": each[""]["size"], "output": each[""]["output"], "programs": each}
+              "size": first["size"], "output": first["output"], "programs": each}
     (root / build / "rebuild.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     return report
 
