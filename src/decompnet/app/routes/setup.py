@@ -338,5 +338,13 @@ def register(app: App) -> None:
             # (a RAM disk's own folder: one that's no longer a mount point later is the disk under it)
             settings.data["compile_dir_mount"] = compiler.is_mount_point(settings.data["compile_dir"])
             compiler.configure_compile_dir(settings.data["compile_dir"], settings.data["compile_dir_mount"])
+            compiler.log_compile_dir()
         settings.save()
         return JSONResponse(settings.public())
+
+    @mcp.custom_route("/api/compile-dir", methods=["GET"])
+    async def api_compile_dir(request: Request) -> Response:
+        """Where compiles work now and why (compiler.compile_dir_status): Settings' Compile folder panel."""
+        if (bad := guard(request)):
+            return bad
+        return JSONResponse(await call(compiler.compile_dir_status))

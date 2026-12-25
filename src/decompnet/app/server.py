@@ -100,6 +100,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
     compiler.use_own_dir(home / "tmp")  # where compiles work when no folder is chosen
     # a saved compile folder, from startup
     compiler.configure_compile_dir(settings.data.get("compile_dir", ""), bool(settings.data.get("compile_dir_mount")))
+    compiler.log_compile_dir()
     manager.budget = lambda: float(settings.data.get("budget_usd") or 0)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 

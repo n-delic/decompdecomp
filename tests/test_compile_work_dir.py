@@ -753,3 +753,17 @@ def test_a_folder_seen_as_a_mount_point_must_stay_one(tmp_path, monkeypatch, no_
 def test_settings_know_a_mount_point():
     assert compiler.is_mount_point(os.path.abspath(os.sep))
     assert not compiler.is_mount_point("") and not compiler.is_mount_point("/no/such/folder")
+
+
+def test_the_status_says_where_compiles_work_and_whats_wrong(tmp_path, monkeypatch, caplog, no_temp_vars):
+    ram, temp = _chosen(tmp_path, "ram"), _system_temp(monkeypatch, tmp_path)
+    with caplog.at_level("INFO", logger="decompdecomp"):
+        compiler.log_compile_dir()
+    assert f"compiles work in {ram} (settings)" in caplog.text
+    compiler._failed_in(str(ram), "No space left on device", True, None)  # (the room is back since)
+    assert "filled during a compile" in compiler.compile_dir_status()["problem"]
+    compiler.configure_compile_dir(str(tmp_path / "gone"))
+    status = compiler.compile_dir_status()
+    assert status["folder"] == str(temp) and status["source"] == "system" and "isn't there" in status["problem"]
+    compiler.configure_compile_dir("")
+    assert compiler.compile_dir_status()["problem"] is None

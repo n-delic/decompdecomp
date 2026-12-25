@@ -1320,11 +1320,15 @@ def test_compile_folder_setting_round_trip_and_compiles_follow_it(app, tmp_path,
     result = compiler.compile_source(CompilerConfig(cmd=where, sandbox="none"), "", "int f(void) { return 1; }")
     assert result.ok, result.log
     assert Path(result.obj.decode()).parent == tmp_path / "ram disk"
-    assert posted.json()["compile_dir_problem"] == ""
+    status = client.get("/api/compile-dir").json()
+    assert (status["folder"], status["source"], status["problem"]) == (str(tmp_path / "ram disk"), "settings", None)
+    assert status["total"] >= status["free"] > 0
     gone = client.post("/api/settings", json={"compile_dir": str(tmp_path / "gone")}, headers={"X-Decomp": "1"})
-    assert "isn't there" in gone.json()["compile_dir_problem"]  # saved (a RAM disk may be made later), and said
+    assert gone.json()["compile_dir"] == str(tmp_path / "gone")  # saved (a RAM disk may be made later), and said:
+    status = client.get("/api/state").json()["compile_dir"]
+    assert "isn't there" in status["problem"] and status["folder"] == str(own.resolve())
     monkeypatch.setenv("DECOMP_COMPILE_DIR", str(tmp_path / "ram disk"))
-    assert "takes this setting's place" in client.get("/api/state").json()["settings"]["compile_dir_problem"]
+    assert client.get("/api/compile-dir").json()["source"].startswith("DECOMP_COMPILE_DIR, in this setting's place")
     monkeypatch.delenv("DECOMP_COMPILE_DIR")
     cleared = client.post("/api/settings", json={"compile_dir": ""}, headers={"X-Decomp": "1"})
     assert cleared.json()["compile_dir"] == ""

@@ -308,9 +308,16 @@ async function showSettingsPage() {
   $("compileDir").placeholder = { macos: "/Volumes/DecompRAM", windows: "R:\\", linux: "/dev/shm" }[system] || "";
   $("compileDirDefault").textContent = system === "linux" ? "Left empty, compiles work in /dev/shm, Linux's own RAM disk."
     : `Left empty, compiles work in the app's own folder, ${[st.home, ".decomp", "tmp"].join(system === "windows" ? "\\" : "/")}, on the disk.`;
-  const showProblem = () => { $("compileDirProblem").textContent = S.st.settings.compile_dir_problem; };
-  showProblem();
-  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim() }, "Compile folder saved.").then(showProblem);
+  const showCompileDir = async () => {
+    try {
+      S.st.compile_dir = await api("/api/compile-dir");
+      renderCompileDirNotice();
+      setHtml($("compileDirStatus"), compileDirText(S.st.compile_dir));
+    } catch (e) { $("compileDirStatus").textContent = e.message; }
+  };
+  showCompileDir();
+  $("compileDirCheck").onclick = showCompileDir;
+  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim() }, "Compile folder saved.").then(showCompileDir);
   $("compileDirPick").onclick = async () => {
     try {
       const { path } = await api("/api/pick", { method: "POST", body: { kind: "folder", title: "Compile folder" } });
@@ -320,6 +327,12 @@ async function showSettingsPage() {
   $("perSession").onchange = () => save({ per_session: Number($("perSession").value) }, "Saved.");
   $("autopilotSet").onchange = () => save({ autopilot: $("autopilotSet").checked }, "Saved.");
   $("budgetSet").onchange = () => save({ budget_usd: Number($("budgetSet").value) || 0 }, "Budget saved.");
+}
+
+/* Where compiles work now (compiler.compile_dir_status), as Settings and the home page say it. */
+function compileDirText(d) {
+  const room = (n) => n == null ? "?" : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.floor(n / 1024 ** 2)} MB`;
+  return `${d.problem ? `<b class="err-text">Problem:</b> ${esc(d.problem)}. ` : ""}Compiles work in <span class="mono">${esc(d.folder)}</span> (${esc(d.source)}): ${room(d.free)} free of ${room(d.total)}.`;
 }
 
 /* ------------------------------------------------------------------ updates (app/updates.py)

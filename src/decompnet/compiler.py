@@ -371,13 +371,35 @@ def chosen_compile_dir() -> str | None:
     return default
 
 
-def compile_dir_problem() -> str:
-    """Why compiles don't work in the folder Settings saved, for its page, or "" when they do or none is saved."""
-    if launched := normalize_compile_dir(os.environ.get("DECOMP_COMPILE_DIR")):
-        why = _why_not(launched)
-        return f"DECOMP_COMPILE_DIR ({launched}) takes this setting's place for this launch" + (
-            f", but {why}" if why else "")
-    return (_CHOSEN and _why_not(_CHOSEN)) or ""
+def compile_dir_status() -> dict:
+    """Where compiles work now and why, for Settings and the home page. `problem`: why the folder the user chose isn't
+    used, or that it's too small."""
+    launched = normalize_compile_dir(os.environ.get("DECOMP_COMPILE_DIR"))
+    chosen = launched or _CHOSEN
+    folder = chosen_compile_dir()
+    source = ("system" if folder is None else ("DECOMP_COMPILE_DIR, in this setting's place for this launch" if launched else "settings") if folder == chosen
+              else "shared memory" if folder == _SHM else "the app's own")
+    shown = folder or tempfile.gettempdir()
+    try:
+        usage = shutil.disk_usage(shown)
+    except OSError:
+        usage = None
+    problem = chosen and _why_not(chosen)
+    if chosen and not problem:
+        with _WARN_LOCK:
+            fills = _FILLS.get(chosen, 0)
+            problem = next((why for key, why in _WARNED if key == f"WSL {chosen}"), None)
+        if fills:
+            problem = (f"{chosen} filled during {'a compile' if fills == 1 else f'{fills} compiles'} since the app "
+                       "started: make it bigger")
+    return {"folder": shown, "source": source, "free": usage and usage.free, "total": usage and usage.total,
+            "problem": (f"DECOMP_COMPILE_DIR: {problem}" if launched else problem) if problem else None}
+
+
+def log_compile_dir() -> None:
+    """Where compiles work, in the log (at start and when Settings changes it: the TUI's log pane shows it)."""
+    where = compile_dir_status()  # (a chosen folder that isn't used has its own line: _warn_once)
+    log.info("compiles work in %s (%s)", where["folder"], where["source"])
 
 
 _NO_ROOM = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
@@ -598,6 +620,8 @@ def _compile_parents(cfg: CompilerConfig) -> tuple[str | None, str | None]:
         return parent, own
     if parent not in (None, own):
         if wsl.sees(parent):
+            with _WARN_LOCK:
+                _WARNED.difference_update([key for key in _WARNED if key[0] == f"WSL {parent}"])
             return parent, None
         # its compiles would fail there as C that doesn't compile
         _warn_once(f"WSL {parent}", f"WSL can't see {parent} (mount its drive in WSL: ls {wsl.path(parent)})", "WSL's own folder")
