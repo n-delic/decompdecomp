@@ -903,16 +903,20 @@ class ForkEngine:
         left in place it would make the next try's slug end in -2. None: there's nothing to keep, or it couldn't be
         copied (only logged: the import's own error is the one to show)."""
         config, kept = root / "config", self.net.workspace / ".decomp" / "failed-import" / root.name
+        new = kept.with_name(f"{kept.name}.new")  # (the last one stays until this one is whole)
         try:
             files = [p for p in config.rglob("*") if p.suffix in KEPT_CONFIG and p.is_file()]
             if not files:
                 return None
-            if kept.exists():
-                shutil.rmtree(kept)
+            if new.exists():  # a copy that failed halfway
+                shutil.rmtree(new)
             for path in files:
-                to = kept / path.relative_to(config)
+                to = new / path.relative_to(config)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, to)
+            if kept.exists():
+                shutil.rmtree(kept)
+            new.rename(kept)
         except OSError as e:
             logging.getLogger("decompdecomp").warning("couldn't keep what the failed import wrote: %s", e)
             return None
@@ -3449,19 +3453,26 @@ class ForkEngine:
                                    "declaration, #pragma or annotation), and send it again. Nothing was compiled.")
         return code, after, path, before
 
-    def _left_out(self, proj, fp: ForkProject, unit, path: Path, after: str, code: str) -> bool:
+    def _left_out(self, proj, fp: ForkProject, unit, path: Path, after: str, code: str) -> bool | None:
         """Whether the build never reads `code`, which is in the unit's file as `after` has it. Under `#ifdef _WIN32` the
         app can't tell, and a rewrite put there "still matched" by the definition in the `#else`. The build says: with an
-        `#error` on the code it fails, unless it leaves the code out. Two more builds, only for code under such an #if."""
+        `#error` on the code it fails, unless it leaves the code out. Two more builds, only for code under such an #if.
+        The file is `after` again when this is False. When it's True it still has the `#error`, for the caller to undo;
+        None: somebody else wrote the file meanwhile, and theirs is left in it."""
         code = code.rstrip("\n")
         if any(self._surely_compiled(fp, after, m.start()) for m in re.finditer(re.escape(code), after)):
             return False
-        _rewrite(path, after.replace(code, "#error is this compiled?\n" + code))
+        probe = after.replace(code, "#error is this compiled?\n" + code)
+        _rewrite(path, probe)
+        left_out = False
         try:
-            return self._build_unit(proj, fp, unit)[0]
+            left_out = self._build_unit(proj, fp, unit)[0]
         finally:
-            _rewrite(path, after)
-            self._build_unit(proj, fp, unit)
+            ours = _holds(path, probe)
+            if ours and not left_out:
+                _rewrite(path, after)
+                self._build_unit(proj, fp, unit)
+        return left_out if ours else None
 
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
                  quiet: int | None = None, comment: bool = False) -> dict:
@@ -3573,12 +3584,15 @@ class ForkEngine:
                 if self._build_unit(proj, fp, unit)[0] and scores is not None:
                     self._keep_scores(proj, unit, before, scores)
 
-            ok, log = self._build_unit(proj, fp, unit)
-            if not _holds(path, after):
+            def overwritten() -> NetworkError:
                 unname()
                 refusal = _overwritten(path, unit.source, f"{fn['name']}'s new code")
                 self._build_unit(proj, fp, unit)
-                raise refusal
+                return refusal
+
+            ok, log = self._build_unit(proj, fp, unit)
+            if not _holds(path, after):
+                raise overwritten()
             if not ok and (broken := fp.build_problem()) is not None:
                 # the build itself is broken, not the agent's code: nothing recorded or counted, and the project
                 # is set up again in the background (one project spent five compiles on a build.ninja whose python
@@ -3638,7 +3652,10 @@ class ForkEngine:
                 stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
                 return {"text": remembered(text, own) + stall, "score": None, "held_score": own, "matched": False,
                         "broken": broken}
-            if d.matched and self._left_out(proj, fp, unit, path, after, code):
+            left_out = d.matched and self._left_out(proj, fp, unit, path, after, code)
+            if left_out is None:
+                raise overwritten()
+            if left_out:
                 undo()
                 if quiet is None:
                     self.net._record(fn, agent, None, code, 0, compiled=True)
@@ -4596,12 +4613,15 @@ class ForkEngine:
                     p.unlink(missing_ok=True)
                 self._build_all(proj, fp)
 
+            def check_landed() -> None:
+                if not _holds(p, updated):
+                    refusal = _overwritten(p, rel, "your edit")
+                    self._build_all(proj, fp)
+                    raise refusal
+
             failed_after: list[str] = []
             _, log = self._build_all(proj, fp, failed=failed_after)
-            if not _holds(p, updated):
-                refusal = _overwritten(p, rel, "your edit")
-                self._build_all(proj, fp)
-                raise refusal
+            check_landed()
             broken_after = fp.failed_units(failed_after)
             newly = sorted(broken_after - broken_before)
             if not newly and game_ok and not (ok := fp.verify())[0]:
@@ -4631,6 +4651,7 @@ class ForkEngine:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _rewrite(p, updated)
                 self._build_all(proj, fp)
+                check_landed()
             self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
             self._commit(proj, fp, rel, f"{message.strip()}\n\nEdited by {agent.name} with decompdecomp.")
             with self.net.store.tx() as db:

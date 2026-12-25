@@ -82,7 +82,7 @@ class Xbox(WindowsPC):
     def missing_compiler_name(self, compiler_id: str) -> str | None:
         """An XDK's Visual C++ too (MSVC/xdk-3911), as its kit names it (kits/xdk.py)."""
         xdk = compiler_id.removeprefix("MSVC/xdk-")
-        return f"XDK {xdk}'s Visual C++" if xdk != compiler_id else super().missing_compiler_name(compiler_id)
+        return f"XDK {xdk}'s Visual C++" if xdk and xdk != compiler_id else super().missing_compiler_name(compiler_id)
 
     def tool_args(self) -> list[str]:
         """The PC's, and the compilers of the kits the user set up (each XDK's own Visual C++: MSVC/xdk-3911)."""

@@ -228,6 +228,7 @@ def test_harness_files_build_with_ob1_and_an_8_0sp1_unit_uses_its_siblings_libra
     assert template_ltcg._harness_flags(["/nologo", "/O2", "/Ob2"], ["/Ob2"]) == ["/nologo", "/O2", "/Ob2", "/GL"]
     assert template_ltcg._harness_flags(["/nologo", "/O2"], ["/Oy-"]) == ["/nologo", "/O2", "/Oy-", "/Ob1", "/GL"]
     assert template_ltcg._harness_flags(["-O2", "-GL"], ["-GL"]) == ["-O2", "/Ob1", "/GL"]  # (cl takes - for / too)
+    assert template_ltcg._harness_flags(["/O2", " /GL"], ["-GL "]) == ["/O2", "/Ob1", "/GL"]  # (spaces, as /Ob's)
     root = tmp_path / "msvc2005"
     (root / "8.0SP1/Bin").mkdir(parents=True)
     (root / "8.0/Bin").mkdir(parents=True)
@@ -798,7 +799,7 @@ def pc_ltcg(tmp_path_factory):
     start. The linker runs through wine in a prefix of the test's own, which the project's build finds through
     $DECOMPNET_WINE_PREFIX too."""
     if not _pc_ltcg_ready():
-        pytest.skip("the PC LTCG build needs Visual C++ 2005 (msvc2005), wibo, wine, Ghidra and objdiff")
+        pytest.skip("the PC LTCG build needs Visual C++ 2005 (msvc2005), Ghidra and objdiff, and wibo and wine except on Windows")
     with pytest.MonkeyPatch.context() as mp:
         prefix = tmp_path_factory.mktemp("pc-wine")
         mp.setenv("DECOMPNET_WINE_PREFIX", str(prefix))

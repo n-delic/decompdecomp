@@ -1586,6 +1586,20 @@ def test_clear_feed_clears_only_one_helper_and_keeps_seq_monotonic(tmp_path):
         m.clear_feed("9999")
 
 
+def test_a_helper_added_or_removed_during_a_poll_doesnt_break_it(tmp_path, monkeypatch):
+    """/api/live reads every helper while others start: "dictionary changed size during iteration" (review of #423)."""
+    m = agents.Manager(_game(tmp_path), tmp_path, URL)
+    first = m._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    read = agents.Session.snapshot
+
+    def starts_another(self, since=0):
+        m._record("game", "api", f"api-two-{len(m.sessions)}", "two", {"model": "m"})
+        return read(self, since)
+
+    monkeypatch.setattr(agents.Session, "snapshot", starts_another)
+    assert [s["id"] for s in m.snapshot()] == [first.id] and len(m.sessions) == 2
+
+
 def test_clear_log_route_clears_one_helpers_feed(tmp_path):
     """#414: POST /api/agents/clear-log clears the selected helper's in-memory feed and returns its cleared seq."""
     from starlette.testclient import TestClient

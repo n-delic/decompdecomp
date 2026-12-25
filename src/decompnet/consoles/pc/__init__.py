@@ -187,9 +187,10 @@ class WindowsPC(Console):
 
     def compiler_asked(self, asked: str, compilers: list[Compiler]) -> str | None:
         """By its version alone too, "Visual C++ 9.0 SP1" for MSVC/9.0SP1: its name before it had its product's."""
-        _, product, version = asked.strip().lower().partition("visual c++ ")
+        name = asked.strip().lower()
+        version = name.removeprefix("visual c++ ")
         return super().compiler_asked(asked, compilers) or (
-            super().compiler_asked(f"MSVC/{version.replace(' ', '')}", compilers) if product else None)
+            super().compiler_asked(f"MSVC/{version.replace(' ', '')}", compilers) if version != name else None)
 
     def missing_compiler_name(self, compiler_id: str) -> str | None:
         return missing_copy_name(compiler_id)

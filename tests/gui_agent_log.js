@@ -130,6 +130,11 @@ const flush = () => new Promise((r) => setImmediate(r));
   // Successful clear wipes only helper 1's log and records clearedSeq.
   const okClear = $("helperLogClear").onclick();
   assert.equal($("helperLogClear").disabled, true);
+  // A new line, or the log opened again, doesn't turn the button on while the app hasn't answered.
+  ctx.addThoughts([{ id: "1", feed: [{ seq: 2, t: 2, type: "text", text: "said meanwhile" }] }], false);
+  assert.equal($("helperLogClear").disabled, true);
+  ctx.renderLog();
+  assert.equal($("helperLogClear").disabled, true);
   requests[1].resolve({ ok: true, seq: 2 });
   await okClear;
   assert.equal(S.feeds["1"].length, 0);

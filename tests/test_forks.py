@@ -652,20 +652,63 @@ def test_code_that_isnt_in_the_file_after_its_build_is_refused(tripled, monkeypa
     assert not commits and not _attempts(net) and not fn["readable"] and "value" not in (fn["matched_source"] or "")
 
 
-def test_a_match_of_a_definition_the_build_leaves_out_is_refused(tripled):
+def test_a_match_of_a_definition_the_build_leaves_out_is_refused(tripled, monkeypatch):
     """`#ifdef _WIN32` may or may not be taken, as far as the app can tell: a rewrite went into the first branch, the
     build compiled the `#else`, and it "still matched". The build itself says which one it reads."""
     net, agent, path, commits = tripled
     both = "#ifdef _WIN32\n" + TRIPLE.replace("3", "4") + "#else\n" + TRIPLE + "#endif\n"
     path.write_text(both)
+    built, build = [], net.forks._build_unit
+    monkeypatch.setattr(net.forks, "_build_unit", lambda *args: built.append(path.read_text()) or build(*args))
     res = net.attempt(agent, "triple", TIDIER, "p")
     assert not res["matched"] and "NOT COMPILED" in res["text"], res["text"]
+    assert "#error" in built[-2] and built[-1] == both  # (undone at once, not built with the refused code again)
     assert path.read_text() == both and not commits
     # the same doubt about code the build does read: kept, with no trace of the question
     path.write_text("#ifndef _WIN32\n" + TRIPLE + "#endif\n")
     res = net.attempt(agent, "triple", TIDIER, "p")
     assert res["matched"] and commits, res["text"]
     assert path.read_text() == "#ifndef _WIN32\n" + TIDIER + "#endif\n"
+
+
+def test_an_editors_save_while_the_build_is_asked_what_it_reads_is_kept(tripled, monkeypatch):
+    """The `#error` question is a build too: the file was written back after it, over what an editor saved meanwhile."""
+    net, agent, path, commits = tripled
+    path.write_text("#ifndef _WIN32\n" + TRIPLE + "#endif\n")
+    theirs, build = TRIPLE + "/* typed in an editor */\n", net.forks._build_unit
+
+    def saved_meanwhile(*args):
+        built = build(*args)
+        if "#error" in path.read_text():
+            path.write_text(theirs)
+        return built
+
+    monkeypatch.setattr(net.forks, "_build_unit", saved_meanwhile)
+    with pytest.raises(NetworkError, match="a.c doesn't have"):
+        net.attempt(agent, "triple", TIDIER, "p")
+    assert path.read_text() == theirs and not commits and not _attempts(net)
+
+
+def test_a_header_edit_put_back_after_measuring_is_checked_too(tripled, monkeypatch):
+    """An edit that seems to break a match is undone to measure the tree without it, and written again when the match was
+    lost before. That second write was committed whatever the file held after its build."""
+    from decompnet.app import forkengine
+    from decompnet.forks.project import ForkProject
+
+    net, agent, path, commits = tripled
+    header, theirs = path.parent.parent / "include" / "a.h", "int typed_in_an_editor;\n"
+    monkeypatch.setattr(ForkProject, "report", lambda self: {"units": [{"name": "a", "functions": [
+        {"name": "triple", "size": "8", "fuzzy_match_percent": 50.0}]}]})
+    write, edits = forkengine._rewrite, []
+
+    def saved_over(p, text):
+        edits.append("int b" in text)
+        write(p, theirs if edits == [True, False, True] else text)
+
+    monkeypatch.setattr(forkengine, "_rewrite", saved_over)
+    with pytest.raises(NetworkError, match="a.h doesn't have"):
+        net.forks.edit_file(agent, "p", "include/a.h", "int a", "int b")
+    assert edits == [True, False, True] and header.read_text() == theirs and not commits
 
 
 @pytest.mark.parametrize("sent", ["// Three times value.\n\n" + TIDIER, "// Three times value.\nextern int b;\n" + TIDIER,
@@ -1978,6 +2021,29 @@ def test_a_failed_import_keeps_what_its_analysis_wrote_and_says_where(tmp_path):
     assert files() == ["GABC01/rels/m2/splits.txt", "GABC01/symbols.txt"]
     assert (kept / "GABC01" / "symbols.txt").read_text() == "try 2"
     assert net.store.all("SELECT slug FROM projects") == []
+
+
+def test_the_last_failed_imports_files_stay_when_the_next_ones_cant_be_copied(tmp_path, monkeypatch):
+    from decompnet.app import forkengine
+
+    _, run = _failing_import(tmp_path)
+    kept = tmp_path / "ws" / ".decomp" / "failed-import" / "a-game"
+    run()
+    copyfile, copied = shutil.copyfile, []
+
+    def full(src, dst):
+        if copied:
+            raise OSError(28, "No space left on device")
+        copied.append(copyfile(src, dst))
+
+    with monkeypatch.context() as m:
+        m.setattr(forkengine.shutil, "copyfile", full)
+        assert run() == "the first build failed"
+    assert copied and (kept / "GABC01" / "symbols.txt").read_text() == "try 1"
+    assert (kept / "GABC01" / "rels" / "m1" / "splits.txt").exists()
+    run()
+    assert (kept / "GABC01" / "symbols.txt").read_text() == "try 3"
+    assert [p.name for p in kept.parent.iterdir()] == ["a-game"]
 
 
 def test_a_failed_import_whose_files_cant_be_kept_still_says_why_it_failed(tmp_path):

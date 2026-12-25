@@ -125,8 +125,8 @@ def _harness_flags(flags: list[str], more: list[str] = ()) -> list[str]:
     same reason). `more`: the unit's per-file flags (file_flags.json) after `flags`, as configure.py's cl rule passes
     them; an /Ob there is the game's project's own setting for that file, and is kept, so only a unit without one
     gets /Ob1."""
-    base = [f for f in flags if f.upper() not in ("/GL", "-GL") and not INLINING.fullmatch(f.strip())]
-    extra = [f for f in more if f.upper() not in ("/GL", "-GL")]
+    base = [f for f in flags if f.strip().upper() not in ("/GL", "-GL") and not INLINING.fullmatch(f.strip())]
+    extra = [f for f in more if f.strip().upper() not in ("/GL", "-GL")]
     replace = [] if any(INLINING.fullmatch(f.strip()) for f in extra) else ["/Ob1"]
     return [*base, *extra, *replace, "/GL"]
 

@@ -45,8 +45,8 @@ but changed the compiler behind it, so the Rich header can't tell them apart:
 - Visual Studio .NET 2002 SP1 kept build 9466 of RTM.
 
 Visual C++ 6.0's service packs are the other way around. `cl.exe` says 12.00.8804 for SP4, SP5, the Processor Pack and
-SP6, but the programs they build say which one it was: 8447 is SP3, 8799 SP4, 8966 SP5, 9044 SP5 with the Processor
-Pack, and 9782 SP6.
+SP6, but the programs they build say which one it was: 8799 is SP4, 8966 SP5, 9044 SP5 with the Processor Pack, and
+9782 SP6. SP3 is a build of its own: its programs say 8447.
 
 ## The builds decompdecomp has
 

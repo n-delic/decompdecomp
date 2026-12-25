@@ -1940,6 +1940,8 @@ def test_the_import_names_the_visual_cpp_build_from_the_rich_header():
     assert vs2019.compiler == "Visual C++ 2019 (14.2, build 30137)" and vs2019.blockers() == []
     vs2015 = scratch_pe.describe(_windows_program(rich=[(0x105, 24210, 694), (0x105, 23506, 2095), (0x102, 24210, 1)]))
     assert vs2015.compiler == "Visual C++ 2015 Update 3 (14.0, build 24210)" and vs2015.blockers() == []
+    last = scratch_pe.describe(_windows_program(rich=[(0x105, 24245, 694), (0x102, 24245, 1)]))
+    assert last.compiler == "Visual C++ 2015 Update 3 (14.0, build 24245)"
     moved = scratch_pe.describe(_windows_program(rich=[(0x0B, 8168, 10)], stub=0x80))  # a longer DOS stub
     assert (moved.version, moved.build) == ("6.0", 8168)
 
@@ -6384,7 +6386,7 @@ def test_build_env_survives_an_unreadable_own_copy(tmp_path, monkeypatch):
     toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
     monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
     assert wine.build_env().get("DECOMPNET_WINE") == "/opt/wine/bin/wine"  # readable, the copy needs wine
-    broken = copy / "bin" / "Hostx86" / "x86"  # where cl.exe and c2.dll are
+    broken = copy.resolve() / "bin" / "Hostx86" / "x86"  # where cl.exe and c2.dll are
     iterdir = Path.iterdir
 
     def denied(self):  # (raised here, not left to chmod: root lists a folder whatever its mode)
@@ -6516,6 +6518,7 @@ def test_an_agent_can_suggest_a_compiler_by_its_id_its_name_or_its_version(tmp_p
     pc = consoles.get("pc")
     assert pc.compiler_asked("Visual C++ 9.0 SP1", pc.compilers) == "MSVC/9.0SP1"
     assert pc.compiler_asked("9.0 SP1", pc.compilers) is None
+    assert pc.compiler_asked("not Visual C++ 7.1", pc.compilers) is None
 
 
 @pytest.mark.parametrize("cid, name", [
@@ -6523,6 +6526,7 @@ def test_an_agent_can_suggest_a_compiler_by_its_id_its_name_or_its_version(tmp_p
     ("MSVC/own-14.0.50727.762", "your Visual C++ 2005 SP1 (14.0.50727.762)"),
     ("MSVC/own-19.16.27027-x64", "your Visual C++ 2017 (19.16.27027, 64-bit)"),
     ("MSVC/xdk-3911", "XDK 3911's Visual C++"),
+    ("MSVC/xdk-", "MSVC/xdk-"),
     ("MSVC/own-7.0.1", "MSVC/own-7.0.1"),  # (no Visual C++ it could be)
     ("MSVC/9.9", "MSVC/9.9")])
 def test_a_copy_that_isnt_set_up_is_named_from_its_id(cid, name):
