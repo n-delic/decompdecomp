@@ -790,19 +790,25 @@ def test_build_env_keeps_wine_for_a_readable_copy_despite_an_unreadable_sibling(
     (bad / "bin" / "vc71").mkdir(parents=True)
     (bad / "bin" / "vc71" / "cl.exe").write_bytes(b"")
     (bad / "lib").mkdir()
-    unreadable = bad / "lib" / "xapilib.lib"
+    unreadable = bad.resolve() / "lib" / "xapilib.lib"
     unreadable.write_bytes(b"XAPILIB\0" + b"\0" * 16)
-    unreadable.chmod(0o000)
+    read_bytes = Path.read_bytes
+
+    def denied(self):  # (raised here, not left to chmod: root reads a file whatever its mode)
+        if self == unreadable:
+            raise PermissionError(13, "Permission denied", str(self))
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    with pytest.raises(PermissionError):
+        kits.get("xdk").compilers(bad.resolve())  # the copy does stop its own kit's scan
 
     places = {"visualcpp": [good.resolve()], "xdk": [bad.resolve()]}
     monkeypatch.setattr(kits, "folders", lambda kid: places.get(kid, []))
     monkeypatch.setattr(wine, "needed", lambda: True)
     monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
     monkeypatch.setattr(toolchains, "registry", lambda: {})
-    try:
-        env = wine.build_env()
-    finally:
-        unreadable.chmod(0o644)
+    env = wine.build_env()
     assert env.get("DECOMPNET_WINE") == "/opt/wine/bin/wine"  # the good copy's wine survived the unreadable sibling
 
 

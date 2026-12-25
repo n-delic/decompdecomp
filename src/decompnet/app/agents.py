@@ -351,6 +351,7 @@ class Session:
     error: str = ""  # the last error
     feed: collections.deque = field(default_factory=lambda: collections.deque(maxlen=FEED_LINES))
     seq: int = 0
+    _feed_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     prompt_config: dict | None = field(default=None, repr=False)
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
@@ -370,14 +371,23 @@ class Session:
         return str(self.options.get("model") or "")
 
     def push(self, kind: str, text: str) -> None:
-        self.seq += 1
-        self.feed.append({"seq": self.seq, "t": time.time(), "type": kind, "text": text[:FEED_TEXT]})
+        with self._feed_lock:
+            self.seq += 1
+            self.feed.append({"seq": self.seq, "t": time.time(), "type": kind, "text": text[:FEED_TEXT]})
         if kind == "text":
             self.last_message = text[:LAST_WORDS]
         if kind in ("info", "error"):  # starts, waits, stops and errors outlive the session: why a night went as it did
             log.info("helper %s (%s): %s", self.agent_name, self.slug, text[:500])
 
+    def clear_feed(self) -> int:
+        """Clear this helper's in-memory output log, keeping seq monotonic so older polls can't re-add lines."""
+        with self._feed_lock:
+            self.feed.clear()
+            return self.seq
+
     def snapshot(self, since: int = 0) -> dict:
+        with self._feed_lock:
+            feed = [f for f in self.feed if f["seq"] > since]
         return {"id": self.id, "kind": self.kind, "kind_name": agents.get(self.kind).name, "label": self.label,
                 "account_id": self.options.get("account_id") or "", "account_name": self.options.get("account_name") or "",
                 "task": self.options.get("task") or "",  # "readable": it polishes matched code
@@ -385,7 +395,7 @@ class Session:
                 "todo": self.todo, "until": self.until, "stopped_by": self.stopped_by,
                 "last_message": self.last_message, "runs": self.runs, "restarts": self.restarts, "error": self.error,
                 "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens,
-                "feed": [f for f in self.feed if f["seq"] > since]}
+                "feed": feed}
 
 
 def spin_advice(recent: list[dict]) -> dict[tuple[str, str], str]:
@@ -817,6 +827,14 @@ class Manager:
             for sid in paused:
                 self.remove(sid)
         return len(paused)
+
+    def clear_feed(self, sid: str) -> int:
+        """Clear one helper's in-memory output log; its record, stats and app log stay untouched."""
+        with self._lock:
+            s = self.sessions.get(sid)
+            if s is None:
+                raise ValueError("no such helper")
+        return s.clear_feed()
 
     def costs(self, slug: str) -> list[dict]:
         """What each model's helpers spent on a project and what they matched (helper_sessions): which models to run

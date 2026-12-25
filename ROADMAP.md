@@ -40,7 +40,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Kernel stubs set aside and named | — | set aside (BIOS calls) | ✓ | ✓ import stubs (NIDs) and `sc` calls | — | set aside, named by library and NID | set aside (BIOS calls) | — | ✓ import thunks | ✓ import thunks, named from the kernel export list | — (BIOS calls set aside, not named) | — |
 | Function-end reports (`report_boundary`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ (2-byte boundaries) | — | ✓ (agents agree, the rebuild checks) | ✓ | — | — |
 | Your own compiler (Setup: another build of one it has) | ✓ | ✓ | ✓ | ✓ your SDK | — | ✓ | ✓ | — | ✓ your Visual C++ (x86 and x64 copies): 32-bit and 64-bit games the pack's build doesn't match exactly | ✓ your XDK | — | the project's own build |
-| Compiler ranges and suggestions | ✓ | ✓ | ✓ | ✓ (ps3dev GCC, your SDK's) | — | ✓ | ✓ (agbcc, old_agbcc) | from scratch: per source file (`try_compiler`, Settings); else the project's build | per source file (`try_compiler`, Settings) | per source file (`try_compiler`, Settings): Visual C++ 7.0 / 7.1, your XDK's own | from scratch: per source file (`try_compiler`, Settings); else the project's build | the project's build |
+| Compiler ranges and suggestions | ✓ | ✓ | ✓ | ✓ (ps3dev GCC, your SDK's) | — | ✓ | ✓ (agbcc, old_agbcc) | from scratch: per source file (`try_compiler`, Settings); else the project's build | per source file (`try_compiler`, Settings) | per source file (`try_compiler`, Settings): Visual C++ .NET 2002 (7.0) / .NET 2003 (7.1), your XDK's own | from scratch: per source file (`try_compiler`, Settings); else the project's build | the project's build |
 | Flag search (`search_flags`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ (agbcc's and old_agbcc's own flags) | — (the project's flags only) | per source file: every Visual C++ flag that changes code, by version (`consoles/pc/clflags.py`), swept or named (`flags=`) | per source file (the PC's catalogue) | — (the project's flags only) | the project's build |
 | Find better compiler settings from saved C | ✓ | ✓ | ✓ | ✓ | — project mode | ✓ | ✓ | — project mode | — project mode | — project mode | — project mode | — public builds |
 | Compiler map and the judge's survey | ✓ | ✓ | ✓ | — | — | ✓ | — | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | ✓ per source file, Rich header | the XDK build's compiler (no Rich header: one per game) | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | — |
@@ -98,9 +98,10 @@ Where to start on a gap:
   given by path; a dropped .exe comes alone (a browser doesn't hand over the folder), a project made before can't take
   its DLLs in yet (Reimport analyses the programs a project has), a project restored or cloned asks only for the .exe
   (`ForkProject.needs` names one file: the DLLs go in `orig/` by hand, as its README says), and a game whose .exe
-  can't start (for ARM, a 64-bit /GL game, protected) can't start from its DLLs either. Visual C++ 2017 inlines a file's small
-  functions into their callers, defined before them or after: a project's file that holds two of the original's (about 4 KiB
-  of functions each) needs `split_file` where the second starts before its callers match (the guide says so).
+  can't start (for ARM, a 64-bit game built mostly with /GL, protected) can't start from its DLLs either. Visual C++
+  2017 inlines a file's small functions into their callers, defined before them or after: a project's file that holds
+  two of the original's (about 4 KiB of functions each) needs `split_file` where the second starts before its callers
+  match (the guide says so).
 - **Windows PC debug symbols** (`consoles/pc/debuginfo.py`): Ghidra's function boundaries stay Ghidra's, though a
   PDB gives each function's size; CodeView embedded in the program (NB09, NB11: Visual C++ 4-5 with /PDB:NONE)
   and Visual C++ 4's 16-bit type records aren't read; a class's methods aren't written into its struct (C++ calls a
@@ -131,11 +132,13 @@ Where to start on a gap:
 
 - **PC games built with whole-program optimisation (/GL, /LTCG).** A 32-bit PC game whose compiled files were built
   with /GL (counted from the Rich header, or said by the import's LTCG question) starts and builds in harness mode
-  as an Xbox LTCG game does: each unit's driver in `harness/` compiles the unit with /GL and its own Visual C++
-  flags plus /Ob1, links it with /LTCG through the pack's linker under wine, and cuts the functions out for objdiff
-  (forks/ltcg.py, `tools/ltcg.py`). A game with a few /GL files starts them that way and the rest plain; a mostly
-  /GL game is no longer refused. Tested on a real 2005 SP1 game: 25 of 25 functions sampled from several units
-  matched through their harness links, and on a synthetic 2005 SP1 /GL program imported and matched end to end.
+  as an Xbox LTCG game does: each unit gets a driver skeleton in `harness/`, and builds plain until its driver
+  defines `HarnessEntry`. From then on the unit compiles with /GL and its own Visual C++ flags (/Ob1 unless the file
+  has an /Ob of its own), links with /LTCG through the pack's linker under wine, and its functions are cut out for
+  objdiff (forks/ltcg.py, `tools/ltcg.py`). A game with only a few /GL files starts the same way; a mostly /GL game is
+  no longer refused. Tested on a real 2008 SP1 game: 25 small functions from 9 of its units, picked by hand and none
+  calling another, matched through their harness links; and a synthetic 2005 SP1 /GL program imported and matched
+  end to end.
 
 - **Files split off before split_file kept their flags.** An analysis step (WindowsPC.on_start step 9) reads the
   frames again, as step 6 did: a file with no entry in file_flags.json whose functions keep an ebp frame gets /Oy- (in
@@ -399,10 +402,10 @@ Where to start on a gap:
   the game's own code (the Rich header's compilers, the build its linker shares; without a Rich header, the linker's
   version), how many files were built with whole-program optimisation (/GL), 32 or 64-bit, and the DRM or packer
   its sections show (SteamStub, SecuROM, SafeDisc, StarForce, Themida, VMProtect, Enigma, Denuvo, UPX), only named,
-  never removed. 64-bit games built with /GL and wrapped ones aren't started, each with what it means (a 32-bit game
-  built mostly with /GL starts in harness mode: item E, Recently done; games built with Visual C++ 2017 and newer
-  were too, until they built with 2017's: see above); a game of a version the
-  packs don't have imports with the nearest they do, told what can't match until its compiler comes.
+  never removed. 64-bit games built mostly with /GL and wrapped ones aren't started, each with what it means (a 32-bit
+  game built mostly with /GL starts in harness mode: item E, Recently done; games built with Visual C++ 2017 and newer
+  were too, until they built with 2017's: see above); a game of a version the packs don't have imports with the
+  nearest they do, told what can't match until its compiler comes.
 - **C++ classes on Windows PC, by their own names.** A program built with `/GR` keeps each polymorphic class's
   name (`.?AVClassName@@`) next to its vtable, through the RTTI Complete Object Locator. decompdecomp reads it:
   `get_class` lists the classes (templates and nested names written as C++), each with its vtable, virtual functions,
@@ -686,10 +689,11 @@ no drafts, and the DS latest/best attempt switch (PR #254). The rest:
   class lines work without a console-specific branch.
 
 - **Check again and Reimport on GameCube/Wii; Reimport on DS** (`Core.recheck`, `Console.on_start`,
-  `Console.reimport`). Check again calls the console's `on_start`; GameCube/Wii keep the default no-op, so they only
-  set aside code no C makes, and `reimports` is PC's alone. Give `consoles/gc_wii/scratch.py` an analysis step like
-  DS's `consoles/nds/recover.py` (dtk's splits and assembly, through `ForkEngine.reanalyse`), then a reimport that
-  runs dtk again and pairs functions by address; DS's reimport runs `dsd` and `recover.py` again.
+  `Console.reimport`). Check again calls the console's `on_start`; GameCube/Wii's only sets aside, once, the library
+  code dtk's signatures name (`GameCube.on_start`), and `reimports` is PC's alone. Give `consoles/gc_wii/scratch.py`
+  an analysis step like DS's `consoles/nds/recover.py` (dtk's splits and assembly, through `ForkEngine.reanalyse`),
+  then a reimport that runs dtk again and pairs functions by address; DS's reimport runs `dsd` and `recover.py`
+  again.
 
 - **Compiler map, survey, range checks and flag search on GameCube, Wii and DS** (`app/filecompilers.py`,
   `app/rangecheck.py`, `ForkEngine.search_flags`). The map and the judge's survey work over source files where
@@ -707,10 +711,12 @@ no drafts, and the DS latest/best attempt switch (PR #254). The rest:
   keeps the split's layout and rebuilds; GameCube/Wii join in `consoles/gc_wii/scratch.py` as DS's does.
 
 - **Kernel and SDK library code set aside and named (N64, GameCube, Wii, DS)** (`Console.sets_aside`,
-  `consoles/*/scratch.py`, `arch/arm.py`). PC and Xbox set aside the code their compiler and libraries generate; these
-  consoles count their SDK's linked-in library code as the game's, and DS's BIOS calls are set aside as assembly
-  without their names. Start with known-library signatures or a hash list (`Console.library_candidate`, `kits/` for
-  SDKs) and name the DS `svc` numbers as PS2's syscalls are (`consoles/ps2/syscalls.py`).
+  `consoles/*/scratch.py`, `arch/arm.py`). PC and Xbox set aside the code their compiler and libraries generate, and
+  GameCube and Wii the library code decomp-toolkit's signatures name (the part its 140 signatures cover,
+  `consoles/gc_wii/dtklib.py`); the rest of their SDK, and everything on N64 and DS, needs signatures or a hash list
+  made from the user's own SDK libraries (`Console.library_candidate`, `kits/` for SDKs). DS's BIOS calls are set aside
+  as assembly without their names; its `svc` numbers would be named as PS2's syscalls are
+  (`consoles/ps2/syscalls.py`).
 
 - **The game's own debug symbols on N64, PS1, GameCube, Wii and DS** (`Console.debug_info`/`debug_of`,
   `consoles/ps2/debuginfo.py`, `consoles/pc/debuginfo.py`). PS2 reads STABS/DWARF 1 and PC its PDB, map and COFF
@@ -814,11 +820,13 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
   program does, and its calls into the C runtime may not match; the import says which. Giving each program its
   own needs per-file flags that a file keeps through split_file.
 - **E, whole-program optimisation.** A 32-bit PC game built with /GL no longer is refused: it starts in harness mode
-  (forks/ltcg.py, as Xbox games do), its units built through a driver and /LTCG by Visual C++'s own linker, and
-  asks the user whether it used /GL (`import_options`), or reads it from the Rich header. A game with only some /GL
-  files builds those in harness mode and others plain, as `cannot_match` says. What's left: 64-bit games built with
-  /GL have no harness (its calls and conventions are 32-bit x86's) and are still refused; the linker runs through
-  wine, whose lack is still found at the first harness build rather than at import.
+  (forks/ltcg.py, as Xbox games do), and each unit builds through its driver and /LTCG by Visual C++'s own linker
+  once the driver defines `HarnessEntry`, plain until then. The import asks the user whether the game used /GL
+  (`import_options`), or reads it from the Rich header, which counts the /GL files but doesn't name them: a game with
+  only some gets a driver skeleton for every unit too. What's left: 64-bit games have no harness (its calls and
+  conventions are 32-bit x86's), so one built mostly with /GL is still refused, and in one with only some /GL files
+  those files' functions can't match; the linker runs through wine, whose lack is still found at the first harness
+  build rather than at import.
 - **Visual C++ 2017 on Windows, and /Zi under wine.** On a Windows computer the 2017 pack is untested. Under wine,
   /Zi with /FS fails (C1902: no mspdbsrv), which no project's build uses.
 - **F, 64-bit games, what's left** (64-bit games start: Recently done). Each Visual Studio version's own 64-bit

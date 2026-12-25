@@ -227,6 +227,7 @@ def test_harness_files_build_with_ob1_and_an_8_0sp1_unit_uses_its_siblings_libra
     assert template_ltcg._harness_flags(["/nologo", "/O2"], ["/Ob0"]) == ["/nologo", "/O2", "/Ob0", "/GL"]
     assert template_ltcg._harness_flags(["/nologo", "/O2", "/Ob2"], ["/Ob2"]) == ["/nologo", "/O2", "/Ob2", "/GL"]
     assert template_ltcg._harness_flags(["/nologo", "/O2"], ["/Oy-"]) == ["/nologo", "/O2", "/Oy-", "/Ob1", "/GL"]
+    assert template_ltcg._harness_flags(["-O2", "-GL"], ["-GL"]) == ["-O2", "/Ob1", "/GL"]  # (cl takes - for / too)
     root = tmp_path / "msvc2005"
     (root / "8.0SP1/Bin").mkdir(parents=True)
     (root / "8.0/Bin").mkdir(parents=True)
@@ -786,8 +787,8 @@ void start(void) { keep[0](1, 2); }
 def _pc_ltcg_ready() -> bool:
     from decompnet.forks import ghidra
 
-    return (_installed("msvc2005", "wibo", "objdiff-cli") and ghidra.available()
-            and (sys.platform == "win32" or wine.find() is not None))
+    return (_installed("msvc2005", "objdiff-cli") and ghidra.available()
+            and (sys.platform == "win32" or (_installed("wibo") and wine.find() is not None)))
 
 
 @pytest.fixture(scope="module")

@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, Response
 from decompnet.hostenv import NO_WINDOW
 
 from ... import agents as kinds
-from ... import hostenv, linuxvm, toolchains
+from ... import compiler, hostenv, linuxvm, toolchains
 from ...agents import api_anthropic
 from ...network import NetworkError
 from .. import agents
@@ -267,6 +267,17 @@ def register(app: App) -> None:
             return fail(e)
         return JSONResponse({"ok": True})
 
+    @mcp.custom_route("/api/agents/clear-log", methods=["POST"])
+    async def api_agents_clear_log(request: Request) -> Response:
+        """Clear one helper's in-memory output log."""
+        if (bad := guard(request, write=True)):
+            return bad
+        try:
+            seq = await call(manager.clear_feed, str((await body(request)).get("id", "")))
+        except ValueError as e:
+            return fail(e)
+        return JSONResponse({"ok": True, "seq": seq})
+
     @mcp.custom_route("/api/agent-accounts", methods=["POST"])
     async def api_agent_accounts(request: Request) -> Response:
         """Save or forget a sign-in reference; authentication remains in the agent's own CLI."""
@@ -322,5 +333,8 @@ def register(app: App) -> None:
             settings.data["bridges_removed_seen"] = bool(data["bridges_removed_seen"])
         if "rom_library" in data:
             settings.data["rom_library"] = str(data["rom_library"] or "").strip()
+        if "compile_dir" in data:
+            settings.data["compile_dir"] = compiler.normalize_compile_dir(data["compile_dir"])
+            compiler.configure_compile_dir(settings.data["compile_dir"])  # compiles work there from now on
         settings.save()
         return JSONResponse(settings.public())

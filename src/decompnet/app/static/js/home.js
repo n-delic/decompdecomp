@@ -159,17 +159,17 @@ const platformName = (p) => ({ gcwii: "GameCube or Wii", playstation: "PlayStati
 const CW_PACK = {
   mwcc: { title: "CodeWarrior", text: "Install CodeWarrior, the compilers GameCube and Wii games were built with (about 80 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "Not sure? Keep the default; you can change it later in configure.py if functions don't match." },
-  msvc: { title: "Visual C++", text: "Install Visual C++ 6.0, 7.0 and 7.1, the compilers most PC games of 1998-2005 were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
+  msvc: { title: "Visual C++", text: "Install Visual C++ 6.0, .NET 2002 (7.0) and .NET 2003 (7.1), the compilers most PC games of 1998-2005 were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself when it can; you can change it later in tools/configure.py. The functions are found by Ghidra (installed once, 540 MB, needs Java 21+)." },
-  msvc2015: { title: "Visual C++ 2017",
-    text: "Install Visual C++ 2017 and its Windows 10 SDK, the compiler PC games of 2015-2019 were built with (about "
+  msvc2015: { title: "Visual C++ 2017 (14.16)",
+    text: "Install Visual C++ 2017 (14.16) and its Windows 10 SDK, the compiler PC games of 2015-2019 were built with (about "
       + "220 MB): this game's program says it builds with it. It's proprietary software, kept by the decomp "
       + "community: only if you accept that. On Linux and macOS it runs through wine, which you install.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself (a version it doesn't have yet "
       + "builds with the nearest it has, and the import says so); you can change it later in tools/configure.py. The "
       + "functions are found by Ghidra (installed once, 540 MB, needs Java 21+); a 64-bit program lists its own, and "
       + "Ghidra names them." },
-  msvc2005: { title: "Visual C++ 2005-2010", text: "Install Visual C++ 2005, 2008 and 2010, the compilers PC games of 2005-2012 were built with (about 600 MB): this game's program says it's one of them. It's proprietary software, kept by the decomp community: only if you accept that.",
+  msvc2005: { title: "Visual C++ 2005 (8.0) to 2010 (10.0)", text: "Install Visual C++ 2005 (8.0), 2008 (9.0) and 2010 (10.0), the compilers PC games of 2005-2012 were built with (about 600 MB): this game's program says it's one of them. It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself; you can change it later in tools/configure.py. The functions are found by Ghidra (installed once, 540 MB, needs Java 21+)." },
   mwccarm: { title: "CodeWarrior for DS", text: "Install CodeWarrior for DS, the 24 compiler versions DS games were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "Not sure? Keep the default. Games mix versions: a file the game built with another one gets it later, when a helper finds the version its functions match with." },

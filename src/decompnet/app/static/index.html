@@ -319,7 +319,7 @@
         <div class="empty" id="noSessions"><p class="muted small">No agent works on this game yet. Press <b>Start agents</b> at the top: each agent picks functions by itself, and starts again by itself if it stops.</p></div>
       </section>
       <section class="panel feed-panel">
-        <header class="panel-head"><h2 id="feedTitle" tabindex="-1">What's happening</h2><span class="muted small" id="feedHint">every agent's work on this game, newest first</span><button class="ghost small-btn" id="helperLogClose" type="button" hidden>Back to everything</button></header>
+        <header class="panel-head"><h2 id="feedTitle" tabindex="-1">What's happening</h2><span class="muted small" id="feedHint">every agent's work on this game, newest first</span><div class="row" id="helperLogActions" hidden><button class="ghost small-btn" id="helperLogClear" type="button" title="Clear this agent's output log">Clear log</button><button class="ghost small-btn" id="helperLogClose" type="button">Back to everything</button></div></header>
         <ol class="feed" id="activity" aria-live="off"></ol>
         <ol class="feed thoughts" id="thoughts" hidden></ol>
       </section>
@@ -357,7 +357,7 @@
           <details class="more" id="claimOrderExceptions">
             <summary>What comes before or after the order</summary>
             <div class="more-body muted small">
-              <p>Before it: a starred function (★); a function another one waits for, or one whose wait is over; and, in every order but largest and closest first, a function the game has more than once (up to 400 instructions). A function given up on often goes to the strongest model at work.</p>
+              <p>Before it: a starred function (★); and a function another one waits for, or one whose wait is over. On Default, twins (up to 400 instructions) and — for the strongest model at work — functions given up on often also go first; Not yet tried first still groups twins after untried functions.</p>
               <p>After it: a function waiting for another to match, and one this helper, or a helper of the same model, gave back lately.</p>
             </div>
           </details>
@@ -522,8 +522,14 @@
       <section class="panel"><header class="panel-head"><h2>This computer</h2></header><div class="pad" id="setComputer"></div></section>
       <section class="panel"><header class="panel-head"><h2>ROM library</h2></header><div class="pad">
         <p class="muted small">Imported projects search this folder and its subfolders for a game with the expected SHA-1. N64 byte orders are normalized for matching. Files stay on this computer; archives must be extracted first.</p>
-        <label class="field"><span>Folder path (leave empty to disable)</span><input id="romLibrary" class="mono" placeholder="/Volumes/Data/ROMs"></label>
+        <label class="field"><span>Folder path (leave empty to disable)</span><input id="romLibrary" class="mono"></label>
         <div class="row"><button class="ghost" id="romLibraryPick" type="button">Choose folder…</button><button class="primary" id="romLibrarySave" type="button">Save</button></div>
+      </div></section>
+      <section class="panel"><header class="panel-head"><h2>Compile folder</h2></header><div class="pad">
+        <p class="muted small">Where a ROM project's compiles put their temporary files: the C, the object and the project's headers. A deep search compiles thousands of times, and every write wears an SSD, so a RAM disk is best. <span id="compileDirDefault"></span> Compilers that run in WSL or the macOS Linux runner don't use it yet. Forks and games started from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.</p>
+        <label class="field"><span>Folder path (leave empty for the default)</span><input id="compileDir" class="mono"></label>
+        <p class="small" id="compileDirProblem" role="status"></p>
+        <div class="row"><button class="ghost" id="compileDirPick" type="button">Choose folder…</button><button class="primary" id="compileDirSave" type="button">Save</button></div>
       </div></section>
       <section class="panel"><header class="panel-head"><h2>About</h2></header><div class="pad" id="setAbout"></div></section>
     </div>

@@ -31,7 +31,7 @@ from collections import Counter
 from .. import compilermap, consoles
 from ..network import NetworkError
 from .engine.common import parse_ranges
-from .rangecheck import MAX_TASKS, PROCESS_STARTED, REACH, Step, evaluate
+from .rangecheck import MAX_TASKS, PROCESS_STARTED, REACH, Step, evaluate, fits_task
 
 log = logging.getLogger("decompdecomp")
 SURVEY_FILES = 60  # files a survey run builds (each once per compiler it tries)
@@ -75,7 +75,7 @@ class FileCompilers:
     def _rows_by_file(self, proj) -> dict[str, list]:
         """The project's functions by their source file."""
         out: dict[str, list] = {}
-        for r in self.net.store.all("SELECT id, name, vram, status, meta, best_source FROM functions "
+        for r in self.net.store.all("SELECT id, name, vram, n_insns, status, meta, best_source FROM functions "
                                     "WHERE project_id=?", proj["id"]):
             if (source := self.net.forks._meta(r).get("source")):
                 out.setdefault(source, []).append(r)
@@ -289,7 +289,8 @@ class FileCompilers:
                     if (pct or 0) >= 100 and (mine.get(name) or 0) < 100 and name not in confirmed:
                         confirmed[name] = compiler
                         found += 1
-                        log(f"{name}: its C matches the game with {compiler}, not with {own}")
+                        log(f"{name}: its C matches the game with {consoles.compiler_name(compiler)}, "
+                            f"not with {consoles.compiler_name(own)}")
             tried[source] = digest
             state.update(tried=n, confirmed=found)
         self.net._update_cfg(slug, lambda c: c.__setitem__("file_survey", {"tried": tried, "confirmed": confirmed,
@@ -323,7 +324,7 @@ class FileCompilers:
         proj, fp, cfg = self.net.forks.get(slug)
         console = consoles.get(cfg.get("platform"))
         ours = console.project_compilers(fp)  # (a 32-bit PC game's: never a 64-bit compiler, which can't match it)
-        tc = next((c.id for c in ours if compiler.strip().lower() in (c.id.lower(), c.name.lower())), None)
+        tc = console.compiler_asked(compiler, ours)
         if tc is None:
             raise NetworkError(f"no compiler {compiler!r} for this game; its own: {', '.join(c.id for c in ours)}")
         spans = parse_ranges(ranges)
@@ -537,9 +538,26 @@ class FileCompilers:
         if status == "quirk":
             return self._finish(slug, c, "quirk", start, end)
         if nxt is not None:
-            source = next(s for s0, _, s, _ in files if s0 == nxt.vram)
-            fn = next((f for f in self._rows_by_file(self.net.project_row(slug)).get(source, ())
-                       if f["status"] == "open"), None)
+            by_file = self._rows_by_file(self.net.project_row(slug))
+            source_of = {s0: s for s0, _, s, _ in files}
+
+            def pick(step: Step):
+                open_in = [f for f in by_file.get(source_of[step.vram], ()) if f["status"] == "open"]
+                fit = [f for f in open_in if fits_task(f)]
+                return open_in, (min(fit, key=lambda f: (f["n_insns"], f["id"])) if fit else None)
+
+            open_in, fn = pick(nxt)
+            if fn is None and nxt.vram not in c["tasks"]:
+                choices = []
+                for n, side in enumerate((left, right)):
+                    for i, step in enumerate(side):
+                        if step.verdict == "unknown":
+                            cand_open, cand = pick(step)
+                            if cand is not None:
+                                choices.append((i, n, step, cand_open, cand))
+                if choices:
+                    _, _, nxt, open_in, fn = min(choices, key=lambda x: (x[0], x[4]["n_insns"], x[1]))
+            source = source_of[nxt.vram]
             if nxt.vram in c["tasks"]:
                 said = (f"waiting: {fn['name']} in {source} is next (first in line for an agent)" if fn is not None else
                         "waiting: an agent has the next file's task; its answer moves the check on")
@@ -550,6 +568,9 @@ class FileCompilers:
                 self.net.add_note(self.net.local_agent("autopilot")[0], slug, self.task_text(c, fn["name"], source),
                                   fn["name"])
                 return self._wait(slug, c, f"waiting: {fn['name']} in {source} is next (first in line for an agent)")
+            if open_in and fn is None:
+                return self._wait(slug, c, f"waiting: {source}'s open functions are too large or unsized to star for a "
+                                           "check; the user decides, or an agent's try_compiler does")
         c["status"] = "waiting"
         self._save(slug, c, "waiting: no neighbouring file settled it yet; the user decides, or an agent's "
                             "try_compiler does")

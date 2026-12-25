@@ -203,10 +203,10 @@ the game.
 | **PlayStation 4** | Beta | ✓ decrypted x86-64 Orbis ELF (Linux x86-64, including WSL 2) | Public Clang 5.0.2 (verify per game) | — | ✓ |
 | **PSP** | Beta | ✓ UMD image (ISO, CSO, CHD) with its other modules, or ELF/PRX, unencrypted or decrypted | CodeWarrior for PSP 3.0.1 · PSP SDK GCC 3.3.3 · SN pspsnc | ✓ export | ✓ |
 | **GameCube · Wii** | Beta | ✓ disc (ISO, RVZ, WBFS…) or DOL | CodeWarrior GC 1.0 – Wii 1.7 | ✓ dtk-template | ✓ |
-| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe) | Visual C++ 6.0 · 7.0 · 7.1 · 2005 · 2008 · 2010 · 2017 (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit and 64-bit games | — | ✓ |
+| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe) | Visual C++ 6.0 · .NET 2002 (7.0) · .NET 2003 (7.1) · 2005 (8.0) · 2008 (9.0) · 2010 (10.0) · 2017 (14.16) (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit and 64-bit games | — | ✓ |
 | **Nintendo DS** | Beta | ✓ ROM (.nds) | CodeWarrior for DS 1.2 – DSi 1.6 (24 versions), one per source file | ✓ ds-decomp | ✓ |
 | **Game Boy Advance** | Beta | ✓ ROM (.gba) | agbcc (built from source on macOS) | ✓ luvdis export | ✓ |
-| **Xbox** | Beta | ✓ default.xbe, .xiso or Redump .iso (as a Windows program; Ghidra finds the functions) | Visual C++ 7.0 · 7.1 (the XDK's); your own XDK's for early games, and to set its library code aside | ✓ (`ninja rebuild` writes your default.xbe back) | |
+| **Xbox** | Beta | ✓ default.xbe, .xiso or Redump .iso (as a Windows program; Ghidra finds the functions) | Visual C++ .NET 2002 (7.0) · .NET 2003 (7.1) (the XDK's); your own XDK's for early games, and to set its library code aside | ✓ (`ninja rebuild` writes your default.xbe back) | |
 | **3DS · Switch · Xbox 360** | Public decomps only | | | | ✓ |
 
 [ROADMAP.md](../ROADMAP.md) has a table of which feature works on which platform.
@@ -239,10 +239,11 @@ different build, which is planned.
   matches). 64-bit games start too, and build with Visual C++ 2017's 64-bit compiler, the only 64-bit one decompdecomp
   has (a game built with another says so, unless your own x64 copy has it: your own copies build 64-bit games too):
   their functions come from the program's
-  own table (.pdata), not a guess. Programs for other processors (ARM), 64-bit games built with /GL and protected
-  ones aren't started, and the import says why; 32-bit games built mostly with /GL start in harness mode (a unit's
-  driver in `harness/` compiles it with /GL and links it with /LTCG, as Xbox LTCG games do) or, if told they weren't,
-  are refused with why. Visual C++ 2017 (32- and 64-bit) runs through wine on Linux and macOS, which you
+  own table (.pdata), not a guess. Programs for other processors (ARM), 64-bit games built mostly with /GL and
+  protected ones aren't started, and the import says why; 32-bit games built with /GL start in harness mode (each unit
+  gets a driver skeleton in `harness/`, and once its `HarnessEntry` is written the unit compiles with /GL and links
+  with /LTCG, as Xbox LTCG games do; until then it builds plain). One built mostly with /GL is refused, with why, if
+  you say it wasn't. Visual C++ 2017 (32- and 64-bit) runs through wine on Linux and macOS, which you
   install. decompdecomp never removes or gets around DRM. A game that keeps code in DLLs of its own comes with them when
   you give its path (the game's folder, or its .exe; a dropped file comes alone): each DLL is a program of the project,
   with its source files in `src/auto/<its name>/`, its exports' names and its own Visual C++. The C runtime, DirectX
@@ -306,6 +307,15 @@ window; the tray icon where available (or `decomp`) brings it back. **Quit** end
 
 **Updates.** When a new version is available, the app asks you one time. One click installs it and restarts the app.
 Helper agents continue their work. To change this behavior, go to Settings.
+
+**Where a ROM project's compiles work.** Each compile makes a small work folder for the C and the object it builds.
+The project's headers are written once for each version and read in place, rather than copied into every work folder.
+Settings → **Compile folder** (or `DECOMP_COMPILE_DIR`, which takes its place for one launch) puts these files in a
+folder you choose — a RAM disk is best, since a Deep permuter search compiles thousands of times and every write wears
+an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
+beside your projects, on the disk. This covers the compilers that run directly on your computer: on Linux all of them,
+on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. Forks and games started
+from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.
 
 ## On a server: decomp serve
 
@@ -400,6 +410,9 @@ matches, helpers that stopped, what waits for you.
 ## Problems
 
 If an import fails, the app shows the reason. **Copy for a bug report** copies the version, the error and the log for an [issue](https://github.com/decompteam/decompdecomp/issues).
+When a GameCube, Wii, PC, Xbox, PS4 or DS import fails after its analysis began, the error also says where the
+analysis's files are kept (`~/Decomp/.decomp/failed-import`). They have names and addresses, not the game's code: attach
+them too.
 **Report a problem**, at the bottom of the sidebar, opens a new issue in your browser with your version and system, and
 copies a report with the log to paste into it. The full log is `~/Decomp/.decomp/logs/decomp.log`. Read
 [CONTRIBUTING.md](../CONTRIBUTING.md) before you attach a log. Not sure it's a bug, or just stuck? Ask on [Discord](https://discord.gg/hhEm3zZagB).

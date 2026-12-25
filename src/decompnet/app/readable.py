@@ -259,7 +259,8 @@ class Readability:
                 f"({counts['readable']} of {counts['matched']} matched functions are readable so far).\n\n"
                 f"It matches today with this C:\n```c\n{self._matching_c(proj, fn).strip()}\n```\n\n"
                 "Make it readable without changing what the compiler makes of it:\n" + names +
-                "- give parameters and locals meaningful names; write one comment saying what the function does;\n"
+                "- give parameters and locals meaningful names; write one comment right above the definition, saying "
+                "what the function does;\n"
                 "- keep the statements' shape: the order, the casts and the temporaries that make it match.\n"
                 + ("- it's a big function: rename and comment in place, statement for statement; don't restructure it "
                    "(one slip anywhere in it and the rewrite is refused).\n" if fn["n_insns"] > BIG_INSNS else "") +
