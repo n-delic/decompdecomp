@@ -234,6 +234,9 @@ def run_in(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float = 30
 # those writes to a folder of the user's, a RAM disk typically (Linux: /dev/shm by default); the cache writes the
 # headers once per version instead of once per compile.
 
+# The room a folder in memory must have left to take compiles. One copies the project's headers and its context.h (a few
+# MB for a big game) and up to one per core runs at once: 15 of 5 MB each is 75 MB.
+ROOM_NEEDED = 256 * 1024 * 1024
 _CHOSEN = ""  # the folder Settings saved (configure_compile_dir); DECOMP_COMPILE_DIR takes its place
 _WARNED: set[tuple[str, str]] = set()  # (folder, problem) pairs the log has said already
 _WARN_LOCK = threading.Lock()
@@ -525,13 +528,31 @@ def _setup_compile(cfg: CompilerConfig, files: dict[str, bytes],
     return stack, work, bind
 
 
+def _compile_parents(cfg: CompilerConfig) -> tuple[str | None, str | None]:
+    """(the folder a compile works in, the one it's done again in when that one fails). None is the system's temp
+    folder. A WSL compile takes a folder the user chose when WSL sees its drive, else WSL's own /dev/shm, which
+    Windows reaches too: its work folder went to Windows' TEMP, on the SSD, before WSL copied it in."""
+    mode = _sandbox_mode(cfg)
+    if mode == "linux-vm":
+        return None, None
+    parent, own = chosen_compile_dir(), _own_dir()
+    if mode != "wsl":
+        return parent, own
+    if parent not in (None, own):
+        if wsl.sees(parent):
+            return parent, None
+        # its compiles would fail there as C that doesn't compile
+        _warn_once(parent, f"WSL can't see {parent} (mount its drive in WSL: ls {wsl.path(parent)})", "WSL's own folder")
+    return wsl.windows_shm(), None
+
+
 def compile_source(cfg: CompilerConfig, context_header: str, source: str, trusted: bool = False) -> CompileResult:
     """Compile one function's C with the project's compiler in the sandbox, with the shared header as context.h.
     Agents' C (not `trusted`) is checked first. C++ is tried for what doesn't compile as C when the toolchain
     builds both.
 
-    A compile that runs on the host (sandbox none or bwrap) works in the chosen compile folder when there is
-    one, and reads its headers from the cache instead of copying them into the work folder. A chosen folder that
+    A compile works in the chosen compile folder when there is one (_compile_parents), and one that runs on the host
+    (sandbox none or bwrap) reads its headers from the cache instead of copying them into the work folder. A chosen folder that
     can't be used is said once in the log and passed over, and one that fails while the compile sets itself up
     there is done once in the app's own folder - our own setup only, never a compiler that failed (that
     could be the C's fault). WSL and the Linux runner keep their per-compile copy (see _setup_compile)."""
@@ -541,14 +562,14 @@ def compile_source(cfg: CompilerConfig, context_header: str, source: str, truste
         except SourceRejected as e:
             return CompileResult(False, None, f"rejected: {e}")
     files = _read_headers(cfg, context_header)
-    parent = chosen_compile_dir() if _sandbox_mode(cfg) in ("none", "bwrap") else None
+    parent, instead = _compile_parents(cfg)
     try:
         stack, work, bind = _setup_compile(cfg, files, parent)
     except OSError as e:
-        if parent in (None, own := _own_dir()):
+        if parent in (None, instead):
             raise  # nowhere else to go: a real error
-        _warn_once(parent, str(e) or e.__class__.__name__, own)
-        stack, work, bind = _setup_compile(cfg, files, own)
+        _warn_once(parent, str(e) or e.__class__.__name__, instead)
+        stack, work, bind = _setup_compile(cfg, files, instead)
     with stack:
         root = _root(cfg, work)
         result = _compile_as(cfg, work, root, source, "c", bind)
