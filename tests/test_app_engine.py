@@ -1,5 +1,6 @@
 """The local engine on Demo Quest 64: import, claim, split, match, rename, read data, export."""
 
+import re
 import shutil
 from pathlib import Path
 
@@ -107,6 +108,23 @@ def test_wrong_code_gets_a_diff_and_link_notes(net):
     assert net.function_diff("demo-quest-64", "func_80000A0C", "best")["score"] == d["score"]
     assert net.function_diff("demo-quest-64", "func_80000B3C")["rows"] is None  # nothing tried yet
     net.release(agent, "func_80000A0C", "not this", "demo-quest-64")
+
+
+def test_a_brief_and_a_compile_say_what_the_target_does(net):
+    """#246 review: a ROM brief had return paths and no blocks, its compile feedback blocks and no return paths, and
+    neither read a function whose loop jumps with `j`: the judge's rows show that as the function's own name."""
+    agent, _ = net.local_agent("tester-observations")
+    said = ("Target partitions into", "return site(s)")
+    name, brief = next((row["name"], brief) for row in net.store.all(
+        "SELECT name, asm FROM functions WHERE status='open' AND n_insns < 60 ORDER BY vram")
+        if re.search(r"\bj\s+\.L", row["asm"])
+        and all(text in (brief := net.get_function(row["name"], "demo-quest-64")) for text in said))
+    net.claim(agent, "demo-quest-64", name)
+    out = net.compile_and_diff(agent, name, f"void {name}(void) {{ }}", "demo-quest-64")
+    net.release(agent, name, "not this", "demo-quest-64")
+    for text in said:
+        line, = [line for line in brief.splitlines() if text in line]
+        assert f"- {line}" in out.splitlines(), out
 
 
 def test_read_data_and_lists(net):

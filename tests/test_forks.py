@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from decompnet import toolchains
+from decompnet import consoles, toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.forks import csource
 from decompnet.hostenv import shown_path
@@ -1721,6 +1721,71 @@ def test_code_under_a_macro_the_compiler_defines_isnt_hidden(tmp_path, macro):
     text = f"#ifdef {macro}\nint f(void) {{ return 1; }}\n#endif\n"
     (tmp_path / "src" / "a.c").write_text(text)
     assert ForkEngine._hidden(ForkProject(tmp_path), text, text.index("int f")) is None
+
+
+@needs_tools
+def test_project_briefs_and_compiles_get_the_consoles_processor_observations(fork):
+    """#246: fork projects are registered with no arch, so the observations read nothing until they asked the console
+    for its processor; and a project whose settings name no platform must still brief rather than fail."""
+    net, slug, agent = fork
+    name = "entity_update_physics"
+    if net.store.one("SELECT status FROM functions WHERE name=?", name)["status"] != "open":
+        pytest.skip(f"{name} isn't open in this run")
+    brief = net.claim(agent, slug, name)
+    # the target's branches are section offsets past the unit's first function: both reach the return
+    assert "### Processor observations" in brief and "Observed 1 return site(s)" in brief, brief
+    res = net.attempt(agent, name, _ref(name).replace("+= e->vel_x", "+= e->vel_y"), slug)
+    net.release(agent, name, "testing processor observations", slug)
+    assert not res["matched"] and "Processor observations (advisory" in res["text"], res["text"]
+    assert "control-flow blocks" in res["text"], res["text"]
+    assert "Observed 1 return site(s)" in res["text"], res["text"]
+    proj = net.project_row(slug)
+    config = Path(proj["root"]) / "splat.yaml"
+    cfg = json.loads(proj["config"])
+    with net.store.tx() as db:
+        db.execute("UPDATE projects SET config=? WHERE id=?",
+                   (json.dumps({k: v for k, v in cfg.items() if k != "platform"}), proj["id"]))
+    try:
+        assert "Target assembly" in net.forks.get_function(agent, slug, name)
+        # its Splat config says which console it is (setup() looks again, for one its first step writes)
+        net.forks._platforms.clear()
+        config.write_text("options:\n  platform: n64\nsegments: []\n")
+        text = net.forks.get_function(agent, slug, name)
+        assert text.count("control-flow blocks") == 1 and text.count("Observed 1 return site(s)") == 1, text
+    finally:
+        config.unlink(missing_ok=True)
+        net.forks._platforms.clear()
+        with net.store.tx() as db:
+            db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_a_fork_pasted_by_address_gets_the_console_its_files_name(tmp_path, monkeypatch):
+    """#246 review: the paste-a-repository dialog sends no platform, so a MIPS decomp forked that way had no console,
+    and none of what its console or processor gives. A new fork records it; one made before is read as it opens."""
+    from decompnet.forks.project import ForkProject
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    (upstream / "game.yaml").write_text("options:\n  platform: psx\nsegments: []\n")
+    (upstream / "Makefile").write_text("all:\n")
+    _git(upstream, "init", "-q", "-b", "main")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-q", "-m", "initial")
+    (tmp_path / "work").mkdir()
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
+    slug = net.forks.clone(str(upstream), platform="", log=lambda *_: None)
+    cfg = json.loads(net.project_row(slug)["config"])
+    assert consoles.of(cfg).arch == "mips" and cfg["platform"] == "ps"
+
+    with net.store.tx() as db:
+        db.execute("UPDATE projects SET config=?", (json.dumps(cfg | {"platform": ""}),))
+    reads, detect = [], ForkProject.detect_platform
+    monkeypatch.setattr(ForkProject, "detect_platform", lambda self: reads.append(1) or detect(self))
+    for _ in range(3):
+        _, fp, found = net.forks.get(slug)
+        assert fp.platform == found["platform"] == "ps"
+    assert len(reads) == 1  # get() runs on every request
 
 
 @needs_tools
