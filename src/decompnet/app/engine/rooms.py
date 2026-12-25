@@ -160,6 +160,7 @@ class RoomMixin:
         proj = self._project(slug)
         pid = proj["id"]
         console = self.console(proj)
+        symbols = [{"size": 0, "kind": "data", **sym} for sym in symbols]  # a save may leave them out (progress._manifest)
         local = {r["id"]: r for r in self.store.all("SELECT * FROM functions WHERE project_id=?", pid)}
         by_vram: dict[int, list] = {}
         for row in local.values():
@@ -197,13 +198,22 @@ class RoomMixin:
         def free_name(name: str, address: int, keep_id: int | None = None) -> None:
             """#107: the host's layout is authoritative, so another local function holding `name`, or data holding it at
             another address, steps aside to its address's default name (func_XXXXXXXX or D_XXXXXXXX, _2, _3... when
-            an overlay twin has that) instead of failing the unique name. Its symbol follows here, its C at the end."""
+            an overlay twin has that) instead of failing the unique name. Its symbol follows here, its C at the end.
+            A name only a symbol has at a function's address gives way to that function's own."""
             for row in [r for r in local.values() if r["name"] == name and r["id"] != keep_id]:
                 rename(row, step_aside(name, f"func_{row['vram']:08X}"))
             held = self.store.one("SELECT address FROM symbols WHERE project_id=? AND name=? AND address!=?",
                                   pid, name, address)
-            if held is not None and held["address"] not in by_vram:
+            if held is None:
+                return
+            if held["address"] not in by_vram:
                 moved(name, step_aside(name, f"D_{held['address']:08X}"))
+                return
+            own = by_vram[held["address"]][0]["name"]
+            with self.store.tx() as db:  # (the function's own symbol, when it has one, stays as it is)
+                db.execute("UPDATE OR IGNORE symbols SET name=? WHERE project_id=? AND name=?", (own, pid, name))
+                db.execute("DELETE FROM symbols WHERE project_id=? AND name=?", (pid, name))
+            moved(name, own)
 
         try:
             self._mirror_layout(proj, console, functions, symbols, local, by_vram, rename, free_name,

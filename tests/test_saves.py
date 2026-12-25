@@ -526,6 +526,39 @@ def test_a_room_guest_takes_the_hosts_function_its_import_did_not_find(tmp_path,
     assert _functions(guest)["added"] == _functions(host)["added"]
 
 
+@pytest.mark.parametrize("own_symbol", [False, True])
+@pytest.mark.parametrize("data_symbol", [False, True])
+def test_a_data_name_that_a_functions_symbol_has_here_moves_to_the_data(tmp_path, monkeypatch, own_symbol, data_symbol):
+    """#448's review: `state` is only a symbol at `real`'s address here, and data's name in the save. The data takes
+    it, `real` keeps a symbol under its own name, and C that said `state` says `real`. Before, the restore failed on
+    the unique name, or the function's symbol was lost."""
+    game, _ = _tiny_gba(tmp_path, monkeypatch)
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(game, confirmed=True, log=lambda *_: None)
+    pid, real, data = net.project_row(slug)["id"], header.BASE + 0xC0, header.BASE + 0x180
+    with net.store.tx() as db:
+        db.execute("DELETE FROM symbols WHERE name='real' AND ?", (not own_symbol,))
+        for name, address, kind in [("state", real, "func")] + [(f"D_{data:08X}", data, "data")] * data_symbol:
+            db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,4,?)",
+                       (pid, name, address, kind))
+        db.execute("UPDATE functions SET best_source=? WHERE name='other'", (f"state(); D_{data:08X}++;",))
+    net._syms.pop(pid, None)
+    net.apply_remote_layout(slug, [], [{"name": "state", "address": data, "size": 4, "kind": "data"}])
+    symbols = {r["name"]: r["address"] for r in net.store.all("SELECT name, address FROM symbols")}
+    assert symbols == {"real": real, "other": header.BASE + 0x140, "state": data}
+    assert net._function("other", slug)["best_source"] == "real(); state++;"
+
+
+def test_a_saved_symbol_may_leave_out_its_size_and_kind(tmp_path, monkeypatch):
+    """progress._manifest accepts one without them, as data of no known size; the restore took that for an error."""
+    game, _ = _tiny_gba(tmp_path, monkeypatch)
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(game, confirmed=True, log=lambda *_: None)
+    net.apply_remote_layout(slug, [], [{"name": "state", "address": header.BASE + 0x180}])
+    row = net.store.one("SELECT address, size, kind FROM symbols WHERE name='state'")
+    assert tuple(row) == (header.BASE + 0x180, 0, "data")
+
+
 def test_join_saved_layout_skips_when_the_same_layout_lists_the_split_tail(tmp_path):
     """#169: a stale parent entry whose extent covers a split tail that the same layout still lists must not try to
     rejoin that tail across a gap or destroy a matched tail; removing the tail from the layout still refuses it."""

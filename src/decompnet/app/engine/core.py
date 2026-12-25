@@ -192,10 +192,11 @@ class Core(Network):
         if project_id in self._sym_override:
             return self._sym_override[project_id]
         if project_id not in self._syms:
-            rows = self.store.all("SELECT name, address, size, kind FROM symbols WHERE project_id=?", project_id)
+            rows = self.store.all("SELECT name, address, size, kind FROM symbols WHERE project_id=? "
+                                  "ORDER BY address, rowid", project_id)
             table = SymbolTable([Symbol(r["name"], r["address"], r["size"], r["kind"]) for r in rows])
-            # One name per address, as before; a name that the address's other name hid still resolves. Names are
-            # unique, so two at one address are overlay twins (#117 review) or two overlays' data.
+            # One name per address, the last one given; a name that the address's other name hid still resolves.
+            # Names are unique, so two at one address are overlay twins (#117 review) or two overlays' data.
             for r in rows:
                 if r["name"] not in table.by_name:
                     table.alias(Symbol(r["name"], r["address"], r["size"], r["kind"]))
