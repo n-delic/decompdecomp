@@ -173,6 +173,7 @@ class Room:
                                   "ORDER BY created_at, id", self.origin)
         out = []
         for r in rows:
+            seen = self.net.last_seen(r)
             agents = self.net.store.all("SELECT id, name FROM agents WHERE origin=? AND owner=?", self.origin, r["name"])
             ids = [a["id"] for a in agents] or [-1]
             matched = self.net.store.one(
@@ -180,8 +181,8 @@ class Room:
             working = [c["name"] for c in self.net.store.all(
                 f"SELECT f.name FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id IN "
                 f"({','.join('?' * len(ids))})", *ids)]
-            out.append({"name": r["name"], "joined": r["created_at"], "last_seen": r["last_seen"],
-                        "online": bool(r["last_seen"]) and time.time() - r["last_seen"] < 30,
+            out.append({"name": r["name"], "joined": r["created_at"], "last_seen": seen,
+                        "online": bool(seen) and time.time() - seen < 30,
                         "agents": [a["name"].split(".", 1)[1] for a in agents], "matched": matched, "working": working})
         return out
 

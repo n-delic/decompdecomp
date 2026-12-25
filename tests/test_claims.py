@@ -925,3 +925,52 @@ def test_starred_priority_falls_through_to_normal_queue_when_all_filtered(tmp_pa
                    (pid, "fallback", 40, 10, "open", "a", "{}"))
         net._event(db, pid, agent.id, "release", "just_released")
     assert net.claim_row(agent, "game", None, "easiest")["name"] == "fallback"
+
+
+def _writes(net, work) -> int:
+    """How many database rows `work` changes."""
+    before = net.store.conn.total_changes
+    work()
+    return net.store.conn.total_changes - before
+
+
+def test_an_agents_calls_save_when_it_was_last_seen_now_and_then(tmp_path, monkeypatch):
+    """Each call with an agent's token was a database commit: 4 KB, and a room's idle guest makes 42 a minute."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    token = net.register_agent("kim")
+    saved = lambda: net.store.one("SELECT id, last_seen FROM agents WHERE name='kim'")  # noqa: E731
+    began, clock = time.time(), [0]
+    monkeypatch.setattr(network.time, "time", lambda: began + clock[0])
+    assert net.last_seen(saved()) is None
+    assert _writes(net, lambda: net.authenticate(token)) == 1  # the first is saved: this agent has connected
+    clock[0] = network.SEEN_SAVE_SECONDS - 1
+    assert _writes(net, lambda: net.authenticate(token)) == 0
+    assert saved()["last_seen"] == began and net.last_seen(saved()) == began + clock[0]
+    clock[0] = network.SEEN_SAVE_SECONDS
+    assert _writes(net, lambda: net.authenticate(token)) == 1
+    assert RomNetwork(tmp_path / "app.db", tmp_path).last_seen(saved()) == began + clock[0]  # after a restart
+
+
+def test_a_try_renews_its_hold_only_when_half_of_it_is_gone(tmp_path, monkeypatch):
+    net, _ = _game(tmp_path, [("f", 10, "open")])
+    a, _ = net.local_agent("a")
+    fid = net.claim_row(a, "game", "f")["id"]
+    until = lambda: net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fid)["expires_at"]  # noqa: E731
+    first = until()
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    def attempt():
+        with pytest.raises(Stop):  # (the claim comes before the compile, which this game can't do)
+            network.Network.attempt(net, a, "f", "int f(void){return 1;}", "game")
+
+    monkeypatch.setattr(net, "_context", stop)
+    assert _writes(net, attempt) == 0 and until() == first
+    with net.store.tx() as db:
+        db.execute("UPDATE claims SET expires_at=?", (time.time() + net.claim_ttl / 2 - 5,))
+    attempt()
+    assert until() >= first
