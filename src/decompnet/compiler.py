@@ -33,6 +33,9 @@ MAX_SOURCE_BYTES = 64 * 1024
 # Per-compile resource caps (address space, CPU seconds, output file size) and a global
 # concurrency cap, so a hostile submission can't take the host down with it.
 LIMITS = ["--as=2147483648", "--cpu=30", "--fsize=67108864"]
+# wibo reserves the 2 GB a Windows program can address before it starts one (1.3.0 stops where it can't), and all the
+# program uses is inside them: under the cap above alone it never started
+WIBO_LIMITS = ["--as=4294967296", *LIMITS[1:]]
 _SLOTS = threading.BoundedSemaphore(max(2, (os.cpu_count() or 4) - 1))
 _CANCEL_CHECK = contextvars.ContextVar("compiler_cancel_check", default=None)
 
@@ -117,7 +120,7 @@ def _root(cfg: CompilerConfig, work: Path) -> str:
 def _wrap(cfg: CompilerConfig, work: Path, argv: list[str], bind: Path | None = None) -> list[str]:
     mode = _sandbox_mode(cfg)
     if mode in ("none", "bwrap") and shutil.which("prlimit"):
-        argv = ["prlimit", *LIMITS, "--", *argv]
+        argv = ["prlimit", *(WIBO_LIMITS if Path(argv[0]).name == "wibo" else LIMITS), "--", *argv]
     if mode == "none":
         return argv
 

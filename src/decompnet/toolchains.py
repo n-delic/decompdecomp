@@ -396,13 +396,22 @@ def require(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> P
     return path(tid, linux, vm=vm)
 
 
+def require_for_compiler(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> Path:
+    """require() for a tool a compiler runs with (wibo). A free one installed from an entry an update has changed
+    installs again here, as ensure does for a project's build: with require alone, every PS2 and PSP project whose
+    compiler runs through wibo stopped compiling when wibo's pinned version moved, until the user reinstalled it."""
+    if installed(tid, linux, vm=vm) is None and _manifest(tid, linux, vm=vm) is not None and not get(tid).proprietary:
+        install(tid, log=lambda *_: None, linux=linux, vm=vm)
+    return require(tid, linux, vm=vm)
+
+
 def runtime_dirs(tid: str) -> tuple[Path, ...]:
     """The toolchain plus everything it requires, for mounting into the sandbox (all Linux builds for WSL)."""
     tc = get(tid)
     if tc.via_vm:
-        return (require(tid, vm=True), *(require(dep, vm=True) for dep in tc.requires))
+        return (require(tid, vm=True), *(require_for_compiler(dep, vm=True) for dep in tc.requires))
     linux = tc.via_wsl
-    return (require(tid, linux), *(require(dep, linux) for dep in tc.requires))
+    return (require(tid, linux), *(require_for_compiler(dep, linux) for dep in tc.requires))
 
 
 # ---------------------------------------------------------------------------- install

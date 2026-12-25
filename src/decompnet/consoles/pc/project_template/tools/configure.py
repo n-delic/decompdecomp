@@ -11,13 +11,14 @@ sets): each file with its own version when config/VERSION/file_compilers.json na
 config/VERSION/file_flags.json gives it (/Oy-: the frame pointer kept). objdiff.json (for objdiff and decompdecomp)
 compares every source file's functions with the original's. `ninja rebuild` puts the whole program back together from
 them (tools/rebuild.py) and checks it against your copy. A game built with link-time code generation (LTCG = True:
-units with a driver in harness/) builds those units through tools/ltcg.py, whose linker runs through wine. Made by
-decompdecomp.
+units with a driver in harness/) builds those units through tools/ltcg.py, whose linker wibo runs for Visual C++ .NET
+2002 to 2008, and wine for 2010 and newer. Made by decompdecomp.
 """
 
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -29,8 +30,8 @@ import ninja_syntax
 MSVC_VERSION = "6.0"  # every file's, unless config/<version>/file_compilers.json names another for it
 CL_FLAGS = ["/nologo", "/c", "/O2", "/W3", "/GX"]  # /GX: C++ exceptions, as games of the time were built
 # Link-time code generation (games built with /GL and /LTCG, many Xbox games): a unit whose driver in harness/ defines
-# HarnessEntry compiles with CL_FLAGS plus /GL and links in harness mode (tools/ltcg.py, run through wine); the rest
-# compile with CL_FLAGS alone.
+# HarnessEntry compiles with CL_FLAGS plus /GL and links in harness mode (tools/ltcg.py); the rest compile with
+# CL_FLAGS alone.
 LTCG = False
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,6 +126,21 @@ def runner(version: str) -> list[str]:
     return ["--wine"]
 
 
+def linker_runner(version: str) -> list[str]:
+    """What runs a Visual C++ version's linker and librarian for harness mode (tools/ltcg.py), as runner() does its
+    compiler: wibo for .NET 2002 to 2008 (a pack's 7.0 to 9.0SP1; of the user's own, builds 13.x to 15.x and an XDK's,
+    13.x too), else wine: 2010's linker needs a Windows function wibo doesn't have once it generates /GL code. A
+    fixed list, never a try: a linker that stops half way leaves an empty DLL behind."""
+    if sys.platform == "win32":
+        return []
+    if own := re.match(r"own-(\d+)\.", version):
+        by_wibo = 13 <= int(own[1]) <= 15
+    else:
+        by_wibo = version.startswith("xdk") or 7 <= int(version.split(".")[0]) <= 9
+    runs = runner(version)
+    return runs if by_wibo and runs[:1] == ["--wrapper"] else ["--wine"]
+
+
 def file_compilers() -> dict[str, str]:
     return json.loads(FILE_COMPILERS.read_text(encoding="utf-8")) if FILE_COMPILERS.exists() else {}
 
@@ -194,7 +210,7 @@ def main() -> None:
                 cl, includes = msvc(version)
                 # (the runner too: a harness object compiles through what runs its compiler, as its plain object
                 # would; CL_FLAGS and the file's own kept apart, so ltcg.py can keep the file's /Ob if it has one)
-                return cl, includes, CL_FLAGS, more.get(source, []), runner(version)
+                return cl, includes, CL_FLAGS, more.get(source, []), runner(version), linker_runner(version)
 
             harness, harness_files = ltcg.write_rules(
                 n, units=list(units), source_of=source_of, build=BUILD, config=CONFIG, compiler_of=compiler_of, py=PY,

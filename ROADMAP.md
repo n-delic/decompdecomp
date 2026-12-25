@@ -134,7 +134,7 @@ Where to start on a gap:
   with /GL (counted from the Rich header, or said by the import's LTCG question) starts and builds in harness mode
   as an Xbox LTCG game does: each unit gets a driver skeleton in `harness/`, and builds plain until its driver
   defines `HarnessEntry`. From then on the unit compiles with /GL and its own Visual C++ flags (/Ob1 unless the file
-  has an /Ob of its own), links with /LTCG through the pack's linker under wine, and its functions are cut out for
+  has an /Ob of its own), links with /LTCG through the pack's linker, and its functions are cut out for
   objdiff (forks/ltcg.py, `tools/ltcg.py`). A game with only a few /GL files starts the same way; a mostly /GL game is
   no longer refused. Tested on a real 2008 SP1 game: 25 small functions from 9 of its units, picked by hand and none
   calling another, matched through their harness links; and a synthetic 2005 SP1 /GL program imported and matched
@@ -307,7 +307,7 @@ Where to start on a gap:
   the whole program with the matched C in it. On a Visual C++ 6.0 game of 11,846 functions it comes out identical
   with its six matched functions from C (constructors, destructors and exception handling), in under a second, and
   from a fresh clone of the project. Not a linker: the program's data isn't delinked, and Visual C++'s LINK.EXE would
-  have to place every object, library and resource as the original did (and 2005's and later stop in wibo 1.2.0),
+  have to place every object, library and resource as the original did (which wibo runs, up to 2010's),
   so the code goes back where the game has it; moving code is the modding-ready check below.
 - **A Windows game's own debug symbols.** A PC game that shipped its program database (.pdb), its linker's map or
   COFF symbols imported as if it had none. The import reads them now (Visual C++ 6.0's PDB 2.0 and the MSF 7.00 of
@@ -760,7 +760,7 @@ On Windows a game of Visual C++ 7.1 needs your XDK: the msvc pack's 7.1 doesn't 
 Three retail games imported and rebuilt byte for byte (thousands of functions each). All three were built with
 link-time code generation (/GL, /LTCG), as most Xbox games were: the import tells it from the program (or the import
 dialog says), units build in harness mode (`tools/ltcg.py`: the unit, a driver calling its functions as the game's
-call sites do, and stand-ins, linked /LTCG by the compiler's own linker through wine), briefs show each function's
+call sites do, and stand-ins, linked /LTCG by the compiler's own linker), briefs show each function's
 convention, `standins_for` writes a starting harness, and a register-convention function of a retail game matched
 through its driver. Briefs also say when a function is a member function (its `this` in any register) and of which struct,
 and an attempt whose function got another convention than the original's says which registers differ. What's next is
@@ -809,8 +809,8 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
 - **What 2005-2010 still lacks.** The newer exception-handling tables (`__CxxFrameHandler3`) need the stub rules
   tested again (a game rebuilt with 2010 tools: 6,583 stubs found; a 2005 game built without C++ exceptions: none).
   2005's RTM isn't in the pack: its Rich header build is SP1's (50727), so SP1 builds both, and a game of 2005-2006
-  may need RTM (decomp.me's `msvc8.0`). wibo 1.2.0 doesn't run these compilers' linkers (`lstrcmpiW`, added to wibo
-  after it), which only the demo's build needs. On a Windows computer the pack is untested: there the compilers need
+  may need RTM (decomp.me's `msvc8.0`). wibo runs these compilers' linkers too, except 2010's with /LTCG
+  (`EnumSystemLocalesEx`), which goes through wine. On a Windows computer the pack is untested: there the compilers need
   their C runtime (msvcr80, msvcr90 through side-by-side manifests, msvcr100), which wibo has built in.
 - **D, 2012-2013, then 2015, then 2019 and newer.** The same, per generation: SSE2 float code by default from 2012,
   and one toolset for 2015's updates (Update 3 brought the new SSA optimizer). Until then 2015's games build with
@@ -825,8 +825,8 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
   (`import_options`), or reads it from the Rich header, which counts the /GL files but doesn't name them: a game with
   only some gets a driver skeleton for every unit too. What's left: 64-bit games have no harness (its calls and
   conventions are 32-bit x86's), so one built mostly with /GL is still refused, and in one with only some /GL files
-  those files' functions can't match; the linker runs through wine, whose lack is still found at the first harness
-  build rather than at import.
+  those files' functions can't match; 2010's linker runs through wine, whose lack is still found at the first
+  harness build rather than at import.
 - **Visual C++ 2017 on Windows, and /Zi under wine.** On a Windows computer the 2017 pack is untested. Under wine,
   /Zi with /FS fails (C1902: no mspdbsrv), which no project's build uses.
 - **F, 64-bit games, what's left** (64-bit games start: Recently done). Each Visual Studio version's own 64-bit

@@ -2,7 +2,8 @@
 """Link-time code generation (LTCG) mode: build a source file the way a game compiled with /GL and linked with
 /LTCG was built, so its functions can be compared with the original's.
 
-    python tools/ltcg.py support OUT.lib --cl CL --lib LIB [--wrapper WIBO | --wine]
+    python tools/ltcg.py support OUT.lib --cl CL --lib LIB [--wrapper WIBO | --wine] [--lib-wine]
+    python tools/ltcg.py link OUT.dll LOG [--wrapper WIBO | --wine] -- LINK FLAGS...
 
 Why: with /GL the compiler writes its intermediate code into the object, not machine code, and the linker generates
 the code for the whole program at once. It then picks a function's calling convention from its callers (`this` or
@@ -21,8 +22,10 @@ The build links each source file in harness mode instead (tools/configure.py wri
   (middleware, the XDK's own libraries).
 
 All of it is compiled with /GL and linked into a DLL with /LTCG and a map by the same Visual C++'s own linker
-(link.exe: through wine on Linux and macOS, which the user installs, as for Visual C++ 2017; wibo can't run it),
-with a library of C runtime stubs (support.lib, built here) for what the compiler calls implicitly. A `// HARNESS-LINK: <flags>` line in any of those files adds linker flags for that unit, such as
+(link.exe: on Linux and macOS through wibo for .NET 2002 to 2008, and through wine, which the user installs, for
+2010 and newer, whose /LTCG links wibo can't run), with a library of C runtime stubs (support.lib, built here) for
+what the compiler calls implicitly. A `// HARNESS-LINK: <flags>` line in any of those files adds linker flags for
+that unit, such as
 `d3d8ltcg.lib` (the XDK's LTCG Direct3D, so its inlined code is generated alike) or `/d2:"-inlT56"`.
 Every file compiles the way a plain unit's file does (tools/compile.py: through the runner its version gets, wibo,
 wine or nothing on Windows, and with its compiler's DLL folders), but isn't renamed by names.py: the driver and the
@@ -80,7 +83,7 @@ CRT_STUBS = {
 # /FORCE:UNRESOLVED: a unit links while some of its functions (or what they call) aren't written yet; references to
 # them land at address 0, and dll2coff takes them as the original's (the functions using them say so)
 LINK_FLAGS = ["/nologo", "/DLL", "/NOENTRY", "/NODEFAULTLIB", "/OPT:REF", "/LTCG", "/FORCE:UNRESOLVED"]
-LINK_SECONDS = 900  # a whole program's code generation under wine
+LINK_SECONDS = 900  # a whole program's code generation
 UNRESOLVED = re.compile(r"unresolved external symbol (?:\"[^\"]*\" \()?([^\s()\"]+)\)?")
 
 
@@ -153,9 +156,10 @@ def _librarian(cl: str) -> Path:
 def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, compiler_of, py: str,
                 headers: list[str]) -> tuple[set[str], list[str]]:
     """Ninja rules and builds for every unit whose driver defines HarnessEntry. `compiler_of(source)`: the unit's
-    (cl.exe, header folders, flags, per-file flags, runner), the flags as configure.py's cl rule passes them (CL_FLAGS
-    then the file's own), the runner what runs the compiler as for a plain unit (configure.py: compile.py's
-    --wrapper or --wine); its linker is the one beside the compiler. Returns (those units' source files, the harness
+    (cl.exe, header folders, flags, per-file flags, runner, linker's runner), the flags as configure.py's cl rule
+    passes them (CL_FLAGS then the file's own), the runner what runs the compiler as for a plain unit (configure.py:
+    compile.py's --wrapper or --wine), the linker's what runs the linker and librarian (configure.py's
+    linker_runner); its linker is the one beside the compiler. Returns (those units' source files, the harness
     files the build depends on, so editing a driver re-runs configure)."""
     q = subprocess.list2cmdline
     shell = shlex.join if sys.platform != "win32" else q  # for the shell ninja runs, as configure.py writes its rules
@@ -167,10 +171,10 @@ def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, co
     n.rule("ltcg_cc", f"{py} tools/compile.py $runner --config {config.as_posix()} $includes --output $out "
                       "--source $in --no-rename --compiler \"$cl\" -- $flags", description="LTCG cc $in")
     n.rule("ltcg_support", f'{py} tools/ltcg.py support $out --cl "$cl" --lib "$lib" $runner')
-    # through `ltcg.py link`, which runs the linker (through wine) and keeps what it said (<map>.link.txt: what's
+    # through `ltcg.py link`, which runs the linker (through $runner) and keeps what it said (<map>.link.txt: what's
     # unresolved, for dll2coff)
-    n.rule("ltcg_link", f'{py} tools/ltcg.py link $out $map.link.txt -- "$link" {q(LINK_FLAGS)} /MAP:$map /OUT:$out'
-                        " $extra $in", description="LTCG link $out")
+    n.rule("ltcg_link", f'{py} tools/ltcg.py link $out $map.link.txt $runner -- "$link" {q(LINK_FLAGS)} /MAP:$map'
+                        " /OUT:$out $extra $in", description="LTCG link $out")
     n.rule("ltcg_coff", f"{py} tools/dll2coff.py {config.as_posix()} $unit $dll $map $out $sources")
 
     harness_paths = sorted(p.as_posix() for p in Path("harness").rglob("*") if p.is_file()) if Path("harness").is_dir() \
@@ -182,14 +186,15 @@ def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, co
         src = Path(source_of(unit))
         if not src.exists() or not has_entry(driver):
             continue
-        cl, includes, flags, more, runner = compiler_of(src.as_posix())
+        cl, includes, flags, more, runner, linker = compiler_of(src.as_posix())
         beside = Path(cl).parent
         link = next((p for p in (beside / "link.exe", beside / "LINK.EXE") if p.exists()), beside / "link.exe")
         lib = _librarian(cl)
         if support_lib is None:  # shortcut: one support.lib for every unit, built by the first one's Visual C++
             support_lib = (out / "support.lib").as_posix()
             n.build(support_lib, "ltcg_support", implicit=["tools/ltcg.py"],
-                    variables={"cl": cl, "lib": str(lib), "runner": shell(runner).replace("$", "$$")})
+                    variables={"cl": cl, "lib": str(lib), "runner": shell(
+                        [*runner, *(["--lib-wine"] if linker == ["--wine"] else [])]).replace("$", "$$")})
         gl = _harness_flags(flags, more)
         sources = [src, driver, *extras]
         objs = []
@@ -205,7 +210,8 @@ def write_rules(n, *, units: list[str], source_of, build: Path, config: Path, co
         dll, mapf = (out / unit / f"{unit}.dll").as_posix(), (out / unit / f"{unit}.map").as_posix()
         n.build(dll, "ltcg_link", [*objs, support_lib], implicit=["tools/ltcg.py"],
                 implicit_outputs=[mapf, f"{mapf}.link.txt"],
-                variables={"map": mapf, "link": str(link), "extra": q(link_flags(sources))})
+                variables={"map": mapf, "link": str(link), "extra": q(link_flags(sources)),
+                           "runner": shell(linker).replace("$", "$$")})
         base = (build / src.with_suffix(".obj")).as_posix()
         n.build([base], "ltcg_coff", [dll], implicit=[mapf, config.as_posix(), "tools/dll2coff.py", "tools/delink.py",
                                                       "tools/names.py", *(s.as_posix() for s in sources)],
@@ -222,19 +228,19 @@ def _run(cmd: list[str], env: dict | None = None) -> None:
 
 
 def _env_for(tool: str, env: dict | None) -> dict | None:
-    """The environment to run the linker or the librarian (`tool`) in: `env` with the DLL folders compile.py gives a
-    compiler (_dll_dirs), which the tools beside a cross-hosted cl.exe need as it does: without the mspdb*.dll of its
-    parent bin, wine starts neither link.exe nor lib.exe. `env` None (Windows, where the tool runs by itself): the
-    build's own, the folders on PATH. Nothing to add: `env` as given."""
+    """The environment to run the linker or the librarian (`tool`) in: `env` (wine's) with the DLL folders
+    compile.py gives a compiler (_dll_dirs), which the tools beside a cross-hosted cl.exe need as it does: without the
+    mspdb*.dll of its parent bin, neither link.exe nor lib.exe starts. `env` None (under wibo, or by itself
+    on Windows): the build's own, the folders on WINEPATH or PATH. Nothing to add: `env` as given."""
     dirs = compiler_runner._dll_dirs(tool)
     if not dirs:
         return env
     return compiler_runner._with_dll_dirs(env if env is not None else dict(os.environ), dirs)
 
 
-def support(out: Path, cl: str, lib: str, wrapper: str = "", wine: bool = False) -> None:
+def support(out: Path, cl: str, lib: str, wrapper: str = "", wine: bool = False, lib_wine: bool = False) -> None:
     """support.lib: the C runtime stubs, one object each. `cl` compiles them as it compiles a unit's files (compile.py:
-    through `wrapper` or `wine`, with its DLL folders)."""
+    through `wrapper` or `wine`, with its DLL folders); `lib` runs through the same, or wine (`lib_wine`)."""
     work = out.parent / "support"
     work.mkdir(parents=True, exist_ok=True)
     objs = []
@@ -245,12 +251,10 @@ def support(out: Path, cl: str, lib: str, wrapper: str = "", wine: bool = False)
                                                 ["/nologo", "/c", "/O1"], wrapper, wine):
             sys.exit(f"tools/ltcg.py: support.lib's {c.name} didn't compile (exit {code})")
         objs.append(os.path.relpath(o))
-    # lib.exe, like link.exe, needs more of Windows than wibo has
-    if sys.platform == "win32":
-        _run([lib, "/nologo", f"/OUT:{os.path.relpath(out)}", *objs], _env_for(lib, None))
-    else:
-        wine, env = compiler_runner.wine_setup()
-        _run([wine, lib, "/nologo", f"/OUT:{os.path.relpath(out)}", *objs], _env_for(lib, env))
+    env = None
+    if wine or lib_wine:
+        wrapper, env = compiler_runner.wine_setup()
+    _run([*([wrapper] if wrapper else []), lib, "/nologo", f"/OUT:{os.path.relpath(out)}", *objs], _env_for(lib, env))
 
 
 def unresolved(log_text: str) -> list[str]:
@@ -258,17 +262,19 @@ def unresolved(log_text: str) -> list[str]:
     return sorted(set(UNRESOLVED.findall(log_text)))
 
 
-def link(out: str, log: str, cmd: list[str]) -> int:
-    """Run the harness link, keep its output in `log`, show it. A /FORCE:UNRESOLVED link that made the DLL counts
-    as done when the only errors are unresolved symbols: the unit's unwritten functions (and what only they call)
-    aren't built yet, which shouldn't keep its written ones from being judged."""
+def link(out: str, log: str, cmd: list[str], wrapper: str = "", wine: bool = False) -> int:
+    """Run the harness link (through `wrapper`, wibo, or `wine`; by itself on Windows), keep its output in
+    `log`, show it. A /FORCE:UNRESOLVED link that made the DLL counts as done when the only errors are unresolved
+    symbols: the unit's unwritten functions (and what only they call) aren't built yet, which shouldn't keep its
+    written ones from being judged."""
     if os.path.exists(out):
         os.remove(out)
     env, linker = None, cmd[0]
-    if sys.platform != "win32":  # Visual C++'s linker needs more of Windows than wibo has: wine runs it
-        wine, env = compiler_runner.wine_setup()
-        compiler_runner.keep_wine_server(wine, env)
-        cmd = [wine, *cmd]
+    if wine:
+        wrapper, env = compiler_runner.wine_setup()
+        compiler_runner.keep_wine_server(wrapper, env)
+    if wrapper:
+        cmd = [wrapper, *cmd]
     env = _env_for(linker, env)  # (a cross-hosted copy's linker needs its mspdb*.dll folder as its cl.exe does)
     # its output to a file, not a pipe (compile.py says why)
     with tempfile.TemporaryFile() as said:
@@ -289,8 +295,9 @@ def link(out: str, log: str, cmd: list[str]) -> int:
 
 
 def main() -> None:
-    if len(sys.argv) > 4 and sys.argv[1] == "link" and sys.argv[4] == "--":
-        sys.exit(link(sys.argv[2], sys.argv[3], sys.argv[5:]))
+    # link's command, the linker and its switches, comes after "--"
+    argv = sys.argv[1:]
+    end = argv.index("--") if "--" in argv else len(argv)
     p = argparse.ArgumentParser(description="LTCG harness mode helpers")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("support", help="build support.lib (C runtime stubs)")
@@ -299,9 +306,16 @@ def main() -> None:
     s.add_argument("--lib", required=True)
     s.add_argument("--wrapper", default="")  # wibo
     s.add_argument("--wine", action="store_true")  # through wine: as the unit's files compile (compile.py's own)
-    a = p.parse_args()
-    if a.cmd == "support":
-        support(a.out, a.cl, a.lib, a.wrapper, a.wine)
+    s.add_argument("--lib-wine", action="store_true")  # lib.exe through wine, whatever runs cl.exe
+    k = sub.add_parser("link", help="link a unit's harness")
+    k.add_argument("out")
+    k.add_argument("log")
+    k.add_argument("--wrapper", default="")
+    k.add_argument("--wine", action="store_true")
+    a = p.parse_args(argv[:end])
+    if a.cmd == "link":
+        sys.exit(link(a.out, a.log, argv[end + 1:], a.wrapper, a.wine))
+    support(a.out, a.cl, a.lib, a.wrapper, a.wine, a.lib_wine)
 
 
 if __name__ == "__main__":

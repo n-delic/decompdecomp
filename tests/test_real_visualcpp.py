@@ -194,7 +194,8 @@ def windows(path) -> str:
 
 def link_with_its_linker(where: Path, c: kits.OwnCompiler, obj: Path) -> bytes | None:
     """A program the copy's own linker links from the sample (no C runtime: its entry is the sample's), through wine;
-    None where there's no wine or no linker beside the compiler. (wibo 1.2.0 doesn't run 2005-2010's linkers.)"""
+    None where there's no wine or no linker beside the compiler. (wibo runs 2002-2010's linkers too, but not a 64-bit
+    copy's or 2015's and newer.)"""
     link = next((p for p in c.exe.parent.iterdir() if p.name.lower() == "link.exe"), None)
     found = wine.find()
     if link is None or not found or wine.problem() is not None:

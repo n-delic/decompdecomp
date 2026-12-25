@@ -14,7 +14,7 @@ What's the Xbox's is reading the game: the XBE, its disc image, its kernel impor
 
 Games built with link-time code generation (/GL, /LTCG: the linker gives functions register conventions of its own and
 inlines across files) are told at import (forks/ltcg.py, forks/convention.py), and their units build in harness mode
-(the PC template's tools/ltcg.py: Visual C++'s linker, through wine).
+(the PC template's tools/ltcg.py: Visual C++'s linker, which wibo runs for the Xbox's versions).
 
 The user's own XDK is a kit (kits/xdk.py, Console.kits): with it, the XDK's library code linked into .text (the C
 runtime, XAPI) is found by its libraries' bytes and set aside (xdklib.py), and a game of an early XDK builds with
@@ -71,13 +71,6 @@ class Xbox(WindowsPC):
         from . import scratch
 
         return "default.xbe" if scratch.is_xbe(bytes(data[:scratch.HEAD_BYTES])) else "game.iso"
-
-    def build_env(self) -> dict[str, str]:
-        """Wine for the builds of games with link-time code generation, whose units link with Visual C++'s linker
-        (the PC template's tools/ltcg.py): wherever wine is, though no pack of the Xbox's needs it to compile."""
-        from ... import wine
-
-        return wine.build_env(always=True)
 
     def missing_compiler_name(self, compiler_id: str) -> str | None:
         """An XDK's Visual C++ too (MSVC/xdk-3911), as its kit names it (kits/xdk.py)."""
