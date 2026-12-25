@@ -293,11 +293,17 @@ def tool_args() -> list[str]:
     if toolchains.installed("mwcc") is None:
         raise ForkError("GameCube and Wii games are built with CodeWarrior, which is proprietary: install it in Setup "
                         "(Metrowerks CodeWarrior) if you accept that, then try again")
-    args = ["--dtk", str(toolchains.binary("dtk")), "--binutils", str(toolchains.path("gc-wii-binutils")),
-            "--compilers", str(toolchains.path("mwcc")), "--objdiff", str(toolchains.binary("objdiff-cli")),
-            "--sjiswrap", str(toolchains.binary("sjiswrap"))]
+    root = toolchains.root()
+    plain = toolchains.spaceless(root)  # dtk-template's build.ninja runs these paths unquoted
+
+    def at(tool: Path) -> str:
+        return str(plain / tool.relative_to(root))
+
+    args = ["--dtk", at(toolchains.binary("dtk")), "--binutils", at(toolchains.path("gc-wii-binutils")),
+            "--compilers", at(toolchains.path("mwcc")), "--objdiff", at(toolchains.binary("objdiff-cli")),
+            "--sjiswrap", at(toolchains.binary("sjiswrap"))]
     if toolchains.get("wibo").supported and os.name != "nt":  # configure.py has --wrapper only off Windows
-        args += ["--wrapper", str(toolchains.binary("wibo"))]
+        args += ["--wrapper", at(toolchains.binary("wibo"))]
     return args
 
 
