@@ -24,6 +24,7 @@ import threading
 from concurrent.futures import wait
 from dataclasses import dataclass, field
 
+from ..compiler import WorkDirProblem
 from ..network import NetworkError
 from . import workers
 
@@ -114,5 +115,7 @@ class Drafter:
                 outcome = (self.net.forks.autopilot_one if fork else self.net._autopilot_one)(agent, proj, fid)
                 st.retried += outcome in ("match", "near", "far")
                 st.matched += outcome == "match"
+        except WorkDirProblem:  # (the compile folder: its own log line says it once, not one per function)
+            pass
         except Exception as e:  # one odd function must not stop the rest
             log.info("drafts: %s: %s", fid, e, exc_info=True)

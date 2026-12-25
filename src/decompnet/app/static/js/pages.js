@@ -303,6 +303,7 @@ async function showSettingsPage() {
     } catch (e) { toast(esc(e.message), "err"); }
   };
   $("compileDir").value = st.settings.compile_dir || "";
+  $("compileDirRequired").checked = !!st.settings.compile_dir_required;
   const system = (st.platform || "").split("-")[0];  // examples in this system's own form, and what empty means here
   $("romLibrary").placeholder = { macos: "/Volumes/Data/ROMs", windows: "D:\\ROMs", linux: "~/ROMs" }[system] || "";
   $("compileDir").placeholder = { macos: "/Volumes/DecompRAM", windows: "R:\\", linux: "/dev/shm" }[system] || "";
@@ -317,7 +318,7 @@ async function showSettingsPage() {
   };
   showCompileDir();
   $("compileDirCheck").onclick = showCompileDir;
-  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim() }, "Compile folder saved.").then(showCompileDir);
+  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim(), compile_dir_required: $("compileDirRequired").checked }, "Compile folder saved.").then(showCompileDir);
   $("compileDirPick").onclick = async () => {
     try {
       const { path } = await api("/api/pick", { method: "POST", body: { kind: "folder", title: "Compile folder" } });
@@ -331,6 +332,7 @@ async function showSettingsPage() {
 
 /* Where compiles work now (compiler.compile_dir_status), as Settings and the home page say it. */
 function compileDirText(d) {
+  if (d.stopped) return `<b class="err-text">Compiles stop:</b> ${esc(d.problem)}.`;
   const room = (n) => n == null ? "?" : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.floor(n / 1024 ** 2)} MB`;
   return `${d.problem ? `<b class="err-text">Problem:</b> ${esc(d.problem)}. ` : ""}Compiles work in <span class="mono">${esc(d.folder)}</span> (${esc(d.source)}): ${room(d.free)} free of ${room(d.total)}.`;
 }

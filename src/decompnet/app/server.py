@@ -99,8 +99,20 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
     net.auto_compiler = bool(settings.data.get("auto_compiler"))
     compiler.use_own_dir(home / "tmp")  # where compiles work when no folder is chosen
     # a saved compile folder, from startup
-    compiler.configure_compile_dir(settings.data.get("compile_dir", ""), bool(settings.data.get("compile_dir_mount")))
+    compiler.configure_compile_dir(settings.data.get("compile_dir", ""), bool(settings.data.get("compile_dir_mount")),
+                                   bool(settings.data.get("compile_dir_required")))
     compiler.log_compile_dir()
+
+    def compiles_stopped(slug: str, why: str) -> None:
+        """The compile folder the user requires can't be used (compiler.WorkDirProblem): the project's helpers stop,
+        with the reason on their cards, rather than spend tokens on compiles that can't run. The user starts them again
+        once the folder is back."""
+        for s in list(manager.sessions.values()):
+            if s.slug == slug and s.state in agents.LIVE:
+                s.why = f"stopped: compiles can't run, {why} (Settings, Compile folder)"
+                manager.stop(s.id, by=agents.BY_ITSELF)
+                jobs.logger.warning("helper %s on %s stopped: compiles can't run, %s", s.id, slug, why)
+    net.on_compiles_stopped = compiles_stopped
     manager.budget = lambda: float(settings.data.get("budget_usd") or 0)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 

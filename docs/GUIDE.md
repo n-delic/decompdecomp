@@ -318,8 +318,15 @@ you choose when WSL sees its drive (`ls /mnt/r` in Ubuntu for R:), else WSL's ow
 there's nothing to set up. Compiles need 256 MB free in the folder. When it's missing, can't be written or has less,
 they work where they would without it, and the log says so once; one that fills the folder, or loses it while it
 runs, is done again there. A folder that was a RAM disk's mount point when you saved it must still be one: Linux keeps the
-empty folder a RAM disk was mounted on, on the disk. Save it again to use it as it is. Forks and games started
-from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.
+empty folder a RAM disk was mounted on, on the disk. Save it again to use it as it is.
+
+With **Require it**, compiles stop when the folder can't be used, instead of working elsewhere. The project's helper
+agents stop, with the reason on their cards: they can't fix a disk, and every try would cost tokens. The permuters and
+the autopilot stop too. Nothing is recorded. A compile that fills the folder is done once more in it, and compiles stop
+when that one fills it too. With no folder chosen, it takes Linux's `/dev/shm` and stops compiles anywhere else.
+
+Forks and games started from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it
+doesn't apply to them.
 
 **A RAM disk for compiles.** The app doesn't make one: that needs administrator rights on some systems. 1 GB is enough.
 On macOS, `hdiutil attach -nomount ram://2097152` makes a 1 GB one and prints its device (`/dev/disk4`, say);
@@ -327,6 +334,11 @@ On macOS, `hdiutil attach -nomount ram://2097152` makes a 1 GB one and prints it
 `diskutil eject /Volumes/DecompRAM` gives the memory back. Windows has none of its own:
 [AIM Toolkit](https://sourceforge.net/projects/aim-toolkit/) makes one (it installs a driver). A RAM disk is gone after
 a restart, which is fine for these files: make it again.
+
+**The database and a power cut.** Every attempt, claim and improvement goes in the database (`.decomp/decomp.db` beside
+your projects). Its changes don't wait for the drive one by one, which was thousands of forced writes an hour. A crash of
+the app loses nothing, and the database can't be damaged. If the computer itself loses power or crashes, the last few
+seconds of changes may be gone.
 
 ## On a server: decomp serve
 

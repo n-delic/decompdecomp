@@ -1330,7 +1330,11 @@ def test_compile_folder_setting_round_trip_and_compiles_follow_it(app, tmp_path,
     monkeypatch.setenv("DECOMP_COMPILE_DIR", str(tmp_path / "ram disk"))
     assert client.get("/api/compile-dir").json()["source"].startswith("DECOMP_COMPILE_DIR, in this setting's place")
     monkeypatch.delenv("DECOMP_COMPILE_DIR")
-    cleared = client.post("/api/settings", json={"compile_dir": ""}, headers={"X-Decomp": "1"})
+    required = client.post("/api/settings", json={"compile_dir": str(tmp_path / "gone"), "compile_dir_required": True},
+                           headers={"X-Decomp": "1"})
+    assert required.json()["compile_dir_required"] and client.get("/api/compile-dir").json()["stopped"]
+    cleared = client.post("/api/settings", json={"compile_dir": "", "compile_dir_required": False},
+                          headers={"X-Decomp": "1"})
     assert cleared.json()["compile_dir"] == ""
     result = compiler.compile_source(CompilerConfig(cmd=where, sandbox="none"), "", "int f(void) { return 1; }")
     assert result.ok, result.log
@@ -1399,3 +1403,19 @@ def test_your_own_try_in_the_gui_is_not_held_to_an_agents_compile_limit(app, mon
     assert "left on this claim" not in net.stall_note(fn["id"], you.id)
     assert "last compile without a better score" not in net.stall_note(fn["id"], you.id)
     net.remove_project(slug)
+
+
+def test_a_stopped_compile_folder_stops_that_projects_helpers_with_the_reason(app):
+    """Not one more tool call each: a disk problem is nothing a helper can fix (Network._compile)."""
+    _, net, manager = app
+    here = agents.Session("api-folder-1", "api", "Here", "here-game", "api-folder-1", {}, state="working")
+    there = agents.Session("api-folder-2", "api", "There", "other-game", "api-folder-2", {}, state="working")
+    try:
+        manager.sessions.update({here.id: here, there.id: there})
+        net.on_compiles_stopped("here-game", "/Volumes/DecompRAM isn't there")
+        assert here.state == "stopped" and here.stopped_by == agents.BY_ITSELF and here.stop.is_set()
+        assert "compiles can't run, /Volumes/DecompRAM isn't there" in here.why
+        assert there.state == "working" and not there.stop.is_set()
+    finally:
+        for s in (here, there):
+            manager.sessions.pop(s.id, None)

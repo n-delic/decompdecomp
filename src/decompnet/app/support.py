@@ -313,6 +313,7 @@ class Settings:
                 "auto_compiler": bool(self.data.get("auto_compiler")),
                 "rom_library": str(self.data.get("rom_library") or ""),
                 "compile_dir": str(self.data.get("compile_dir") or ""),
+                "compile_dir_required": bool(self.data.get("compile_dir_required")),
                 "bridges_removed_seen": bool(self.data.get("bridges_removed_seen")),
                 "launcher": _launcher(self.data.get("launcher") or {}), "recent_models": self.data.get("recent_models") or {}}
 

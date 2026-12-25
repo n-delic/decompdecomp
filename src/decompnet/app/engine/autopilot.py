@@ -10,6 +10,7 @@ import threading
 import time
 
 from ... import scoring, seeds, toolchains
+from ...compiler import WorkDirProblem
 from ...network import Agent, NetworkError
 from ...project import compiler_for, unknown_compiler_message
 
@@ -112,6 +113,9 @@ class AutopilotMixin:
                 return
             try:
                 outcome = try_one(agent, proj, fid)
+            except WorkDirProblem:  # the compile folder can't be used: none of the rest can compile either
+                state["stop"].set()
+                return
             except Exception:  # one odd function must not stop the rest
                 outcome = "fail"
             state["tried"] += 1

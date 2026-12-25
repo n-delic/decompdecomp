@@ -337,7 +337,10 @@ def register(app: App) -> None:
             settings.data["compile_dir"] = compiler.normalize_compile_dir(data["compile_dir"])
             # (a RAM disk's own folder: one that's no longer a mount point later is the disk under it)
             settings.data["compile_dir_mount"] = compiler.is_mount_point(settings.data["compile_dir"])
-            compiler.configure_compile_dir(settings.data["compile_dir"], settings.data["compile_dir_mount"])
+            settings.data["compile_dir_required"] = bool(data.get("compile_dir_required",
+                                                                  settings.data.get("compile_dir_required")))
+            compiler.configure_compile_dir(settings.data["compile_dir"], settings.data["compile_dir_mount"],
+                                           settings.data["compile_dir_required"])
             compiler.log_compile_dir()
         settings.save()
         return JSONResponse(settings.public())

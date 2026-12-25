@@ -17,6 +17,7 @@ const fine = { folder: "/Volumes/RAM<1>", source: "settings", free: 512 * 1024 *
 assert.match(ctx.compileDirText(fine), /RAM&lt;1&gt;.*512 MB free of 1\.0 GB/);
 assert(!ctx.compileDirText(fine).includes("Problem"));
 assert.match(ctx.compileDirText({ ...fine, free: null, total: null, problem: "/x isn't there" }), /Problem:.*isn&#39;t there.*\? free of \?/);
+assert.equal(ctx.compileDirText({ ...fine, problem: "/x is full", stopped: true }), '<b class="err-text">Compiles stop:</b> /x is full.');
 
 ctx.renderCompileDirNotice();  // before the first answer
 assert.equal(box.hidden, true);

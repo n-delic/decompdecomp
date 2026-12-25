@@ -528,6 +528,7 @@
       <section class="panel"><header class="panel-head"><h2>Compile folder</h2></header><div class="pad">
         <p class="muted small">Where a ROM project's compiles put their temporary files: the C, the object and the project's headers. A deep search compiles thousands of times, and every write wears an SSD, so a RAM disk is best. <span id="compileDirDefault"></span> Compilers that run in WSL use WSL's own memory when this is empty or on a drive WSL can't see. Forks and games started from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.</p>
         <label class="field"><span>Folder path (leave empty for the default)</span><input id="compileDir" class="mono"></label>
+        <label class="check"><input type="checkbox" id="compileDirRequired"><span><b>Require it.</b> When it can't be used, compiles stop and say why, instead of working elsewhere.</span></label>
         <p class="small" id="compileDirStatus" role="status"></p>
         <div class="row"><button class="ghost" id="compileDirPick" type="button">Choose folder…</button><button class="ghost" id="compileDirCheck" type="button">Check</button><button class="primary" id="compileDirSave" type="button">Save</button></div>
       </div></section>
