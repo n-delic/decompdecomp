@@ -251,6 +251,7 @@ class NintendoDS(Console):
                  for p in (fp.root / "config").rglob(name)}
         if self.file_compiler(fp, unit.source) is not None:
             compilers = scratch.compilers_file(fp.root, fp.manifest["version"])
+            json.loads(compilers.read_text(encoding="utf-8"))  # (raises: a broken one isn't left out)
             files |= {compilers.relative_to(fp.root).as_posix(), "build.ninja", "objdiff.json"}
         return files, None
 

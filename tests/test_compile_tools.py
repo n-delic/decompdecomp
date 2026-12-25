@@ -626,6 +626,7 @@ DS_COMPILERS = 'config/v/arm9/file_compilers.json'
     *((pc, PC_FILES, change) for pc in ('pc', 'xbox') for change in (
         {FUNCTIONS: _functions(names={'func_00401200': 'UpdateTown'})},  # rename_symbol
         {FUNCTIONS: _functions(names={'func_00401200': 'CFoo::~CFoo'})},  # a constructor's first compile
+        {FUNCTIONS: _functions(names={'func_00401000': 'UpdateTown'})},  # one of this file with no C yet
         {FUNCTIONS: SPLIT, 'build.ninja': 'build third.obj', 'objdiff.json': None},  # split_file
         {COMPILERS: {'other.c': '7.1'}, 'build.ninja': 'cl = 7.1'},  # try_compiler
         {FLAGS: {'other.c': ['/Oy-']}, 'build.ninja': 'cflags = /Oy-'},  # search_flags
@@ -651,7 +652,10 @@ def test_work_on_another_function_leaves_the_revision_as_it_was(rig, platform, c
         {FUNCTIONS: MOVED},
         {FUNCTIONS: _functions(names={'func_00401100': 'CFoo::~CFoo'})},  # one it calls: no source spells that call
         {FUNCTIONS: _functions(machine='x64')},
+        {FUNCTIONS: _functions(names={'func_00401000': 'CFoo::work'})},  # its own, which the source spells already
         {FUNCTIONS: '{not json'},
+        {COMPILERS: '{not json'},  # (read leniently elsewhere, as no file has a compiler or flags of its own)
+        {FLAGS: '{not json'},
         {COMPILERS: {'unit.c': '7.1'}},
         {FLAGS: {'unit.c': ['/Oy-']}},
         {'harness/unit.standins.cpp': 'int x;'},
@@ -659,6 +663,7 @@ def test_work_on_another_function_leaves_the_revision_as_it_was(rig, platform, c
         {'harness/shared.cpp': 'int x;'})),  # (no unit's: a stand-in may include it)
     ('ps4', {FUNCTIONS: _functions()}, {FUNCTIONS: MOVED}),
     ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: {'unit.c': '1.2/sp4'}}),
+    ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: '{not json'}),
     *((p, PC_FILES if p in ('pc', 'xbox') else {}, change) for p in ('pc', 'xbox', 'gc', 'wii', 'nds', 'ps4')
       for change in ({'config/v/unknown.txt': 'new'}, {'expected/unit.o': 'cut out again'})),
 ])

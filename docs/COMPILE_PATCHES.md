@@ -75,8 +75,8 @@ of them instead (`Console.shared_inputs`):
 
 | Console | Left out | In its place |
 |---|---|---|
-| PC, Xbox | `functions.json` | this unit's functions, the names given to what they refer to, and what is neither a function nor a name |
-| PC, Xbox | `file_flags.json`, other units' files in `harness/` | this file's flags |
+| PC, Xbox | `functions.json` | this unit's functions, the names given to what they refer to and to those its source spells, and what is neither a function nor a name |
+| PC, Xbox | `file_flags.json`, other units' `.cpp` files in `harness/` | this file's flags |
 | PC, Xbox, DS | `file_compilers.json`, and `build.ninja` and `objdiff.json`, which are written from these files | this file's compiler |
 | GameCube, Wii | `symbols.txt`, `splits.txt`; `configure.py` | the target object; this file's compiler |
 | DS | `symbols.txt`, `delinks.txt` | the target object |
@@ -85,7 +85,7 @@ of them instead (`Console.shared_inputs`):
 So a split of this file, a `try_compiler` or `search_flags` switch of it, or a new name
 for something its original code refers to still makes the brief stale. A rename also
 rewrites the sources and headers that use the name, and headers are hashed. Every other file
-in `config/` is hashed whole.
+in `config/` is hashed whole, and so are these when one of them doesn't parse.
 
 Python caches and ignored
 build/original directories are excluded. Symlinked headers/tools are skipped: their
@@ -98,7 +98,7 @@ previews force fresh candidate builds, and applying rejudges normally. No previe
 verdict is reused as an acceptance decision.
 
 On dtk-template projects the generated Ninja and objdiff files are excluded because
-linking regenerates them.  Trials use a shared tree lock and hold the locks of every
+linking regenerates them. Trials use a shared tree lock and hold the locks of every
 unit backed by the source file. Unrelated units can build concurrently; linked-game
 trials use the exclusive tree lock. Briefs take only read locks. A batch scans inputs
 at its start and end, releases its locks, then applies through a fresh revision-checked

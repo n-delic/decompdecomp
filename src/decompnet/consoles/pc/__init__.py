@@ -425,9 +425,9 @@ class WindowsPC(Console):
 
     def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
         """functions.json (this unit's functions in it, and the real names of what they refer to: names.py pairs a call
-        by them, a constructor's too, which no caller's source spells), file_compilers.json and file_flags.json, and
-        what configure.py writes from them. In a game built with link-time code generation, other units' harness files
-        too: a unit links with harness/<unit>.*.cpp only (tools/ltcg.py)."""
+        by them, a constructor's too, which no caller's source spells, and those of its own that its source spells),
+        file_compilers.json and file_flags.json, and what configure.py writes from them. In a game built with link-time
+        code generation, other units' harness files too: a unit links with harness/<unit>.*.cpp only (tools/ltcg.py)."""
         import json
 
         config = fp.root / "config" / (fp.manifest or {}).get("version", "")
@@ -436,11 +436,17 @@ class WindowsPC(Console):
         info = json.loads((config / "functions.json").read_text(encoding="utf-8"))
         units, names = info.pop("units"), info.pop("names", None) or {}
         functions = units.pop(unit.name, [])
+        source = (fp.root / unit.source).read_text(encoding="utf-8", errors="replace")
+        own = {f"func_{fn['addr']:08X}" for fn in functions}
         keys = {_address_key(r[2]) for fn in functions for r in fn["relocs"] if r[2]}
+        keys |= {k for k in own if k in names and names[k].split("::")[-1] in source}
         harness = {p for p in (fp.root / "harness").rglob("*.cpp")
                    if p.relative_to(fp.root / "harness").as_posix().split(".")[0] in units}  # (the other units')
-        files = {p.relative_to(fp.root).as_posix() for p in harness | {
-            config / name for name in ("functions.json", "file_compilers.json", "file_flags.json")}}
+        maps = {config / name for name in ("file_compilers.json", "file_flags.json")}
+        for path in maps:
+            if path.exists():
+                json.loads(path.read_text(encoding="utf-8"))  # (raises: a broken one isn't left out)
+        files = {p.relative_to(fp.root).as_posix() for p in harness | maps | {config / "functions.json"}}
         return files | {"build.ninja", "objdiff.json"}, [info, functions, {k: names[k] for k in keys if k in names}]
 
     def flag_variants(self, flags: list[str], fp=None, source: str = "", named: str = "") -> list[list[str]]:

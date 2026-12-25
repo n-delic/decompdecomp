@@ -555,7 +555,8 @@ class Console:
         """The files the app rewrites for work on any function of the project (relative to it), and what `unit` is
         built from in them (as JSON): a function_brief's revision has that in their place, so it doesn't go stale when
         another file's function is renamed, split off or built with other flags. What the unit's target object, its
-        file_compiler or its file_flags already say needn't be repeated. None named: every build file is hashed whole."""
+        file_compiler or its file_flags already say needn't be repeated. None named: every build file is hashed whole,
+        and so it is when this raises: a file left out must be one that parses (file_compiler reads a broken one as empty)."""
         return set(), None
 
     def flag_variants(self, flags: list[str], fp=None, source: str = "", named: str = "") -> list[list[str]]:
