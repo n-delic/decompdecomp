@@ -1316,7 +1316,7 @@ def test_compile_folder_setting_round_trip_and_compiles_follow_it(app, tmp_path,
     assert posted.json()["compile_dir"] == str(tmp_path / "ram disk")
     assert client.get("/api/state").json()["settings"]["compile_dir"] == str(tmp_path / "ram disk")
     saved = json.loads((Path(net.workspace) / ".decomp" / "settings.json").read_text())
-    assert saved["compile_dir"] == str(tmp_path / "ram disk")
+    assert saved["compile_dir"] == str(tmp_path / "ram disk") and saved["compile_dir_mount"] is False
     result = compiler.compile_source(CompilerConfig(cmd=where, sandbox="none"), "", "int f(void) { return 1; }")
     assert result.ok, result.log
     assert Path(result.obj.decode()).parent == tmp_path / "ram disk"

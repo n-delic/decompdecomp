@@ -244,6 +244,9 @@ _WARN_LOCK = threading.Lock()
 # How many compiles a folder filled during, since the app started or the setting changed (_failed_in): the room is back
 # once such a compile's files are gone, so nothing else shows it.
 _FILLS: dict[str, int] = {}
+# Folders that were mount points when they were saved in Settings, or were seen as one since. One that isn't any more is
+# the empty folder a RAM disk was mounted on, which Linux keeps after a restart: on the disk, writable, with room.
+_MOUNTS: set[str] = set()
 
 
 def normalize_compile_dir(text: str | None) -> str:
@@ -253,9 +256,10 @@ def normalize_compile_dir(text: str | None) -> str:
     return str(local_path(cleaned)) if cleaned else ""
 
 
-def configure_compile_dir(folder: str = "") -> None:
+def configure_compile_dir(folder: str = "", mounted: bool = False) -> None:
     """The folder compiles and m2c work in, from Settings (server.py at startup, the settings route when it
-    changes). DECOMP_COMPILE_DIR, when it's set, takes the saved folder's place for one launch. A plain
+    changes). DECOMP_COMPILE_DIR, when it's set, takes the saved folder's place for one launch. `mounted`: the
+    folder was a mount point when it was saved (is_mount_point), so it must be one to be used. A plain
     assignment is all the thread safety the value needs; the lock is for the warnings, so a problem is said
     once however many compiles hit it."""
     global _CHOSEN
@@ -263,6 +267,14 @@ def configure_compile_dir(folder: str = "") -> None:
     with _WARN_LOCK:
         _WARNED.clear()
         _FILLS.clear()
+        _MOUNTS.clear()
+        if mounted and _CHOSEN:
+            _MOUNTS.add(_CHOSEN)
+
+
+def is_mount_point(folder: str) -> bool:
+    """Whether `folder` is a mount point (a RAM disk's own folder), for Settings to keep with it."""
+    return os.path.isabs(folder) and os.path.ismount(folder)
 
 
 _EXAMPLE = {"darwin": "/Volumes/DecompRAM", "win32": "R:\\"}  # a RAM disk's usual place, for messages
@@ -288,10 +300,14 @@ def _full(folder: str) -> bool:
 
 
 def _why_not(folder: str) -> str | None:
-    """_why_unusable, and the room compiles need, for a folder chosen for them and for /dev/shm. The message is the
-    same however much room is left, so the log says it once."""
-    return _why_unusable(folder) or (
-        f"{folder} is full (compiles need {ROOM_NEEDED >> 20} MB free)" if _full(folder) else None)
+    """_why_unusable, a RAM disk that's no longer mounted, and the room compiles need, for a folder chosen for them
+    and for /dev/shm. The message is the same however much room is left, so the log says it once."""
+    if why := _why_unusable(folder):
+        return why
+    if folder in _MOUNTS and not is_mount_point(folder):
+        return (f"{folder} isn't mounted: it's the empty folder a RAM disk was on, on the disk (mount the RAM disk again, "
+                "or save the folder again in Settings to use it as it is)")
+    return f"{folder} is full (compiles need {ROOM_NEEDED >> 20} MB free)" if _full(folder) else None
 
 
 def _failed_in(folder: str, problem: str, filled: bool, instead: str | None) -> None:
@@ -348,6 +364,8 @@ def chosen_compile_dir() -> str | None:
     if (why := _why_not(chosen)) is None:
         with _WARN_LOCK:  # it works (again): what was wrong with it is said again if it comes back
             _WARNED.difference_update([key for key in _WARNED if key[0] == chosen])
+            if chosen not in _MOUNTS and is_mount_point(chosen):  # (DECOMP_COMPILE_DIR, or mounted since it was saved)
+                _MOUNTS.add(chosen)
         return chosen
     _warn_once(chosen, why, default)
     return default

@@ -727,3 +727,29 @@ def test_a_folder_filling_again_and_again_is_said_now_and_then(caplog, no_temp_v
             compiler._failed_in("/Volumes/DecompRAM", "No space left on device", True, None)
     said = _said(caplog)
     assert len(said) == 3 and "a compile," in said[0] and "10 compiles" in said[1] and "100 compiles" in said[2]
+
+
+def test_a_ram_disks_folder_left_on_the_disk_isnt_used(tmp_path, monkeypatch, caplog, no_temp_vars):
+    """Linux keeps the folder a tmpfs was mounted on after a restart: empty, on the disk, writable, with room."""
+    ram, temp = _chosen(tmp_path, "ram"), _system_temp(monkeypatch, tmp_path)
+    compiler.configure_compile_dir(str(ram), mounted=True)  # (was one when saved)
+    with caplog.at_level("WARNING", logger="decompdecomp"):
+        assert Path(_compile().obj.decode()).parent == temp
+    assert len(_said(caplog)) == 1 and "isn't mounted" in _said(caplog)[0]
+    compiler.configure_compile_dir(str(ram))  # saved again as it is
+    assert Path(_compile().obj.decode()).parent == ram
+
+
+def test_a_folder_seen_as_a_mount_point_must_stay_one(tmp_path, monkeypatch, no_temp_vars):
+    ram = tmp_path / "ram"
+    ram.mkdir()
+    monkeypatch.setenv("DECOMP_COMPILE_DIR", str(ram))
+    mounted = [True]
+    monkeypatch.setattr(compiler, "is_mount_point", lambda folder: mounted[0] and folder == str(ram))
+    for mounted[0] in (True, False, True):
+        assert (compiler.chosen_compile_dir() == str(ram)) is mounted[0]
+
+
+def test_settings_know_a_mount_point():
+    assert compiler.is_mount_point(os.path.abspath(os.sep))
+    assert not compiler.is_mount_point("") and not compiler.is_mount_point("/no/such/folder")

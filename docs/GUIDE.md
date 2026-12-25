@@ -317,7 +317,8 @@ beside your projects, on the disk. On Windows, the compilers that run in WSL (PS
 you choose when WSL sees its drive (`ls /mnt/r` in Ubuntu for R:), else WSL's own `/dev/shm`, which is memory, so
 there's nothing to set up. Compiles need 256 MB free in the folder. When it's missing, can't be written or has less,
 they work where they would without it, and the log says so once; one that fills the folder, or loses it while it
-runs, is done again there. Forks and games started
+runs, is done again there. A folder that was a RAM disk's mount point when you saved it must still be one: Linux keeps the
+empty folder a RAM disk was mounted on, on the disk. Save it again to use it as it is. Forks and games started
 from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.
 
 **A RAM disk for compiles.** The app doesn't make one: that needs administrator rights on some systems. 1 GB is enough.
