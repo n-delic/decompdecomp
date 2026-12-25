@@ -171,6 +171,9 @@ try {
   names `127.0.0.1` and `localhost` only. Writes also need the `X-Decomp` header.
 - Proprietary compilers are installed only after the user accepts their licence in the app.
 - Heavy tools run through `limits.capped(argv)` (a memory cap) and with a timeout.
+- What's written for every compile goes in a `tempfile` folder where compiles work (`compiler.chosen_compile_dir()`), and
+  the database is written only when a value changes: the permuters compile millions of times in a long search, and each
+  write wears the user's SSD.
 - Agents may edit only source and header files: `EDITABLE` and `FORBIDDEN_PARTS` in `forks/project.py`.
 - The judge is never weakened. A match is byte-identical after linking (ROM mode) or objdiff 100% (fork mode).
   decompdecomp never accepts code that "does the same thing".

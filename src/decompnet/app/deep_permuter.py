@@ -12,6 +12,7 @@ import json
 import time
 from collections import OrderedDict
 
+from ..compiler import WorkDirProblem
 from ..network import NetworkError
 from ..project import compiler_for
 from . import permuter_local, workers
@@ -184,7 +185,10 @@ class Search(Permuter):
         self.tested += 1
         if self.held and not self._renew(agent, fn):  # (another worker may have it by now: record nothing for it)
             raise SearchLimit("The function is no longer held by this search")
-        score = super()._score(agent, proj, fn, source, best, fork)
+        try:
+            score = super()._score(agent, proj, fn, source, best, fork)
+        except WorkDirProblem as e:  # (not a variant that doesn't compile: none can until the folder is back)
+            raise SearchLimit(f"Compiles can't run, {e} (Settings, Compile folder)") from None
         if self.input_scope(proj, fn, fork) != scope:
             raise SearchLimit("Compiler, header or target changed; run the search again")
         if scope is not None:
@@ -262,6 +266,8 @@ def _run(net, slug: str, name: str, minutes: int, max_variants: int, log):
             reason = "Variant limit reached" if search.tested >= search.limit else "Time limit reached"
     except SearchLimit as error:
         reason = str(error)
+    except WorkDirProblem as error:  # (a turn checks the compile folder before it holds the function: permute.py)
+        reason = f"Compiles can't run, {error} (Settings, Compile folder)"
     finally:
         search.report()
     current = net._function(name, slug)

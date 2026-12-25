@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from decompnet import hostenv, linuxvm, linuxvm_worker, toolchains
+from decompnet import compiler, hostenv, linuxvm, linuxvm_worker, toolchains
 from decompnet.compiler import CompilerConfig, compile_source, run_in
 from decompnet.project import compiler_config
 
@@ -152,7 +152,8 @@ def test_vm_config_uses_guest_dependency_paths(vm, monkeypatch):
 
 def test_vm_transfers_headers_and_only_requested_outputs(vm, monkeypatch):
     (vm / 'header ü.h').write_text('#define VALUE 7')
-    def invoke(argv, payload, timeout, name, check_cancel):
+    def invoke(argv, payload, timeout, name, check_cancel, folder):
+        assert folder is None  # (a project build's transfer file never goes in the project)
         data = json.loads(payload)
         assert base64.b64decode(data['files']['header ü.h']) == b'#define VALUE 7'
         assert '--user' in argv and '65534:65534' in argv
@@ -202,6 +203,20 @@ def test_large_input_is_read_from_a_file_while_cancellation_is_polled(vm, monkey
     result = linuxvm._invoke([sys.executable, '-c', 'import sys,time; time.sleep(.2); print(len(sys.stdin.buffer.read()))'],
                             payload, 5, 'unused-test-container')
     assert result.returncode == 0 and result.stdout.strip() == str(len(payload)).encode()
+
+
+def test_a_compiles_transfer_file_goes_in_its_work_folder(tmp_path, vm, monkeypatch):
+    """Each compile is handed to its container through a temporary file, which was in the system's temp folder."""
+    made, real = [], linuxvm.tempfile.TemporaryFile
+    monkeypatch.setattr(linuxvm.tempfile, 'TemporaryFile', lambda **kw: made.append(kw['dir']) or real(**kw))
+    answer = json.dumps({'returncode': 0, 'stdout': '', 'stderr': '',
+                         'files': {'func.o': base64.b64encode(b'object').decode()}})
+    monkeypatch.setattr(linuxvm, '_container', lambda name: [sys.executable, '-c', f'print({answer!r})'])
+    ram = tmp_path / 'ram disk'
+    ram.mkdir()
+    compiler.configure_compile_dir(str(ram))
+    assert compile_source(CompilerConfig(cmd=['cc'], linux_vm=True), '', 'int f(void) { return 1; }').obj == b'object'
+    assert len(made) == 1 and made[0].parent == ram
 
 
 def test_cancellation_removes_the_container_and_process_tree(vm, monkeypatch):

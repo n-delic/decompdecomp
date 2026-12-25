@@ -19,6 +19,13 @@ function renderBridgesNotice() {
   };
 }
 
+/* When the compile folder chosen in Settings isn't used, or is too small (compiler.compile_dir_status). */
+function renderCompileDirNotice() {
+  const d = (S.st || {}).compile_dir, box = $("compileDirNotice");
+  box.hidden = !d || !d.problem;
+  if (!box.hidden) setHtml(box, `<span>${compileDirText(d)} <a class="link" href="#/settings">Settings, Compile folder</a></span>`);
+}
+
 async function showHome() {
   show("home");
   resetDrop();
