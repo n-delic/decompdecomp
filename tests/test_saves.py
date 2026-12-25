@@ -4,6 +4,7 @@ only restores onto the same game."""
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -203,8 +204,46 @@ def test_a_save_restores_only_onto_the_same_game(worked, tmp_path):
                       log=lambda *_: None)
     shutil.rmtree(tmp_path / "save" / "src")
     (tmp_path / "save" / saves.MANIFEST).unlink()
-    with pytest.raises(NetworkError, match="isn't a decompdecomp save"):
+    with pytest.raises(NetworkError, match="isn't a decompdecomp save .*or in its progress folder"):
         saves.restore(net, str(tmp_path / "save"), ROM, log=lambda *_: None)
+
+
+def test_a_save_opens_from_its_project_folder(worked, tmp_path):
+    """The save writes itself into the project's progress folder, so people pick the project's folder (#400): the save
+    is found there, and the new project stays linked to it, not to the folder with the game and the build files."""
+    net, slug, _ = worked
+    progress = Path(saves.save(net, slug)["folder"])
+    root = Path(net._project(slug)["root"])
+    assert progress == (root / "progress").resolve() and not (root / saves.MANIFEST).exists()
+    (tmp_path / "two").mkdir()
+    fresh = RomNetwork(tmp_path / "two" / "decomp.db", tmp_path / "two")
+    said = []
+    out = saves.restore(fresh, str(root), ROM, log=said.append)
+    assert out["matched"] == 1 and out["lost"] == []
+    assert saves.default_folder(fresh, out["slug"]) == progress
+    assert not (root / saves.MANIFEST).exists()
+    assert any(f"in its progress folder: {root / 'progress'}" in line for line in said)
+    assert saves.restore(net, str(root), ROM, log=lambda *_: None)["slug"] == slug  # already open here: the same link
+
+
+def test_a_save_whose_manifest_cannot_be_read_says_so(tmp_path):
+    (tmp_path / "progress").mkdir()
+    (tmp_path / "progress" / saves.MANIFEST).write_text("<<<<<<< HEAD\n{}")
+    for source in (tmp_path, tmp_path / "progress"):
+        with pytest.raises(NetworkError, match="can't be read .*git merge"):
+            saves.restore(None, str(source), ROM, log=lambda *_: None)
+
+
+@pytest.mark.parametrize("marker", [".decomp.wtf.json", ".decomp-wtf/"])
+def test_a_project_mode_folder_says_its_work_is_not_a_save(tmp_path, marker):
+    """#400: a GameCube project's folder has no save in it, whichever folder is picked. A project made from scratch
+    has a manifest of its own; a public decomp only decompdecomp's state folder."""
+    if marker.endswith("/"):
+        (tmp_path / marker).mkdir()
+    else:
+        (tmp_path / marker).write_text("{}")
+    with pytest.raises(NetworkError, match="isn't kept as a save.*own source files and git history"):
+        saves.restore(None, str(tmp_path), ROM, log=lambda *_: None)
 
 
 def test_restoring_does_not_replace_newer_work_in_an_already_imported_game(worked, tmp_path, monkeypatch):
