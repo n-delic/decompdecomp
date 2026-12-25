@@ -315,8 +315,17 @@ folder you choose — a RAM disk is best, since a Deep permuter search compiles 
 an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
 beside your projects, on the disk. On Windows, the compilers that run in WSL (PS2's EE-GCC and others) use the folder
 you choose when WSL sees its drive (`ls /mnt/r` in Ubuntu for R:), else WSL's own `/dev/shm`, which is memory, so
-there's nothing to set up. Forks and games started
+there's nothing to set up. Compiles need 256 MB free in the folder. When it's missing, can't be written or has less,
+they work where they would without it, and the log says so once; one that fills the folder, or loses it while it
+runs, is done again there. Forks and games started
 from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.
+
+**A RAM disk for compiles.** The app doesn't make one: that needs administrator rights on some systems. 1 GB is enough.
+On macOS, `hdiutil attach -nomount ram://2097152` makes a 1 GB one and prints its device (`/dev/disk4`, say);
+`diskutil erasevolume HFS+ DecompRAM /dev/disk4` mounts it at `/Volumes/DecompRAM`, and
+`diskutil eject /Volumes/DecompRAM` gives the memory back. Windows has none of its own:
+[AIM Toolkit](https://sourceforge.net/projects/aim-toolkit/) makes one (it installs a driver). A RAM disk is gone after
+a restart, which is fine for these files: make it again.
 
 ## On a server: decomp serve
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import contextvars
+import errno
 import hashlib
 import logging
 import os
@@ -19,7 +20,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -240,6 +241,9 @@ ROOM_NEEDED = 256 * 1024 * 1024
 _CHOSEN = ""  # the folder Settings saved (configure_compile_dir); DECOMP_COMPILE_DIR takes its place
 _WARNED: set[tuple[str, str]] = set()  # (folder, problem) pairs the log has said already
 _WARN_LOCK = threading.Lock()
+# How many compiles a folder filled during, since the app started or the setting changed (_failed_in): the room is back
+# once such a compile's files are gone, so nothing else shows it.
+_FILLS: dict[str, int] = {}
 
 
 def normalize_compile_dir(text: str | None) -> str:
@@ -258,14 +262,15 @@ def configure_compile_dir(folder: str = "") -> None:
     _CHOSEN = normalize_compile_dir(folder)
     with _WARN_LOCK:
         _WARNED.clear()
+        _FILLS.clear()
 
 
 _EXAMPLE = {"darwin": "/Volumes/DecompRAM", "win32": "R:\\"}  # a RAM disk's usual place, for messages
 
 
 def _why_unusable(folder: str) -> str | None:
-    """Why `folder` can't take a compile's files, or None when it can. No free-space or mount-point check: a
-    folder that fills or unmounts says so when a compile is in it, and a RAM disk that's gone is just missing."""
+    """Why `folder` can't take a compile's files, or None when it can. Its room is _why_not's to check: the app's own
+    folder, with nowhere better to go, is used however full."""
     if not os.path.isabs(folder):
         return f"{folder} isn't a full path (like {_EXAMPLE.get(sys.platform, '/dev/shm')})"
     if not os.path.isdir(folder):
@@ -273,6 +278,32 @@ def _why_unusable(folder: str) -> str | None:
     if not os.access(folder, os.W_OK | os.X_OK):
         return f"{folder} can't be written"
     return None
+
+
+def _full(folder: str) -> bool:
+    try:
+        return shutil.disk_usage(folder).free < ROOM_NEEDED
+    except OSError:
+        return False
+
+
+def _why_not(folder: str) -> str | None:
+    """_why_unusable, and the room compiles need, for a folder chosen for them and for /dev/shm. The message is the
+    same however much room is left, so the log says it once."""
+    return _why_unusable(folder) or (
+        f"{folder} is full (compiles need {ROOM_NEEDED >> 20} MB free)" if _full(folder) else None)
+
+
+def _failed_in(folder: str, problem: str, filled: bool, instead: str | None) -> None:
+    """A compile's folder failed while it was in it. A folder that fills is said at the 1st, 10th, 100th... time: a
+    RAM disk that's too small is seen, without a line for every compile."""
+    if not filled:
+        return _warn_once(folder, problem, instead)
+    with _WARN_LOCK:
+        count = _FILLS[folder] = _FILLS.get(folder, 0) + 1
+    if str(count).strip("0") == "1":
+        log.warning("compile folder: %s; it filled during %s, done again in %s: make it bigger", problem,
+                    "a compile" if count == 1 else f"{count} compiles", instead or tempfile.gettempdir())
 
 
 def _warn_once(folder: str, problem: str, instead: str | None) -> None:
@@ -310,11 +341,13 @@ def chosen_compile_dir() -> str | None:
     takes the saved setting's place; with neither, it's /dev/shm on Linux and the app's own folder elsewhere (None, the
     system's temp folder, only where no app runs). A chosen folder that can't be used is said once and passed over;
     /dev/shm, which nobody chose, is passed over without a word (a container can lack it or mount it read-only)."""
-    default = _SHM if sys.platform == "linux" and _why_unusable(_SHM) is None else _own_dir()
+    default = _SHM if sys.platform == "linux" and _why_not(_SHM) is None else _own_dir()
     chosen = normalize_compile_dir(os.environ.get("DECOMP_COMPILE_DIR")) or _CHOSEN
     if not chosen:
         return default
-    if (why := _why_unusable(chosen)) is None:
+    if (why := _why_not(chosen)) is None:
+        with _WARN_LOCK:  # it works (again): what was wrong with it is said again if it comes back
+            _WARNED.difference_update([key for key in _WARNED if key[0] == chosen])
         return chosen
     _warn_once(chosen, why, default)
     return default
@@ -323,10 +356,13 @@ def chosen_compile_dir() -> str | None:
 def compile_dir_problem() -> str:
     """Why compiles don't work in the folder Settings saved, for its page, or "" when they do or none is saved."""
     if launched := normalize_compile_dir(os.environ.get("DECOMP_COMPILE_DIR")):
-        why = _why_unusable(launched)
+        why = _why_not(launched)
         return f"DECOMP_COMPILE_DIR ({launched}) takes this setting's place for this launch" + (
             f", but {why}" if why else "")
-    return (_CHOSEN and _why_unusable(_CHOSEN)) or ""
+    return (_CHOSEN and _why_not(_CHOSEN)) or ""
+
+
+_NO_ROOM = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 
 
 def chosen_dir_or_temp(prefix: str) -> tempfile.TemporaryDirectory:
@@ -338,7 +374,7 @@ def chosen_dir_or_temp(prefix: str) -> tempfile.TemporaryDirectory:
     except OSError as e:
         if parent in (None, own := _own_dir()):
             raise
-        _warn_once(parent, str(e) or e.__class__.__name__, own)
+        _failed_in(parent, str(e) or e.__class__.__name__, e.errno in _NO_ROOM, own)
         return tempfile.TemporaryDirectory(prefix=prefix, dir=own)
 
 
@@ -496,6 +532,12 @@ def _link_dir(target: Path, link: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
+def _unlink_dir(link: Path) -> None:
+    """Remove a _link_dir, never what it leads to. Gone already when the folder went away under the compile."""
+    with suppress(FileNotFoundError):
+        os.rmdir(link) if os.name == "nt" else os.unlink(link)
+
+
 def _setup_compile(cfg: CompilerConfig, files: dict[str, bytes],
                    parent: str | None) -> tuple[ExitStack, Path, Path | None]:
     """One compile's work folder under `parent` (None: the system's temp folder), with its headers at include/ as
@@ -518,7 +560,7 @@ def _setup_compile(cfg: CompilerConfig, files: dict[str, bytes],
             else:
                 _link_dir(entry, include)
                 # removed before the work folder, never through it: rmtree must not reach into the shared entry
-                stack.callback(os.rmdir if os.name == "nt" else os.unlink, include)
+                stack.callback(_unlink_dir, include)
         else:
             include.mkdir()
             _write_headers(files, include)
@@ -540,8 +582,12 @@ def _compile_parents(cfg: CompilerConfig) -> tuple[str | None, str | None]:
         if wsl.sees(parent):
             return parent, None
         # its compiles would fail there as C that doesn't compile
-        _warn_once(parent, f"WSL can't see {parent} (mount its drive in WSL: ls {wsl.path(parent)})", "WSL's own folder")
+        _warn_once(f"WSL {parent}", f"WSL can't see {parent} (mount its drive in WSL: ls {wsl.path(parent)})", "WSL's own folder")
     return wsl.windows_shm(), None
+
+
+class _FolderFailed(Exception):
+    """The folder a compile was in filled or went away: (why, whether it filled)."""
 
 
 def compile_source(cfg: CompilerConfig, context_header: str, source: str, trusted: bool = False) -> CompileResult:
@@ -552,8 +598,9 @@ def compile_source(cfg: CompilerConfig, context_header: str, source: str, truste
     A compile works in the chosen compile folder when there is one (_compile_parents), and one that runs on the host
     (sandbox none or bwrap) reads its headers from the cache instead of copying them into the work folder. A chosen
     folder that can't be used is said once in the log and passed over, and one that fails while the compile sets
-    itself up there is done once in the app's own folder - our own setup only, never a compiler that failed (that
-    could be the C's fault). WSL and the Linux runner keep their per-compile copy (see _setup_compile)."""
+    itself up there is done once in the app's own folder. So is a compile that failed in a folder that's full or gone
+    now, as that's what the compiler may have failed for; one that failed in a folder that's fine is the C's fault,
+    and a compile that worked asks nothing. WSL and the Linux runner keep their per-compile copy (see _setup_compile)."""
     if not trusted:
         try:
             check_source(source)
@@ -561,23 +608,47 @@ def compile_source(cfg: CompilerConfig, context_header: str, source: str, truste
             return CompileResult(False, None, f"rejected: {e}")
     files = _read_headers(cfg, context_header)
     parent, instead = _compile_parents(cfg)
+    if parent not in (None, instead):
+        try:
+            return _compile_in(cfg, files, source, parent, True)
+        except _FolderFailed as e:
+            _failed_in(parent, *e.args, instead)
+    return _compile_in(cfg, files, source, instead, False)
+
+
+def _compile_in(cfg: CompilerConfig, files: dict[str, bytes], source: str, parent: str | None,
+                passed_over: bool) -> CompileResult:
+    """compile_source's compile in `parent`. `passed_over`: there's another folder to go to, so a failure that's this
+    one's raises _FolderFailed."""
     try:
         stack, work, bind = _setup_compile(cfg, files, parent)
     except OSError as e:
-        if parent in (None, instead):
+        if not passed_over:
             raise  # nowhere else to go: a real error
-        _warn_once(parent, str(e) or e.__class__.__name__, instead)
-        stack, work, bind = _setup_compile(cfg, files, instead)
+        raise _FolderFailed(str(e) or e.__class__.__name__, e.errno in _NO_ROOM) from e
     with stack:
-        root = _root(cfg, work)
-        result = _compile_as(cfg, work, root, source, "c", bind)
-        # C++ for what doesn't compile as C (a class's method, new, templates): C stays C, so what matched as C
-        # still compiles exactly as it did (GTA San Andreas is C++; 1,222 of its functions matched as C)
-        if not result.ok and cfg.cplusplus and not result.log.startswith("compiler timed out"):
-            cpp = _compile_as(cfg, work, root, source, "cpp", bind)
-            if cpp.ok or _CPP.search(source):
-                return cpp
+        try:
+            result = _compile_c_or_cpp(cfg, work, source, bind)
+        except OSError as e:
+            if passed_over and (e.errno in _NO_ROOM or _why_not(parent)):
+                raise _FolderFailed(_why_not(parent) or str(e), e.errno in _NO_ROOM or _full(parent)) from e
+            raise  # (a compiler that isn't there)
+        # asked while the work folder is still there: removing it gives the room back
+        if not result.ok and passed_over and (why := _why_not(parent)):
+            raise _FolderFailed(why, _full(parent))
         return result
+
+
+def _compile_c_or_cpp(cfg: CompilerConfig, work: Path, source: str, bind: Path | None) -> CompileResult:
+    root = _root(cfg, work)
+    result = _compile_as(cfg, work, root, source, "c", bind)
+    # C++ for what doesn't compile as C (a class's method, new, templates): C stays C, so what matched as C
+    # still compiles exactly as it did (GTA San Andreas is C++; 1,222 of its functions matched as C)
+    if not result.ok and cfg.cplusplus and not result.log.startswith("compiler timed out"):
+        cpp = _compile_as(cfg, work, root, source, "cpp", bind)
+        if cpp.ok or _CPP.search(source):
+            return cpp
+    return result
 
 
 _CPP = re.compile(r"::|\bclass\b|\btemplate\b|\bnew\b|\bdelete\b|\bvirtual\b|\boperator\b|\bnamespace\b|\bthis\b")
