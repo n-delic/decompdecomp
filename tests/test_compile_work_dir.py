@@ -583,9 +583,8 @@ def test_the_compilers_own_temporary_files_go_in_its_work_folder(tmp_path, no_te
 
 def test_wsl_and_the_linux_runner_keep_their_copy(tmp_path, monkeypatch, no_temp_vars):
     """The header cache is for compiles that run on the host: WSL and the Linux runner work on a copy in their own
-    file system, and keep the per-compile header copy. A WSL compile's is in the chosen folder."""
+    file system, and keep the per-compile header copy. All of it is in the chosen folder."""
     monkeypatch.setattr(wsl, "sees", lambda folder: True)
-    temp = _system_temp(monkeypatch, tmp_path)
     chosen = _chosen(tmp_path, "ram")
     headers = tmp_path / "include"
     headers.mkdir()
@@ -608,7 +607,7 @@ def test_wsl_and_the_linux_runner_keep_their_copy(tmp_path, monkeypatch, no_temp
     for work, argv, bind, tmp_env, has_context, has_util in captured:
         assert argv[0].endswith("/include") and bind is None and tmp_env is False
         assert has_context and has_util  # the headers were copied into the work folder, as before
-    assert [work.parent for work, *_ in captured] == [chosen, temp]
+    assert [work.parent for work, *_ in captured] == [chosen, chosen]
     assert list(chosen.iterdir()) == []  # no cache built on the host for them
     assert wsl.stage_dir().startswith("/tmp/decompnet-")  # (what argv[0] was built from)
 

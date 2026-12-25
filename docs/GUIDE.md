@@ -315,7 +315,7 @@ folder you choose — a RAM disk is best, since a Deep permuter search compiles 
 an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
 beside your projects, on the disk. On Windows, the compilers that run in WSL (PS2's EE-GCC and others) use the folder
 you choose when WSL sees its drive (`ls /mnt/r` in Ubuntu for R:), else WSL's own `/dev/shm`, which is memory, so
-there's nothing to set up. On macOS, those that run in the Linux runner don't use it yet. Forks and games started
+there's nothing to set up. Forks and games started
 from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.
 
 ## On a server: decomp serve

@@ -533,8 +533,6 @@ def _compile_parents(cfg: CompilerConfig) -> tuple[str | None, str | None]:
     folder. A WSL compile takes a folder the user chose when WSL sees its drive, else WSL's own /dev/shm, which
     Windows reaches too: its work folder went to Windows' TEMP, on the SSD, before WSL copied it in."""
     mode = _sandbox_mode(cfg)
-    if mode == "linux-vm":
-        return None, None
     parent, own = chosen_compile_dir(), _own_dir()
     if mode != "wsl":
         return parent, own
@@ -552,9 +550,9 @@ def compile_source(cfg: CompilerConfig, context_header: str, source: str, truste
     builds both.
 
     A compile works in the chosen compile folder when there is one (_compile_parents), and one that runs on the host
-    (sandbox none or bwrap) reads its headers from the cache instead of copying them into the work folder. A chosen folder that
-    can't be used is said once in the log and passed over, and one that fails while the compile sets itself up
-    there is done once in the app's own folder - our own setup only, never a compiler that failed (that
+    (sandbox none or bwrap) reads its headers from the cache instead of copying them into the work folder. A chosen
+    folder that can't be used is said once in the log and passed over, and one that fails while the compile sets
+    itself up there is done once in the app's own folder - our own setup only, never a compiler that failed (that
     could be the C's fault). WSL and the Linux runner keep their per-compile copy (see _setup_compile)."""
     if not trusted:
         try:

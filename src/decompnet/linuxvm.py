@@ -144,13 +144,15 @@ def _container(name: str, *, write_tools: bool = False) -> list[str]:
     return [*command, '-i', IMAGE, 'python3', '-c', _worker()]
 
 
-def _invoke(argv: list[str], payload: bytes, timeout: float, name: str, check_cancel=None) -> subprocess.CompletedProcess:
-    """Cancellation/timeout removes the container, including all of the compiler's children."""
+def _invoke(argv: list[str], payload: bytes, timeout: float, name: str, check_cancel=None,
+            folder: Path | None = None) -> subprocess.CompletedProcess:
+    """Cancellation/timeout removes the container, including all of the compiler's children. `folder`: where the
+    transfer file goes (None: the system's temp folder)."""
     from .hostenv import stop_process_tree
 
     if check_cancel:
         check_cancel()
-    transfer = tempfile.TemporaryFile()
+    transfer = tempfile.TemporaryFile(dir=folder)
     transfer.write(payload)
     transfer.seek(0)
     proc = subprocess.Popen(argv, stdin=transfer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(), creationflags=NO_WINDOW)
@@ -236,7 +238,8 @@ def run(argv: list[str], cwd: Path, timeout: float, *, outputs: list[str] | None
             files[name] = base64.b64encode(file.read_bytes()).decode()
     payload = json.dumps({'argv': argv, 'files': files, 'outputs': outputs, 'timeout': timeout}).encode()
     name = 'decomp-compile-' + uuid.uuid4().hex
-    result = _invoke(_container(name), payload, timeout + 20, name, check_cancel)
+    # a compile's (`stage`) in its work folder, so where compiles work; a project build's never in the project
+    result = _invoke(_container(name), payload, timeout + 20, name, check_cancel, cwd if stage else None)
     if result.returncode:
         raise VMError('The local Linux compiler container failed.\n' + result.stderr.decode(errors='replace')[-2000:])
     try:
