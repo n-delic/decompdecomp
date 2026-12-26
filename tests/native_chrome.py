@@ -242,6 +242,18 @@ try:
     Application.DoEvents()
     assert bounds_of(restore_form) == snapped
 
+    # As tall as the screen, as with a taskbar that hides itself: a whole frame more is above Windows' largest size.
+    screen = Screen.PrimaryScreen.Bounds
+    tall = (screen.Left, screen.Top, screen.Width // 2, screen.Height)
+    restore_form.Bounds = Rectangle(*tall)
+    Application.DoEvents()
+    for away in (FormWindowState.Minimized, FormWindowState.Maximized):
+        restore_form.WindowState = away
+        Application.DoEvents()
+        restore_form.WindowState = FormWindowState.Normal
+        Application.DoEvents()
+        assert bounds_of(restore_form) == tall
+
     # An explicit Bounds change while minimized must still apply on restore.
     moved = (work.Left + 100, work.Top + 80, 900, 640)
     restore_form.WindowState = FormWindowState.Minimized

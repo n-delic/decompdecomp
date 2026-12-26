@@ -188,8 +188,11 @@ namespace Decompdecomp {
             uint style = unchecked((uint)GetWindowLongW(Handle, GWL_STYLE));
             uint exStyle = unchecked((uint)GetWindowLongW(Handle, GWL_EXSTYLE));
             if (!AdjustWindowRectEx(ref frame, style, false, exStyle)) return false;
-            return wp.cx == lastNormalSize.Width + (frame.right - frame.left)
-                && wp.cy == lastNormalSize.Height + (frame.bottom - frame.top);
+            // The size asked for is never above the largest a window may have: one as tall as the screen (no taskbar
+            // beside it, or one that hides itself) gets less than a whole frame added.
+            Size most = SystemInformation.MaxWindowTrackSize;
+            return wp.cx == Math.Min(lastNormalSize.Width + (frame.right - frame.left), most.Width)
+                && wp.cy == Math.Min(lastNormalSize.Height + (frame.bottom - frame.top), most.Height);
         }
 
         protected override void WndProc(ref Message message) {
