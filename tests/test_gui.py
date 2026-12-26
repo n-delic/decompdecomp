@@ -370,7 +370,10 @@ def test_the_path_dialog_takes_any_games_folder_and_a_drop_offers_it_to_a_pc_gam
     assert "the path of a folder with only that game in it" in said["text"]
     pc, xbox = said["offered"]["pc"], said["offered"]["xbox"]
     assert pc[0] == "win32" and len(pc[1]) == 1 and "use its path" in pc[1][0]
-    assert xbox == ["xbox", []]
+    assert pc[2] == "Windows program (.exe)"
+    # a DLL (by its header, not its file's name) is a project of its own: there's nothing its path would bring along
+    assert said["offered"]["dll"] == ["win32", [], "Windows program (.dll)"]
+    assert xbox[:2] == ["xbox", []]
 
 
 def test_each_computer_in_a_room_has_one_colour_on_every_screen(gui):

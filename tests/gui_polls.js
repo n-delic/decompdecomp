@@ -560,11 +560,13 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       [..."XBEH"].forEach((c, i) => { xbe[i] = c.charCodeAt(0); });
       dv.setUint32(0x104, 0x10000, true);
       const offered = {}, exe = pcProgram([[0x105, 27027, 300], [0x102, 27027, 1]], [14, 16]);
-      for (const [platform, name, bytes] of [["pc", "game.exe", exe], ["xbox", "default.xbe", xbe]]) {
+      const dll = exe.slice(), at = new DataView(dll.buffer);  // the same program, a DLL by its header
+      at.setUint16(at.getUint32(0x3c, true) + 22, 0x2102, true);
+      for (const [platform, name, bytes] of [["pc", "game.exe", exe], ["dll", "engine.bin", dll], ["xbox", "default.xbe", xbe]]) {
         notes.length = 0;
         S.st = null;  // the state loads as on the page: /api/state's consoles
         await pickFile({ name, size: bytes.length, slice: () => ({ arrayBuffer: async () => bytes.buffer }) });
-        offered[platform] = [picked.info.platform, [...notes]];
+        offered[platform] = [picked.info.platform, [...notes], picked.info.order];
       }
       return { title: body.title, text: body.text, offered };
     } finally { S.st = was.st; dialog = was.dialog; picked = was.picked; document.getElementById = original; }

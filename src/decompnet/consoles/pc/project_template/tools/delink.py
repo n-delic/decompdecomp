@@ -124,9 +124,10 @@ def rebase(data: bytes, base: int) -> bytes:
 
 
 def programs(info: dict) -> dict:
-    """Each program of the project by the folder its source files are in ("" for the .exe's): (its file, its
-    SHA-1, the address the project gives it; None: where its header says)."""
-    out = {"": (info["exe"], info.get("sha1"), None)}
+    """Each program of the project by the folder its source files are in ("" for the .exe's), the one the
+    project was started from first: a .exe, or a DLL with a folder of its own (functions.json's "module"). (Its file,
+    its SHA-1, the address the project gives it; None: where its header says.)"""
+    out = {info.get("module", ""): (info["exe"], info.get("sha1"), None)}
     for m in info.get("modules", []):
         out[m["name"]] = (m["exe"], m["sha1"], m["image_base"])
     return out

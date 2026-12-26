@@ -771,7 +771,7 @@ def game_in(folder: Path) -> Path:
                 console = identify(path)
             except (RomError, OSError):  # not a game, or not readable
                 continue
-            if not console.game_is_folder:  # (its program_in said no already: a Windows DLL is no game)
+            if not console.game_is_folder:  # (its program_in said no: which DLL to start from is the user's pick)
                 games.append(path)
     if len(games) == 1:
         return games[0]
