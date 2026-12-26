@@ -196,7 +196,9 @@ namespace Decompdecomp {
         }
 
         protected override void WndProc(ref Message message) {
-            if (message.Msg == WM_WINDOWPOSCHANGING && restoringDepth > 0) {
+            // (With no desktop composition, as over SSH, the form says it's Normal only after WM_WINDOWPOSCHANGED came.)
+            if (message.Msg == WM_WINDOWPOSCHANGING && (restoringDepth > 0
+                    || lastState != FormWindowState.Normal && form.WindowState == FormWindowState.Normal)) {
                 WindowPos wp = (WindowPos)Marshal.PtrToStructure(message.LParam, typeof(WindowPos));
                 if (IsPhantomFrameResize(wp)) {
                     wp.flags |= SWP_NOSIZE | SWP_NOMOVE;
