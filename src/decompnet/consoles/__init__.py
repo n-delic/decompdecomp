@@ -52,6 +52,7 @@ class Compiler:
     built: str = ""  # which games it built, for Setup: "many third-party N64 games"
     guess: str = ""  # what read_game calls it when a program looks built by it ("KMC", "EEGCC-2.95.2")
     target: str = ""  # the processor its code is for, where a console's compilers differ ("x86", "x64"): Console.target
+    pack: str | None = None  # downloadable pack holding it ("" for a local/kit compiler; None for the console's first)
 
 
 class Console:
@@ -75,7 +76,7 @@ class Console:
         from .. import kits
 
         mine = {c.id for c in self.fixed_compilers}
-        return tuple(Compiler(c.version, c.name, "your own copy") for c in kits.compilers(self.kits)
+        return tuple(Compiler(c.version, c.name, "your own copy", pack="") for c in kits.compilers(self.kits)
                      if not c.like or c.like in mine)
 
     id = ""  # what project configs store as their platform ("n64")
@@ -673,7 +674,7 @@ class Console:
                 "status": self.status, "arch": self.arch, "mode": self.mode, "judge": self.judge, "layout": self.layout,
                 "import_note": self.import_note, "import_error": self.import_error,
                 "features": sorted(self.features), "packs": [*(tool for tool, _ in self.packs), *self.kits],
-                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target}
+                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target, "pack": c.pack}
                               for c in self.compilers],
                 "installable": self.installable_compilers(),
                 "default_compiler": self.default_compiler({}, "") if self.mode else "",

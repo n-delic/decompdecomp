@@ -1,6 +1,7 @@
 "use strict";  // each script is strict on its own (see base.js)
 /* ------------------------------------------------------------------ home */
 let picked = null;
+let consentPack = "";
 
 /* Once, after this version's first start: the old `decomp mcp` entries it took out of the agents' settings
    (app/cleanup.py), each a sentence from the app, until the user dismisses them. Those entries started decompdecomp
@@ -178,11 +179,23 @@ const CW_PACK = {
 const cwPack = (id) => CW_PACK[id] || ((tc) => ({ title: tc?.name || id, note: CW_PACK.msvc2015.note,
   text: `Install ${tc?.name || id}: ${tc?.description || ""} It's proprietary software, kept by the decomp community: `
     + "only if you accept that." }))((S.st?.toolchains || []).find((t) => t.id === id));
+const proprietaryPack = (id) => id && (CW_PACK[id] || (S.st?.toolchains || []).some((t) => t.id === id && t.license === "proprietary")) ? id : "";
 // the pack the game's program asks for (a PC game's Visual C++: pcPack), else its console's first
 const packOf = (info) => {
-  const id = info?.pack || consoleOf(info?.platform)?.packs[0];
-  return CW_PACK[id] || (S.st?.toolchains || []).some((t) => t.id === id && t.license === "proprietary") ? id : "";
+  const id = info?.pack !== undefined ? info.pack : consoleOf(info?.platform)?.packs[0];
+  return proprietaryPack(id);
 };
+// the pack the currently chosen compiler needs ("" for a user's own kit copy), else the program's pack
+function selectedPack(info) {
+  const row = $("compilerRow"), pick = $("compilerPick");
+  const tc = row && !row.hidden && pick ? pick.value : "";
+  if (tc) {
+    const shown = info?.platform === "gcwii" ? [consoleOf("gc"), consoleOf("wii")].filter(Boolean) : [consoleOf(info?.platform)].filter(Boolean);
+    const chosen = shown.flatMap((c) => c.compilers || []).find((c) => c.id === tc);
+    if (chosen && chosen.pack !== undefined && chosen.pack !== null) return chosen.pack === "" ? "" : proprietaryPack(chosen.pack);
+  }
+  return packOf(info);
+}
 
 /* Which Visual C++ pack a 32-bit Windows program needs, from the head bytes the drop has read: scratch.describe in
    short, and the pack its version builds with the server's (the PC console's pack_by_version, its 2015-and-newer
@@ -235,7 +248,7 @@ function pcPack(head, pe) {
     version = most(byVersion);
   }
   const packs = pc.pack_by_version || {};
-  return packs[version] || packs[""] || "msvc";
+  return version in packs ? packs[version] : (packs[""] || "msvc");
 }
 const MB = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KiB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MiB`);
 
@@ -477,12 +490,29 @@ function setupCompilers(info) {
     .map((v) => `<option value="${esc(v.id)}" ${chosen(c, v) ? "selected" : ""}>${esc(v.name)}</option>`).join("");
   select.innerHTML = shown.map((c) => `<optgroup label="${esc(c.name)}">${options(c)}</optgroup>`).join("")
     + (con.default_compiler ? "" : `<option value="" selected>Let decompdecomp pick (from the program itself)</option>`);
-  const pack = packOf(info);
+  updatePackConsent(info);
+}
+
+function updatePackConsent(info) {
+  const con = consoleOf(info?.platform) || {};
+  if (!info || con.mode === "rom") return;
+  const note = $("compilerNote"), pack = selectedPack(info);
+  const row = $("compilerRow"), pick = $("compilerPick");
+  const tc = row && !row.hidden && pick ? pick.value : "";
+  const usingOwn = !pack && (info.pack === "" || !!tc);
   note.hidden = false;
-  note.textContent = con.import_error || con.import_note || (pack ? cwPack(pack).note : "This project uses its console's compiler. Install it in Compilers & tools before importing.");
-  if (!pack || con.import_error) return;
+  note.textContent = con.import_error || con.import_note || (pack ? cwPack(pack).note
+    : usingOwn ? "Uses your own configured compiler copy (nothing is downloaded)."
+    : "This project uses its console's compiler. Install it in Compilers & tools before importing.");
+  if (!pack || con.import_error) {
+    $("mwConsent").hidden = true; $("mwAccept").checked = false; consentPack = "";
+    updateAnalyse();
+    return;
+  }
   $("mwText").textContent = cwPack(pack).text;
+  if (consentPack !== pack) { $("mwAccept").checked = false; consentPack = pack; }
   $("mwConsent").hidden = !!(S.st?.toolchains || []).find((t) => t.id === pack && t.installed);
+  updateAnalyse();
 }
 
 /* The compilers of a game's console this computer doesn't have (every PlayStation's for a disc not read yet: a CHD
@@ -498,6 +528,7 @@ function updateAnalyse() {
   $("analyse").disabled = !!consoleOf(picked?.info?.platform)?.import_error || !$("own").checked || (needsConsent && !$("mwAccept").checked);
 }
 $("mwAccept").addEventListener("change", updateAnalyse);
+$("compilerPick").addEventListener("change", () => { if (picked?.info) updatePackConsent(picked.info); });
 
 /* `only`: the project's own (its overview's compilers: a 32-bit PC game's 32-bit ones, a 64-bit game's 64-bit one). */
 function fillCompilers(select, current, platform, only) {
@@ -578,7 +609,7 @@ $("errBack").onclick = (e) => { e.stopPropagation(); resetDrop(); };
 
 async function ensureCodeWarrior() {
   if ($("mwConsent").hidden) return;
-  const id = packOf(picked?.info);
+  const id = selectedPack(picked?.info);
   if (!id) return;
   $("busyTitle").textContent = `Installing ${cwPack(id).title}…`;
   const { job } = await api("/api/toolchain", { method: "POST", body: { id, accept_license: true } });
@@ -593,7 +624,7 @@ $("analyse").onclick = async () => {
   if (!$("mwConsent").hidden) {
     $("dropPicked").hidden = true; $("dropBusy").hidden = false; $("impUp").hidden = true;
     try { await ensureCodeWarrior(); } catch (e) {
-      importFailed(cwPack(packOf(picked.info)).title, e, $("jobLog").textContent);
+      importFailed(cwPack(selectedPack(picked.info)).title, e, $("jobLog").textContent);
       return;
     }
   }

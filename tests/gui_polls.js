@@ -459,6 +459,43 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       S.st = was;
     }
   })()`, ctx);
+  checks.pcOwnCompiler = await vm.runInContext(`(async () => {
+    const was = S.st, original = document.getElementById, oldPicked = picked;
+    const nodes = {};
+    document.getElementById = (id) => nodes[id] || (nodes[id] = { hidden: false, checked: false, disabled: false, innerHTML: "", textContent: "", value: "", insertAdjacentHTML() {} });
+    try {
+      const pc = SERVER_CONSOLES.find((c) => c.id === "pc");
+      const ownCompiler = { id: "MSVC/own-17.0.50727", name: "your Visual C++ 2012 (17.0.50727.1)", built: "your own copy", target: "x86", pack: "" };
+      const compilers = [...pc.compilers, ownCompiler];
+      const h = pcProgram([[0xce, 50727, 200], [0xcc, 50727, 1]], [11, 0]);
+      const file = { name: "game.exe", size: h.length, slice: () => ({ arrayBuffer: async () => h.buffer }) };
+      // Case 1: pack_by_version["11.0"] still asks for msvc2005 (no auto-own kit)
+      S.st = {
+        consoles: [{ ...pc, compilers, pack_by_version: { ...pc.pack_by_version, "11.0": "msvc2005" } }],
+        toolchains: [{ id: "msvc", license: "proprietary", installed: false }, { id: "msvc2005", license: "proprietary", installed: false }],
+      };
+      await pickFile(file);
+      $("own").checked = true; $("compilerPick").value = ""; updatePackConsent(picked.info);
+      const autoMissing = { pack: selectedPack(picked.info), consent: !$("mwConsent").hidden, disabled: $("analyse").disabled };
+      $("compilerPick").value = "MSVC/own-17.0.50727"; updatePackConsent(picked.info);
+      const pickedOwn = { pack: selectedPack(picked.info), consent: !$("mwConsent").hidden, disabled: $("analyse").disabled, note: $("compilerNote").textContent };
+      $("compilerPick").value = "MSVC/6.0"; updatePackConsent(picked.info);
+      const pickedSix = { pack: selectedPack(picked.info), consent: !$("mwConsent").hidden, disabled: $("analyse").disabled };
+      // Case 2: pack_by_version["11.0"] is "" (user has a configured VS 2012 copy)
+      S.st = {
+        consoles: [{ ...pc, compilers, pack_by_version: { ...pc.pack_by_version, "11.0": "" } }],
+        toolchains: [{ id: "msvc", license: "proprietary", installed: false }, { id: "msvc2005", license: "proprietary", installed: false }],
+      };
+      await pickFile(file);
+      $("own").checked = true; $("compilerPick").value = ""; updatePackConsent(picked.info);
+      const autoOwn = { infoPack: picked.info.pack, packOf: packOf(picked.info), consent: !$("mwConsent").hidden, disabled: $("analyse").disabled };
+      return { autoMissing, pickedOwn, pickedSix, autoOwn };
+    } finally {
+      document.getElementById = original;
+      S.st = was;
+      picked = oldPicked;
+    }
+  })()`, ctx);
   checks.ps4Drop = await vm.runInContext(`(async () => {
     const was = S.st, original = document.getElementById, oldPicked = picked;
     const nodes = {};

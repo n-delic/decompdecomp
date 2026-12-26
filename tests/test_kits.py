@@ -883,3 +883,20 @@ def test_removing_the_first_copy_gives_the_second_todays_id_again(tmp_path, monk
     _install_visualcpp(rtm, sp1)
     toolchains.remove_local("visualcpp", rtm.resolve())
     assert {c.version for c in kits.compilers(("visualcpp",))} == {"own-14.0.50727", "own-14.0.50727-x64"}
+
+
+def test_pc_describe_marks_pack_for_fixed_and_kit_compilers(tmp_path, monkeypatch):
+    """Fixed PC compilers carry their downloadable pack id, user copies carry "" (no download), and a Visual C++
+    version the packs don't have (2012, 11.0) maps to "" once the user has a 32-bit copy of it."""
+    _setup(monkeypatch, tmp_path)
+    vc2012 = _vc_copy(tmp_path / "vs2012", "17.0.50727.1")
+    _install_visualcpp(vc2012)
+    described = consoles.get("pc").describe()
+    by_id = {c["id"]: c for c in described["compilers"]}
+    assert by_id["MSVC/6.0"]["pack"] == "msvc"
+    assert by_id["MSVC/10.0SP1"]["pack"] == "msvc2005"
+    assert by_id["MSVC/14.16"]["pack"] == "msvc2015"
+    assert by_id["MSVC/own-17.0.50727"]["pack"] == ""
+    assert by_id["MSVC/own-17.0.50727-x64"]["pack"] == ""
+    assert described["pack_by_version"]["11.0"] == ""
+    assert described["pack_by_version"]["10.0"] == "msvc2005"
