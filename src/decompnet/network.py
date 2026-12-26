@@ -1128,10 +1128,12 @@ class Network:
                                                "you", *MACHINE_AGENTS)]
         return self.release_stopped(ids, why)
 
-    def get_function(self, function: str, project: str | None = None, agent: Agent | None = None) -> str:
-        return self._brief(self._function(function, project), agent, header="VIEW")
+    def get_function(self, function: str, project: str | None = None, agent: Agent | None = None,
+                     asm_start: int = 0) -> str:
+        paged = {"asm_start": asm_start} if asm_start else {}  # only the app's fork briefs are paged
+        return self._brief(self._function(function, project), agent, header="VIEW", **paged)
 
-    def _brief(self, fn, agent: Agent | None, header: str) -> str:
+    def _brief(self, fn, agent: Agent | None, header: str, asm_start: int = 0) -> str:
         proj = self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
         ctx = self._context(proj["id"], fn["unit"])
         claim = self.store.one("SELECT * FROM claims WHERE function_id=?", fn["id"])

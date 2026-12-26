@@ -2944,7 +2944,7 @@ class ForkEngine:
                 "fields are the offsets the code uses). That's all there is to know about them: nothing in config/ "
                 "says more."]
 
-    def brief(self, fn, agent: Agent | None, header: str) -> str:
+    def brief(self, fn, agent: Agent | None, header: str, asm_start: int = 0) -> str:
         proj = self.net.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
         _, fp, cfg = self.work(proj["slug"])
         meta = self._meta(fn)
@@ -2973,8 +2973,13 @@ class ForkEngine:
                    d.why_not() if d.literals else
                    f"{percent_text(d.match_percent)} match")
             asm = d.target_asm().splitlines()
-            if len(asm) > 500:
-                asm = asm[:500] + [f"... ({len(asm) - 500} more instructions)"]
+            total, start = len(asm), max(0, asm_start)
+            asm = asm[start:start + 500]
+            if (end := start + len(asm)) < total:
+                asm.append(f"... ({total - end} more instructions: get_function(\"{fn['name']}\", asm_start={end}))")
+            if start:  # a later page: only the assembly, the rest of the brief was in the first
+                return "\n".join([f"## {header}: {fn['name']}, target assembly from instruction {start} of {total} "
+                                  "(counted from 0)", "```asm", *asm, "```"])
             lines += [f"current state: {pct}", "", "### Target assembly", "```asm", *asm, "```"]
             if cfg.get("origin") == "scratch":
                 lines += self._data_used(proj, d.refs)

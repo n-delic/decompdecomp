@@ -238,9 +238,9 @@ class BriefMixin:
         self._rom_only(project, "get_context")
         return super().get_context(project, function)
 
-    def _brief(self, fn, agent, header):
+    def _brief(self, fn, agent, header, asm_start=0):
         if self.cfg(self.store.one("SELECT config FROM projects WHERE id=?", fn["project_id"])).get("kind") == "fork":
-            return self.forks.brief(fn, agent, header)
+            return self.forks.brief(fn, agent, header, asm_start)
         proj = self.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
         if self.is_rom(proj) and fn["status"] == "open" and not fn["best_source"]:
             self._seed_for(fn, proj)  # made again first when what it's made from changed
