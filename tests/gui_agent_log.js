@@ -135,6 +135,9 @@ const flush = () => new Promise((r) => setImmediate(r));
   assert.equal($("helperLogClear").disabled, true);
   ctx.renderLog();
   assert.equal($("helperLogClear").disabled, true);
+  // Nor is it asked twice, however the button is pressed.
+  $("helperLogClear").onclick();
+  assert.equal(requests.length, 2);
   requests[1].resolve({ ok: true, seq: 2 });
   await okClear;
   assert.equal(S.feeds["1"].length, 0);

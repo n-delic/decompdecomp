@@ -953,6 +953,7 @@ class ForkEngine:
                 shutil.rmtree(kept)
             new.rename(kept)
         except OSError as e:
+            shutil.rmtree(new, ignore_errors=True)  # (half a copy, perhaps on a full disk)
             logging.getLogger("decompdecomp").warning("couldn't keep what the failed import wrote: %s", e)
             return None
         return kept
@@ -3518,6 +3519,7 @@ class ForkEngine:
             if ours and not left_out:
                 _rewrite(path, after)
                 self._build_unit(proj, fp, unit)
+                ours = _holds(path, after)  # (this build takes as long as the first)
         return left_out if ours else None
 
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",

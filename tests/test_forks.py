@@ -671,16 +671,21 @@ def test_a_match_of_a_definition_the_build_leaves_out_is_refused(tripled, monkey
     assert path.read_text() == "#ifndef _WIN32\n" + TIDIER + "#endif\n"
 
 
-def test_an_editors_save_while_the_build_is_asked_what_it_reads_is_kept(tripled, monkeypatch):
-    """The `#error` question is a build too: the file was written back after it, over what an editor saved meanwhile."""
+@pytest.mark.parametrize("during", ["the question", "the build after it"])
+def test_an_editors_save_while_the_build_is_asked_what_it_reads_is_kept(tripled, monkeypatch, during):
+    """The `#error` question is a build too: the file was written back after it, over what an editor saved meanwhile.
+    So is the one that builds the code again without the question."""
     net, agent, path, commits = tripled
     path.write_text("#ifndef _WIN32\n" + TRIPLE + "#endif\n")
-    theirs, build = TRIPLE + "/* typed in an editor */\n", net.forks._build_unit
+    theirs, build, asked = TRIPLE + "/* typed in an editor */\n", net.forks._build_unit, []
 
     def saved_meanwhile(*args):
+        question = "#error" in path.read_text()
         built = build(*args)
-        if "#error" in path.read_text():
+        if question if during == "the question" else asked == [True]:
             path.write_text(theirs)
+        if question or asked:
+            asked.append(question)
         return built
 
     monkeypatch.setattr(net.forks, "_build_unit", saved_meanwhile)
@@ -2041,6 +2046,7 @@ def test_the_last_failed_imports_files_stay_when_the_next_ones_cant_be_copied(tm
         m.setattr(forkengine.shutil, "copyfile", full)
         assert run() == "the first build failed"
     assert copied and (kept / "GABC01" / "symbols.txt").read_text() == "try 1"
+    assert [p.name for p in kept.parent.iterdir()] == ["a-game"]  # (nothing left of the half copy)
     assert (kept / "GABC01" / "rels" / "m1" / "splits.txt").exists()
     run()
     assert (kept / "GABC01" / "symbols.txt").read_text() == "try 3"

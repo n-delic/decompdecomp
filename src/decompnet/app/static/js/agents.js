@@ -180,7 +180,7 @@ const clearing = new Set();  // the helpers whose log is being cleared: the butt
 const canClear = (sid) => !clearing.has(sid) && !!(S.feeds[sid] || []).length;
 $("helperLogClear").onclick = async () => {
   const sid = S.logFor, gen = S.gen;
-  if (!sid) return;
+  if (!sid || clearing.has(sid)) return;
   clearing.add(sid);
   $("helperLogClear").disabled = true;
   try {
