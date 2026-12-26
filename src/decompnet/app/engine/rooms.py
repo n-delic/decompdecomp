@@ -160,45 +160,65 @@ class RoomMixin:
         proj = self._project(slug)
         pid = proj["id"]
         console = self.console(proj)
+        symbols = [{"size": 0, "kind": "data", **sym} for sym in symbols]  # a save may leave them out (progress._manifest)
         local = {r["id"]: r for r in self.store.all("SELECT * FROM functions WHERE project_id=?", pid)}
         by_vram: dict[int, list] = {}
         for row in local.values():
             by_vram.setdefault(row["vram"], []).append(row)
-        # Every name a function gave up, as {name it had before this call: name it has now}. The C that says the
-        # old names (its own, its callers', the headers) is rewritten once at the end, from the database, so a
+        # Every name a function or datum gave up, as {name it had before this call: name it has now}. The C that says
+        # the old names (its own, its callers', the headers) is rewritten once at the end, from the database, so a
         # function renamed twice in one call (stepped aside, then given the host's name) ends up right (#107 review).
         moves: dict[str, str] = {}
 
-        def rename(row, new: str) -> None:
-            old = row["name"]
-            with self.store.tx() as db:
-                db.execute("UPDATE functions SET name=? WHERE id=?", (new, row["id"]))
+        def moved(old: str, new: str) -> None:
             followed = [k for k, v in moves.items() if v == old]
             for k in followed:
                 moves[k] = new
             if not followed:
                 moves[old] = new
-            local[row["id"]] = renamed = {**row, "name": new}
-            by_vram[row["vram"]] = [renamed if i["id"] == row["id"] else i for i in by_vram[row["vram"]]]
             self._syms.pop(pid, None)
 
-        def free_name(name: str, keep_id: int | None) -> None:
-            """#107: the host's layout is authoritative, so another local function holding `name` steps aside to its
-            address's default name (func_XXXXXXXX, _2, _3... when an overlay twin has that) instead of failing the
-            unique name. Its symbol follows here, its C at the end."""
+        def rename(row, new: str) -> None:
+            old = row["name"]
+            with self.store.tx() as db:
+                db.execute("UPDATE functions SET name=? WHERE id=?", (new, row["id"]))
+            moved(old, new)
+            local[row["id"]] = renamed = {**row, "name": new}
+            by_vram[row["vram"]] = [renamed if i["id"] == row["id"] else i for i in by_vram[row["vram"]]]
+
+        def step_aside(name: str, base: str) -> str:
+            spare, n = base, 2
+            while any(r["name"] == spare for r in local.values()) or self.store.one(
+                    "SELECT 1 FROM symbols WHERE project_id=? AND name=?", pid, spare):
+                spare, n = f"{base}_{n}", n + 1
+            with self.store.tx() as db:
+                db.execute("UPDATE symbols SET name=? WHERE project_id=? AND name=?", (spare, pid, name))
+            return spare
+
+        def free_name(name: str, address: int, keep_id: int | None = None) -> None:
+            """#107: the host's layout is authoritative, so another local function holding `name`, or data holding it at
+            another address, steps aside to its address's default name (func_XXXXXXXX or D_XXXXXXXX, _2, _3... when
+            an overlay twin has that) instead of failing the unique name. Its symbol follows here, its C at the end.
+            A name only a symbol has at a function's address gives way to that function's own."""
             for row in [r for r in local.values() if r["name"] == name and r["id"] != keep_id]:
-                base = f"func_{row['vram']:08X}"
-                spare, n = base, 2
-                while any(r["name"] == spare for r in local.values()) or self.store.one(
-                        "SELECT 1 FROM symbols WHERE project_id=? AND name=?", pid, spare):
-                    spare, n = f"{base}_{n}", n + 1
-                with self.store.tx() as db:
-                    db.execute("UPDATE symbols SET name=? WHERE project_id=? AND name=?", (spare, pid, name))
-                rename(row, spare)
+                rename(row, step_aside(name, f"func_{row['vram']:08X}"))
+            held = self.store.one("SELECT address FROM symbols WHERE project_id=? AND name=? AND address!=?",
+                                  pid, name, address)
+            if held is None:
+                return
+            if held["address"] not in by_vram:
+                moved(name, step_aside(name, f"D_{held['address']:08X}"))
+                return
+            own = by_vram[held["address"]][0]["name"]
+            with self.store.tx() as db:  # (the function's own symbol, when it has one, stays as it is)
+                db.execute("UPDATE OR IGNORE symbols SET name=? WHERE project_id=? AND name=?", (own, pid, name))
+                db.execute("DELETE FROM symbols WHERE project_id=? AND name=?", (pid, name))
+            moved(name, own)
 
         try:
             self._mirror_layout(proj, console, functions, symbols, local, by_vram, rename, free_name,
                                 log or (lambda line: None))
+            self._mirror_data_names(pid, symbols, by_vram, free_name, moved)
         finally:
             self._rename_in_code(pid, moves)
 
@@ -231,7 +251,7 @@ class RoomMixin:
                 head, tail = console.split_function(owner, f["vram"], f["name"])
             except ValueError:
                 continue
-            free_name(f["name"], None)
+            free_name(f["name"], f["vram"])
             syms = self.symbols(pid)
             syms.add(Symbol(f["name"], f["vram"], tail.size, "func"))
             th, tt = self._make_target(proj, head, syms), self._make_target(proj, tail, syms)
@@ -266,7 +286,7 @@ class RoomMixin:
             if len(at) != 1 or at[0]["name"] == sym["name"]:
                 continue
             row = at[0]
-            free_name(sym["name"], row["id"])
+            free_name(sym["name"], sym["address"], row["id"])
             old = row["name"]
             stale = {old, sym["name"]}
             if not twins:  # the one function's address: whatever symbol names it goes
@@ -278,6 +298,34 @@ class RoomMixin:
                 db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,?)",
                            (pid, sym["name"], sym["address"], sym["size"], sym["kind"]))
             rename(row, sym["name"])
+
+    def _mirror_data_names(self, pid: int, symbols: list[dict], by_vram: dict, free_name, moved) -> None:
+        """The names the room or the save gives data (an address where no function here starts). A name here that the
+        other side doesn't have there, the import's own or one renamed there since, gives way to it; one it does have
+        stays, and the new name goes beside it (two overlays' data can share an address)."""
+        given = {(sym["name"], sym["address"]) for sym in symbols}
+        known = {(r["name"], r["address"]) for r in self.store.all(
+            "SELECT name, address FROM symbols WHERE project_id=?", pid)}
+        for sym in symbols:
+            name, address = sym["name"], sym["address"]
+            if sym["kind"] == "func" or address in by_vram or (name, address) in known:
+                continue
+            free_name(name, address)
+            here = [r["name"] for r in self.store.all(
+                "SELECT name FROM symbols WHERE project_id=? AND address=?", pid, address)]
+            old = [n for n in here if (n, address) not in given]
+            if len(old) == 1:
+                with self.store.tx() as db:
+                    db.execute("UPDATE symbols SET name=?, size=?, kind=? WHERE project_id=? AND name=?",
+                               (name, sym["size"], sym["kind"], pid, old[0]))
+                moved(old[0], name)
+                continue
+            with self.store.tx() as db:
+                db.execute("INSERT OR REPLACE INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,?)",
+                           (pid, name, address, sym["size"], sym["kind"]))
+            self._syms.pop(pid, None)
+            if not here:  # C can name an address no symbol has, by its automatic name
+                moved(f"D_{address:08X}", name)
 
     def _add_saved(self, proj, console, f: dict, local: dict, by_vram: dict, free_name, log) -> bool:
         """A saved function where this import found none (one an agent added, say): read from the game's bytes over
@@ -293,7 +341,7 @@ class RoomMixin:
         if new is None:
             log(f"left out the saved function {f['name']} at 0x{start:08X}: the game's bytes there aren't code")
             return False
-        free_name(f["name"], None)
+        free_name(f["name"], start)
         before = [r for r in local.values() if r["vram"] < start]
         unit = max(before, key=lambda r: r["vram"])["unit"] if before else new.segment
         fid = self._insert_function(proj, unit, new, f["name"], self.symbols(proj["id"]))

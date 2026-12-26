@@ -736,6 +736,9 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
                          for f in layout if f["name"] not in known_symbols]
     if _layout_matches_db(net, pid, layout):
         log("the saved layout already matches this project")
+        # its functions need nothing, but the names given to data aren't in the layout
+        starts = {f["vram"] for f in layout}
+        net.apply_remote_layout(slug, [], [s for s in symbols if s["address"] not in starts], log)
     else:
         _join_saved_layout(net, proj, layout, log)
         net.apply_remote_layout(slug, layout, symbols, log)
