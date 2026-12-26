@@ -1029,6 +1029,46 @@ def test_a_job_always_ends_and_says_why(tmp_path):
     assert "reading the ROM" in logged and "KeyError" in logged and "Traceback" in logged
 
 
+@pytest.mark.parametrize("platform, home", [("linux", "~"), ("win32", "%USERPROFILE%")])
+def test_a_bug_names_the_log_by_a_path_that_can_be_pasted(tmp_path, monkeypatch, platform, home):
+    """#387: Explorer doesn't take a path that starts with ~. The user's own name stays out of it either way."""
+    import subprocess
+
+    from decompnet.app import support
+
+    monkeypatch.setattr(support.hostenv.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(support.sys, "platform", platform)
+    where = os.path.join(home, "logs", "decomp.log")
+    for error in (TypeError("'NoneType' object is not subscriptable"), subprocess.TimeoutExpired(["dtk"], 60)):
+        assert support.job_error(error, tmp_path / "logs" / "decomp.log").endswith(
+            f"please report it with the log ({where})")
+
+
+def test_a_cancelled_job_stops_when_it_reports_progress():
+    from decompnet.app.support import Jobs
+
+    jobs = Jobs()
+    entered, cancelled = threading.Event(), threading.Event()
+    went_on = []
+
+    def work(log):
+        entered.set()
+        assert cancelled.wait(2)
+        log.progress({"done": 1})
+        went_on.append(True)
+
+    jid = jobs.start("compiler test", work)
+    assert entered.wait(1)
+    assert jobs.cancel(jid)
+    cancelled.set()
+    for _ in range(100):
+        if jobs.jobs[jid]["state"] != "running":
+            break
+        time.sleep(0.01)
+    assert jobs.jobs[jid]["state"] == "cancelled"
+    assert not went_on and jobs.jobs[jid]["progress"] is None
+
+
 def test_a_cancelled_job_stops_at_its_next_checkpoint(tmp_path):
     from decompnet.app.support import Jobs
 

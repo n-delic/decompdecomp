@@ -395,9 +395,9 @@ project action and checks the saved functions again. `progress/` is the only par
 matched C in `src/`, best attempts in `best/`, the shared headers in `include/`, and `decompdecomp.json` (the game's
 fingerprint, compiler, layout, names, notes and settings). The rest of the project's folder (the ROM, `asm/`, `assets/`, the
 build files) is made from your copy of the game: keep it to yourself. To continue on another computer, copy the folder (or
-push it to git) and click **New project → Open a saved project**. decompdecomp checks that your copy is the same game,
-and judges every saved function again. GameCube, Wii and PC projects and public decomps keep their work in their own
-git repository.
+push it to git) and click **New project → Open a saved project**. The project's own folder works too: decompdecomp
+finds the `progress` folder in it. It checks that your copy is the same game, and judges every saved function again.
+GameCube, Wii and PC projects and public decomps keep their work in their own git repository.
 
 **Polish.** Matched C proves the code is right, but it starts raw: `func_80000A0C`, `D_8004AE30`, `arg0`, padded
 structs and raw offsets. Once half of a ROM project matches, **Start agents** offers a second task: **Polish matched
