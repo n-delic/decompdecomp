@@ -615,6 +615,34 @@ def test_a_function_added_where_the_import_found_none_comes_back_matched_from_a_
     assert not any("left out the saved function" in line for line in said), said
 
 
+def test_matches_that_name_a_global_come_back_matched_from_a_save(tmp_path):
+    """The restored project had none of the names given to data, so each match whose C says one was lost. Luvdis gives
+    the import no data symbols, and it misses rng_next, which refers to g_rng_state."""
+    if MILESTONE_MISSING:
+        pytest.skip("needs " + ", ".join(MILESTONE_MISSING))
+    _build_demo()
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "home")
+    slug = net.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-save")
+    said = net.edit_context(agent, slug, "", _game_context(), "the demo's types")
+    assert said.startswith("✅"), said
+    _name_demo(net, slug)
+    said = net.split_function(agent, slug, "abs_s32", f"0x{_demo_functions()['rng_next']:08X}", "rng_next")
+    assert said.startswith("✅ new function"), said
+    names = {"abs_s32", "game_tick", "entity_spawn", "rng_next"}
+    for name in names:
+        result = net.attempt(agent, *_game_function(net, slug, name), slug)
+        assert result["matched"], (name, result["text"])
+    saves.save(net, slug, tmp_path / "save")
+
+    fresh = RomNetwork(tmp_path / "fresh.db", tmp_path / "fresh")
+    said = []
+    out = saves.restore(fresh, str(tmp_path / "save"), ROM, log=said.append)
+    assert (out["matched"], out["lost"]) == (4, []), said
+    assert {r["name"] for r in fresh.store.all("SELECT name FROM functions WHERE status='matched'")} == names
+    assert {"g_player", "g_rng_state"} <= {r["name"] for r in fresh.store.all("SELECT name FROM symbols")}
+
+
 def test_all_demo_functions_with_their_own_c(gba_project):
     """The real measure: every function the splitter found and the demo has C for is submitted as its own C.
 

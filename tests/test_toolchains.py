@@ -630,6 +630,38 @@ def test_an_install_from_an_entry_that_changed_is_offered_again(tc_root, monkeyp
     assert not any(r["changed"] for r in toolchains.status())
 
 
+def test_a_free_tool_a_compiler_runs_with_installs_again_when_its_entry_changed(tc_root, monkeypatch):
+    """A PS2 or PSP compiler run through wibo asked only whether wibo was installed: when an update pinned a newer wibo,
+    every compile said it isn't, though it's free and a PC project's build installs it again by itself (ensure). One
+    never installed is still asked for, and a proprietary dependency is never installed without its licence."""
+    monkeypatch.setattr(toolchains, "runtime_error", lambda tid: None)
+    monkeypatch.setattr(toolchains, "current_platform", lambda: "linux-x86_64")
+    for tid, parts in (("ee-gcc-2.95.2", None), ("wibo", [{"url": "https://x/old-wibo", "sha256": "0" * 64}])):
+        toolchains.path(tid).mkdir(parents=True)
+        if parts is None:
+            parts = [{"url": p["url"], "sha256": p["sha256"]} for p in toolchains.get(tid).parts_for()]
+        (toolchains.path(tid) / toolchains.MANIFEST).write_text(json.dumps({"id": tid, "parts": parts}))
+    asked = []
+
+    def install(tid, **_):
+        asked.append(tid)
+        parts = [{"url": p["url"], "sha256": p["sha256"]} for p in toolchains.get(tid).parts_for()]
+        (toolchains.path(tid) / toolchains.MANIFEST).write_text(json.dumps({"id": tid, "parts": parts}))
+
+    monkeypatch.setattr(toolchains, "install", install)
+    dirs = (toolchains.path("ee-gcc-2.95.2"), toolchains.path("wibo"))
+    assert toolchains.runtime_dirs("ee-gcc-2.95.2") == dirs and asked == ["wibo"]
+    assert toolchains.runtime_dirs("ee-gcc-2.95.2") == dirs and asked == ["wibo"]  # (once)
+    (toolchains.path("wibo") / toolchains.MANIFEST).unlink()
+    with pytest.raises(toolchains.ToolchainError, match="'wibo' is not installed"):
+        toolchains.runtime_dirs("ee-gcc-2.95.2")
+    monkeypatch.setattr(toolchains.Toolchain, "proprietary", property(lambda tc: tc.id == "wibo"))
+    (toolchains.path("wibo") / toolchains.MANIFEST).write_text(json.dumps({"id": "wibo", "parts": []}))
+    with pytest.raises(toolchains.ToolchainError, match="'wibo' is not installed"):
+        toolchains.runtime_dirs("ee-gcc-2.95.2")
+    assert asked == ["wibo"]
+
+
 def test_an_existing_windows_ido_install_is_offered_again_for_the_runtime(tc_root, monkeypatch):
     """#130: a Windows install from the old entry has only the release archive, so it has no msys-2.0.dll. The entry
     now has the runtime part: installed() sees the change, and Compilers & tools offers Install again."""

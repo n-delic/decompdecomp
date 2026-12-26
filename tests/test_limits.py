@@ -267,3 +267,15 @@ def test_popen_in_job_resumes_process_when_attach_job_cannot_attach(monkeypatch)
     proc = limits.popen_in_job([sys.executable, "-c", "print('ok')"], stdout=subprocess.PIPE, text=True)
     out, _ = proc.communicate(timeout=GONE_SECONDS)
     assert proc.returncode == 0 and out.strip() == "ok"
+
+
+def test_a_compiler_run_through_wibo_has_room_for_the_address_space_wibo_reserves(tmp_path, monkeypatch):
+    """wibo 1.3.0 reserves the 2 GB a Windows program can address, and exits where it can't: under the compilers' own
+    2 GB cap no PS2 or PSP compiler run through it started on Linux ("failed to reserve guest address space")."""
+    from decompnet import compiler
+
+    monkeypatch.setattr(compiler.shutil, "which", lambda name: f"/usr/bin/{name}")
+    cfg = compiler.CompilerConfig(cmd=[], sandbox="none")
+    assert compiler._wrap(cfg, tmp_path, ["/tools/wibo/wibo", "cc.exe"]) == [
+        "prlimit", "--as=4294967296", "--cpu=30", "--fsize=67108864", "--", "/tools/wibo/wibo", "cc.exe"]
+    assert compiler._wrap(cfg, tmp_path, ["/tools/bin/gcc"])[:2] == ["prlimit", "--as=2147483648"]

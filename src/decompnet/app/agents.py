@@ -707,7 +707,13 @@ class Manager:
         s.started_at = time.time()
         self._save(s)
         s.thread = threading.Thread(target=self._run, args=(s,), daemon=True, name=f"agent-{s.agent_name}")
-        s.thread.start()
+        try:
+            s.thread.start()
+        except Exception as e:
+            # Never leave a helper stuck in "starting" (which counts as live and blocks restart).
+            s.state, s.why, s.error, s.thread = "paused", str(e), str(e), None
+            self._save(s)
+            raise
 
     def restart(self, sid: str) -> None:
         """Start a stopped or paused helper again, by hand."""
@@ -821,6 +827,25 @@ class Manager:
         with self._lock:  # (start and remove_paused go through them under it)
             self.sessions.pop(sid, None)
 
+    def restart_paused(self, slug: str) -> tuple[int, list[str]]:
+        """Start every paused helper on this project again, keeping each one's saved settings and continuing past any
+        that cannot start."""
+        restarted = 0
+        errors: list[str] = []
+        with self._lock:
+            paused = [s.id for s in self.sessions.values() if s.slug == slug and s.state == "paused"]
+            for sid in paused:
+                s = self.sessions.get(sid)
+                try:
+                    self.restart(sid)
+                    restarted += 1
+                except Exception as e:
+                    if not isinstance(e, ValueError):
+                        log.exception("restarting paused helper %s failed", sid)
+                    label = (getattr(s, "label", "") or getattr(s, "agent_name", "") or sid) if s is not None else sid
+                    errors.append(f"{label}: {e}")
+        return restarted, errors
+
     def remove_paused(self, slug: str) -> int:
         """Forget only paused helpers on this project, without removing one restarted meanwhile."""
         with self._lock:
@@ -883,6 +908,10 @@ class Manager:
             flush(self.net)  # the tool calls counted since the last write (tool_policy.FLUSH_SECONDS)
         except Exception:  # the app quits anyway
             log.exception("saving the tool call counts while quitting failed")
+        try:
+            self.net.store.save_tries()
+        except Exception:  # the app quits anyway
+            log.exception("saving the last tries while quitting failed")
         try:
             self.on_stop()
         except Exception:  # the app quits anyway
@@ -970,7 +999,7 @@ class Manager:
         later on the same function, again and again, until the user's quota ran out."""
         row = self.net.store.one(
             "SELECT (SELECT COUNT(*) FROM attempts WHERE agent_id=?) + (SELECT COUNT(*) FROM events WHERE agent_id=? "
-            "AND kind != 'release_pushed') AS n", agent_id, agent_id)
+            "AND kind != 'release_pushed') AS n", agent_id, agent_id, tries=True)
         return row["n"]
 
     def _left(self, slug: str, task: str = "") -> int:
@@ -1227,7 +1256,7 @@ class Manager:
     def _session_end(self, s: Session, row: int, agent, began: float, outcome: str) -> None:
         """What a session did and spent, on its row: to compare models on cost per match."""
         compiles = self.net.store.one("SELECT COUNT(*) AS n FROM attempts WHERE agent_id=? AND created_at>=?",
-                                      agent.id, began)["n"]
+                                      agent.id, began, tries=True)["n"]
         matches = self.net.store.one("SELECT COUNT(*) AS n FROM events WHERE agent_id=? AND kind='match' AND "
                                      "created_at>=?", agent.id, began)["n"]
         u = s.usage

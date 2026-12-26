@@ -1,6 +1,8 @@
 import os
 import tempfile
 
+import pytest
+
 # the apps the tests start never look for updates on the network (tests/test_updates.py checks that part offline)
 os.environ.setdefault("DECOMP_UPDATES", "off")
 # nothing a test starts may reach the user's own app or projects: listing agents' models runs the agent CLIs
@@ -21,6 +23,18 @@ os.environ.setdefault("DECOMP_TRAY", "0")
 WINE_PREFIX = None if os.environ.get("DECOMPNET_WINE_PREFIX") else tempfile.mkdtemp(prefix="decomp-tests-wine-")
 if WINE_PREFIX:
     os.environ["DECOMPNET_WINE_PREFIX"] = WINE_PREFIX
+
+
+@pytest.fixture(autouse=True)
+def no_compile_dir_chosen(monkeypatch):
+    """One test's compile folder never leaks into another (compiler.configure_compile_dir), nor the launcher's
+    DECOMP_COMPILE_DIR: where a compile's files go is part of what each test sets up (tests/test_compile_work_dir.py)."""
+    monkeypatch.delenv("DECOMP_COMPILE_DIR", raising=False)
+    yield
+    from decompnet import compiler
+
+    compiler.configure_compile_dir("")
+    compiler.remove_header_caches()
 
 
 def pytest_sessionfinish(session, exitstatus):

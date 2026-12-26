@@ -6,8 +6,8 @@ On Linux each heavy command runs in its own systemd scope with a memory cap and 
 is stopped.
 
 How memory is capped, system by system (macOS has no systemd and no working RLIMIT_AS, so a watchdog reads `ps`):
-- a compiler: Linux, 2 GB of address space each (prlimit, `compiler.LIMITS`); macOS, 2 GB resident per process
-  (`compiler_memory_limit`, DECOMP_COMPILER_MEMORY_MB); Windows, none.
+- a compiler: Linux, 2 GB of address space each (prlimit, `compiler.LIMITS`; 4 under wibo, which reserves 2); macOS, 2 GB
+  resident per process (`compiler_memory_limit`, DECOMP_COMPILER_MEMORY_MB); Windows, none.
 - a project build: Linux, the whole build at `default_cap()` (its systemd scope); macOS, the whole build at
   `default_cap()` too, its processes' resident memory added up; Windows, none (a Job Object could cap it: ROADMAP).
 Time limits are the same everywhere: a step past its limit is stopped with everything it started (`stop_group`).

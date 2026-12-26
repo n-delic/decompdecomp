@@ -13,7 +13,7 @@ import pytest
 from decompnet.app import saves
 from decompnet.app.engine import RomNetwork
 from decompnet.app.progress import Progress, _manifest, _read, _repair
-from decompnet.network import NetworkError
+from decompnet.network import Network, NetworkError
 from decompnet.rom import split
 
 
@@ -1252,6 +1252,29 @@ def test_joining_a_saved_layout_keeps_the_tails_attempts_and_says_what_joined(pr
     assert net.store.one("SELECT function_id FROM attempts WHERE source='tail attempt'")["function_id"] == head["id"]
     assert not net.store.one("SELECT 1 FROM functions WHERE name='g'")
     assert any("joined g into f" in line and "1 attempt(s)" in line for line in report)
+
+
+def test_a_try_recorded_while_a_layout_join_is_planned_moves_with_the_others(project, monkeypatch):
+    """A try kept in memory (Store.keep_try) for a function the join then deletes would be saved for no function, or
+    for the next one to get its id."""
+    net, _, _ = project
+    agent, _ = net.local_agent("helper")
+    with net.store.tx() as db:
+        for name, address in (("f", 4096), ("g", 4100)):
+            function = split.RomFunction(name, address, address - 4096, "", [
+                split.AsmLine(address - 4096, address, 0x24020001, "addiu", "$v0, $zero, 1")], Path("unused.s"))
+            db.execute("UPDATE functions SET asm=? WHERE name=?", (net._asm_source(function), name))
+    tail, make_target = net._function("g", "game"), net._make_target
+
+    def planned(*args):
+        Network._record(net, tail, agent, None, "tail try", 1)
+        return make_target(*args)
+
+    monkeypatch.setattr(net, "_make_target", planned)
+    saves._join_saved_layout(net, net._project("game"), [{"name": "f", "vram": 4096, "size": 8}])
+    head = net._function("f", "game")
+    assert not net.store.unsaved and head["attempts"] == 1
+    assert net.store.one("SELECT function_id FROM attempts WHERE source='tail try'")["function_id"] == head["id"]
 
 
 def test_an_edit_arriving_during_a_save_is_read_on_the_next_pass(project, monkeypatch):

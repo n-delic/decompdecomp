@@ -1181,6 +1181,7 @@ def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_pa
     CFoo::CFoo for one function and CFoo::~CFoo for the other, each attempt gives its function that real name (here a
     stand-in build pairs a function by it, as tools/names.py does), committed with the match; an attempt undone takes
     its name back, and a name another function has is refused."""
+    from decompnet.app import compile_tools
     from decompnet.app.engine import RomNetwork
     from decompnet.forks import objdiff
     from decompnet.forks.project import Unit
@@ -1229,6 +1230,8 @@ def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_pa
     assert json.loads(config.read_text())["names"] == {"func_00401000": "CFoo::CFoo", "func_00401020": "CFoo::~CFoo"}
     text = source.read_text()
     assert "CFoo::CFoo() {" in text and "CFoo::~CFoo() {" in text
+    # found by its new name at once, not from the next sync on (#393: the brief said to add the definition first)
+    assert "CFoo::~CFoo() {" in compile_tools.brief(net, agent, "p", "_func_00401020@4")
     # again, as the function is named already: the same definition, no new name
     assert net.attempt(agent, "_func_00401020@4", "CFoo::~CFoo() {\n    x = 1; \n}\n", "p")["matched"]
     with pytest.raises(NetworkError, match="names another"):  # another function can't be CFoo's constructor
@@ -3062,24 +3065,26 @@ def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_f
 
 
 def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000,
-             exe: bytes | None = None) -> Path:
+             exe: bytes | None = None, module: str = "") -> Path:
     """A PC project's config and delinked objects for a hand-made program (`exe`: the program whole; else what
-    _tiny_exe makes of `program`), as create writes them (no compiler)."""
+    _tiny_exe makes of `program`), as create writes them (no compiler). `module`: the program is a DLL the project was
+    started from, its source files in this folder."""
     root = tmp_path / "proj"
     (root / "orig").mkdir(parents=True)
     exe = exe or _tiny_exe(program)
-    (root / "orig" / "game.exe").write_bytes(exe)
+    file = f"orig/game.{'dll' if module else 'exe'}"
+    (root / file).write_bytes(exe)
     pe = scratch_pe.read_pe(exe)
     groups = {}
     found = scratch_pe.analyse(pe, rows)
     for f in found:  # (one source file per function, to move pieces between them)
-        groups[f"text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
-    thunks = scratch_pe.thunk_calls({"": pe}, found)
-    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(exe).hexdigest(), "image_base": 0x400000,
-            "units": groups, **({"thunks": thunks} if thunks else {})}
+        groups[f"{module and module + '/'}text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
+    thunks = scratch_pe.thunk_calls({module: pe}, found)
+    info = {"exe": file, "sha1": hashlib.sha1(exe).hexdigest(), "image_base": pe.image_base,
+            **({"module": module} if module else {}), "units": groups, **({"thunks": thunks} if thunks else {})}
     (root / "config" / "game").mkdir(parents=True)
     (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
-    (root / "src" / "auto").mkdir(parents=True)
+    (root / "src" / "auto" / module).mkdir(parents=True)
     for unit in groups:
         (root / "src" / "auto" / f"{unit}.cpp").write_text('#include "common.h"\n')
     _delink(root)
@@ -3094,6 +3099,7 @@ def _delink(root: Path) -> None:
     out.mkdir(parents=True)
     delink = _template_tool("delink")
     for unit, functions in info["units"].items():
+        (out / f"{unit}.obj").parent.mkdir(exist_ok=True)
         (out / f"{unit}.obj").write_bytes(delink.coff(functions, exe))
 
 
@@ -5645,6 +5651,113 @@ def test_a_game_folder_brings_its_dll_and_agents_match_the_dlls_functions(tmp_pa
     symbol = next(fn["name"] for fns in info["units"].values() for fn in fns if fn["name"].endswith(clamp))
     res = net.attempt(agent, symbol, csource.get(GAME.read_text(), "clamp_s32"), slug)
     assert res["matched"], res["text"]
+
+
+def test_a_dll_is_told_by_its_header_and_its_folder_named_by_its_file(tmp_path):
+    dll, exe = _tiny_program(DLL_CODE, 0x10000000), _tiny_program(DLL_CODE, 0x10000000, dll=False, stripped=True)
+    assert scratch_pe.is_dll(dll) and not scratch_pe.is_dll(exe) and not scratch_pe.is_dll(b"not a program")
+    pc = consoles.get("pc")
+    assert (pc.upload_name(dll), pc.upload_name(exe)) == ("game.dll", "game.exe")
+    # agents may not write in a folder named config or tools (forks/project.py): such a DLL's files were out of reach
+    names = {f"{stem}.dll": scratch_pe.module_name(Path(f"{stem}.dll")) for stem in ("My-Engine 2", "config", "---")}
+    assert names == {"My-Engine 2.dll": "my_engine_2", "config.dll": "config_", "---.dll": "dll"}
+    for name in names.values():
+        ForkProject(tmp_path).safe_path(f"src/auto/{name}/text_10001000.cpp", write=True)
+    (tmp_path / "config.dll").write_bytes(dll)
+    found, _ = scratch_pe.find_modules(tmp_path / "game.exe", scratch_pe.read_pe(_tiny_exe(b"\xc3")))
+    assert [m.name for m in found] == ["config_"]  # (beside an .exe too)
+
+
+def test_a_project_of_a_dll_rebuilds_it_and_reads_a_new_analysis_into_its_folder(tmp_path):
+    dll = _tiny_program(DLL_CODE, 0x10000000, relocs=DLL_RELOCS)
+    rows = [_row(0x10001000, 0x10001006), _row(0x10001010, 0x10001016)]
+    root = _project(tmp_path, b"", rows[:1], exe=dll, module="engine")
+    result = scratch_pe.check_code(root, "game", log=lambda *_: None)
+    assert result["identical"], result
+    assert (root / "build" / "game" / "game.dll").read_bytes() == dll
+    assert json.loads((root / "build" / "game" / "rebuild.json").read_text())["output"] == "build/game/game.dll"
+    assert scratch_pe.complete_last_instructions(root, "game") == 0
+    # Ghidra took the two functions for one this time: they stay in the DLL's folder
+    assert scratch_pe.reanalyse_program(root, "game", {"engine": [_row(0x10001000, 0x10001016)]})
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert units and all(unit.startswith("engine/") for unit in units)
+    (root / "orig" / "game.dll").unlink()
+    assert scratch_pe.missing(root, "game") == ["orig/game.dll"]
+    # a project made before, or from an .exe, says no "module": its program is the one with no folder
+    assert _template_tool("delink").programs({"exe": "orig/game.exe", "sha1": "x"}) == {"": ("orig/game.exe", "x", None)}
+
+
+def test_a_dll_starts_a_project_of_its_own_alone_and_named_by_its_exports(tmp_path, monkeypatch):
+    """A DLL picked itself was imported as the game's .exe, and again as a DLL beside it, with every other DLL of its
+    folder. Without Ghidra or a compiler: the first build only cuts the functions out."""
+    dll = _game_folder(tmp_path) / "engine.dll"
+    tools = tmp_path / "toolchains"
+    (tools / "6.0").mkdir(parents=True)
+    monkeypatch.setattr(toolchains, "installed", lambda *_, **__: {})
+    monkeypatch.setattr(toolchains, "path", lambda *_, **__: tools)
+    monkeypatch.setattr(toolchains, "runtime_error", lambda *_: None)
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    analysed = []
+    # (Ghidra gives an exported function its export's name)
+    monkeypatch.setattr(ghidra, "functions", lambda program: analysed.append(program) or [
+        {**_row(0x10001000, 0x10001006), "name": "Engine_Init", "source": "IMPORTED"}, _row(0x10001010, 0x10001016)])
+
+    def build(cmd, root, *_):
+        if cmd[0] == "ninja":
+            subprocess.run([sys.executable, "tools/delink.py", "config/engine/functions.json", "build/engine/target"],
+                           cwd=root, check=True)
+            (root / "objdiff.json").write_text("{}")
+    monkeypatch.setattr(scratch_pe, "_run", build)
+    root, said = tmp_path / "project", []
+    info = {**scratch_pe.game_info(dll), "compiler": "6.0"}
+    scratch_pe.create(root, dll, info=info, args=["--msvc", str(tools)], log=said.append)
+    assert analysed == [dll] and "engine.dll is a DLL: this project is for it alone, not for the programs beside it" in said
+    config = json.loads((root / "config" / "engine" / "functions.json").read_text())
+    assert (config["exe"], config["module"]) == ("orig/engine.dll", "engine") and "modules" not in config
+    assert [p.name for p in (root / "orig").iterdir()] == ["engine.dll"]
+    # as beside an .exe: the symbol by address, the export's name in "names" (once, with no engine_ in front)
+    assert {u: [fn["name"] for fn in fns] for u, fns in config["units"].items()} == {
+        "engine/text_10001000": ["_func_10001000", "_func_10001010"]}
+    assert config["names"] == {"func_10001000": "Engine_Init", "func_10001010": "Engine_Data"}
+    assert (root / "src" / "auto" / "engine" / "text_10001000.cpp").is_file()
+    manifest = json.loads((root / ".decomp.wtf.json").read_text())
+    assert manifest["game"]["path"] == "orig/engine.dll" and manifest["game"]["what"].endswith("(.dll)")
+    assert manifest["rebuild"]["identical"]
+    assert "`orig/engine.dll`" in (readme := (root / "README.md").read_text()) and ".exe" not in readme
+
+
+@needs_tools
+@pytest.mark.skipif(toolchains.installed("msvc2005") is None, reason="the demo's DLL is built with Visual C++ 2010 SP1")
+def test_a_dll_imported_alone_matches_and_is_reimported_as_beside_its_program(tmp_path):
+    """Demo Quest's DLL (build.py dll) picked itself, its .exe beside it: a project of the DLL alone, its functions
+    named by its exports; an agent matches one written under its export's name, and Reimport keeps it all."""
+    from decompnet.app.engine import RomNetwork
+
+    dll = DEMO / "build" / "dll" / "demoquest.dll"
+    if not dll.exists():
+        subprocess.run([sys.executable, str(DEMO / "build.py"), "dll"], check=True)
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(dll, confirmed=True, log=lambda *_: None)
+    root = Path(net.project_row(slug)["root"])
+    path = root / "config" / "demoquest" / "functions.json"
+    text = path.read_text()
+    info = json.loads(text)
+    assert (info["exe"], info["module"]) == ("orig/demoquest.dll", "demoquest") and "modules" not in info
+    assert all(unit.startswith("demoquest/") for unit in info["units"])
+    assert {"clamp_s32", "player_take_damage", "entity_default_hp"} <= set(info["names"].values())
+    agent, _ = net.local_agent("pc-agent")
+    header = (GAME.parent / "game.h").read_text().split("#define NULL ((void *)0)", 1)[1].rsplit("#endif", 1)[0]
+    assert net.forks.edit_file(agent, slug, "include/common.h", "", header, "the game's types").startswith("✅")
+    clamp = next(key for key, real in info["names"].items() if real == "clamp_s32")
+    symbol = next(fn["name"] for fns in info["units"].values() for fn in fns if fn["name"].endswith(clamp))
+    res = net.attempt(agent, symbol, csource.get(GAME.read_text(), "clamp_s32"), slug)
+    assert res["matched"], res["text"]
+    result = net.forks.check_rom(slug, log=lambda *_: None)
+    assert result["identical"], result
+    built = json.loads((root / "build" / "demoquest" / "rebuild.json").read_text())
+    assert built["output"] == "build/demoquest/demoquest.dll" and built["c"] == [symbol]
+    assert net.forks.reimport(slug, dll, log=lambda *_: None)["said"].startswith("the new analysis changed nothing")
+    assert path.read_text() == text
 
 
 def _own_copies(tmp_path, monkeypatch, *builds):

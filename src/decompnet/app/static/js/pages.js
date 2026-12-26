@@ -302,6 +302,21 @@ async function showSettingsPage() {
       if (path) $("romLibrary").value = path;
     } catch (e) { toast(esc(e.message), "err"); }
   };
+  $("compileDir").value = st.settings.compile_dir || "";
+  const system = (st.platform || "").split("-")[0];  // examples in this system's own form, and what empty means here
+  $("romLibrary").placeholder = { macos: "/Volumes/Data/ROMs", windows: "D:\\ROMs", linux: "~/ROMs" }[system] || "";
+  $("compileDir").placeholder = { macos: "/Volumes/DecompRAM", windows: "R:\\", linux: "/dev/shm" }[system] || "";
+  $("compileDirDefault").textContent = system === "linux" ? "Left empty, compiles work in /dev/shm, Linux's own RAM disk."
+    : `Left empty, compiles work in the app's own folder, ${[st.home, ".decomp", "tmp"].join(system === "windows" ? "\\" : "/")}, on the disk.`;
+  const showProblem = () => { $("compileDirProblem").textContent = S.st.settings.compile_dir_problem; };
+  showProblem();
+  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim() }, "Compile folder saved.").then(showProblem);
+  $("compileDirPick").onclick = async () => {
+    try {
+      const { path } = await api("/api/pick", { method: "POST", body: { kind: "folder", title: "Compile folder" } });
+      if (path) $("compileDir").value = path;
+    } catch (e) { toast(esc(e.message), "err"); }
+  };
   $("perSession").onchange = () => save({ per_session: Number($("perSession").value) }, "Saved.");
   $("autopilotSet").onchange = () => save({ autopilot: $("autopilotSet").checked }, "Saved.");
   $("budgetSet").onchange = () => save({ budget_usd: Number($("budgetSet").value) || 0 }, "Budget saved.");

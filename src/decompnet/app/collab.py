@@ -173,6 +173,7 @@ class Room:
                                   "ORDER BY created_at, id", self.origin)
         out = []
         for r in rows:
+            seen = self.net.last_seen(r)
             agents = self.net.store.all("SELECT id, name FROM agents WHERE origin=? AND owner=?", self.origin, r["name"])
             ids = [a["id"] for a in agents] or [-1]
             matched = self.net.store.one(
@@ -180,8 +181,8 @@ class Room:
             working = [c["name"] for c in self.net.store.all(
                 f"SELECT f.name FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id IN "
                 f"({','.join('?' * len(ids))})", *ids)]
-            out.append({"name": r["name"], "joined": r["created_at"], "last_seen": r["last_seen"],
-                        "online": bool(r["last_seen"]) and time.time() - r["last_seen"] < 30,
+            out.append({"name": r["name"], "joined": r["created_at"], "last_seen": seen,
+                        "online": bool(seen) and time.time() - seen < 30,
                         "agents": [a["name"].split(".", 1)[1] for a in agents], "matched": matched, "working": working})
         return out
 
@@ -855,7 +856,8 @@ class Link:
         if data:
             with forks._tree(proj).exclusive():
                 tip = forkroom.pull(fp.root, data, ref or forkroom.branch(fp.root))
-                forks._build_all(proj, fp)
+                if forks.work(self.slug)[1].home is None:  # (a working copy builds what came itself)
+                    forks._build_all(proj, fp)
         else:
             tip = self._req("GET", "/collab/state", {"e": self.cursor["e"]}).get("head") or self.head
         self.head = tip

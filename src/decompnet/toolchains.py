@@ -72,6 +72,9 @@ class Toolchain:
     requires_java: int = 0  # minimum Java version (Ghidra)
     prelude: str = ""  # C put before every file it compiles: works around a compiler's own bugs (see toolchains.toml)
     cplusplus: bool = False  # it compiles C++ too (by the file's extension: .cpp)
+    # SN's ee-gcc.exe starts its own programs with their paths unquoted: the folder in the pack they're in, which
+    # compiler_config tells it by a path with no space (GCC_EXEC_PREFIX)
+    exec_prefix: str = ""
     wine: bool = False  # Windows programs wibo can't run: through wine on Linux and macOS (wine.py)
     # toolchains whose Include folder a pack's compilers search after their own, in order: a Windows SDK several packs
     # share, downloaded once (installed first, like `requires`; INCLUDES says where in each version's folder)
@@ -221,6 +224,33 @@ def root() -> Path:
     return Path(env).expanduser() if env else data_dir() / "toolchains"
 
 
+def spaceless(folder: Path) -> Path:
+    """`folder` by a path with no space, for the programs that put it in a command line unquoted (dtk-template's
+    build.ninja, SN's ee-gcc.exe).
+
+    On a Mac, whose toolchains are in ~/Library/Application Support, that's a link in ~/Library/Caches, named after
+    the folder's path so that no two folders share one, and made again if it's gone. On Windows, where the space is
+    usually in the user's name and so in every folder of theirs, it's the short name Windows keeps for the folder
+    (C:\\Users\\JOHNSM~1); a drive that keeps none gives the path as it was. On Linux it's the folder itself."""
+    if " " not in str(folder):
+        return folder
+    if sys.platform == "win32":
+        import ctypes
+
+        short = ctypes.create_unicode_buffer(32768)  # (the longest path Windows has)
+        return Path(short.value) if ctypes.windll.kernel32.GetShortPathNameW(str(folder), short, len(short)) else folder
+    if sys.platform != "darwin":
+        return folder
+    target = folder.absolute()
+    link = Path.home() / "Library" / "Caches" / "decompnet" / hashlib.sha256(str(target).encode()).hexdigest()[:12]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target)
+    except FileExistsError:  # (made before, or by another compile just now)
+        pass
+    return link
+
+
 def path(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> Path:
     """Where a toolchain is installed; VM and WSL copies are separate from native installations."""
     if vm is None:
@@ -366,13 +396,22 @@ def require(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> P
     return path(tid, linux, vm=vm)
 
 
+def require_for_compiler(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> Path:
+    """require() for a tool a compiler runs with (wibo). A free one installed from an entry an update has changed
+    installs again here, as ensure does for a project's build: with require alone, every PS2 and PSP project whose
+    compiler runs through wibo stopped compiling when wibo's pinned version moved, until the user reinstalled it."""
+    if installed(tid, linux, vm=vm) is None and _manifest(tid, linux, vm=vm) is not None and not get(tid).proprietary:
+        install(tid, log=lambda *_: None, linux=linux, vm=vm)
+    return require(tid, linux, vm=vm)
+
+
 def runtime_dirs(tid: str) -> tuple[Path, ...]:
     """The toolchain plus everything it requires, for mounting into the sandbox (all Linux builds for WSL)."""
     tc = get(tid)
     if tc.via_vm:
-        return (require(tid, vm=True), *(require(dep, vm=True) for dep in tc.requires))
+        return (require(tid, vm=True), *(require_for_compiler(dep, vm=True) for dep in tc.requires))
     linux = tc.via_wsl
-    return (require(tid, linux), *(require(dep, linux) for dep in tc.requires))
+    return (require(tid, linux), *(require_for_compiler(dep, linux) for dep in tc.requires))
 
 
 # ---------------------------------------------------------------------------- install

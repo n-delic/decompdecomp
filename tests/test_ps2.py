@@ -183,8 +183,8 @@ def test_agents_suggest_a_compiler_and_the_user_applies_it(tmp_path):
     it; each suggestion naming a function is checked with that function's C before the user sees it, agreement is
     counted, and applying it switches the project."""
     tc = "ee-gcc-2.95.3"
-    if any(toolchains.installed(t) is None for t in (tc, "ee-gcc-2.96", "wibo")):
-        pytest.skip(f"needs {tc}, ee-gcc-2.96 and wibo")
+    if any(toolchains.installed(t) is None for t in (tc, "ee-gcc-2.96", "ee-gcc-3.2", "wibo")):
+        pytest.skip(f"needs {tc}, ee-gcc-2.96, ee-gcc-3.2 and wibo")
     build = DEMO / "build" / tc
     if not (build / "SLUS_999.99").exists():
         subprocess.run([sys.executable, str(DEMO / "build.py"), tc], check=True)
@@ -270,8 +270,8 @@ def test_a_game_built_with_two_compilers(tmp_path):
     """GTA San Andreas: EE-GCC 2.95.3 for most of it, CodeWarrior 3.0.1 -O3 for some address ranges. The demo built the
     same way (its game code with CodeWarrior): an agent suggests CodeWarrior for that range, naming a function whose C
     proves it; with auto-adjust on, the range is built with it from then on, and both compilers' code matches."""
-    if any(toolchains.installed(t) is None for t in ("mwcps2-3.0.1", "ee-gcc-2.96", "wibo")):
-        pytest.skip("needs CodeWarrior for PS2 3.0.1 (proprietary), EE-GCC 2.96 and wibo")
+    if any(toolchains.installed(t) is None for t in ("mwcps2-3.0.1", "ee-gcc-2.96", "ee-gcc-3.2", "wibo")):
+        pytest.skip("needs CodeWarrior for PS2 3.0.1 (proprietary), EE-GCC 2.96 and 3.2, and wibo")
     build = DEMO / "build" / "mixed"
     if not (build / "SLUS_999.99").exists():
         subprocess.run([sys.executable, str(DEMO / "build.py"), "mixed"], check=True)

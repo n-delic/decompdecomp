@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -480,6 +481,24 @@ def test_a_join_that_never_connected_takes_over_its_empty_member(built, tmp_path
     assert [m["name"] for m in room._members_now()] == ["tiredunc"]
 
 
+def test_an_idle_member_stays_online_without_a_database_write(built, tmp_path, monkeypatch):  # noqa: F811
+    host, slug, room, code, client = _host(built, tmp_path)
+    token, _ = room.join("kim", json.loads(host.project_row(slug)["config"])["rom"]["sha1"])
+    began, clock = time.time(), [0]
+    monkeypatch.setattr(time, "time", lambda: began + clock[0])
+    ask = lambda: client.get(f"/collab/whoami?room={slug}", headers={"authorization": f"Bearer {token}"})  # noqa: E731
+    assert ask().status_code == 200
+    before = host.store.conn.total_changes
+    for clock[0] in range(5, 65, 5):  # its heartbeats
+        assert ask().status_code == 200
+        (member,) = room._members_now()
+        assert member["online"] and member["last_seen"] == began + clock[0]
+    assert host.store.conn.total_changes == before
+    clock[0] += 31  # and none since
+    (member,) = room._members_now()
+    assert not member["online"] and member["last_seen"] == began + 60
+
+
 def test_a_member_that_has_connected_still_gets_a_number(built, tmp_path):  # noqa: F811
     host, slug, room, code, client = _host(built, tmp_path)
     sha1 = json.loads(host.project_row(slug)["config"])["rom"]["sha1"]
@@ -903,6 +922,66 @@ def test_both_overlay_twins_named_can_be_renamed_again(built, tmp_path):  # noqa
         assert net._function("ovl_bounds_head", s)["unit"] == "ovl"
         syms = net.symbols(net._project(s)["id"])
         assert syms.resolve("bounds_head") == syms.resolve("ovl_bounds_head") == 0x800007C4
+
+
+def _data_names(net, *addresses) -> dict:
+    marks = ",".join("?" * len(addresses))
+    return {r["name"]: r["address"] for r in net.store.all(
+        f"SELECT name, address FROM symbols WHERE address IN ({marks})", *addresses)}
+
+
+def test_a_guest_follows_the_names_the_host_gives_data(built, tmp_path):  # noqa: F811
+    """Only names at a function's address reached a guest, so the host's header and C named globals the guest didn't
+    have. A second name for the same data, and two names swapped, reach it too, and the guest's own C follows."""
+    host, slug, room, code, client = _host(built, tmp_path)
+    g, gslug = _guest(tmp_path, "kim", f"http://192.168.1.20:6481/join/{code}#room={slug}", built, client)
+    agent, _ = host.local_agent("codex-1")
+    first, second = 0x800082B0, 0x8004AE34
+    with g.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='D_800082B0 = D_8004AE34;' WHERE name='func_80000808'")
+
+    def rename(*pairs):
+        for old, new in pairs:
+            assert host.rename_symbol(agent, slug, old, new).startswith("✅")
+        g.links[gslug].sync()
+        return g._function("func_80000808", gslug)["best_source"]
+
+    assert rename(("D_800082B0", "g_a"), ("D_8004AE34", "g_b")) == "g_a = g_b;"
+    assert _data_names(g, first, second) == {"g_a": first, "g_b": second}
+    assert rename(("g_a", "g_c")) == "g_c = g_b;"
+    assert _data_names(g, first, second) == {"g_c": first, "g_b": second}
+    assert rename(("g_c", "spare"), ("g_b", "g_c"), ("spare", "g_b")) == "g_b = g_c;"
+    assert _data_names(g, first, second) == {"g_b": first, "g_c": second}
+    # a function takes a name data had: the data keeps a symbol, and its C doesn't come to name the function
+    assert rename(("g_b", "g_d"), ("func_800007C4", "g_b")) == "g_d = g_c;"
+    assert _data_names(g, first, second) == {"g_d": first, "g_c": second}
+
+
+def test_the_name_of_data_no_symbol_has_yet_replaces_its_automatic_name(built, tmp_path):  # noqa: F811
+    """A global only a function the import missed refers to has no symbol here."""
+    net = RomNetwork(tmp_path / "d.db", tmp_path)
+    slug = net.import_rom(built, confirmed=True, log=lambda *_: None)
+    pid = net._project(slug)["id"]
+    with net.store.tx() as db:
+        db.execute("DELETE FROM symbols WHERE address=?", (0x800082B0,))
+        db.execute("UPDATE functions SET best_source='D_800082B0++;' WHERE name='func_80000808'")
+    net._syms.pop(pid, None)
+    net.apply_remote_layout(slug, [], [{"name": "g_a", "address": 0x800082B0, "size": 4, "kind": "data"}])
+    assert net.symbols(pid).resolve("g_a") == 0x800082B0
+    assert net._function("func_80000808", slug)["best_source"] == "g_a++;"
+
+
+def test_two_overlays_data_at_one_address_keeps_both_names(built, tmp_path):  # noqa: F811
+    """Nothing says which overlay a data name is for: a name the other side still has stays, with the new one beside
+    it, and C that says either links."""
+    net = RomNetwork(tmp_path / "d.db", tmp_path)
+    slug = net.import_rom(built, confirmed=True, log=lambda *_: None)
+    pid, address = net._project(slug)["id"], 0x800082B0
+    names = [{"name": n, "address": address, "size": 4, "kind": "data"} for n in ("ovl_a_state", "ovl_b_state")]
+    net.apply_remote_layout(slug, [], names[:1])
+    net.apply_remote_layout(slug, [], names)
+    assert _data_names(net, address) == {"ovl_a_state": address, "ovl_b_state": address}
+    assert [net.symbols(pid).resolve(s["name"]) for s in names] == [address, address]
 
 
 def test_an_overlay_twin_cant_take_the_other_twins_name(built, tmp_path):  # noqa: F811

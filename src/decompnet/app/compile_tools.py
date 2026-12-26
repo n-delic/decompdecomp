@@ -21,11 +21,12 @@ from ..scoring import percent_text
 
 MAX_SOURCE = 64 * 1024
 MAX_INPUTS = 32 * 1024 * 1024
-MAX_FILES = 4096
+MAX_FILES = 4096  # of what a revision hashes; files only walked past (a big game's sources) don't count
 MAX_TRIALS = 8
 # What the app writes into .decomp.wtf.json on its own (Check again's verdict and time, a PC game's analysis level and
 # Ghidra version): none of it selects a compiler or flag, and a revision must not go stale when it changes
 MANIFEST_BOOKKEEPING = frozenset({'rebuild', 'analysis', 'tools'})
+HEADERS = {'.h', '.hpp', '.hh', '.hxx', '.inc'}
 EXCLUDED = {'.git', '.venv', 'build', 'orig', 'extract', 'node_modules', '__pycache__', '.pytest_cache', '.ruff_cache', STATE}
 
 
@@ -83,27 +84,33 @@ def snapshot(engine, slug, function):
     # below and the config inputs remain part of the revision.
     if (fp.root / 'configure.py').is_file() and any(fp.root.glob('config/*/config.yml')):
         inputs.difference_update({'objdiff.json', 'build.ninja'})
-    visited = 0
-    for directory, dirs, files in os.walk(fp.root):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED)
-        visited += len(dirs) + len(files)
-        if visited > MAX_FILES:
-            raise NetworkError('Project input scan is too large; use compile_and_diff for this project.')
-        for name in files:
-            rel = (Path(directory) / name).relative_to(fp.root)
-            if (rel.suffix.lower() in {'.h', '.hpp', '.hh', '.hxx', '.inc'}
-                    or rel.parts[0] in {'tools', 'config', 'harness'}):
-                inputs.add(rel.as_posix())
     # Only compiler selectors belong here: surveys, range-check evidence and UI bookkeeping change on their own.
     settings = {k: cfg[k] for k in ('platform', 'version', 'compiler', 'compiler_ranges') if k in cfg}
     # This file's own compiler where each file has one (GC/Wii: its Object(...) in configure.py; PC, DS: their
     # file_compilers.json): a try_compiler switch changes what the unit compiles to. Not configure.py whole: the app
-    # rewrites it whenever another file links (NonMatching -> Matching), which would make every brief stale
+    # rewrites it whenever another file links (NonMatching -> Matching), which would make every brief stale. Its flags
+    # and its part of the files the app keeps for the whole project (Console.shared_inputs) stand in for those files
     console = consoles.get(cfg.get('platform') or (fp.manifest or {}).get('platform'))
+    shared = set()
+    settings.update(file_compiler=None, file_flags=None, own_part=None)
     try:
         settings['file_compiler'] = console.file_compiler(fp, unit.source)
-    except Exception:  # noqa: BLE001  an unreadable build config: the fresh builds and the judge still see it
-        settings['file_compiler'] = None
+        settings['file_flags'] = console.file_flags(fp, unit.source)
+        shared, settings['own_part'] = console.shared_inputs(fp, unit)
+    except Exception:  # noqa: BLE001  an unreadable build config: hashed whole, as an unknown file is
+        pass
+    inputs -= shared
+    for directory, dirs, files in os.walk(fp.root):
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED)
+        folder = Path(directory).relative_to(fp.root)
+        whole = folder.parts[:1] in {('tools',), ('config',), ('harness',)}
+        for name in files:
+            if whole or os.path.splitext(name)[1].lower() in HEADERS:
+                rel = (folder / name).as_posix()
+                if rel not in shared:
+                    inputs.add(rel)
+        if len(inputs) > MAX_FILES:
+            raise NetworkError('Too many headers and build files for a revision; use compile_and_diff for this project.')
     digest = hashlib.sha256(json.dumps([fn['id'], fn['unit'], settings], sort_keys=True).encode())
     total = 0
     for name, path in [(name, fp.root / name) for name in sorted(inputs)] + [('target', unit.target)]:
@@ -217,7 +224,7 @@ def _fresh_build(engine, proj, fp, unit):
 @contextmanager
 def _locked(engine, slug, function, read=False):
     """Serialize this unit; only a build linked into the whole game needs the project to itself."""
-    proj, fp, _ = engine.get(slug)
+    proj, fp, _ = engine.work(slug)  # (up to date before the locks: what builds under them takes it as it is)
     fn = engine._fn(slug, function)
     unit = fp.unit(fn['unit'])
     siblings = fp.units_for(unit.source) if unit.source else [unit]
@@ -231,7 +238,7 @@ def preview(engine, agent, slug, function, source):
     """Measure without bookkeeping or publication, restoring source and outputs on every exit."""
     from .forkengine import _CHEAT, _strip_comments, scaled
 
-    proj, fp, _ = engine.get(slug)
+    proj, fp, _ = engine.work(slug)
     fn = engine._fn(slug, function)
     definition(engine, fn, source)
     if _CHEAT.search(_strip_comments(source)):

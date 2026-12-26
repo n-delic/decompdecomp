@@ -55,7 +55,7 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
                 "Choose a locally supported compiler or use this kit on Linux.")
         if linux and not (ok := wsl.status())[0]:
             raise toolchains.ToolchainError(f"{tc.name} is a Linux program: on Windows it runs in WSL 2. {ok[1]}")
-        dirs = ((own.root, *(toolchains.require(d, linux) for d in tc.requires)) if own
+        dirs = ((own.root, *(toolchains.require_for_compiler(d, linux) for d in tc.requires)) if own
                 else toolchains.runtime_dirs(tc.id))
         try:
             where_tools = (linuxvm.prepare_tools(dirs) if vm else
@@ -73,6 +73,10 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
             base = [x for a in tc.cmd for x in (flags if a == "{flags}" else [a])]
         else:
             base = [*tc.cc, *flags, "-I{include}", "{src}", "-o", "{obj}"]
+        if tc.exec_prefix and not linux and (plain := toolchains.spaceless(dirs[0])) != dirs[0]:
+            # by a link alone it would still find its programs from its own real path, the one with the space
+            # (not in WSL: its paths there are Linux ones, with no space)
+            tc_dir, base = str(plain), ["env", f"GCC_EXEC_PREFIX={{tc}}/{tc.exec_prefix}", *base]
         # The bundled Mac app owns a supported Python; /usr/bin/python3 may still be 3.9 and cannot run maspsx.
         # Linux sandboxes and WSL use their own python3, not a host interpreter outside their mounts.
         python = sys.executable if sys.platform == "darwin" and not vm else "python3"

@@ -62,30 +62,48 @@ keeps nothing (a preview, or no better recipe) counts as one compile of the clai
 recorded with the current definition's score and never as its best. A winner that
 is applied counts once, as the judge's own compile.
 
-Revisions compare content, including the entire unit, local headers, tools/config
-and harness inputs, build configuration and the target object. Only platform, version, compiler and compiler-range settings enter the revision;
-background surveys and UI bookkeeping do not. The project's `.decomp.wtf.json`
-enters without what the app writes into it on its own (`rebuild`, which Check
-again stamps with its time, and a PC game's `analysis` and `tools`). Where each
-source file has its own compiler (GameCube/Wii's `configure.py`, PC and DS's
-`file_compilers.json`), this file's compiler enters the revision, so a
-`try_compiler` switch makes it stale; `configure.py` as a whole does not, because
-the app rewrites it whenever another file links. Python caches and ignored
+Revisions compare content: the entire unit, local headers, tools/config
+and harness inputs, build configuration and the target object. Only platform, version,
+compiler and compiler-range settings enter the revision; background surveys and UI
+bookkeeping do not. The project's `.decomp.wtf.json` enters without what the app
+writes into it on its own (`rebuild`, which Check again stamps with its time, and a
+PC game's `analysis` and `tools`).
+
+Work on other functions doesn't make a revision stale. The app keeps names, splits,
+compilers and flags in files of the whole project; a revision has this file's part
+of them instead (`Console.shared_inputs`):
+
+| Console | Left out | In its place |
+|---|---|---|
+| PC, Xbox | `functions.json` | this unit's functions, the names given to what they refer to and to those its source spells, and what is neither a function nor a name |
+| PC, Xbox | `file_flags.json`, other units' `.cpp` files in `harness/` | this file's flags |
+| PC, Xbox, DS | `file_compilers.json`, and `build.ninja` and `objdiff.json`, which are written from these files | this file's compiler |
+| GameCube, Wii | `symbols.txt`, `splits.txt`; `configure.py` | the target object; this file's compiler |
+| DS | `symbols.txt`, `delinks.txt` | the target object |
+| PS4 | `functions.json` | this unit's functions and what they refer to |
+
+So a split of this file, a `try_compiler` or `search_flags` switch of it, or a new name
+for something its original code refers to still makes the brief stale. A rename also
+rewrites the sources and headers that use the name, and headers are hashed. Every other file
+in `config/` is hashed whole, and so are these when one of them doesn't parse.
+
+Python caches and ignored
 build/original directories are excluded. Symlinked headers/tools are skipped: their
 external contents are outside this revision, but fresh builds and ordinary judging
-still run. The scan is capped at 4,096
-entries and 32 MiB of input content; larger projects can use `compile_and_diff`.
+still run. A revision hashes at most 4,096
+files and 32 MiB; sources of other units don't count. Projects with more headers and
+build files than that can use `compile_and_diff`.
 Generated headers and external compiler files are not a complete revision cache:
 previews force fresh candidate builds, and applying rejudges normally. No preview
 verdict is reused as an acceptance decision.
 
-On dtk-template projects the generated Ninja and objdiff files are excluded because linking regenerates them.
-Trials use a shared tree lock and hold the locks of every unit backed by the source file. Unrelated units can build
-concurrently; linked-game trials use the exclusive tree lock. Briefs take only read
-locks. A batch scans inputs at its start and end, releases its locks, then applies
-through a fresh revision-checked patch. It cannot
-coordinate an external editor or build running outside the app; avoid changing
-project/compiler inputs externally while trials run. A changed revision refuses
+On dtk-template projects the generated Ninja and objdiff files are excluded because
+linking regenerates them. Trials use a shared tree lock and hold the locks of every
+unit backed by the source file. Unrelated units can build concurrently; linked-game
+trials use the exclusive tree lock. Briefs take only read locks. A batch scans inputs
+at its start and end, releases its locks, then applies through a fresh revision-checked
+patch. It cannot coordinate an external editor or build running outside the app; avoid
+changing project/compiler inputs externally while trials run. A changed revision refuses
 application and asks for a new brief. Candidate outputs must be regular generated
 `.o`/`.obj` files inside the project, separate from targets and originals.
 

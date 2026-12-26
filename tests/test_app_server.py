@@ -7,6 +7,7 @@ import shutil
 import sys
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -403,6 +404,37 @@ def test_helpers_started_to_polish_matched_code_get_that_task(tmp_path, monkeypa
         "kind": "claude", "slug": "game", "options": {"model": "opus", "task": "readable", "base_url": "http://x"}})
     assert r.status_code == 200, r.text
     assert started == [{"model": "opus", "task": "readable", "per_session": agents.PER_SESSION}]
+
+
+def test_restart_paused_restarts_only_paused_helpers_on_the_project(app, monkeypatch):
+    from types import SimpleNamespace
+
+    client, _, manager = app
+    monkeypatch.setattr(manager, "sessions", {
+        "paused-ok": SimpleNamespace(id="paused-ok", slug="game", state="paused", label="claude-1"),
+        "paused-bad": SimpleNamespace(id="paused-bad", slug="game", state="paused", label="claude-2"),
+        "stopped-here": SimpleNamespace(id="stopped-here", slug="game", state="stopped", label="claude-3"),
+        "working-here": SimpleNamespace(id="working-here", slug="game", state="working", label="claude-4"),
+        "paused-elsewhere": SimpleNamespace(id="paused-elsewhere", slug="other", state="paused", label="claude-5"),
+    })
+    restarted = []
+
+    def fake_restart(sid):
+        if sid == "paused-bad":
+            raise ValueError("account removed")
+        restarted.append(sid)
+
+    monkeypatch.setattr(manager, "restart", fake_restart)
+
+    refused = client.post("/api/agents/restart", json={"slug": "game", "restart_paused": True})
+    assert refused.status_code == 403 and restarted == []
+
+    response = client.post("/api/agents/restart", json={"slug": "game", "restart_paused": True},
+                           headers={"X-Decomp": "1"})
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "restarted": 1, "errors": ["claude-2: account removed"]}
+    assert restarted == ["paused-ok"]
 
 
 def test_remove_paused_removes_only_paused_helpers_on_the_project(app, monkeypatch):
@@ -1293,6 +1325,43 @@ def test_rom_library_setting_and_background_lookup(app, tmp_path, monkeypatch):
     assert result['state'] == 'done' and result['result']['path'].endswith('game.z64')
     assert seen == [(p, {'sha1': 'a' * 40}, str(library))]
     assert client.post('/api/settings', json={'rom_library': ''}, headers={'X-Decomp': '1'}).json()['rom_library'] == ''
+
+
+def test_compile_folder_setting_round_trip_and_compiles_follow_it(app, tmp_path, monkeypatch):
+    """Settings -> Compile folder: typed as a user pastes it (quotes, spaces, ~), saved and shown as a path, used
+    by compiles in this process at once (the route configures them), and cleared back to the system's temp
+    folder."""
+    client, net, _ = app
+    from decompnet import compiler
+    from decompnet.compiler import CompilerConfig
+
+    where = [sys.executable, "-c", "import os; open('func.o', 'wb').write(os.getcwd().encode())"]
+    monkeypatch.setattr(compiler, "_SHM", str(tmp_path / "no-dev-shm"))  # Linux's default
+    own = Path(net.workspace) / ".decomp" / "tmp"
+    assert own.is_dir() and compiler._OWN  # made and used from the app's start
+    monkeypatch.setattr(compiler, "_OWN", str(own.resolve()))  # (other tests here start apps in this process too)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # (what ~ is on Windows)
+    (tmp_path / "ram disk").mkdir()
+    posted = client.post("/api/settings", json={"compile_dir": ' "~/ram disk" '}, headers={"X-Decomp": "1"})
+    assert posted.json()["compile_dir"] == str(tmp_path / "ram disk")
+    assert client.get("/api/state").json()["settings"]["compile_dir"] == str(tmp_path / "ram disk")
+    saved = json.loads((Path(net.workspace) / ".decomp" / "settings.json").read_text())
+    assert saved["compile_dir"] == str(tmp_path / "ram disk")
+    result = compiler.compile_source(CompilerConfig(cmd=where, sandbox="none"), "", "int f(void) { return 1; }")
+    assert result.ok, result.log
+    assert Path(result.obj.decode()).parent == tmp_path / "ram disk"
+    assert posted.json()["compile_dir_problem"] == ""
+    gone = client.post("/api/settings", json={"compile_dir": str(tmp_path / "gone")}, headers={"X-Decomp": "1"})
+    assert "isn't there" in gone.json()["compile_dir_problem"]  # saved (a RAM disk may be made later), and said
+    monkeypatch.setenv("DECOMP_COMPILE_DIR", str(tmp_path / "ram disk"))
+    assert "takes this setting's place" in client.get("/api/state").json()["settings"]["compile_dir_problem"]
+    monkeypatch.delenv("DECOMP_COMPILE_DIR")
+    cleared = client.post("/api/settings", json={"compile_dir": ""}, headers={"X-Decomp": "1"})
+    assert cleared.json()["compile_dir"] == ""
+    result = compiler.compile_source(CompilerConfig(cmd=where, sandbox="none"), "", "int f(void) { return 1; }")
+    assert result.ok, result.log
+    assert Path(result.obj.decode()).parent == own.resolve()  # the app's own folder again
 
 
 def test_compiler_profile_jobs_stream_progress_and_reuse_active_task(app, monkeypatch, tmp_path):

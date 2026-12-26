@@ -417,7 +417,7 @@ class JudgeMixin:
     def _source_of(self, fn) -> str | None:
         """A function's best C, else its latest attempt."""
         row = self.store.one("SELECT source FROM attempts WHERE function_id=? AND source IS NOT NULL ORDER BY id DESC "
-                             "LIMIT 1", fn["id"])
+                             "LIMIT 1", fn["id"], tries=True)
         return fn["best_source"] or (row["source"] if row else None)
 
     def claim_row(self, agent: Agent, project: str | None = None, function: str | None = None, strategy: str = "easiest"):

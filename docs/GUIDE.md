@@ -203,7 +203,7 @@ the game.
 | **PlayStation 4** | Beta | ✓ decrypted x86-64 Orbis ELF (Linux x86-64, including WSL 2) | Public Clang 5.0.2 (verify per game) | — | ✓ |
 | **PSP** | Beta | ✓ UMD image (ISO, CSO, CHD) with its other modules, or ELF/PRX, unencrypted or decrypted | CodeWarrior for PSP 3.0.1 · PSP SDK GCC 3.3.3 · SN pspsnc | ✓ export | ✓ |
 | **GameCube · Wii** | Beta | ✓ disc (ISO, RVZ, WBFS…) or DOL | CodeWarrior GC 1.0 – Wii 1.7 | ✓ dtk-template | ✓ |
-| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe) | Visual C++ 6.0 · .NET 2002 (7.0) · .NET 2003 (7.1) · 2005 (8.0) · 2008 (9.0) · 2010 (10.0) · 2017 (14.16) (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit and 64-bit games | — | ✓ |
+| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe, or a .dll) | Visual C++ 6.0 · .NET 2002 (7.0) · .NET 2003 (7.1) · 2005 (8.0) · 2008 (9.0) · 2010 (10.0) · 2017 (14.16) (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit and 64-bit games | — | ✓ |
 | **Nintendo DS** | Beta | ✓ ROM (.nds) | CodeWarrior for DS 1.2 – DSi 1.6 (24 versions), one per source file | ✓ ds-decomp | ✓ |
 | **Game Boy Advance** | Beta | ✓ ROM (.gba) | agbcc (built from source on macOS) | ✓ luvdis export | ✓ |
 | **Xbox** | Beta | ✓ default.xbe, .xiso or Redump .iso (as a Windows program; Ghidra finds the functions) | Visual C++ .NET 2002 (7.0) · .NET 2003 (7.1) (the XDK's); your own XDK's for early games, and to set its library code aside | ✓ (`ninja rebuild` writes your default.xbe back) | |
@@ -244,11 +244,13 @@ different build, which is planned.
   gets a driver skeleton in `harness/`, and once its `HarnessEntry` is written the unit compiles with /GL and links
   with /LTCG, as Xbox LTCG games do; until then it builds plain). One built mostly with /GL is refused, with why, if
   you say it wasn't. Visual C++ 2017 (32- and 64-bit) runs through wine on Linux and macOS, which you
-  install. decompdecomp never removes or gets around DRM. A game that keeps code in DLLs of its own comes with them when
-  you give its path (the game's folder, or its .exe; a dropped file comes alone): each DLL is a program of the project,
+  install, and so does the linker of a 2010 game built with /GL. decompdecomp never removes or gets around DRM. A game
+  that keeps code in DLLs of its own comes with them when you give its path (the game's folder, or its .exe; a dropped
+  file comes alone): each DLL is a program of the project,
   with its source files in `src/auto/<its name>/`, its exports' names and its own Visual C++. The C runtime, DirectX
   wrappers, middleware (Miles, Bink, FMOD...), copy protection, ASI plugins and DLLs built long after the game (mods)
-  are left out, and the import's log says which and why. [VISUAL-CPP.md](VISUAL-CPP.md) lists the Visual C++ builds
+  are left out, and the import's log says which and why. A `.dll` can also start a project of its own, for it alone:
+  give the file itself, dropped or by path (a folder starts from its .exe). [VISUAL-CPP.md](VISUAL-CPP.md) lists the Visual C++ builds
   decompdecomp has, how it picks one, and where their code changes.
 
 Please [report problems](https://github.com/decompteam/decompdecomp/issues). The status of a public decomp is the status of its own project.
@@ -260,14 +262,15 @@ Please [report problems](https://github.com/decompteam/decompdecomp/issues). The
 | N64, PS1, PS2, PSP | splat and spimdisasm. They also find code that the game loads later, and overlays. |
 | GameCube, Wii | decomp-toolkit, in a [dtk-template](https://github.com/encounter/dtk-template) project (`consoles/gc_wii/scratch.py`) |
 | PlayStation 4 | Ghidra, or an explicit function map selected with the decrypted executable. Strict objdiff projects; encrypted SELF/PKG, PRX modules and full-game relinking remain planned. |
-| Windows PC | [Ghidra](https://github.com/NationalSecurityAgency/ghidra). decompdecomp cuts each function out of the .exe and the game's own DLLs into a project for Visual C++ and objdiff (`consoles/pc/scratch.py`). |
+| Windows PC | [Ghidra](https://github.com/NationalSecurityAgency/ghidra). decompdecomp cuts each function out of the .exe and the game's own DLLs, or out of the one .dll you give it, into a project for Visual C++ and objdiff (`consoles/pc/scratch.py`). |
 
 **C and C++.** GameCube, Wii, PS2 and Windows PC games are often C++. On these platforms, agents can write
 classes and methods, and decompdecomp changes the C++ names back to the names of the game. N64 games use
 C. Public decomps use the language of their project.
 
 **Proprietary compilers** (IDO, CodeWarrior, Visual C++) install only after you accept them. Heavy tools operate
-with a memory limit. Visual C++ 2017 needs wine on Linux and macOS (installing it says how to get wine).
+with a memory limit. Visual C++ 2017, and 2010's linker for games built with /GL, need wine on Linux and macOS
+(installing 2017 says how to get wine).
 
 ## The export
 
@@ -307,6 +310,17 @@ window; the tray icon where available (or `decomp`) brings it back. **Quit** end
 
 **Updates.** When a new version is available, the app asks you one time. One click installs it and restarts the app.
 Helper agents continue their work. To change this behavior, go to Settings.
+
+**Where a ROM project's compiles work.** Each compile makes a small work folder for the C and the object it builds.
+The project's headers are written once for each version and read in place, rather than copied into every work folder.
+Settings → **Compile folder** (or `DECOMP_COMPILE_DIR`, which takes its place for one launch) puts these files in a
+folder you choose — a RAM disk is best, since a Deep permuter search compiles thousands of times and every write wears
+an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
+beside your projects, on the disk. This covers the compilers that run directly on your computer: on Linux all of them,
+on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. A PC or Xbox game started
+from scratch builds in a copy there too: its project folder is written only when something is kept. A GameCube, Wii, DS
+or PS4 one builds in its project folder, and only its compilers' temporary files go in the compile folder. Those of
+compilers run through wine don't, and forks don't use it.
 
 ## On a server: decomp serve
 
@@ -461,6 +475,6 @@ commit.
 [decomp-permuter](https://github.com/simonlindholm/decomp-permuter) rewrites near misses.
 The [decompals](https://github.com/decompals) and other period compilers build the code.
 [wibo](https://github.com/decompals/wibo) runs Visual C++ 6.0 to 2010 on Linux/macOS
-[wine](https://www.winehq.org/) runs Visual C++ 2017 (32- and 64-bit).
+[wine](https://www.winehq.org/) runs Visual C++ 2017 (32- and 64-bit), and 2010's linker for games built with /GL.
 Thank you to the decomp community for these tools.
 decompdecomp is not related to these projects.

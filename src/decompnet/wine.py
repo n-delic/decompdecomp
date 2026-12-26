@@ -125,7 +125,7 @@ def build_env(always: bool = False) -> dict[str, str]:
     tools/configure.py, which installed packs wine runs, not wibo ($DECOMPNET_WINE_PACKS: their folders, joined by
     os.pathsep), as toolchains.toml's `wine` says. Only where a pack or user-supplied compiler needs wine and wine is here
     (never on Windows, which runs the compilers itself), or `always`: wherever wine is, for a console whose builds
-    run Visual C++'s linker through it (an Xbox game built with link-time code generation); it starts nothing (the
+    may run Visual C++'s linker through it (a 2010 game built with link-time code generation); it starts nothing (the
     first such compile or link after a while starts the server). In the environment, not configure.py's arguments:
     an older project's configure.py ran by its stored setup commands before its tools are brought up to date would
     refuse an argument it doesn't know."""

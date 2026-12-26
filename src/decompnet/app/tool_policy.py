@@ -92,7 +92,8 @@ def set_global(net, name, enabled):
 
 # Calls are counted in memory and written at most this often: a write transaction on every tool call would queue
 # behind the agents' own writes (store.py: busy agents made the GUI wait). A crash loses at most this much counting.
-FLUSH_SECONDS = 30.0
+# Every 30 s was 8 KB each, a megabyte an hour while agents work: more than the tries that gained nothing.
+FLUSH_SECONDS = 600.0
 _counting = threading.Lock()
 
 
