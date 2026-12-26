@@ -176,11 +176,13 @@ function renderSessions(sessions) {
   });
 }
 $("helperLogClose").onclick = () => { S.logFor = null; renderLog(); renderSessions(S.sessions || []); $("feedTitle").focus(); };
+const clearing = new Set();  // the helpers whose log is being cleared: the button stays off until the answer
+const canClear = (sid) => !clearing.has(sid) && !!(S.feeds[sid] || []).length;
 $("helperLogClear").onclick = async () => {
   const sid = S.logFor, gen = S.gen;
-  if (!sid) return;
-  const button = $("helperLogClear");
-  button.disabled = true;
+  if (!sid || clearing.has(sid)) return;
+  clearing.add(sid);
+  $("helperLogClear").disabled = true;
   try {
     const res = await api("/api/agents/clear-log", { method: "POST", body: { id: sid } });
     if (gen !== S.gen) return;
@@ -192,7 +194,8 @@ $("helperLogClear").onclick = async () => {
   } catch (e) {
     if (gen === S.gen) toast(esc(e.message), "err");
   } finally {
-    if (gen === S.gen && S.logFor === sid) button.disabled = !(S.feeds[sid] || []).length;
+    clearing.delete(sid);
+    if (S.logFor === sid) $("helperLogClear").disabled = !canClear(sid);
   }
 };
 $("stopAll").onclick = async () => {
@@ -847,7 +850,7 @@ function renderLog() {
   $("feedHint").textContent = s ? "its own words, its thinking and the tools it called, newest first" : "every agent's work on this game, newest first";
   if (!s) return;
   const feed = S.feeds[s.id] || [];
-  $("helperLogClear").disabled = !feed.length;
+  $("helperLogClear").disabled = !canClear(s.id);
   const list = $("thoughts");
   list.innerHTML = "";
   for (const f of feed) list.prepend(logLine(f, false));
@@ -868,7 +871,7 @@ function addThoughts(sessions, first) {
     list.querySelector(".placeholder")?.remove();
     for (const f of fresh) list.prepend(logLine(f, true));
     while (list.children.length > FEED_KEEP) list.lastChild.remove();
-    $("helperLogClear").disabled = false;
+    $("helperLogClear").disabled = !canClear(s.id);
   }
   if (first) renderLog();
 }

@@ -539,14 +539,18 @@ def test_file_local_library_functions_are_set_aside_under_the_name_their_object_
         "stateBusy = .text:0x8023FC14; // type:function size:0x10 scope:local\n"
         "stateReady = .text:0x8023FD00; // type:function size:0x10 scope:local align:4\n", encoding="utf-8")
     (root / "config" / "v" / "rels" / "m" / "symbols.txt").write_text(
-        "__fill_mem = .text:0x1A0; // type:function size:0x10 scope:local\n", encoding="utf-8")
+        "__fill_mem = .text:0x1A0; // type:function size:0x10 scope:local\n"
+        "OSInit = .text:0x200; // type:function size:0x10 scope:global\n", encoding="utf-8")
     (root / "build" / "v").mkdir(parents=True)
     (root / "build" / "v" / "config.json").write_text(json.dumps({"modules": [{"name": "m", "module_id": 7}]}))
 
-    assert scratch.set_aside_library_functions(root, "v") == 4
+    assert scratch.set_aside_library_functions(root, "v") == 5  # (the module's own OSInit is another function)
     net.forks.sync(slug, log=lambda *_: None)
     assert _statuses(net) == {"stateBusy_8023FC14": "asm", "stateReady": "asm", "__fill_mem_7_text_1A0": "asm",
                               "OSInit_80005100": "open"}  # (a global never gets an address: not dtk's name)
+    for damaged in ("[]", '{"modules": [1]}'):
+        (root / "build" / "v" / "config.json").write_text(damaged)
+        assert ["__fill_mem"] in [names for names, _ in scratch.library_functions(root, "v")]
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="needs git")

@@ -522,9 +522,9 @@ def file_ranges(root: Path, version: str, source_dir: str) -> dict[str, list[tup
 _LIBRARY_LINE = re.compile(r"^(\S+) = \.?(\S+):0x([0-9A-Fa-f]+); // type:function\b(.*)")
 
 
-def library_functions(root: Path, version: str, imported: set[str] | None = None) -> dict[str, str]:
-    """The project's functions decomp-toolkit named from its signatures (dtklib), as symbol -> reason. The names are
-    in the symbols.txt files its split wrote, the program's and every module's (a module often links its own copy of
+def library_functions(root: Path, version: str, imported: set[str] | None = None) -> list[tuple[list[str], str]]:
+    """The project's functions decomp-toolkit named from its signatures (dtklib), as (its names, the reason). They come
+    from the symbols.txt files its split wrote, the program's and every module's (a module often links its own copy of
     the library, so a name can name a function in several of them): a function whose name the table has is library
     code, which the game's authors didn't write. `main`, `__init_user`, `OSReport` and `OSPanic` are not in the
     table: signatures name them, but they are often the game's own. `imported`: only these names count, the ones
@@ -539,21 +539,21 @@ def library_functions(root: Path, version: str, imported: set[str] | None = None
     try:
         built = json.loads((root / "build" / version / "config.json").read_text(encoding="utf-8"))
         ids = {m["name"]: m["module_id"] for m in built.get("modules") or []}
-    except (OSError, ValueError, KeyError):  # (not built here yet: a module's locals keep their bare names only)
-        ids = {}
-    out = {}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        ids = {}  # (not built here yet, or a file dtk didn't write: a module's locals keep their bare names only)
+    out = []
     for path in sorted(config.rglob("symbols.txt")):
         for m in filter(None, map(_LIBRARY_LINE.match, _read(path).splitlines())):
             name, section, address = m.group(1), m.group(2), int(m.group(3), 16)
             if name not in dtklib.SIGNATURES or (imported is not None and name not in imported):
                 continue
-            out[name] = why = f"library code: {name} ({dtklib.SIGNATURES[name]}), {dtklib.DTK_WHY}"
-            if "scope:local" not in m.group(4):
-                continue
-            if path.parent == config:
-                out[f"{name}_{address:08X}"] = why
-            elif path.parent.name in ids:
-                out[f"{name}_{ids[path.parent.name]}_{section}_{address:X}"] = why
+            names = [name]
+            if re.search(r"\bscope:local\b", m.group(4)):
+                if path.parent == config:
+                    names.append(f"{name}_{address:08X}")
+                elif path.parent.name in ids:
+                    names.append(f"{name}_{ids[path.parent.name]}_{section}_{address:X}")
+            out.append((names, f"library code: {name} ({dtklib.SIGNATURES[name]}), {dtklib.DTK_WHY}"))
     return out
 
 
@@ -585,7 +585,8 @@ def set_aside_library_functions(root: Path, version: str, imported: set[str] | N
     whose names the file's address forms need)."""
     from . import dtklib
 
-    ours = library_functions(root, version, imported)
+    found = library_functions(root, version, imported)
+    ours = {name: why for names, why in found for name in names}
     listed = root / "config" / version / "set_aside.json"
     try:
         was = json.loads(listed.read_text(encoding="utf-8"))
@@ -598,7 +599,7 @@ def set_aside_library_functions(root: Path, version: str, imported: set[str] | N
     now = dict(sorted({**ours, **theirs}.items()))
     if now != was:
         write_whole(listed, json.dumps(now, indent=1))
-    return len({why for name, why in ours.items() if name not in was})  # (a local's two names are one function)
+    return sum(any(name not in was for name in names) for names, _ in found)
 
 
 def _build(fp: ForkProject, log) -> tuple[bool, str]:
@@ -690,7 +691,7 @@ def _is_function_list(dol: bytes, end: int) -> bool:
                           default=(0, 0, 0))
     words = struct.unpack_from(f">{size // 4}I", dol, offset)
     listed = words[:words.index(0)] if 0 in words else words
-    return bool(words) and not any(words[len(listed):]) and all(any(lo <= w < hi for lo, hi in code) for w in listed)
+    return bool(listed) and not any(words[len(listed):]) and all(any(lo <= w < hi for lo, hi in code) for w in listed)
 
 
 def _name_ctors_dtors(root: Path, game_id: str, dol: bytes, log_tail: str) -> list[str] | None:
@@ -705,8 +706,9 @@ def _name_ctors_dtors(root: Path, game_id: str, dol: bytes, log_tail: str) -> li
     if _CYCLE not in log_tail or not _DOL_ERROR.search(log_tail) or ".dtors" in names or names.count(".ctors") != 1:
         return None
     symbols = config / "symbols.txt"
-    label = re.search(r"^_dtors = \.ctors:0x([0-9A-Fa-f]{8});", _read(symbols) if symbols.exists() else "", re.M)
-    if not label:
+    text = _read(symbols) if symbols.exists() else ""
+    label = re.search(r"^_dtors = \.ctors:0x([0-9A-Fa-f]{8});", text, re.M)
+    if not label or not re.search(rf"^_ctors = \.ctors:0x{label.group(1)};", text, re.M):
         return None
     at = names.index(".ctors")
     named = {at: ".dtors"}
@@ -819,14 +821,16 @@ def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
 
 
 _CYCLE = "Cyclic dependency encountered while resolving link order"
-_LINK_ORDER_LINE = re.compile(r"Adding dependency |Skipping split |[._][cd]tors\b|^Failed: |" + _CYCLE)
+# A line of dtk's own, by its level: a game's string is printed as it is, so one of several lines goes on without it
+_LINK_ORDER_LINE = re.compile(r"^ *(?:DEBUG|INFO|WARN|ERROR) (?!.*Found (?:wide )?string ')"
+                              r".*(?:Adding dependency |Skipping split |[._][cd]tors\b)")
 
 
 def _explain_cycle(root: Path, game_id: str, log_tail: str, log) -> None:
     """dtk couldn't put the program's files in one order (#316). Its error names the files of the cycle, not the
     sections that disagree: only its debug log has those. Analyse once more with it, and keep what it says of the link
-    order as link-order.txt beside the files it read, which the app keeps of a failed import. Not the whole log: that
-    also prints the game's strings."""
+    order, and its error (stderr has only that), as link-order.txt beside the files it read, which the app keeps of a
+    failed import. Not the whole log: that also prints the game's strings."""
     if _CYCLE not in log_tail:
         return
     log("asking decomp-toolkit which sections disagree")
@@ -834,9 +838,9 @@ def _explain_cycle(root: Path, game_id: str, log_tail: str, log) -> None:
         res = subprocess.run(capped([_dtk(), "-L", "debug", "--no-color", "dol", "split", "--no-update",
                                      f"config/{game_id}/config.yml", f"build/{game_id}"]), cwd=root, capture_output=True,
                              text=True, timeout=DTK_SECONDS, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
-        lines = [re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in (res.stdout + res.stderr).splitlines()]
+        lines = [re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in res.stdout.splitlines()]
         (root / "config" / game_id / "link-order.txt").write_text(
-            "".join(f"{ln}\n" for ln in lines if _LINK_ORDER_LINE.search(ln)), encoding="utf-8")
+            "".join(f"{ln}\n" for ln in lines if _LINK_ORDER_LINE.search(ln)) + res.stderr, encoding="utf-8")
     except (OSError, subprocess.SubprocessError) as e:  # (the import's own error is the one to show)
         log(f"decomp-toolkit didn't say: {e}")
 

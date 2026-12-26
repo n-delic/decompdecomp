@@ -228,6 +228,7 @@ def test_harness_files_build_with_ob1_and_an_8_0sp1_unit_uses_its_siblings_libra
     assert template_ltcg._harness_flags(["/nologo", "/O2", "/Ob2"], ["/Ob2"]) == ["/nologo", "/O2", "/Ob2", "/GL"]
     assert template_ltcg._harness_flags(["/nologo", "/O2"], ["/Oy-"]) == ["/nologo", "/O2", "/Oy-", "/Ob1", "/GL"]
     assert template_ltcg._harness_flags(["-O2", "-GL"], ["-GL"]) == ["-O2", "/Ob1", "/GL"]  # (cl takes - for / too)
+    assert template_ltcg._harness_flags(["/O2", " /GL"], ["-GL "]) == ["/O2", "/Ob1", "/GL"]  # (spaces, as /Ob's)
     root = tmp_path / "msvc2005"
     (root / "8.0SP1/Bin").mkdir(parents=True)
     (root / "8.0/Bin").mkdir(parents=True)

@@ -792,7 +792,7 @@ class Manager:
 
     def running(self) -> list[str]:
         """The helpers working right now."""
-        return [s.id for s in self.sessions.values() if s.state in LIVE]
+        return [s.id for s in list(self.sessions.values()) if s.state in LIVE]
 
     def stop(self, sid: str | None = None, by: str = BY_YOU) -> None:
         """Stop one helper (by the user, unless `by` says otherwise), or all of them (no `sid`: the app is quitting,
@@ -824,7 +824,8 @@ class Manager:
         self.stop(sid)
         with self.net.store.tx() as db:
             db.execute("DELETE FROM helpers WHERE id=?", (sid,))
-        self.sessions.pop(sid, None)
+        with self._lock:  # (start and remove_paused go through them under it)
+            self.sessions.pop(sid, None)
 
     def restart_paused(self, slug: str) -> tuple[int, list[str]]:
         """Start every paused helper on this project again, keeping each one's saved settings and continuing past any
@@ -952,7 +953,7 @@ class Manager:
 
     def snapshot(self, since: dict | None = None) -> list[dict]:
         since = since or {}
-        return [s.snapshot(int(since.get(s.id, 0))) for s in self.sessions.values()]
+        return [s.snapshot(int(since.get(s.id, 0))) for s in list(self.sessions.values())]  # (one can start meanwhile)
 
     def project_of(self, agent_id: int) -> str | None:
         return self.assignments.get(agent_id)
