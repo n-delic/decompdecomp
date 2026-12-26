@@ -317,7 +317,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "project_info": lambda net, agent, slug: project_info(net, slug),
     "claim_function": lambda net, agent, slug, function="", strategy="", count=1:
         _claim(net, agent, slug, function, strategy, count),
-    "get_function": lambda net, agent, slug, function: net.get_function(function, slug, agent),
+    "get_function": lambda net, agent, slug, function, asm_start=0:
+        net.get_function(function, slug, agent, int(asm_start or 0)),
     "function_brief": lambda net, agent, slug, function:
         compile_tools.brief(net, agent, _fork(net, slug, "function_brief"), function),
     "compile_patch": lambda net, agent, slug, function, revision, edits:
@@ -534,10 +535,16 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         return await run(ctx, "claim_function", function=function, strategy=strategy, count=count)
 
     @mcp.tool(meta=ALWAYS_LOAD)
-    async def get_function(ctx: Context, function: str) -> str:
+    async def get_function(ctx: Context, function: str, asm_start: int = 0) -> str:
         """Show any function (by name or address): assembly, status, best attempt, notes. Read matched
-        functions to learn how this codebase is written."""
-        return await run(ctx, "get_function", function=function)
+        functions to learn how this codebase is written.
+
+        Args:
+            function: name or address
+            asm_start: forks only: assembly comes 500 instructions at a time; where it's cut ("more
+                instructions"), pass the number shown there to read on
+        """
+        return await run(ctx, "get_function", function=function, asm_start=asm_start)
 
     @mcp.tool(meta=ALWAYS_LOAD)
     async def function_brief(ctx: Context, function: str) -> str:
