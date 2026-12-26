@@ -856,7 +856,8 @@ class Link:
         if data:
             with forks._tree(proj).exclusive():
                 tip = forkroom.pull(fp.root, data, ref or forkroom.branch(fp.root))
-                forks._build_all(proj, fp)
+                if forks.work(self.slug)[1].home is None:  # (a working copy builds what came itself)
+                    forks._build_all(proj, fp)
         else:
             tip = self._req("GET", "/collab/state", {"e": self.cursor["e"]}).get("head") or self.head
         self.head = tip

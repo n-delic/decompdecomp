@@ -494,6 +494,10 @@ class Console:
     # an attempt that writes an unnamed function as a C++ constructor or destructor (CFoo::CFoo) gives it that real
     # name (rename_symbol), which its build pairs with the original's symbol, calls to it included
     names_structors = False
+
+    # a game started from scratch builds in a copy in the temp folder (ForkProject.working_copy): its build reads only
+    # the folders copied there (forks/project.py: COPIED) and orig/
+    builds_in_temp = False
     # its symbols may name a CodeWarrior this-adjust thunk, @N@<mangled member>, which no source spells (rename_symbol)
     thunk_names = False
 

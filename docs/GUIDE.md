@@ -316,8 +316,10 @@ Settings → **Compile folder** (or `DECOMP_COMPILE_DIR`, which takes its place 
 folder you choose — a RAM disk is best, since a Deep permuter search compiles thousands of times and every write wears
 an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
 beside your projects, on the disk. This covers the compilers that run directly on your computer: on Linux all of them,
-on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. Forks and games started
-from scratch (GameCube, Wii, DS, PC, Xbox, PS4) build in their own project folder, so it doesn't apply to them.
+on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. A PC or Xbox game started
+from scratch builds in a copy there too: its project folder is written only when something is kept. A GameCube, Wii, DS
+or PS4 one builds in its project folder, and only its compilers' temporary files go in the compile folder. Those of
+compilers run through wine don't, and forks don't use it.
 
 ## On a server: decomp serve
 
