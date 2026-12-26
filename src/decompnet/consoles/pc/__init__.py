@@ -138,13 +138,24 @@ class WindowsPC(Console):
     def describe(self) -> dict:
         """With the pack each Visual C++ version's games build with (by what the Rich header or the linker names; "":
         none), and where 2015 and newer's builds start, for the drop zone (home.js pcPack): no numbers of its own. A
-        64-bit game's pack is `pack_x64`, whichever version built it (the packs have one 64-bit compiler)."""
+        64-bit game's pack is `pack_x64`, whichever version built it (the packs have one 64-bit compiler). A version
+        the packs don't hold that the user has a 32-bit copy of maps to "", so dropping one doesn't ask to install
+        the nearest pack."""
         from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO
-        from .scratch import MSVC_DEFAULT, X64_DEFAULT, X86, Build, compiler_pack
+        from .scratch import MSVC_DEFAULT, RICH_BUILDS, X64_DEFAULT, X86, Build, compiler_pack, own_copy
 
-        return {**super().describe(), "vc14_builds": [list(b) for b in VC14_BUILDS],
-                "pack_by_version": {"": compiler_pack(MSVC_DEFAULT),
-                                    **{v: compiler_pack(Build(X86, v, None).pack_version) for v in VISUAL_STUDIO}},
+        base = super().describe()
+        compilers = [c if c["pack"] is not None else {**c, "pack": compiler_pack(c["id"].removeprefix("MSVC/"))}
+                     for c in base["compilers"]]
+        pack_versions = {ver for ver, _ in RICH_BUILDS}
+        pack_by_version = {
+            "": compiler_pack(MSVC_DEFAULT),
+            **{v: ("" if v not in pack_versions and own_copy(v, None, "x86") is not None
+                   else compiler_pack(Build(X86, v, None).pack_version))
+               for v in VISUAL_STUDIO},
+        }
+        return {**base, "compilers": compilers, "vc14_builds": [list(b) for b in VC14_BUILDS],
+                "pack_by_version": pack_by_version,
                 "pack_x64": compiler_pack(X64_DEFAULT)}
 
     def sniff(self, head: bytes, file) -> bool:
@@ -201,7 +212,7 @@ class WindowsPC(Console):
         from ... import kits
 
         return tuple(Compiler(f"MSVC/{c.version}", c.name, "your own copy",
-                              target="x64" if c.version.endswith(X64_SUFFIX) else "x86")
+                              target="x64" if c.version.endswith(X64_SUFFIX) else "x86", pack="")
                      for c in kits.compilers(self.kits))
 
     def build_env(self) -> dict[str, str]:

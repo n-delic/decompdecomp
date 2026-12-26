@@ -422,6 +422,15 @@ def test_a_pc_game_dropped_before_the_page_loaded_is_offered_its_pack_and_32_bit
     assert not any(option.endswith("-x64") for option in drop["options"]), drop
 
 
+def test_a_pc_game_using_the_users_own_compiler_never_requires_a_pack_download(gui):
+    c = gui["checks"]["pcOwnCompiler"]
+    assert c["autoMissing"] == {"pack": "msvc2005", "consent": True, "disabled": True}
+    assert c["pickedOwn"]["pack"] == "" and not c["pickedOwn"]["consent"] and not c["pickedOwn"]["disabled"]
+    assert "nothing is downloaded" in c["pickedOwn"]["note"]
+    assert c["pickedSix"] == {"pack": "msvc", "consent": True, "disabled": True}
+    assert c["autoOwn"] == {"infoPack": "", "packOf": "", "consent": False, "disabled": False}
+
+
 def test_the_drop_zone_knows_the_visual_cpp_ids_the_import_knows():
     """home.js reads a dropped program's Rich header for the pack to offer (pcPack): its ids are scratch's."""
     from decompnet.consoles.pc import scratch
