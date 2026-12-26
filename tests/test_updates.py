@@ -32,6 +32,13 @@ def test_install_info_round_trip():
     assert updates.installed()["branch"] == "" and updates.installed()["commit"] == ""
 
 
+def test_an_install_from_before_the_move_follows_the_new_repository():
+    updates.record("release", repo="n-delic/decompdecomp")
+    assert updates.installed()["repo"] == "decompteam/decompdecomp"
+    updates.record("branch", "some-branch", "a" * 40, repo="n-delic/decompdecomp")
+    assert updates.installed()["repo"] == "decompteam/decompdecomp"
+
+
 def test_release_update(monkeypatch):
     newer = ".".join(str(x + (1 if i == 2 else 0)) for i, x in enumerate(updates.version_key(__version__)[:3]))
     def get(url, timeout=15):
