@@ -1048,10 +1048,14 @@ def guest(tmp_path):
     ({"functions": [{"name": "ok", "vram": str(FN), "size": 16}]}, "'ok' needs an integer vram"),
     ({"functions": [{"name": "ok", "vram": FN, "size": -4}]}, "'ok' needs an integer vram and a size of 0 or more"),
     ({"functions": [{"name": "ok", "vram": FN, "size": 16}, {"name": "ok", "vram": FN + 16, "size": 16}]}, "listed twice"),
+    ({"functions": [{"name": "ok", "vram": True, "size": 16}]}, "'ok' needs an integer vram"),
+    ({"functions": [{"name": "ok", "vram": FN, "size": True}]}, "'ok' needs an integer vram and a size of 0 or more"),
     ({"functions": ["ok"]}, "TypeError"),
     ({"symbols": [{"name": "score\nevil = 0x80000000;", "address": DATA, "size": 4, "kind": "data"}]}, "invalid name"),
     ({"symbols": [{"address": DATA, "size": 4, "kind": "data"}]}, "invalid name"),
     ({"symbols": [{"name": "score", "address": str(DATA), "size": 4, "kind": "data"}]}, "invalid name, address"),
+    ({"symbols": [{"name": "score", "address": True, "size": 4, "kind": "data"}]}, "invalid name, address"),
+    ({"symbols": [{"name": "score", "address": DATA, "size": True, "kind": "data"}]}, "address, size"),
     ({"symbols": [{"name": "score", "address": DATA, "size": 4, "kind": "code"}]}, "size or kind"),
 ])
 def test_a_bad_name_from_the_host_refuses_the_whole_update(guest, bad, says):

@@ -184,9 +184,9 @@ def check_layout(entries: list, *, room: bool = False) -> dict[str, dict]:
     for name, entry in layout.items():
         if not NAME.fullmatch(name):
             raise ValueError(f"layout entry {name!r} is not a function name")
-        size = entry["size"]
-        sized = size is None or isinstance(size, int) and size >= 0 if room else isinstance(size, int) and size > 0
-        if not isinstance(entry["vram"], int) or not sized or entry.get("status", "open") not in ("open", "asm"):
+        size = entry["size"]  # (type() is int, not isinstance: JSON's true would pass as 1)
+        sized = size is None or type(size) is int and size >= 0 if room else type(size) is int and size > 0
+        if type(entry["vram"]) is not int or not sized or entry.get("status", "open") not in ("open", "asm"):
             raise ValueError(f"layout entry {name!r} needs an integer vram and a size "
                              + ("of 0 or more" if room else "above 0"))
     return layout
@@ -196,7 +196,7 @@ def check_symbols(symbols: list) -> None:
     """Raises, as check_layout does, for a symbol of a save or a room that a project may not hold."""
     for symbol in symbols:
         if (not isinstance(symbol, dict) or not NAME.fullmatch(symbol.get("name", ""))
-                or not isinstance(symbol.get("address"), int) or not isinstance(symbol.get("size", 0), int)
+                or type(symbol.get("address")) is not int or type(symbol.get("size", 0)) is not int
                 or symbol.get("kind", "data") not in ("func", "data", "string", "jtbl", "bss")):
             raise ValueError(f"symbol {symbol.get('name')!r} has an invalid name, address, size or kind")
 
@@ -244,7 +244,7 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
             raise ValueError("knowledge must be a list of text")
         for item in manifest.get("set_aside", []):
             if (not isinstance(item, dict) or not NAME.fullmatch(item.get("name", ""))
-                    or not isinstance(item.get("vram"), int)
+                    or type(item.get("vram")) is not int
                     or any(key in item and not isinstance(item[key], str) for key in ("asm_code", "asm_twin"))
                     or "not_c" in item and (not isinstance(item["not_c"], dict)
                         or any(not isinstance(value, dict)
