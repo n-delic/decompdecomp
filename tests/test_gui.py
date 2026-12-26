@@ -108,6 +108,13 @@ def test_launcher_keeps_single_and_multiple_model_modes_for_every_provider():
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_restart_all_paused_button_shows_count_guards_clicks_and_reports_errors():
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_restart_paused.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_a_big_games_map_redraws_what_changed_and_polls_dont_pile_up():
     """A poll that brought one better score redrew all of a big game's map (28,900 cells), and every frame of the
     working functions' pulse copied the whole canvas; the project list's asks piled up behind a slow one, and the live
