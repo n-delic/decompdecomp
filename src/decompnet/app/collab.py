@@ -36,7 +36,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from .. import toolchains
 from ..network import Agent, NetworkError, hash_token
-from . import forkroom
+from . import forkroom, progress
 
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 MAX_BODY = 256 * 1024
@@ -811,7 +811,14 @@ class Link:
         pid = proj["id"]
         mine = f"{self.member}."
         if st.get("symbols") is not None or st.get("functions") is not None:
-            net.apply_remote_layout(slug, st.get("functions") or [], st.get("symbols") or [])
+            functions, symbols = st.get("functions") or [], st.get("symbols") or []
+            try:  # all of it before the first write, and none of it if any is bad: the host's C may use those names
+                progress.check_layout(functions, room=True)
+                progress.check_symbols(symbols)
+            except progress.MALFORMED as e:
+                self.error = f"the host sent a function or symbol that can't be stored ({progress.why_malformed(e)})"
+                raise NetworkError(self.error) from None
+            net.apply_remote_layout(slug, functions, [{"size": 0, "kind": "data"} | s for s in symbols])
         if st.get("context"):
             net.apply_remote_context(slug, st["context"]["header"], st["context"]["version"])
             self.cursor["v"] = st["context"]["version"]

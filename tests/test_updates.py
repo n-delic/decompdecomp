@@ -320,6 +320,18 @@ def test_an_install_from_main_updates_on_releases_only():
     assert updates.installed()["channel"] == "branch"
 
 
+def test_an_install_from_before_the_move_follows_the_new_repository(monkeypatch):
+    """The installer saved n-delic/decompdecomp, and every update saved it again (review of #438)."""
+    updates.record("release", repo="n-delic/decompdecomp")
+    asked = []
+    monkeypatch.setattr(updates, "_get", lambda url, timeout=15: asked.append(url) or b'VERSION="99.0.0"')
+    assert updates.installed()["repo"] == "decompteam/decompdecomp"
+    spec = updates._check_release(updates.installed())["spec"]
+    assert all("github" in u and "/decompteam/decompdecomp/" in u for u in [*asked, spec])
+    updates.record("branch", branch="fix/x", commit="abc", repo="someone/decompdecomp")  # a fork someone chose stays
+    assert updates.installed()["repo"] == "someone/decompdecomp"
+
+
 def test_an_update_from_1_0_2_restarts_into_the_new_version_with_a_window(monkeypatch):
     """1.0.2's updater restarts into the new version with `--no-browser --port N` and no word about a window (it had
     a browser tab): the new `decomp` must take those arguments, or the update ends the app, and open its window."""

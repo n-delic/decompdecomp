@@ -512,6 +512,9 @@ def test_unresolved_git_operations_do_not_overwrite_progress(project, bad):
 
 @pytest.mark.parametrize("field,value", [
     ("symbols", [{"name": "bad-name", "address": 4, "size": 1, "kind": "func"}]),
+    ("symbols", [{"name": "ok", "address": True, "size": 1, "kind": "func"}]),
+    ("layout", [{"name": "f", "vram": 4096, "size": True}]),
+    ("set_aside", [{"name": "f", "vram": True}]),
     ("notes", [{"function": None, "text": 1, "by": "friend"}]),
     ("knowledge", [False]),
 ])

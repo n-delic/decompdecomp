@@ -1018,3 +1018,66 @@ def test_a_guest_hears_what_is_left_as_the_hosts_own_agents_do(built, tmp_path):
     assert "1 you said no C makes: func_80000808" in said and "Stop working on this project" in said, said
     told = host.store.all("SELECT detail FROM events WHERE kind='not_c'")
     assert len(told) == 1 and told[0]["detail"].startswith("func_80000808: waiting for you")
+
+
+FN, DATA = 0x80001000, 0x80002000
+
+
+@pytest.fixture
+def guest(tmp_path):
+    """A guest's link and its project of two functions and a data name, made without a compiler."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    config = json.dumps({"kind": "rom", "platform": "n64", "rom": {"sha1": "0" * 40}})
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,arch,root,config) VALUES('game','Game','mips',?,?)",
+                         (str(tmp_path), config)).lastrowid
+        for name, vram in (("func_80001000", FN), ("func_80001010", FN + 0x10)):
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,target,relocs,asm,unit,vram,rom_offset) "
+                       "VALUES(?,?,16,4,x'00','[]','','main',?,0)", (pid, name, vram))
+            db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,16,'func')", (pid, name, vram))
+        db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,'D_80002000',?,4,'data')", (pid, DATA))
+    link = collab.Link(net, "game", "https://abc.trycloudflare.com", "game", "token", "kim", client=object())
+    return link, lambda: ([tuple(r) for r in net.store.all("SELECT name, vram, size FROM functions ORDER BY id")],
+                          [tuple(r) for r in net.store.all("SELECT name, address, size, kind FROM symbols ORDER BY address")])
+
+
+@pytest.mark.parametrize("bad, says", [
+    ({"functions": [{"name": "../../evil", "vram": FN, "size": 16}]}, "'../../evil' is not a function name"),
+    ({"functions": [{"name": "two words", "vram": FN, "size": 16}]}, "'two words' is not a function name"),
+    ({"functions": [{"vram": FN, "size": 16}]}, "KeyError 'name'"),
+    ({"functions": [{"name": "ok", "vram": str(FN), "size": 16}]}, "'ok' needs an integer vram"),
+    ({"functions": [{"name": "ok", "vram": FN, "size": -4}]}, "'ok' needs an integer vram and a size of 0 or more"),
+    ({"functions": [{"name": "ok", "vram": FN, "size": 16}, {"name": "ok", "vram": FN + 16, "size": 16}]}, "listed twice"),
+    ({"functions": [{"name": "ok", "vram": True, "size": 16}]}, "'ok' needs an integer vram"),
+    ({"functions": [{"name": "ok", "vram": FN, "size": True}]}, "'ok' needs an integer vram and a size of 0 or more"),
+    ({"functions": ["ok"]}, "TypeError"),
+    ({"symbols": [{"name": "score\nevil = 0x80000000;", "address": DATA, "size": 4, "kind": "data"}]}, "invalid name"),
+    ({"symbols": [{"address": DATA, "size": 4, "kind": "data"}]}, "invalid name"),
+    ({"symbols": [{"name": "score", "address": str(DATA), "size": 4, "kind": "data"}]}, "invalid name, address"),
+    ({"symbols": [{"name": "score", "address": True, "size": 4, "kind": "data"}]}, "invalid name, address"),
+    ({"symbols": [{"name": "score", "address": DATA, "size": True, "kind": "data"}]}, "address, size"),
+    ({"symbols": [{"name": "score", "address": DATA, "size": 4, "kind": "code"}]}, "size or kind"),
+])
+def test_a_bad_name_from_the_host_refuses_the_whole_update(guest, bad, says):
+    """A save's names are checked as it opens; a room's were stored as they came. A function named "../../evil" made
+    every later save fail. The good rename that comes first isn't applied either."""
+    link, stored = guest
+    before = stored()
+    good = {"name": "damage", "address": FN, "size": 16, "kind": "func"}
+    with pytest.raises(NetworkError, match="the host sent a function or symbol that can't be stored") as refused:
+        link.apply({"functions": [], **bad, "symbols": [good, *bad.get("symbols", [])], "e": 7})
+    assert says in str(refused.value)
+    assert link.error == str(refused.value)  # what the guest's screen and their agents say
+    assert stored() == before and link.cursor["e"] == 0  # nothing kept, so the host's next answer brings it again
+
+
+def test_a_host_may_leave_out_what_a_function_or_symbol_lacks(guest):
+    """A size its own row lacks (NULL, or 0), and a symbol's size and kind."""
+    link, stored = guest
+    link.apply({"functions": [{"name": "func_80001000", "vram": FN, "size": None},
+                              {"name": "func_80001010", "vram": FN + 0x10, "size": 0}],
+                "symbols": [{"name": "damage", "address": FN, "unit": "main"},
+                            {"name": ".L80001004", "address": FN + 4, "size": 0, "kind": "func"}]})
+    functions, symbols = stored()
+    assert functions == [("damage", FN, 16), ("func_80001010", FN + 0x10, 16)]
+    assert ("damage", FN, 0, "data") in symbols and not link.error
