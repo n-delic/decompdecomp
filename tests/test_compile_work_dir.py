@@ -3,6 +3,7 @@ DECOMP_COMPILE_DIR, the include directory cached once per header version instead
 folder, the compiler's own temporary files, and what happens when the chosen folder can't be used. A Deep
 permuter search compiles every variant it tries, and every one of them wrote to the disk."""
 
+import io
 import json
 import os
 import shutil
@@ -13,10 +14,12 @@ import threading
 from pathlib import Path
 
 import pytest
+from elftools.elf.elffile import ELFFile
 
-from decompnet import compiler, seeds, wsl
+from decompnet import compiler, seeds, toolchains, wsl
 from decompnet.compiler import CompilerConfig, compile_source
 from decompnet.forks.project import ForkProject
+from decompnet.project import compiler_config
 
 # A stand-in compiler: its object is the folder it ran in, so a test can see where the compile's files went.
 WHERE = [sys.executable, "-c", "import os; open('func.o', 'wb').write(os.getcwd().encode())"]
@@ -370,14 +373,17 @@ def test_a_vanished_caches_lock_is_let_go(tmp_path, no_temp_vars):
     assert held.closed and len(compiler._CACHE_HELD) == 1
 
 
-def test_a_link_named_like_a_cache_is_left_alone(tmp_path, no_temp_vars):
+def test_a_link_named_like_a_cache_is_left_alone(tmp_path, monkeypatch, no_temp_vars):
     """Anyone can put one in /dev/shm: what it leads to isn't ours to lock or remove."""
     chosen = _chosen(tmp_path, "ram")
     (tmp_path / "theirs").mkdir()
     (tmp_path / "theirs" / ".lock").write_bytes(b"")
     link = chosen / f"{compiler._CACHE_PREFIX}theirs"
     compiler._link_dir(tmp_path / "theirs", link)
+    locked, real_lock = [], compiler._lock
+    monkeypatch.setattr(compiler, "_lock", lambda path, create: locked.append(path.parent) or real_lock(path, create))
     assert _compile().ok
+    assert locked and link not in locked
     assert (link.is_symlink() or link.is_junction()) and (tmp_path / "theirs" / ".lock").is_file()
 
 
@@ -580,6 +586,40 @@ def test_the_compilers_own_temporary_files_go_in_its_work_folder(tmp_path, no_te
     tmp = Path(result.obj.decode())  # (one folder: all three names give it)
     assert tmp.name == ".tmp" and tmp.parent.name.startswith("decompnet-") and tmp.parent.parent == chosen
     assert not tmp.exists()  # gone with the work folder
+
+
+def test_a_compile_folder_with_a_space_is_given_to_the_compiler_without_it(tmp_path, no_temp_vars):
+    """SN's ee-gcc.exe starts cpp.exe with its paths unquoted: in "ram disk", cpp.exe said "Too many arguments". The
+    compile runs in its work folder, so its paths don't need the folder's name."""
+    _chosen(tmp_path)
+    seen = [sys.executable, "-c", "import os, sys; assert all(map(os.path.exists, [*sys.argv[1:3], os.environ['TMPDIR']])); "
+            "open(sys.argv[3], 'w').write('|'.join([*sys.argv[1:], *(os.environ[n] for n in ('TMPDIR', 'TEMP', 'TMP'))]))",
+            "{src}", "{include}/context.h", "{obj}"]
+    result = _compile(cmd=seen)
+    assert result.ok, result.log
+    assert " " not in result.obj.decode()
+
+
+def test_a_message_from_a_compile_folder_with_a_space_keeps_its_parent_paths(tmp_path, no_temp_vars):
+    _chosen(tmp_path)
+    result = _compile(cmd=[sys.executable, "-c", "import sys; sys.exit(sys.argv[1] + '/a/../b.h: no such type')", "{include}"])
+    assert result.log.strip() == "include/a/../b.h: no such type"
+
+
+@pytest.mark.parametrize("toolchain", ["ee-gcc-2.95.2", "ee-gcc-2.95.3"])
+def test_sn_ee_gcc_compiles_in_a_folder_with_a_space(toolchain, tmp_path, no_temp_vars):
+    if toolchains.installed(toolchain) is None or toolchains.installed("wibo") is None:
+        pytest.skip(f"needs {toolchain} (and wibo)")
+    cfg = compiler_config(tmp_path, {"compiler": {"toolchain": toolchain}})
+    codes = []
+    for folder in ("ram", "ram disk"):
+        _chosen(tmp_path, folder)
+        for source in ("int f(int a) { return a * N; }", "struct A { int x; int f(); };\nint A::f() { return x * N; }"):
+            result = compile_source(cfg, "#define N 3\n", source)
+            assert result.ok, result.log
+            with io.BytesIO(result.obj) as f:
+                codes.append(ELFFile(f).get_section_by_name(".text").data())
+    assert codes[:2] == codes[2:]
 
 
 def test_wsl_and_the_linux_runner_keep_their_copy_and_the_system_temp_folder(tmp_path, monkeypatch, no_temp_vars):

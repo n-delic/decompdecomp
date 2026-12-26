@@ -174,6 +174,40 @@ def _repair(net, pid: int, folder: Path, disk: dict[str, str], report) -> dict[s
 NAME = re.compile(r"[A-Za-z_]\w*|\.L[0-9A-F]+")
 
 
+def check_layout(entries: list, *, room: bool = False) -> dict[str, dict]:
+    """The function layout of a save, or with `room` the one a room's host sends, by name, once every entry is one a
+    project may hold. A room's comes from the host's rows as they are, so there a size may be NULL or 0. Raises
+    ValueError, or KeyError, TypeError or AttributeError for an entry that isn't one at all (why_malformed)."""
+    layout = {f["name"]: f for f in entries}
+    if len(layout) != len(entries):
+        raise ValueError("a function is listed twice in layout")
+    for name, entry in layout.items():
+        if not NAME.fullmatch(name):
+            raise ValueError(f"layout entry {name!r} is not a function name")
+        size = entry["size"]
+        sized = size is None or isinstance(size, int) and size >= 0 if room else isinstance(size, int) and size > 0
+        if not isinstance(entry["vram"], int) or not sized or entry.get("status", "open") not in ("open", "asm"):
+            raise ValueError(f"layout entry {name!r} needs an integer vram and a size "
+                             + ("of 0 or more" if room else "above 0"))
+    return layout
+
+
+def check_symbols(symbols: list) -> None:
+    """Raises, as check_layout does, for a symbol of a save or a room that a project may not hold."""
+    for symbol in symbols:
+        if (not isinstance(symbol, dict) or not NAME.fullmatch(symbol.get("name", ""))
+                or not isinstance(symbol.get("address"), int) or not isinstance(symbol.get("size", 0), int)
+                or symbol.get("kind", "data") not in ("func", "data", "string", "jtbl", "bss")):
+            raise ValueError(f"symbol {symbol.get('name')!r} has an invalid name, address, size or kind")
+
+
+MALFORMED = (KeyError, TypeError, ValueError, AttributeError)  # what the checks raise
+
+
+def why_malformed(e: Exception) -> str:
+    return e.args[0] if isinstance(e, ValueError) and e.args else f"{type(e).__name__} {e}"
+
+
 def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
     try:
         manifest = json.loads(files[saves.MANIFEST])
@@ -192,16 +226,7 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
             log.warning("progress layout: leaving out %d function(s) with no bytes (size 0): %s", len(empty), shown)
             entries = [f for f in entries if f not in empty]
             manifest["layout"] = entries
-        layout = {f["name"]: f for f in entries}
-        if len(layout) != len(entries):
-            raise ValueError("a function is listed twice in layout")
-        for name, entry in layout.items():
-            if not NAME.fullmatch(name):
-                raise ValueError(f"layout entry {name!r} is not a function name")
-            if (not isinstance(entry["vram"], int)
-                    or not isinstance(entry["size"], int) or entry["size"] <= 0
-                    or entry.get("status", "open") not in ("open", "asm")):
-                raise ValueError(f"layout entry {name!r} needs an integer vram and a size above 0")
+        layout = check_layout(entries)
         compiler = manifest.get("compiler")
         if compiler is not None and not isinstance(compiler, dict):
             raise ValueError("compiler is not an object")
@@ -209,11 +234,7 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
                 or not isinstance(manifest.get("knowledge", []), list) \
                 or not isinstance(manifest.get("set_aside", []), list):
             raise ValueError("symbols, notes, knowledge and set_aside must be lists")
-        for symbol in manifest.get("symbols", []):
-            if (not isinstance(symbol, dict) or not NAME.fullmatch(symbol.get("name", ""))
-                    or not isinstance(symbol.get("address"), int) or not isinstance(symbol.get("size", 0), int)
-                    or symbol.get("kind", "data") not in ("func", "data", "string", "jtbl", "bss")):
-                raise ValueError(f"symbol {symbol.get('name')!r} has an invalid name, address, size or kind")
+        check_symbols(manifest.get("symbols", []))
         for note in manifest.get("notes", []):
             if (not isinstance(note, dict) or not isinstance(note.get("text"), str)
                     or note.get("function") is not None and not isinstance(note.get("function"), str)
@@ -253,10 +274,10 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
                 functions[name] = {"vram": info["vram"], "best_by": previous.get("best_by", "")}
         manifest["functions"] = functions
         return manifest
-    except (KeyError, TypeError, ValueError, AttributeError) as e:
+    except MALFORMED as e:
         # #158: the one sentence alone gave no way to see which part of a big manifest was rejected.
-        why = e.args[0] if isinstance(e, ValueError) and e.args else f"{type(e).__name__} {e}"
-        raise NetworkError(f"Fix progress/decompdecomp.json: it must describe this game and reference existing headers ({why}).") from None
+        raise NetworkError("Fix progress/decompdecomp.json: it must describe this game and reference existing headers "
+                           f"({why_malformed(e)}).") from None
 
 
 def _merge_manifest(old, new, current, key: str = ""):
