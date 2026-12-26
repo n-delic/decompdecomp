@@ -595,6 +595,114 @@ def test_only_this_files_compiler_in_configure_py_is_part_of_the_revision(rig):
     assert revision(rig) != before
 
 
+def _made_project(rig, platform, config):
+    """The rig as a project decompdecomp made for `platform`: its unit and another one in config/v's files."""
+    files = {'.decomp.wtf.json': {'platform': platform, 'version': 'v', 'compiler': 'own'}, **config}
+    for name, text in files.items():
+        path = rig.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if isinstance(text, str) else json.dumps(text))
+    rig.engine.get = lambda slug: (rig.proj, rig.fp, {'platform': platform})
+
+
+def _functions(**more):
+    """functions.json: the rig's unit calls func_00401100 of the other one, and nothing calls func_00401200."""
+    entry = lambda addr, *calls: {'name': f'_func_{addr:08X}', 'addr': addr, 'size': 16,  # noqa: E731
+                                  'relocs': [[1, 20, f'_func_{c:08X}', 0] for c in calls]}
+    return {'exe': 'orig/v.exe', 'units': {'unit': [entry(0x401000, 0x401100)],
+                                           'other': [entry(0x401100), entry(0x401200, 0x401100)]}, **more}
+
+
+FUNCTIONS, COMPILERS, FLAGS = (f'config/v/{n}.json' for n in ('functions', 'file_compilers', 'file_flags'))
+PC_FILES = {FUNCTIONS: _functions(), COMPILERS: {}, FLAGS: {}}
+SPLIT = _functions()
+SPLIT['units']['third'] = [SPLIT['units']['other'].pop()]
+MOVED = _functions()
+MOVED['units']['unit'][0]['size'] = 32
+DS_COMPILERS = 'config/v/arm9/file_compilers.json'
+
+
+@pytest.mark.parametrize('platform, config, change', [
+    *((pc, PC_FILES, change) for pc in ('pc', 'xbox') for change in (
+        {FUNCTIONS: _functions(names={'func_00401200': 'UpdateTown'})},  # rename_symbol
+        {FUNCTIONS: _functions(names={'func_00401200': 'CFoo::~CFoo'})},  # a constructor's first compile
+        {FUNCTIONS: _functions(names={'func_00401000': 'UpdateTown'})},  # one of this file with no C yet
+        {FUNCTIONS: SPLIT, 'build.ninja': 'build third.obj', 'objdiff.json': None},  # split_file
+        {COMPILERS: {'other.c': '7.1'}, 'build.ninja': 'cl = 7.1'},  # try_compiler
+        {FLAGS: {'other.c': ['/Oy-']}, 'build.ninja': 'cflags = /Oy-'},  # search_flags
+        {'harness/other.drv.cpp': 'void HarnessEntry() {}'})),
+    ('ps4', {FUNCTIONS: _functions()}, {FUNCTIONS: _functions(units={**_functions()['units'], 'other': []})}),
+    *((dtk, {f'config/v/{name}': 'before'}, {f'config/v/{name}': 'after'}) for dtk in ('gc', 'wii')
+      for name in ('symbols.txt', 'splits.txt', 'rels/module/symbols.txt')),
+    *(('nds', {DS_COMPILERS: {}, f'config/v/arm9/{name}': 'before'}, {f'config/v/arm9/{name}': 'after'})
+      for name in ('symbols.txt', 'delinks.txt', 'overlays/ov000/symbols.txt')),
+    ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: {'other.c': '1.2/sp4'}, 'build.ninja': 'cc = 1.2/sp4'}),
+])
+def test_work_on_another_function_leaves_the_revision_as_it_was(rig, platform, config, change):
+    _made_project(rig, platform, config)
+    before = revision(rig)
+    objdiff = json.loads((rig.root / 'objdiff.json').read_text())
+    objdiff['units'].append(objdiff['units'][0] | {'name': 'third'})
+    _made_project(rig, platform, {n: objdiff if text is None else text for n, text in change.items()})
+    assert revision(rig) == before
+
+
+@pytest.mark.parametrize('platform, config, change', [
+    *((pc, PC_FILES, change) for pc in ('pc', 'xbox') for change in (
+        {FUNCTIONS: MOVED},
+        {FUNCTIONS: _functions(names={'func_00401100': 'CFoo::~CFoo'})},  # one it calls: no source spells that call
+        {FUNCTIONS: _functions(machine='x64')},
+        {FUNCTIONS: _functions(names={'func_00401000': 'CFoo::work'})},  # its own, which the source spells already
+        {FUNCTIONS: '{not json'},
+        {COMPILERS: '{not json'},  # (read leniently elsewhere, as no file has a compiler or flags of its own)
+        {FLAGS: '{not json'},
+        {COMPILERS: {'unit.c': '7.1'}},
+        {FLAGS: {'unit.c': ['/Oy-']}},
+        {'harness/unit.standins.cpp': 'int x;'},
+        {'harness/stubs.h': 'int x;'},
+        {'harness/shared.cpp': 'int x;'})),  # (no unit's: a stand-in may include it)
+    ('ps4', {FUNCTIONS: _functions()}, {FUNCTIONS: MOVED}),
+    ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: {'unit.c': '1.2/sp4'}}),
+    ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: '{not json'}),
+    *((p, PC_FILES if p in ('pc', 'xbox') else {}, change) for p in ('pc', 'xbox', 'gc', 'wii', 'nds', 'ps4')
+      for change in ({'config/v/unknown.txt': 'new'}, {'expected/unit.o': 'cut out again'})),
+])
+def test_a_change_to_what_this_file_is_built_from_makes_the_revision_stale(rig, platform, config, change):
+    _made_project(rig, platform, config)
+    before = revision(rig)
+    _made_project(rig, platform, change)
+    assert revision(rig) != before
+
+
+def test_a_batch_is_applied_although_another_function_was_renamed_while_it_ran(rig, monkeypatch):
+    _made_project(rig, 'pc', PC_FILES)
+    real = compile_tools.preview
+
+    def renamed(*args):
+        (rig.root / FUNCTIONS).write_text(json.dumps(_functions(names={'func_00401200': 'UpdateTown'})))
+        return real(*args)
+
+    monkeypatch.setattr(compile_tools, 'preview', renamed)
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
+    assert 'Applying two' in result and rig.state.placements == [SOURCE.replace('+ 1', '+ 2')]
+
+
+def test_only_what_a_revision_hashes_counts_towards_the_cap(rig, monkeypatch):
+    monkeypatch.setattr(compile_tools, 'MAX_FILES', 20)
+    src = rig.root / 'src'
+    src.mkdir()
+    for n in range(30):
+        (src / f'{n}.c').touch()
+    assert 'revision:' in compile_tools.brief(rig.net, rig.agent, 'test', 'work')
+    before = revision(rig)
+    (src / 'local.h').write_text('new')  # a header beside the sources is still an input
+    assert revision(rig) != before
+    for n in range(30):
+        (src / f'{n}.h').touch()
+    with pytest.raises(NetworkError, match='Too many headers'):
+        revision(rig)
+
+
 def _span(name, args, result):
     return [{'role': 'assistant', 'tool_calls': [{'id': 'c1', 'function': {'name': name, 'arguments': json.dumps(args)}}]},
             {'role': 'tool', 'tool_call_id': 'c1', 'content': result}]

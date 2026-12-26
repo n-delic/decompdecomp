@@ -1181,6 +1181,7 @@ def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_pa
     CFoo::CFoo for one function and CFoo::~CFoo for the other, each attempt gives its function that real name (here a
     stand-in build pairs a function by it, as tools/names.py does), committed with the match; an attempt undone takes
     its name back, and a name another function has is refused."""
+    from decompnet.app import compile_tools
     from decompnet.app.engine import RomNetwork
     from decompnet.forks import objdiff
     from decompnet.forks.project import Unit
@@ -1229,6 +1230,8 @@ def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_pa
     assert json.loads(config.read_text())["names"] == {"func_00401000": "CFoo::CFoo", "func_00401020": "CFoo::~CFoo"}
     text = source.read_text()
     assert "CFoo::CFoo() {" in text and "CFoo::~CFoo() {" in text
+    # found by its new name at once, not from the next sync on (#393: the brief said to add the definition first)
+    assert "CFoo::~CFoo() {" in compile_tools.brief(net, agent, "p", "_func_00401020@4")
     # again, as the function is named already: the same definition, no new name
     assert net.attempt(agent, "_func_00401020@4", "CFoo::~CFoo() {\n    x = 1; \n}\n", "p")["matched"]
     with pytest.raises(NetworkError, match="names another"):  # another function can't be CFoo's constructor

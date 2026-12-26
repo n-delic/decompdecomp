@@ -91,6 +91,17 @@ class PS4(Console):
 
         return scratch.rename(fp, version, old, new)
 
+    def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
+        """functions.json: this unit's functions in it, whose references rename_symbol renames too."""
+        import json
+
+        path = fp.root / "config" / (fp.manifest or {}).get("version", "") / "functions.json"
+        if not path.is_file():
+            return set(), None
+        info = json.loads(path.read_text(encoding="utf-8"))
+        functions = info.pop("units").get(unit.name, [])
+        return {path.relative_to(fp.root).as_posix()}, [info, functions]
+
     def function_addresses(self, fp) -> dict[tuple[str, str], int]:
         """Keep standard relocatable targets; original addresses live in the import config (#119)."""
         import json
