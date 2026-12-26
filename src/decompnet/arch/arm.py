@@ -189,6 +189,8 @@ def jumps(code: bytes, thumb: bool, at: int) -> list[int]:
 # here the original bytes at each relocation say what the candidate must refer to (a Thumb `bl`'s destination, a
 # literal-pool word), so the target needs no relocation list of its own: only the function's bytes and its mode.
 R_ARM_PC24, R_ARM_ABS32, R_ARM_THM_CALL, R_ARM_CALL, R_ARM_JUMP24, R_ARM_V4BX = 1, 2, 10, 28, 29, 40
+R_ARM_THM_JUMP24, R_ARM_THM_JUMP19 = 30, 51  # Thumb-2 B.W, and its conditional form (which older LLVM calls 30 too)
+SHF_MERGE = 0x10  # a section of strings or constants of one size, which the linker may merge with others' copies
 
 
 @dataclass
@@ -200,6 +202,8 @@ class ArmTarget:
     thumb: bool = True
     # (offset, kind, address) of what its code refers to, for xrefs and twins; the judge reads the original bytes
     relocs: list[tuple[int, int, int]] = field(default_factory=list)
+    thumb2: bool = False  # ARMv7: branch relocation encodings extend Thumb-1 with J1/J2 bits
+    image: object | None = None  # original linked ELF GOT/PLT facts (arm_image.Image)
 
     def to_json(self) -> list:
         return [list(r) for r in self.relocs]
@@ -228,6 +232,26 @@ def thumb_bl_dest(code: bytes, at: int, pc: int) -> int | None:
     return (pc + 4 + (hi << 12) + ((h2 & 0x7FF) << 1)) & 0xFFFFFFFF
 
 
+def thumb2_bl_dest(code: bytes, at: int, pc: int) -> int | None:
+    """Decode ARMv7's BL/BLX immediate, including J1/J2 and BLX's aligned ARM destination."""
+    if at < 0 or at + 4 > len(code):
+        return None
+    first = int.from_bytes(code[at:at + 2], "little")
+    second = int.from_bytes(code[at + 2:at + 4], "little")
+    if first & 0xF800 != 0xF000 or second & 0xC000 != 0xC000:
+        return None
+    sign = (first >> 10) & 1
+    imm = (sign << 24 | ((~((second >> 13) ^ sign) & 1) << 23)
+           | ((~((second >> 11) ^ sign) & 1) << 22) | ((first & 0x3FF) << 12) | ((second & 0x7FF) << 1))
+    if sign:
+        imm -= 1 << 25
+    if not second & 0x1000:  # BLX immediate: bit 0 of the second halfword is reserved
+        if second & 1:
+            return None
+        return (((pc + 4) & ~3) + imm) & 0xFFFFFFFF
+    return (pc + 4 + imm) & 0xFFFFFFFF
+
+
 def arm_b_dest(code: bytes, at: int, pc: int) -> int | None:
     """Destination of an ARM `b`/`bl` word at code[at:at+4] located at address pc."""
     word = int.from_bytes(code[at:at + 4], "little")
@@ -236,7 +260,8 @@ def arm_b_dest(code: bytes, at: int, pc: int) -> int | None:
     imm = word & 0xFFFFFF
     if imm & 0x800000:
         imm -= 0x1000000
-    return (pc + 8 + (imm << 2)) & 0xFFFFFFFF
+    halfword = ((word >> 24) & 1) << 1 if word >> 28 == 0xF else 0  # BLX immediate's H bit
+    return (pc + 8 + (imm << 2) + halfword) & 0xFFFFFFFF
 
 
 def _sym_name(elf: ELFFile, symtab, idx: int):
@@ -255,6 +280,8 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
     from ..elfobj import FunctionObj, Reloc, _function_symbols
 
     elf = ELFFile(BytesIO(obj))
+    if target.thumb2 and (elf.elfclass != 32 or not elf.little_endian or elf["e_machine"] != "EM_ARM"):
+        return LinkResult(None, False, ["the candidate must be a little-endian ARM32 object"])
     found = _function_symbols(elf).get(name)
     if found is None:
         return LinkResult(None, False, [f"the object has no function named `{name}`"])
@@ -266,13 +293,17 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
     relocs: list[Reloc] = []
     tcode = target.code
     own: dict[tuple[int, int], int] = {}  # data the candidate defines itself: (section, offset) -> the original's address
+    commons: dict[str, int] = {}  # `int x;` without extern, as older compilers define it: a name and size, no section
+    whole: set[int] = set()  # sections the code refers to by their start: any of their data may be what it reads
     symtab_all = elf.get_section_by_name(".symtab")
 
     def problem(text: str) -> None:
         if text not in problems:
             problems.append(text)
 
-    def place(key: tuple[int, int], original: int) -> None:
+    def place(key: tuple[int, int], original: int, section_start: bool = False) -> None:
+        if section_start:
+            whole.add(key[0])
         if own.setdefault(key, original) != original:
             problem(f"{elf.get_section(key[0]).name}+0x{key[1]:X} is used for two different addresses in the original")
 
@@ -289,15 +320,24 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
                 continue
             sname, sym, is_section = _sym_name(elf, symtab, rel["r_info_sym"])
             relocs.append(Reloc(at, rtype, sname, 0))
+            if sym["st_shndx"] == "SHN_COMMON":
+                commons[sname] = sym["st_size"]
             pc = target.vram + at
             if at + 4 > len(tcode):
                 problem("your function is longer than the original")
                 continue
-            if rtype == R_ARM_ABS32:
+            from .arm_relocs import DATA_RELOCS, MOV_RELOCS, data_relocation, mov_relocation
+
+            if target.image is not None and rtype in DATA_RELOCS | MOV_RELOCS:
+                apply = data_relocation if rtype in DATA_RELOCS else mov_relocation
+                apply(rtype, code=code, at=at, pc=pc, target=target, sym=sym, name=sname, is_section=is_section,
+                      symbols=symbols, place=place, problem=problem)
+            elif rtype == R_ARM_ABS32:
                 addend = int.from_bytes(code[at:at + 4], "little")
                 original = int.from_bytes(tcode[at:at + 4], "little")
-                if _defined(sym) and sym["st_shndx"] == shndx:  # a pointer into this function (a switch's jump table)
-                    inner = (0 if is_section else (sym["st_value"] & ~1)) + addend - start
+                inner = (0 if is_section else (sym["st_value"] & ~1)) + addend - start
+                # a pointer into this function (a switch's jump table); a linked ELF's judge compares what else is there
+                if _defined(sym) and sym["st_shndx"] == shndx and (target.image is None or 0 <= inner < size):
                     if (target.vram + inner) & 0xFFFFFFFF != original & ~1 and (target.vram + inner) != original:
                         problem(f"a pointer to your function +0x{inner:X} where the original points at 0x{original:08X}")
                 elif not _defined(sym) or (not is_section and symbols.resolve(sname) is not None):
@@ -306,36 +346,94 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
                         problem(f"`{sname}` is not a known symbol. Use the name the assembly shows (like sub_08001234 "
                                 f"or gUnknown_03001234), or give that address this name first with rename_symbol.")
                         continue
-                    if (base + addend) & 0xFFFFFFFF != original and ((base + addend) | 1) & 0xFFFFFFFF != original:
+                    if target.image is not None and _defined(sym):
+                        place((sym["st_shndx"], sym["st_value"]), (original - addend) & 0xFFFFFFFF)
+                    expected = target.image.pointer(sname, symbols, addend) if target.image is not None else None
+                    if (expected is not None and expected != original) or (expected is None and
+                            (base + addend) & 0xFFFFFFFF != original and ((base + addend) | 1) & 0xFFFFFFFF != original):
                         problem(f"a pointer to {sname}{f'+0x{addend:X}' if addend else ''} where the original has "
                                 f"0x{original:08X} ({symbols.label(original)})")
+                elif target.image is not None:  # its own data, placed by its symbol's start or its section's
+                    mergeable = elf.get_section(sym["st_shndx"])["sh_flags"] & SHF_MERGE
+                    if is_section and mergeable:  # the linker places each string or constant on its own
+                        place((sym["st_shndx"], addend), original)
+                    else:
+                        place((sym["st_shndx"], 0 if is_section else sym["st_value"]),
+                              (original - addend) & 0xFFFFFFFF, is_section)
                 else:  # data this function defines itself (a string, a table): the original's copy is at `original`
                     place((sym["st_shndx"], addend + (0 if is_section else sym["st_value"])), original)
                 code[at:at + 4] = tcode[at:at + 4]
+            elif rtype in (R_ARM_THM_JUMP24, R_ARM_THM_JUMP19) and target.thumb2:
+                from .arm_relocs import thumb_jump
+                thumb_jump(code, at, pc, target, sname, symbols, problem, conditional=rtype == R_ARM_THM_JUMP19)
             elif rtype in (R_ARM_THM_CALL,):
-                dest = thumb_bl_dest(tcode, at, pc)
+                decode = thumb2_bl_dest if target.thumb2 else thumb_bl_dest
+                dest = decode(tcode, at, pc)
+                original_dest = dest
+                if target.image is not None and dest is not None:
+                    dest = target.image.through_veneer(dest)
                 base = symbols.resolve(sname)
+                if target.image is not None:
+                    choices = target.image.destinations(sname, symbols)
+                    base = next((v for v in choices if dest is not None and (v & ~1) == (dest & ~1)), base)
                 if base is None:
                     problem(f"`{sname}` is not a known function. Call it by the name the assembly shows (like "
                             f"sub_08001234), or give that address this name first with rename_symbol.")
                     continue
-                if dest is None or (dest & ~1) != (base & ~1):
+                addend = decode(bytes(code), at, 0) if target.thumb2 else 0
+                if addend is not None and addend & 0x80000000:
+                    addend -= 1 << 32
+                if dest is None or addend is None or (dest & ~1) != ((base + addend) & 0xFFFFFFFE):
                     problem(f"you call {sname} where the original calls "
                             f"{symbols.label(dest) if dest is not None else 'something else'}")
                     continue
-                code[at:at + 4] = tcode[at:at + 4]
+                if target.thumb2:
+                    # Only displacement bits belong to the linker. BL versus BLX and all opcode bits must agree.
+                    mask = 0x2FFF07FF
+                    mine = int.from_bytes(code[at:at + 4], "little")
+                    original = int.from_bytes(tcode[at:at + 4], "little")
+                    if target.image is not None and original_dest == dest:
+                        # AAELF32 permits BL/BLX interworking relaxation for a known destination mode.
+                        mine = (mine | (1 << 28)) if base & 1 else (mine & ~(1 << 28))
+                    code[at:at + 4] = ((mine & ~mask) | (original & mask)).to_bytes(4, "little")
+                else:
+                    code[at:at + 4] = tcode[at:at + 4]
             elif rtype in (R_ARM_PC24, R_ARM_CALL, R_ARM_JUMP24):
                 dest = arm_b_dest(tcode, at, pc)
+                original_dest = dest
+                if target.image is not None and dest is not None:
+                    dest = target.image.through_veneer(dest)
                 base = symbols.resolve(sname)
-                if base is None or dest is None or (dest & ~1) != (base & ~1):
+                if target.image is not None:
+                    choices = target.image.destinations(sname, symbols)
+                    base = next((v for v in choices if dest is not None and (v & ~1) == (dest & ~1)), base)
+                addend = arm_b_dest(bytes(code), at, 0) if target.thumb2 else 0
+                if addend is not None and addend & 0x80000000:
+                    addend -= 1 << 32
+                if base is None or dest is None or addend is None or (dest & ~1) != ((base + addend) & 0xFFFFFFFE):
                     problem(f"you branch to {sname} where the original goes to "
                             f"{symbols.label(dest) if dest is not None else 'something else'}")
                     continue
-                code[at:at + 4] = tcode[at:at + 4]
+                if target.thumb2:
+                    mine = int.from_bytes(code[at:at + 4], "little")
+                    original = int.from_bytes(tcode[at:at + 4], "little")
+                    if rtype == R_ARM_CALL and target.image is not None and original_dest == dest:
+                        if mine & 0xFF000000 == 0xEB000000 and base & 1:
+                            mine = (mine & 0xFFFFFF) | 0xFA000000 | ((original_dest & 2) << 23)
+                        elif mine & 0xFE000000 == 0xFA000000 and not base & 1:
+                            mine = (mine & 0xFFFFFF) | 0xEB000000
+                    code[at:at + 4] = ((mine & 0xFF000000) | (original & 0xFFFFFF)).to_bytes(4, "little")
+                else:
+                    code[at:at + 4] = tcode[at:at + 4]
             else:
                 problem(f"relocation type {rtype} isn't supported yet")
 
-    _verify_own(elf, symtab_all, name, shndx, start, target, symbols, read, own, problem)
+    if target.image is not None:
+        from .arm_data import verify
+
+        verify(elf, (shndx, start, start + size), target, symbols, own, whole, commons, problem)
+    else:
+        _verify_own(elf, symtab_all, name, shndx, start, target, symbols, read, own, problem)
     placements: dict[str, dict[int, int]] = {}
     for (sec_idx, offset), original in own.items():
         placements.setdefault(elf.get_section(sec_idx).name, {})[offset] = original
@@ -349,7 +447,8 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
                 read, own: dict, problem) -> None:
     """The data the candidate defines itself must be the original's: placed where the original's code points, each
     datum compared up to the next one (after every place is known), pointers inside it (a table of strings)
-    followed to where the original's pointers point."""
+    followed to where the original's pointers point. (A linked ELF says more, its symbols' sizes and its loader's
+    relocations: arm_data.py judges its data.)"""
     data_relocs: dict[int, list] = {}
 
     def relocs_in(sec_idx: int) -> list:
@@ -409,12 +508,17 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
         sec = elf.get_section(sec_idx)
         mine = bytearray(sec.data()[off:off + length])
         if not mine:
+            problem(f"your data at {sec.name}+0x{off:X} is outside its section")
             continue
         unplaced = False
         for at, rtype, s in relocs_in(sec_idx):
             at -= off
-            if rtype != R_ARM_ABS32 or not 0 <= at <= length - 4:
+            if not 0 <= at <= length - 4:
                 continue
+            if rtype != R_ARM_ABS32:
+                problem(f"relocation type {rtype} inside your data cannot be verified yet")
+                unplaced = True
+                break
             dest, key = pointee(s, int.from_bytes(mine[at:at + 4], "little"))
             if key is not None:
                 dest = own.get(key)
@@ -430,7 +534,10 @@ def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, t
             continue
         n = significant(bytes(mine), addr, None, next_start)
         rom = read(addr, n)
-        if rom is not None and rom != bytes(mine[:n]):
+        if rom is None or len(rom) != n:
+            problem(f"the original data at 0x{addr:08X} cannot be read, so this candidate cannot be verified")
+            continue
+        if rom != bytes(mine[:n]):
             problem(f"your {sec.name} data at +0x{off:X} differs from the original's at 0x{addr:08X} "
                     f"({symbols.label(addr)}): yours {bytes(mine[:min(n, 24)]).hex(' ')}"
                     f"{'…' if n > 24 else ''}, original {rom[:24].hex(' ')}{'…' if n > 24 else ''}")
