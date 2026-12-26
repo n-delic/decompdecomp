@@ -244,8 +244,9 @@ different build, which is planned.
   gets a driver skeleton in `harness/`, and once its `HarnessEntry` is written the unit compiles with /GL and links
   with /LTCG, as Xbox LTCG games do; until then it builds plain). One built mostly with /GL is refused, with why, if
   you say it wasn't. Visual C++ 2017 (32- and 64-bit) runs through wine on Linux and macOS, which you
-  install. decompdecomp never removes or gets around DRM. A game that keeps code in DLLs of its own comes with them when
-  you give its path (the game's folder, or its .exe; a dropped file comes alone): each DLL is a program of the project,
+  install, and so does the linker of a 2010 game built with /GL. decompdecomp never removes or gets around DRM. A game
+  that keeps code in DLLs of its own comes with them when you give its path (the game's folder, or its .exe; a dropped
+  file comes alone): each DLL is a program of the project,
   with its source files in `src/auto/<its name>/`, its exports' names and its own Visual C++. The C runtime, DirectX
   wrappers, middleware (Miles, Bink, FMOD...), copy protection, ASI plugins and DLLs built long after the game (mods)
   are left out, and the import's log says which and why. [VISUAL-CPP.md](VISUAL-CPP.md) lists the Visual C++ builds
@@ -267,7 +268,8 @@ classes and methods, and decompdecomp changes the C++ names back to the names of
 C. Public decomps use the language of their project.
 
 **Proprietary compilers** (IDO, CodeWarrior, Visual C++) install only after you accept them. Heavy tools operate
-with a memory limit. Visual C++ 2017 needs wine on Linux and macOS (installing it says how to get wine).
+with a memory limit. Visual C++ 2017, and 2010's linker for games built with /GL, need wine on Linux and macOS
+(installing 2017 says how to get wine).
 
 ## The export
 
@@ -470,6 +472,6 @@ commit.
 [decomp-permuter](https://github.com/simonlindholm/decomp-permuter) rewrites near misses.
 The [decompals](https://github.com/decompals) and other period compilers build the code.
 [wibo](https://github.com/decompals/wibo) runs Visual C++ 6.0 to 2010 on Linux/macOS
-[wine](https://www.winehq.org/) runs Visual C++ 2017 (32- and 64-bit).
+[wine](https://www.winehq.org/) runs Visual C++ 2017 (32- and 64-bit), and 2010's linker for games built with /GL.
 Thank you to the decomp community for these tools.
 decompdecomp is not related to these projects.

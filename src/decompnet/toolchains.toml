@@ -786,17 +786,17 @@ platforms = ["windows-x86_64"]
 name = "wibo"
 kind = "tool"
 license = "MIT"
-source = "decompals/wibo 1.2.0"
+source = "decompals/wibo 1.3.0"
 description = "Runs the old Windows compilers many decomps need (Metrowerks, MSVC) on Linux and macOS."
 binary_name = "wibo"
 [[wibo.parts]]
-url = "https://github.com/decompals/wibo/releases/download/1.2.0/wibo-x86_64"
-sha256 = "13f86a2d618f0dbe67179d349625345eabf9b46450295cb4c904e49f6aff85af"
+url = "https://github.com/decompals/wibo/releases/download/1.3.0/wibo-x86_64"
+sha256 = "450e321223362a4c09ddc8606f9d6a5722965c290661be20012a4933740dd3c3"
 binary = "wibo"
 platforms = ["linux-x86_64"]
 [[wibo.parts]]
-url = "https://github.com/decompals/wibo/releases/download/1.2.0/wibo-macos"
-sha256 = "2b3000ef6a7a490c24ccd71967735ae0005e218922e51806cca1b8d77fd3cf7c"
+url = "https://github.com/decompals/wibo/releases/download/1.3.0/wibo-macos"
+sha256 = "2fc6f818520bc722cddac353c4b5d4c6fa6d5650417299fed2def3831e05ed89"
 binary = "wibo"
 platforms = ["macos-x86_64", "macos-arm64"]
 rosetta = true

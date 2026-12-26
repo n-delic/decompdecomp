@@ -236,8 +236,8 @@ Example: PC has Visual C++ 6.0 to 2010, and you want Visual C++ 2012 (11.0).
    there. One wibo can't run goes in a pack marked `wine = true`, run through the user's wine (`wine.py`): the pack
    decides, not the version number, so a 2012-2013 pack can be either (the app tells the build which packs in
    `$DECOMPNET_WINE_PACKS`; a project's `configure.py` run by hand sends 2015 and newer to wine). wibo stops at the
-   first Windows function it doesn't have and names it (2010's compiler needed `msvcp100.dll` beside it; 2005's and
-   later linkers stop at `lstrcmpiW` in wibo 1.2.0). A Linux compiler needs nothing; a 32-bit one may need
+   first Windows function it doesn't have and names it (2010's compiler needed `msvcp100.dll` beside it; 2010's
+   linker stops at `EnumSystemLocalesEx` when it links /GL objects). A Linux compiler needs nothing; a 32-bit one may need
    `requires = ["runtime-i386"]`.
 4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. The app names it by its product
    (`pack_name` in `kits/visualcpp.py`), so its version must be in `VISUAL_STUDIO` there, or in `PACK_VERSIONS` when a

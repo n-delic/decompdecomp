@@ -204,9 +204,9 @@ class WindowsPC(Console):
     def build_env(self) -> dict[str, str]:
         """Where wine and the app's prefix are, which tools/compile.py reads when a Visual C++ 2015+ file builds: read
         then, not written into build.ninja, so a project configured before the pack or wine was installed builds such
-        a file as soon as they are, and an older configure.py is never given an argument it doesn't know. Always, as
-        for an Xbox game's builds: a game built with /GL links through Visual C++'s own linker, which runs under wine
-        (tools/ltcg.py), whether or not an installed pack needs wine to compile."""
+        a file as soon as they are, and an older configure.py is never given an argument it doesn't know. Always,
+        whether or not an installed pack needs wine to compile: a game built with 2010's /GL compiles under wibo but
+        links through wine (tools/ltcg.py)."""
         from ... import wine
 
         return wine.build_env(always=True)

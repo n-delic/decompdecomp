@@ -55,7 +55,7 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
                 "Choose a locally supported compiler or use this kit on Linux.")
         if linux and not (ok := wsl.status())[0]:
             raise toolchains.ToolchainError(f"{tc.name} is a Linux program: on Windows it runs in WSL 2. {ok[1]}")
-        dirs = ((own.root, *(toolchains.require(d, linux) for d in tc.requires)) if own
+        dirs = ((own.root, *(toolchains.require_for_compiler(d, linux) for d in tc.requires)) if own
                 else toolchains.runtime_dirs(tc.id))
         try:
             where_tools = (linuxvm.prepare_tools(dirs) if vm else

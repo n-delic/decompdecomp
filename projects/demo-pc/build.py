@@ -12,8 +12,8 @@ off Windows; a 14.16 build needs only `msvc2015` (and wine off Windows).
     uv run python projects/demo-pc/build.py 6.0 --pdb  ->  build/pdb/demoquest.exe + demoquest.pdb (its debug symbols)
 
 With a version of the `msvc2005` pack (8.0, 8.0SP1, 9.0, 9.0SP1, 10.0, 10.0SP1) it's Demo Quest as a game of 2005-2012:
-compiled by that Visual C++, linked by 6.0's linker all the same. wibo runs 2005's and later linkers only up to their
-first lstrcmpiW (wibo 1.2.0; their compilers run), and the program's Rich header names the compiler of every file
+compiled by that Visual C++, linked by 6.0's linker all the same (when this was written wibo couldn't run 2005's and
+later linkers; 1.3.0 can), and the program's Rich header names the compiler of every file
 whichever linker wrote it, which is what the import reads.
 
 The linker's map is symbols.map, not demoquest.map: the import reads a map named like the program as the game's
@@ -29,8 +29,8 @@ Every function that calls another or touches the stack has its .pdata entry (its
 as x64 programs have; the leaf functions have none.
 
 --pdb builds it as a game that shipped its program database: compiled with /Zi, linked with /DEBUG (a PDB 2.0, as
-Visual C++ 6.0 wrote them). Only 6.0's: under wibo 1.2.0, 7.1's linker stops at lstrcmpiA with /DEBUG, and 2005's and
-later compilers at NdrClientCall2 with /Zi (their PDB server), so MSF 7.00 PDBs are tests/test_pc_debug.py's own.
+Visual C++ 6.0 wrote them). Only 6.0's: under wibo, 7.1's linker fails with /DEBUG, and 2005's and
+later stop at NdrClientCall2 (their PDB server), so MSF 7.00 PDBs are tests/test_pc_debug.py's own.
 
     uv run python projects/demo-pc/build.py dll    ->  build/dll/demoquest.exe and build/dll/demoquest.dll
 

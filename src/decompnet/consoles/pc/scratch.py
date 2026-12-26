@@ -3551,7 +3551,7 @@ def module_rows(ghidra, module: Path, moved: int) -> list[dict]:
 
 def _run(cmd: list[str], root: Path, what: str, log, platform: str = "pc") -> None:
     """A step of the import's, before the project's manifest names its console (`platform`: what its builds need,
-    Console.build_env: an Xbox game's link-time code generation runs Visual C++'s linker through wine)."""
+    Console.build_env: 2010's link-time code generation runs Visual C++'s linker through wine)."""
     ok, tail = ForkProject(root).run(cmd, log=log, timeout=TOOL_SECONDS, platform=platform)
     if not ok:
         raise ForkError(f"{what} failed:\n{tail[-ERROR_TAIL:]}")

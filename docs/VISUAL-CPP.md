@@ -66,7 +66,8 @@ Pack, and 9782 SP6.
 
 `src/decompnet/toolchains.toml` pins where each one comes from, with its checksum.
 
-The packs up to 2010 run through wibo on Linux and macOS. wibo can't run Visual C++ 2017, so its pack runs through
+The packs up to 2010 run through wibo on Linux and macOS, and so do the linkers of .NET 2002 to 2008 for games built
+with `/GL`; 2010's linker needs wine for such a game. wibo can't run Visual C++ 2017, so its pack runs through
 wine there, which you install yourself; installing the pack says how. Windows runs every pack natively. The 2017 pack
 also brings the Windows 10 SDK it was used with (10.0.17763). The pack's id is `msvc2015` because 2015 is to join it,
 as each pack is named after the first version it holds.
