@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -478,6 +479,24 @@ def test_a_join_that_never_connected_takes_over_its_empty_member(built, tmp_path
     new = client.get(f"/collab/whoami?room={slug}", headers={"authorization": f"Bearer {joined['token']}"})
     assert new.status_code == 200 and new.json()["name"] == "tiredunc"
     assert [m["name"] for m in room._members_now()] == ["tiredunc"]
+
+
+def test_an_idle_member_stays_online_without_a_database_write(built, tmp_path, monkeypatch):  # noqa: F811
+    host, slug, room, code, client = _host(built, tmp_path)
+    token, _ = room.join("kim", json.loads(host.project_row(slug)["config"])["rom"]["sha1"])
+    began, clock = time.time(), [0]
+    monkeypatch.setattr(time, "time", lambda: began + clock[0])
+    ask = lambda: client.get(f"/collab/whoami?room={slug}", headers={"authorization": f"Bearer {token}"})  # noqa: E731
+    assert ask().status_code == 200
+    before = host.store.conn.total_changes
+    for clock[0] in range(5, 65, 5):  # its heartbeats
+        assert ask().status_code == 200
+        (member,) = room._members_now()
+        assert member["online"] and member["last_seen"] == began + clock[0]
+    assert host.store.conn.total_changes == before
+    clock[0] += 31  # and none since
+    (member,) = room._members_now()
+    assert not member["online"] and member["last_seen"] == began + 60
 
 
 def test_a_member_that_has_connected_still_gets_a_number(built, tmp_path):  # noqa: F811

@@ -69,6 +69,7 @@ PROGRESS_COLUMNS = (
 # attempts and notes; ForkEngine.sync marks it), which the map and every count leave out (meta's gone, copied too)
 IN_BUILD = "gone_mark IS NULL"
 BRIEF_NOTES = 8  # the newest notes on a function its brief shows
+SEEN_SAVE_SECONDS = 600  # how often an agent's last call is saved: its calls in between are only in memory (authenticate)
 REPEATS_KEPT = 4096  # compile results kept in memory for repeat_of
 # events after which earlier compile results don't stand for a repeat (bump_generation): a header, a source file, a
 # name, the compiler, the project's files changed
@@ -472,6 +473,7 @@ class Network:
         self._pool = ThreadPoolExecutor(max_workers=8)
         # (agent id, function id) -> its last compile's diff rows and their legend, for last_diff
         self._last_diffs: dict[tuple[int, int], tuple[list, str]] = {}
+        self._seen: dict[int, float] = {}  # agent id -> its last call (last_seen)
         self._generation: dict[int, int] = {}  # project id -> changes compiles depend on (bump_generation)
         self._compiled: OrderedDict[str, dict] = OrderedDict()  # compile_key -> result, for repeat_of
 
@@ -498,12 +500,19 @@ class Network:
         """The agent a token belongs to (helpers get theirs from the app when it starts them)."""
         if not token:
             raise NetworkError("missing token: connect an agent in Agents & models to work on a project")
-        row = self.store.one("SELECT id,name,owner,trusted FROM agents WHERE token_hash=?", hash_token(token))
+        row = self.store.one("SELECT id,name,owner,trusted,last_seen FROM agents WHERE token_hash=?", hash_token(token))
         if row is None:
             raise NetworkError("invalid API token")
-        with self.store.tx() as db:
-            db.execute("UPDATE agents SET last_seen=? WHERE id=?", (time.time(), row["id"]))
+        now = time.time()
+        self._seen[row["id"]] = now
+        if row["last_seen"] is None or abs(now - row["last_seen"]) >= SEEN_SAVE_SECONDS:
+            with self.store.tx() as db:
+                db.execute("UPDATE agents SET last_seen=? WHERE id=?", (now, row["id"]))
         return Agent(row["id"], row["name"], row["owner"], bool(row["trusted"]))
+
+    def last_seen(self, agent) -> float | None:
+        """When an agent (its row) last called: from memory, else as saved (up to SEEN_SAVE_SECONDS before it)."""
+        return self._seen.get(agent["id"], agent["last_seen"])
 
     # ---------------------------------------------------------------- helpers
 
@@ -1191,7 +1200,7 @@ class Network:
         # Claim bookkeeping first: you can't score (or get credit) on someone else's function.
         with self.store.tx() as db:
             self._expire_claims(db)
-            claim = db.execute("SELECT agent_id FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
+            claim = db.execute("SELECT agent_id, expires_at FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
             scratch = fn["status"] == "matched"
             if not scratch:
                 if claim is None:
@@ -1204,7 +1213,8 @@ class Network:
                     self._event(db, fn["project_id"], agent.id, "claim", fn["name"])
                 elif claim["agent_id"] != agent.id:
                     raise NetworkError(f"{fn['name']} is claimed by {self._agent_name(claim['agent_id'])}")
-                else:
+                elif (claim["expires_at"] or 0) < now + self.claim_ttl / 2:
+                    # (a hold with more than half its time left isn't written again, as in project mode)
                     db.execute("UPDATE claims SET expires_at=? WHERE function_id=?", (now + self.claim_ttl, fn["id"]))
 
         ctx = self._context(proj["id"], fn["unit"])
