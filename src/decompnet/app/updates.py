@@ -49,6 +49,8 @@ def installed() -> dict:
         # main is the release line: installed from a checkout of it, every commit (a website edit too) was offered
         # as an update; it updates on releases, as an install from the installer does
         data = {**data, "channel": "release", "branch": "", "commit": ""}
+    if data.get("repo") == "n-delic/decompdecomp":  # moved to the decompteam organization
+        data["repo"] = REPO
     data.setdefault("repo", REPO)
     data["version"] = __version__
     return data
