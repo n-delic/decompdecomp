@@ -248,6 +248,7 @@ class ImportMixin:
                     old_functions, gone, old_names = {}, {}, {}
                 else:
                     pid = reimport["id"]
+                    self.store.save_tries()  # (their functions may go, and ids are reused)
                     rows = db.execute("SELECT * FROM functions WHERE project_id=?", (pid,)).fetchall()
                     # by address first: a function renamed since (rename_symbol, polishing) has its old name nowhere
                     # in the new split, and paired by name it lost its matched C

@@ -30,7 +30,7 @@ def preview_rows(net):
 
 def counted(net):
     """Batches of recipes counted against claims: one for each that kept nothing (#286's compile limit)."""
-    return net.store.one("SELECT COUNT(*) n FROM attempts WHERE via='try_recipes'")['n']
+    return net.store.one("SELECT COUNT(*) n FROM attempts WHERE via='try_recipes'", tries=True)['n']
 
 
 def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbors(ps4_demo):  # noqa: F811 fixture

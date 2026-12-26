@@ -908,6 +908,10 @@ class Manager:
         except Exception:  # the app quits anyway
             log.exception("saving the tool call counts while quitting failed")
         try:
+            self.net.store.save_tries()
+        except Exception:  # the app quits anyway
+            log.exception("saving the last tries while quitting failed")
+        try:
             self.on_stop()
         except Exception:  # the app quits anyway
             log.exception("closing rooms while quitting failed")
@@ -994,7 +998,7 @@ class Manager:
         later on the same function, again and again, until the user's quota ran out."""
         row = self.net.store.one(
             "SELECT (SELECT COUNT(*) FROM attempts WHERE agent_id=?) + (SELECT COUNT(*) FROM events WHERE agent_id=? "
-            "AND kind != 'release_pushed') AS n", agent_id, agent_id)
+            "AND kind != 'release_pushed') AS n", agent_id, agent_id, tries=True)
         return row["n"]
 
     def _left(self, slug: str, task: str = "") -> int:
@@ -1251,7 +1255,7 @@ class Manager:
     def _session_end(self, s: Session, row: int, agent, began: float, outcome: str) -> None:
         """What a session did and spent, on its row: to compare models on cost per match."""
         compiles = self.net.store.one("SELECT COUNT(*) AS n FROM attempts WHERE agent_id=? AND created_at>=?",
-                                      agent.id, began)["n"]
+                                      agent.id, began, tries=True)["n"]
         matches = self.net.store.one("SELECT COUNT(*) AS n FROM events WHERE agent_id=? AND kind='match' AND "
                                      "created_at>=?", agent.id, began)["n"]
         u = s.usage

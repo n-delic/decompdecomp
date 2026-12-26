@@ -4,6 +4,7 @@ agents on two games made every GUI request wait behind the others (the GUI's pol
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -261,6 +262,14 @@ SYNCHRONOUS = "NORMAL"
 IN_MEMORY = ":memory:"  # a database only its own connection sees: reads go through the writer's connection
 
 
+TRY_COLUMNS = ("id", "function_id", "agent_id", "score", "compiled", "context_version", "source", "created_at", "via")
+# A query's `attempts` with the tries in memory (one and all, tries=True). Every row saved comes after the tries before
+# it (Network._record), so one in memory with an id up to the last saved was saved meanwhile, and isn't counted twice.
+WITH_UNSAVED = (f"WITH attempts AS (SELECT {', '.join(TRY_COLUMNS)} FROM main.attempts UNION ALL SELECT "
+                f"{', '.join(f"json_extract(value, '$[{i}]')" for i in range(len(TRY_COLUMNS)))} FROM json_each(?) "
+                "WHERE json_extract(value, '$[0]') > (SELECT COALESCE(MAX(id), 0) FROM main.attempts)) ")
+
+
 ANALYSIS_LIMIT = 400  # rows PRAGMA optimize reads per index: enough for the planner, quick on a big database
 
 
@@ -357,6 +366,8 @@ class Store:
         # what the last run left in the log goes into the database now, and the log starts empty
         self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         self.lock = threading.RLock()
+        self.unsaved: list[tuple] = []  # tries that gained nothing, as TRY_COLUMNS, oldest first (keep_try)
+        self._saving = 0  # how many of them the open transaction saves
         self._local = threading.local()  # per thread: its reading connection, and whether it's inside tx()
 
     def optimize(self) -> None:
@@ -373,6 +384,7 @@ class Store:
                 yield self.conn
                 return
             self.conn.execute("BEGIN IMMEDIATE")
+            self._saving = 0
             self._local.in_tx = True
             try:
                 yield self.conn
@@ -382,6 +394,44 @@ class Store:
             finally:
                 self._local.in_tx = False
             self.conn.execute("COMMIT")
+            del self.unsaved[:self._saving]
+
+    def keep_try(self, *values) -> None:
+        """A try that gained nothing (TRY_COLUMNS after the id), kept in memory until save_tries: a row for each cost
+        five pages of the database, 20 KB, however small its C. A crash loses the ones not saved yet."""
+        json.dumps(values, ensure_ascii=False).encode()  # text SQLite would refuse fails here, not at every save after
+        with self.lock:
+            last = self.unsaved[-1][0] if self.unsaved else 0
+            saved = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM attempts").fetchone()[0]
+            self.unsaved.append((max(last, saved) + 1, *values))
+
+    def save_tries(self) -> None:
+        """Write the tries in memory. Inside tx(), they are saved, or stay in memory, with the rest of it."""
+        if not self.unsaved:
+            return
+        with self.tx() as db:
+            rows = self.unsaved[self._saving:]
+            db.executemany(f"INSERT INTO attempts({', '.join(TRY_COLUMNS)}) "
+                           f"VALUES({', '.join('?' * len(TRY_COLUMNS))})", rows)
+            db.executemany("UPDATE functions SET attempts=attempts+?, last_checked=? WHERE id=?",
+                           [(n, last, fid) for fid, (n, last) in self._per_function(rows).items()])
+            self._saving = len(self.unsaved)
+
+    def unsaved_counts(self) -> dict[int, tuple[int, float]]:
+        """For functions.attempts and last_checked: function id -> its tries in memory, and when the last was."""
+        return self._per_function(list(self.unsaved))
+
+    def counted(self, row) -> dict:
+        """A functions row (its id and attempts among its columns) with its tries in memory counted."""
+        return dict(row) | {"attempts": (row["attempts"] or 0) + self.unsaved_counts().get(row["id"], (0,))[0]}
+
+    @staticmethod
+    def _per_function(rows: list[tuple]) -> dict[int, tuple[int, float]]:
+        out: dict[int, tuple[int, float]] = {}
+        for row in rows:
+            fid, at = row[TRY_COLUMNS.index("function_id")], row[TRY_COLUMNS.index("created_at")]
+            out[fid] = (out.get(fid, (0, 0))[0] + 1, at)
+        return out
 
     def _reader(self) -> sqlite3.Connection | None:
         """This thread's own connection for reading, or None: inside tx() (a read there must see what the transaction
@@ -408,8 +458,13 @@ class Store:
         finally:
             cur.close()  # an open statement would hold its snapshot, and the log could never be checkpointed
 
-    def one(self, sql: str, *args) -> sqlite3.Row | None:
-        return self._read(sql, args, single=True)
+    def _with_unsaved(self, sql: str, args: tuple) -> tuple[str, tuple]:
+        rows = list(self.unsaved)
+        return (WITH_UNSAVED + sql, (json.dumps(rows), *args)) if rows else (sql, args)
 
-    def all(self, sql: str, *args) -> list[sqlite3.Row]:
-        return self._read(sql, args, single=False)
+    def one(self, sql: str, *args, tries: bool = False) -> sqlite3.Row | None:
+        """`tries`: a query of `attempts` sees the tries in memory too (keep_try)."""
+        return self._read(*(self._with_unsaved(sql, args) if tries else (sql, args)), single=True)
+
+    def all(self, sql: str, *args, tries: bool = False) -> list[sqlite3.Row]:
+        return self._read(*(self._with_unsaved(sql, args) if tries else (sql, args)), single=False)
