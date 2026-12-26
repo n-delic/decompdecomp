@@ -404,6 +404,17 @@ def test_pieces_of_functions_are_set_aside_and_whole_functions_are_not():
     assert arm.asm_reason(words(0xE8BD8010)) is None  # its mode unknown: not judged
 
 
+def test_thumb_padding_before_the_literal_pool_is_not_a_read_of_r8():
+    """A Thumb function ending off a 4-byte boundary gets `mov r8, r8` (0x46C0) to align its pool: not a use of r8."""
+    from decompnet.arch import arm
+
+    halves = lambda *hs: b"".join(h.to_bytes(2, "little") for h in hs)  # noqa: E731
+    # push {r3, lr}; bl g; ldr r0, [pc, #8]; ldr r0, [r0]; adds r0, #1; pop {r3, pc}; mov r8, r8; .word
+    padded = halves(0xB508, 0xF000, 0xF800, 0x4802, 0x6800, 0x3001, 0xBD08, 0x46C0) + bytes([0, 0, 0, 2])
+    assert arm.asm_reason(padded, thumb=True) is None
+    assert "reads r8" in arm.asm_reason(halves(0x4640, 0x4770), thumb=True)  # mov r0, r8; bx lr
+
+
 BASE = 0x02100000
 
 

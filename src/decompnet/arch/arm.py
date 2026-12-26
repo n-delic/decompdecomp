@@ -132,8 +132,8 @@ def piece(code: bytes, thumb: bool) -> str | None:
                 pool |= {at, at + 2}
     saved, ready, ended = False, set(), False  # pushed anything; the caller's registers saved or set; returned
     for i in ins:
-        if i.address in pool:
-            continue
+        if i.address in pool or (thumb and int.from_bytes(i.bytes, "little") in THUMB_NOPS):
+            continue  # the pool's words, or the nop the compiler pads before the pool (mov r8, r8: no read of r8)
         name, ops, always = i.mnemonic, i.op_str, i.cc in (capstone.arm.ARM_CC_AL, capstone.arm.ARM_CC_INVALID)
         if name.startswith("ldr") and ops.startswith("pc, [pc, r"):
             break  # a table of addresses follows: not instructions
