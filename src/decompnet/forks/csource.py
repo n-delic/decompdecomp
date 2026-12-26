@@ -157,6 +157,18 @@ def replace(text: str, name: str, code: str) -> str:
     return text[:span[0]] + code + text[span[1]:]
 
 
+def without(text: str, names) -> str:
+    """`text` with the file-scope definitions of `names` (and any attached leading comments) removed, leaving
+    #pragma lines intact."""
+    for name in names:
+        span = find(text, name)
+        if span and at_file_scope(text, span[0]):
+            lo = comment_above(text, span[0])
+            hi = span[1]
+            text = text[:lo] + text[hi:]
+    return text
+
+
 # ---- which `#if` branch the build leaves out
 # An x86 game's agents kept drafts inside `#if defined(SOME_FLAG)` blocks no build defines: the brief showed them as
 # the function's current source, every compile replaced them there, and the judge scored other code.

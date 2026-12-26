@@ -17,11 +17,15 @@ import json
 import re
 import shutil
 import subprocess
+from io import BytesIO
 from pathlib import Path
 
 import yaml
+from elftools.elf.elffile import ELFFile
 
 from .. import toolchains
+from ..elfobj import _function_symbols, unmangle
+from ..forks import csource
 from ..hostenv import NO_WINDOW, console_python
 from ..limits import capped
 from ..project import compiler_for
@@ -48,6 +52,12 @@ def exported_source(prelude: str, include: str, source: str) -> str:
     name (common.h), so their #include "context.h" names that instead (#4: Champions of Norrath's export stopped
     at "context.h: No such file or directory"). Including it twice is what the judge compiled too."""
     return f'{prelude}#include "{include}"\n\n{CONTEXT_INCLUDE.sub(f"#include \"{include}\"", source.strip())}\n'
+
+
+def _defined_functions(obj: bytes, syms) -> list[str]:
+    """Every function defined in a compiled object, with C++ names turned back into the game's."""
+    obj = unmangle(obj, lambda n: n in syms.by_name or bool(AUTO_NAME.match(n)))
+    return list(_function_symbols(ELFFile(BytesIO(obj))))
 
 
 def _first_address(path: Path) -> tuple[int | None, int | None]:
@@ -157,7 +167,8 @@ def export_rom(net, slug: str, out: Path, console, log=print) -> dict:
                           "asm": path.relative_to(out).as_posix()})
     functions.sort(key=lambda f: f["vram"])
 
-    objects, private, as_fallback = [], [], []
+    syms = net.symbols(proj["id"])
+    objects, private, as_fallback, exported_sources = [], [], [], {}
     for f in functions:
         row = rows.get(f["vram"])
         f["obj_asm"] = f"build/{Path(f['asm']).with_suffix('.o').as_posix()}"
@@ -166,12 +177,27 @@ def export_rom(net, slug: str, out: Path, console, log=print) -> dict:
             continue
         unit = net._effective_unit(row, units)
         hdr = net._context(proj["id"], unit)["header"]
-        compiled = net._compile(proj, hdr, row["matched_source"], row)
+        source = row["matched_source"]
+        compiled = net._compile(proj, hdr, source, row)
         if not compiled.ok:
             as_fallback.append((f["name"], "doesn't compile any more"))
             f["kind"] = "asm"
             continue
-        linked = match.link(compiled.obj, row["name"], net._rom_target(row), net.symbols(proj["id"]), net.reader(proj, row))
+        extra = [n for n in _defined_functions(compiled.obj, syms) if n != row["name"]]
+        if extra:
+            # Older batched matches saved every function in the batch as each one's source (#420): drop the other
+            # definitions and verify this function still compiles and matches on its own.
+            trimmed = csource.without(source, extra)
+            if trimmed != source:
+                alone = net._compile(proj, hdr, trimmed, row)
+                if alone.ok:
+                    source, compiled = trimmed, alone
+                    extra = [n for n in _defined_functions(compiled.obj, syms) if n != row["name"]]
+        if extra:
+            as_fallback.append((f["name"], "defines other functions too"))
+            f["kind"] = "asm"
+            continue
+        linked = match.link(compiled.obj, row["name"], net._rom_target(row), syms, net.reader(proj, row))
         if not linked.exact:
             as_fallback.append((f["name"], "no longer matches"))
             f["kind"] = "asm"
@@ -191,7 +217,8 @@ def export_rom(net, slug: str, out: Path, console, log=print) -> dict:
         src.parent.mkdir(parents=True, exist_ok=True)
         include = "common.h" if not unit else f"common_{unit}.h"
         prelude = toolchains.get(compiler_for(cfg, row["vram"])["toolchain"]).prelude
-        src.write_text(exported_source(prelude, include, row["matched_source"]), encoding="utf-8")
+        src.write_text(exported_source(prelude, include, source), encoding="utf-8")
+        exported_sources[f["vram"]] = source
         f["kind"] = "c"
         f["src"] = src.relative_to(out).as_posix()
         f["obj"] = f"build/src/{f['seg']}/{f['name']}.o"
@@ -248,7 +275,6 @@ def export_rom(net, slug: str, out: Path, console, log=print) -> dict:
             layout.append({"name": name, "kind": "code", "start": start, "end": seg["end"], "vram": vram,
                            "bss_vram": bss_vram, "bss_size": int(seg.get("bss_size") or 0),
                            "pieces": sorted(data, key=lambda d: d["vram"]), "bss": sorted(bss, key=lambda d: d["vram"])})
-    syms = net.symbols(proj["id"])
     absolute = {s.name: s.address for s in syms.by_name.values() if s.name not in defined}
     for auto in ("undefined_syms_auto.txt", "undefined_funcs_auto.txt"):
         p = out / auto
@@ -260,7 +286,7 @@ def export_rom(net, slug: str, out: Path, console, log=print) -> dict:
     # from the name (SymbolTable.resolve), and so does the link
     for f in functions:
         if f["kind"] == "c":
-            for word in set(re.findall(r"\b[A-Za-z]\w*_[0-9A-Fa-f]{1,8}\b", rows[f["vram"]]["matched_source"])):
+            for word in set(re.findall(r"\b[A-Za-z]\w*_[0-9A-Fa-f]{1,8}\b", exported_sources[f["vram"]])):
                 if (m := AUTO_NAME.match(word)) and word not in defined:
                     absolute.setdefault(word, int(m.group(1), 16))
     fn_json = []

@@ -18,8 +18,10 @@ import sys
 from pathlib import Path
 
 from ...arch import arm
+from ...forks import csource
 from ...limits import capped
 from ...project import compiler_for
+from ...rom.export import _defined_functions
 from ...rom.symbols import AUTO_NAME
 from .split import BASE
 
@@ -49,13 +51,13 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
         functions.append(f)
         if row["status"] != "matched" or not row["matched_source"]:
             continue
-        why = _check_c(net, proj, row, thumb, units, f)
+        source, why = _check_c(net, proj, row, thumb, units, syms)
         if why:
             fallback.append((row["name"], why))
             continue
         src = out / "src" / f"{row['name']}.c"
         src.parent.mkdir(exist_ok=True)
-        src.write_text(f'#include "common.h"\n\n{row["matched_source"].strip()}\n', encoding="utf-8")
+        src.write_text(f'#include "common.h"\n\n{source.strip()}\n', encoding="utf-8")
         f["c"] = src.relative_to(out).as_posix()
         if (own := compiler_for(cfg, row["vram"])) != cfg["compiler"]:
             f["compiler"] = own  # a function or range given another compiler (old_agbcc) or flags: built with them
@@ -88,16 +90,29 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
             "fallback": fallback, "log": (proc.stdout + proc.stderr)[-3000:]}
 
 
-def _check_c(net, proj, row, thumb: bool, units, f: dict) -> str | None:
-    """Why a matched function can't be C in the tree (None: it can), recording where its own data goes."""
+def _check_c(net, proj, row, thumb: bool, units, syms) -> tuple[str | None, str | None]:
+    """(source to export, why it can't be C) for a matched function, trimming extra definitions from old batches."""
+    source = row["matched_source"]
     if row["vram"] % 4:
-        return "it starts halfway a word, where agbcc never puts a function"
+        return None, "it starts halfway a word, where agbcc never puts a function"
     hdr = net._context(proj["id"], net._effective_unit(row, units))["header"]
-    if re.search(r"\bstatic\b[^;{]*\b" + re.escape(row["name"]) + r"\s*\(", row["matched_source"] or ""):
-        return "a static function: kept as assembly so its callers link to its Thumb symbol"
-    compiled = net._compile(proj, hdr, row["matched_source"], row)
+    if re.search(r"\bstatic\b[^;{]*\b" + re.escape(row["name"]) + r"\s*\(", source or ""):
+        return None, "a static function: kept as assembly so its callers link to its Thumb symbol"
+    compiled = net._compile(proj, hdr, source, row)
     if not compiled.ok:
-        return "doesn't compile any more"
+        return None, "doesn't compile any more"
+    extra = [n for n in _defined_functions(compiled.obj, syms) if n != row["name"]]
+    if extra:
+        # Older batched matches saved every function in the batch as each one's source (#420): drop the other
+        # definitions and verify this function still compiles and matches on its own.
+        trimmed = csource.without(source, extra)
+        if trimmed != source:
+            alone = net._compile(proj, hdr, trimmed, row)
+            if alone.ok:
+                source, compiled = trimmed, alone
+                extra = [n for n in _defined_functions(compiled.obj, syms) if n != row["name"]]
+    if extra:
+        return None, "defines other functions too"
     from io import BytesIO
 
     from elftools.elf.elffile import ELFFile
@@ -105,22 +120,22 @@ def _check_c(net, proj, row, thumb: bool, units, f: dict) -> str | None:
     symtab = ELFFile(BytesIO(compiled.obj)).get_section_by_name(".symtab")
     sym = next((s for s in symtab.iter_symbols() if s.name == row["name"]), None) if symtab else None
     if sym is not None and sym["st_info"]["bind"] == "STB_LOCAL":
-        return "a static function: kept as assembly so its callers link to its Thumb symbol"
+        return None, "a static function: kept as assembly so its callers link to its Thumb symbol"
     linked = arm.link(compiled.obj, row["name"], arm.ArmTarget(row["name"], row["vram"], row["target"], thumb),
-                      net.symbols(proj["id"]), net.reader(proj, row))
+                      syms, net.reader(proj, row))
     if not linked.exact:
-        return "no longer matches"
+        return None, "no longer matches"
     own = {}
     for section, offsets in linked.placements.items():
         base = {addr - off for off, addr in offsets.items()}
         if len(base) != 1:
-            return "its own data isn't laid out like the game's"
+            return None, "its own data isn't laid out like the game's"
         own[section] = base.pop()
     if own:
         # The tree places a matched function's code at its address; its own literal pool/table would overlap the
         # assembly bytes the rest of the ROM keeps there. Keep such a function as assembly for now (B5).
-        return "its own data (a literal pool or table) needs a section of its own"
-    return None
+        return None, "its own data (a literal pool or table) needs a section of its own"
+    return source, None
 
 
 def _docs(out: Path, title: str, matched: int, total: int, fallback) -> None:

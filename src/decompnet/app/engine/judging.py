@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ... import consoles, scoring
+from ...forks import csource
 from ...network import LIMIT_EXEMPT, MACHINE_AGENTS, WAITING, Agent, Network, NetworkError, compile_limit, stall_line
 from ...rom.symbols import SymbolTable
 from .common import _AUTO_TOKEN, BATCH_INSNS
@@ -92,8 +93,9 @@ class JudgeMixin:
         fork = self.fork_slug(project)
         head = (f"## CLAIMED {len(rows)} small functions: {', '.join(names)}\n"
                 f"Write all of them, then judge them in one call: compile_and_diff(function=\"{', '.join(names)}\", "
-                f"source=<all {len(rows)} definitions>). Each is judged on its own and saved as soon as it matches; "
-                "then fix what's left (one at a time is fine). release_function any you can't do.")
+                f"source=<all {len(rows)} definitions>). Each is judged on its own (the other definitions removed; "
+                "declare any you call) and saved as soon as it matches; then fix what's left (one at a time is fine). "
+                "release_function any you can't do.")
         briefs = [self.forks.brief(r, agent, "CLAIMED") if fork else self._brief(r, agent, "CLAIMED") for r in rows]
         return "\n\n---\n\n".join([head, *briefs])
 
@@ -113,13 +115,14 @@ class JudgeMixin:
         return rows
 
     def attempt_many(self, agent: Agent, names: list[str], source: str, project: str | None = None) -> str:
-        """compile_and_diff for several functions in one source: each judged on its own (a fork's, with the other
-        definitions taken out, as its file gets them one by one), in order."""
+        """compile_and_diff for several functions in one source: each judged on its own (with the other definitions
+        taken out, as its file gets them one by one), in order."""
         fork = self.fork_slug(project)
         out, matched = [], 0
         for name in names:
             try:
-                one = self.forks.one_definition(fork, source, name, [n for n in names if n != name]) if fork else source
+                others = [n for n in names if n != name]
+                one = self.forks.one_definition(fork, source, name, others) if fork else csource.without(source, others)
                 res = self.attempt(agent, name, one, project)
             except NetworkError as e:
                 res = {"text": f"❌ {e}", "matched": False}
