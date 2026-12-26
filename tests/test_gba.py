@@ -808,3 +808,88 @@ def test_the_permuter_uses_the_gcc_weights_for_agbcc():
 
     assert weight_family({"compiler": {"toolchain": "agbcc"}}, None, False) == "gcc"
     assert weight_family({"compiler": {"toolchain": "old_agbcc"}}, None, False) == "gcc"
+
+
+def test_export_gba_trims_extra_functions_and_falls_back(tmp_path, monkeypatch):
+    """#420: exporting an old GBA batch trims other definitions before compiling and writing src/<name>.c, and falls
+    back to assembly if another function still remains."""
+    from types import SimpleNamespace
+
+    from decompnet.arch import arm
+    from decompnet.consoles.gba import export as gba_export
+    from decompnet.rom.link import LinkResult
+    from decompnet.rom.symbols import SymbolTable
+
+    from .test_rom_jump_table import (
+        SHF_ALLOC,
+        SHF_EXECINSTR,
+        SHT_PROGBITS,
+        SHT_STRTAB,
+        SHT_SYMTAB,
+        STB_GLOBAL,
+        STT_FUNC,
+        _elf,
+        _symbols,
+    )
+
+    def make_obj(funcs: list[tuple[str, bytes]]) -> bytes:
+        code = bytearray()
+        entries = []
+        for name, body in funcs:
+            entries.append((name, len(code), len(body), STB_GLOBAL, STT_FUNC, 1))
+            code += body
+        symtab, strtab = _symbols("<", entries)
+        return _elf("<", [
+            (".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, bytes(code), 0, 0),
+            (".symtab", SHT_SYMTAB, 0, 0, symtab, 3, 1),
+            (".strtab", SHT_STRTAB, 0, 0, strtab, 0, 0),
+        ])
+
+    rom = tmp_path / "game.gba"
+    rom.write_bytes(b"\x00" * 0x200)
+    rows = [
+        {
+            "id": 1, "name": "func_08000100", "vram": 0x08000100, "target": b"\x70\x47",
+            "asm": "thumb_func_start func_08000100\n", "status": "matched",
+            "matched_source": "int func_08000100(void) { return 1; }\nint func_08000110(void) { return 2; }\n",
+        },
+        {
+            "id": 2, "name": "func_08000120", "vram": 0x08000120, "target": b"\x70\x47",
+            "asm": "thumb_func_start func_08000120\n", "status": "matched",
+            "matched_source": "static int helper(void) { return 1; }\nint func_08000120(void) { return helper(); }\n",
+        },
+    ]
+    proj = {"id": 1, "name": "Demo", "root": str(tmp_path)}
+    cfg = {"rom": {"file": "game.gba"}, "compiler": {"toolchain": "agbcc", "flags": ["-O2"]}}
+    net = SimpleNamespace(
+        _project=lambda slug: proj,
+        cfg=lambda p: cfg,
+        store=SimpleNamespace(all=lambda *a: rows),
+        symbols=lambda pid: SymbolTable({}),
+        _unit_contexts=lambda pid: {},
+        _effective_unit=lambda row, units: None,
+        _context=lambda pid, unit=None: {"header": ""},
+        reader=lambda p, row: None,
+        _compile=lambda p, hdr, src, row: (
+            SimpleNamespace(ok=False, obj=b"")
+            if row["name"] == "func_08000120" and "static int helper" not in src
+            else SimpleNamespace(
+                ok=True,
+                obj=make_obj(
+                    [(n, b"\x70\x47") for n in ("func_08000100", "func_08000110", "func_08000120") if f"int {n}(" in src]
+                    + ([("helper", b"\x70\x47")] if "static int helper" in src else [])
+                ),
+            )
+        ),
+    )
+    monkeypatch.setattr(arm, "link", lambda *a, **kw: LinkResult(object(), True, [], {}))
+    monkeypatch.setattr(gba_export.subprocess, "run",
+                        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="identical\n", stderr=""))
+
+    out = tmp_path / "export"
+    res = gba_export.export_gba(net, "demo", out, log=lambda *_: None)
+    assert res["identical"] and res["matched"] == 1
+    assert res["fallback"] == [("func_08000120", "defines other functions too")]
+    src_100 = (out / "src" / "func_08000100.c").read_text(encoding="utf-8")
+    assert "func_08000100" in src_100 and "func_08000110" not in src_100
+    assert not (out / "src" / "func_08000120.c").exists()

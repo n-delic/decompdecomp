@@ -143,8 +143,8 @@ def test_a_wrapper_is_taken_with_the_comment_inside_it():
 
 
 def test_repeated_pragma_rewrite_does_not_nest_wrappers(tmp_path):
-    """Repeated rewrites through ForkEngine._place replace optimize("y", off)/optimize("", on) and
-    push + scheduling off/pop wrappers instead of nesting duplicates."""
+    """Repeated rewrites through ForkEngine._place replace pragma wrappers (including switching wrapper styles)
+    instead of nesting duplicates."""
     from types import SimpleNamespace
 
     from decompnet.app.forkengine import ForkEngine
@@ -152,7 +152,7 @@ def test_repeated_pragma_rewrite_does_not_nest_wrappers(tmp_path):
     engine = ForkEngine.__new__(ForkEngine)
     engine._hidden = lambda *_: None
     src = tmp_path / "game.c"
-    fp = SimpleNamespace(safe_path=lambda rel, write=False: src)
+    fp = SimpleNamespace(safe_path=lambda rel, write=False: src, take=lambda rel: None)
     unit = SimpleNamespace(source="src/game.c", name="game")
     cases = [
         (
@@ -166,6 +166,36 @@ def test_repeated_pragma_rewrite_does_not_nest_wrappers(tmp_path):
             "#pragma push\n#pragma scheduling off\nint f(void) { return 2; }\n#pragma pop\n",
             "#pragma push",
             "#pragma pop",
+        ),
+        (
+            "#pragma auto_inline(off)\nint f(void) { return 1; }\n#pragma auto_inline(on)\n",
+            "#pragma auto_inline(off)\nint f(void) { return 2; }\n#pragma auto_inline(on)\n",
+            "#pragma auto_inline(off)",
+            "#pragma auto_inline(on)",
+        ),
+        (
+            "#pragma optimization_level 0\nint f(void) { return 1; }\n#pragma optimization_level 4\n",
+            "#pragma optimization_level 0\nint f(void) { return 2; }\n#pragma optimization_level 4\n",
+            "#pragma optimization_level 0",
+            "#pragma optimization_level 4",
+        ),
+        (
+            '#pragma code_seg(".x")\nint f(void) { return 1; }\n#pragma code_seg()\n',
+            '#pragma code_seg(".x")\nint f(void) { return 2; }\n#pragma code_seg()\n',
+            '#pragma code_seg(".x")',
+            "#pragma code_seg()",
+        ),
+        (
+            "#pragma GCC push_options\nint f(void) { return 1; }\n#pragma GCC pop_options\n",
+            "#pragma GCC push_options\nint f(void) { return 2; }\n#pragma GCC pop_options\n",
+            "#pragma GCC push_options",
+            "#pragma GCC pop_options",
+        ),
+        (
+            "#pragma auto_inline(off)\nint f(void) { return 1; }\n#pragma auto_inline(on)\n",
+            '#pragma optimize("y", off)\nint f(void) { return 2; }\n#pragma optimize("", on)\n',
+            '#pragma optimize("y", off)',
+            '#pragma optimize("", on)',
         ),
     ]
     for initial, updated, opener, closer in cases:

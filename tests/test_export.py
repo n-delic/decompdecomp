@@ -212,9 +212,9 @@ def test_csource_without_removes_other_definitions_only():
     assert "while (other(x))" in cleaned
 
 
-def test_csource_without_strips_only_removed_functions_pragmas():
-    """Removing a wrapped function strips both its push and reset without touching a wrapped neighbour or a following
-    GLOBAL_ASM stub (or pragmas after a blank line)."""
+def test_csource_without_leaves_pragmas_intact():
+    """Removing a function strips only its definition and leaves every #pragma intact (including neighbour wrappers,
+    GLOBAL_ASM stubs, and interleaved toggles such as scheduling on/off/reset)."""
     source = (
         "#pragma optimization_level 0\n"
         "int keep(void) { return 1; }\n"
@@ -230,8 +230,8 @@ def test_csource_without_strips_only_removed_functions_pragmas():
     )
     cleaned = csource.without(source, ["drop"])
     assert "int drop(void)" not in cleaned
-    assert cleaned.count("#pragma optimization_level 0") == 2
-    assert cleaned.count("#pragma optimization_level reset") == 2
+    assert cleaned.count("#pragma optimization_level 0") == 3
+    assert cleaned.count("#pragma optimization_level reset") == 3
     assert "int keep(void)" in cleaned
     assert "int after(void)" in cleaned
     assert '#pragma GLOBAL_ASM("asm/nonmatchings/main/next.s")' in cleaned
@@ -259,10 +259,24 @@ def test_csource_without_strips_only_removed_functions_pragmas():
     assert "int drop(void)" not in cleaned
     assert "#pragma optimization_level 0\nint after(void) { return 3; }\n#pragma optimization_level reset\n" in cleaned
 
+    interleaved = (
+        "#pragma scheduling on\n"
+        "int drop(void) { return 1; }\n"
+        "#pragma scheduling off\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma scheduling reset\n"
+    )
+    assert csource.without(interleaved, ["drop"]) == (
+        "#pragma scheduling on\n"
+        "#pragma scheduling off\n"
+        "int keep(void) { return 2; }\n"
+        "#pragma scheduling reset\n"
+    )
+
 
 def test_csource_without_strips_removed_functions_leading_comment():
     """Removing a function from a batch must also strip its attached leading comment so it doesn't land on the next
-    function, while leaving other functions' comments and blank-line-separated file headers intact."""
+    function, while leaving other functions' comments, blank-line-separated file headers, and #pragmas intact."""
     source = (
         "/* file header */\n"
         "\n"
@@ -288,8 +302,8 @@ def test_csource_without_strips_removed_functions_leading_comment():
         "#pragma optimization_level 0\n"
         "int keep(void) { return 1; }\n"
         "#pragma optimization_level reset\n"
-        "// drop comment\n"
         "#pragma optimization_level 0\n"
+        "// drop comment\n"
         "int drop(void) { return 2; }\n"
         "#pragma optimization_level reset\n"
     )
@@ -301,12 +315,14 @@ def test_csource_without_strips_removed_functions_leading_comment():
         "#pragma optimization_level 0\n"
         "int keep(void) { return 1; }\n"
         "#pragma optimization_level reset\n"
+        "#pragma optimization_level 0\n"
+        "#pragma optimization_level reset\n"
     ) == cleaned
 
 
-def test_csource_without_recognizes_optimize_and_push_scheduling_wrappers():
-    """#pragma optimize("y", off)/optimize("", on) and #pragma push + scheduling/peephole off/#pragma pop are complete
-    wrappers, and adjacent wrappers or preceding file-wide toggles aren't touched."""
+def test_csource_without_keeps_shared_and_file_wide_pragmas():
+    """Every #pragma stays intact when removing definitions: optimize/push wrappers, shared wrappers, and file-wide
+    toggles all survive."""
     opt_wrapped = (
         '#pragma optimize("y", off)\n'
         "int keep(void) { return 1; }\n"
@@ -315,8 +331,13 @@ def test_csource_without_recognizes_optimize_and_push_scheduling_wrappers():
         "int drop(void) { return 2; }\n"
         '#pragma optimize("", on)\n'
     )
-    cleaned = csource.without(opt_wrapped, ["drop"])
-    assert cleaned == '#pragma optimize("y", off)\nint keep(void) { return 1; }\n#pragma optimize("", on)\n'
+    assert csource.without(opt_wrapped, ["drop"]) == (
+        '#pragma optimize("y", off)\n'
+        "int keep(void) { return 1; }\n"
+        '#pragma optimize("", on)\n'
+        '#pragma optimize("y", off)\n'
+        '#pragma optimize("", on)\n'
+    )
 
     sched_wrapped = (
         "#pragma cplusplus on\n"
@@ -329,19 +350,17 @@ def test_csource_without_recognizes_optimize_and_push_scheduling_wrappers():
         "int keep(void) { return 2; }\n"
         "#pragma pop\n"
     )
-    cleaned = csource.without(sched_wrapped, ["drop"])
-    assert cleaned == (
+    assert csource.without(sched_wrapped, ["drop"]) == (
         "#pragma cplusplus on\n"
+        "#pragma push\n"
+        "#pragma scheduling off\n"
+        "#pragma pop\n"
         "#pragma push\n"
         "#pragma peephole off\n"
         "int keep(void) { return 2; }\n"
         "#pragma pop\n"
     )
 
-
-def test_csource_without_keeps_shared_and_file_wide_pragmas():
-    """An opening pragma is only removed when a closer directly below balances it: a shared wrapper around two
-    functions (and any comment above it) survives removing either one, as does a file-wide pragma above the first."""
     shared_opt = (
         "// applies to both\n"
         "#pragma optimization_level 0\n"
@@ -361,20 +380,10 @@ def test_csource_without_keeps_shared_and_file_wide_pragmas():
         "int drop(void) { return 1; }\n"
         "#pragma optimization_level reset\n"
     )
-    assert csource.without(shared_opt, ["drop", "keep"]) == ""
-
-    shared_push = (
-        "#pragma push\n"
-        "#pragma scheduling off\n"
-        "int drop(void) { return 1; }\n"
-        "int keep(void) { return 2; }\n"
-        "#pragma pop\n"
-    )
-    assert csource.without(shared_push, ["drop"]) == (
-        "#pragma push\n"
-        "#pragma scheduling off\n"
-        "int keep(void) { return 2; }\n"
-        "#pragma pop\n"
+    assert csource.without(shared_opt, ["drop", "keep"]) == (
+        "// applies to both\n"
+        "#pragma optimization_level 0\n"
+        "#pragma optimization_level reset\n"
     )
 
     file_wide = (

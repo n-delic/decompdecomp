@@ -157,123 +157,14 @@ def replace(text: str, name: str, code: str) -> str:
     return text[:span[0]] + code + text[span[1]:]
 
 
-_PRAGMA = re.compile(r"^#\s*pragma\b")
-_PRAGMA_PUSH = re.compile(r"^#\s*pragma\s+(?:push\b|([A-Za-z_]\w*)\s*\(\s*push\b)", re.I)
-_PRAGMA_POP = re.compile(r"^#\s*pragma\s+(?:pop\b|([A-Za-z_]\w*)\s*\(\s*pop\b)", re.I)
-_PRAGMA_SETTING = re.compile(r"^#\s*pragma\s+([A-Za-z_]\w*)(?:\s*\(([^)]*)\)|\s+(.+))$")
-_PRAGMA_OPT_ARG = re.compile(r'^"([^"]*)"\s*,\s*(on|off)\b', re.I)
-
-
-def _pragma_kind(line: str) -> tuple[str, str] | None:
-    """(kind, key) for a wrapper #pragma line, or None for anything else (including asm stubs).
-
-    Kinds: 'push'/'pop' (a push covers settings opened inside it until its pop), 'close' (reset/pop, or
-    optimize("", on) restoring defaults), 'on'/'off' (polarity toggles such as thumb on/off, scheduling off/on,
-    or optimize("y", off)), and 'set' (any other setting such as optimization_level 0)."""
-    if not _PRAGMA.match(line) or is_stub(line):
-        return None
-    line = _COMMENT_OR_STRING.sub(lambda m: m.group() if m.group()[0] in "\"'" else "", line).strip()
-    if m := _PRAGMA_PUSH.match(line):
-        return ("push", (m.group(1) or "push").lower())
-    if m := _PRAGMA_POP.match(line):
-        return ("pop", (m.group(1) or "push").lower())
-    if m := _PRAGMA_SETTING.match(line):
-        name = m.group(1).lower()
-        if m.group(2) is not None:
-            arg = m.group(2).strip()
-            if opt := _PRAGMA_OPT_ARG.match(arg):
-                flags, state = opt.group(1), opt.group(2).lower()
-                if state == "on" and not flags:
-                    return ("close", name)
-                return (state, name)
-            if re.match(r"^(?:reset|pop)\b", arg, re.I):
-                return ("close", name)
-            return ("set", name)
-        arg = m.group(3).strip().lower()
-        if re.match(r"^(?:reset|pop)\b", arg):
-            return ("close", name)
-        if re.match(r"^off\b", arg):
-            return ("off", name)
-        if re.match(r"^on\b", arg):
-            return ("on", name)
-        return ("set", name)
-    return None
-
-
-def _closes(closer: tuple[str, str], opener: tuple[str, str]) -> bool:
-    ck, ckey = closer
-    ok, okey = opener
-    if ckey != okey:
-        return False
-    if ck == "pop":
-        return ok == "push"
-    if ck == "close":
-        return ok in ("set", "on", "off")
-    if ck == "on":
-        return ok == "off"
-    if ck == "off":
-        return ok == "on"
-    return False
-
-
-def _balanced(open_seq: list[tuple[str, str]], close_seq: list[tuple[str, str]]) -> bool:
-    if not open_seq or not close_seq:
-        return False
-    stack = list(open_seq)
-    for closer in close_seq:
-        idx = next((i for i in range(len(stack) - 1, -1, -1) if _closes(closer, stack[i])), None)
-        if idx is None:
-            return False
-        if closer[0] == "pop":  # pop covers every setting opened inside its push
-            del stack[idx:]
-        else:
-            del stack[idx]
-    return not stack
-
-
-def pragmas_around(text: str, lo: int, hi: int) -> tuple[int, int]:
-    """Widen a definition's span over the #pragma lines right above and below it (its wrapper), and the comment
-    between them and the definition (a polish puts one there: stopping at it left the file's #pragma push behind, never
-    popped, when the next rewrite came without the comment).
-
-    Upward scans stop at asm stubs and hard closing pragmas (pop/reset) so a preceding neighbour's wrapper isn't taken;
-    only the pragmas above that are balanced by closing pragmas directly below are taken, otherwise neither side is."""
-    above = comment_above(text, lo)
-    up: list[tuple[int, tuple[str, str]]] = []
-    pos = above
-    while pos > 0:
-        prev = text.rfind("\n", 0, pos - 1) + 1
-        kind = _pragma_kind(text[prev:pos].strip())
-        if kind is None or kind[0] in ("pop", "close"):
-            break
-        up.append((prev, kind))
-        pos = prev
-    down: list[tuple[int, tuple[str, str]]] = []
-    pos = hi
-    while pos < len(text):
-        nl = text.find("\n", pos)
-        nl = len(text) if nl < 0 else nl
-        kind = _pragma_kind(text[pos:nl].strip())
-        if kind is None:
-            break
-        pos = nl + 1 if nl < len(text) else nl
-        down.append((pos, kind))
-    for u in range(len(up), 0, -1):
-        open_seq = [k for _, k in reversed(up[:u])]
-        for d in range(1, len(down) + 1):
-            close_seq = [k for _, k in down[:d]]
-            if _balanced(open_seq, close_seq):
-                return up[u - 1][0], down[d - 1][0]
-    return lo, hi
-
-
 def without(text: str, names) -> str:
-    """`text` with the file-scope definitions of `names` (and any #pragma wrappers or attached comments) removed."""
+    """`text` with the file-scope definitions of `names` (and any attached leading comments) removed, leaving
+    #pragma lines intact."""
     for name in names:
         span = find(text, name)
         if span and at_file_scope(text, span[0]):
-            lo, hi = pragmas_around(text, *span)
-            lo = comment_above(text, lo)
+            lo = comment_above(text, span[0])
+            hi = span[1]
             text = text[:lo] + text[hi:]
     return text
 
