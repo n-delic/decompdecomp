@@ -4,6 +4,7 @@ stand-in generator do without any compiler; the end-to-end test on the demo ROM 
 
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -917,3 +918,102 @@ def test_a_source_the_project_refuses_is_one_line_in_the_log(tmp_path, caplog, m
     assert caplog.records[-1].exc_info is None
     # the same best attempt is refused every time: its other turns go too
     assert net.store.one("SELECT permuted FROM functions WHERE id=1")["permuted"] == permute.MAX_TURNS
+
+
+def test_a_turns_batches_read_the_header_once_per_c(monkeypatch):
+    """Every batch of a turn put the header's macros in and looked its types up again: with a header of 100 KB that was
+    11 s of each batch of 64, of the generator's 30. A turn's batches start from two sources, taking turns."""
+    from decompnet import permuter_gen as g
+
+    read, expand = [], g.expand_macros
+    monkeypatch.setattr(g, "expand_macros", lambda header: read.append(header) or expand(header))
+    g.as_c.cache_clear()
+    first, best = SOURCE, SOURCE.replace("b * 2", "b + b")
+    answers = [g.as_c(HEADER, c) for c in (first, best, first, best)]
+    assert len(read) == 2 and answers[:2] == answers[2:]
+    assert "return b * 2;" in answers[0][2] and "return b + b;" in answers[1][2]
+
+
+def test_a_name_that_is_also_a_variable_or_a_function_gets_no_typedef():
+    from decompnet import permuter_gen as g
+
+    names = g.type_names("struct Plain { int a; };\nstruct Var { int a; };\nstruct Var Var;\nstruct List { int a; };\n"
+                         "extern int List [4];\nstruct Fn { int a; };\nint Fn (void);\n"
+                         "typedef struct Own { int a; } Own;\nstruct Late { struct Plain *p; };\n", "")
+    assert [line.split()[-1] for line in names.splitlines()] == ["Plain;", "Late;"]
+
+
+STORES = "void f(Item *p) {\n  p->y = 0;\n  p->x = 0;\n}\n"
+SWAPPED = "void f(Item *p) {\n  p->x = 0;\n  p->y = 0;\n}\n"
+
+
+def _near_miss(net, source, **columns):
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=?", (source,))
+    return {**net.function(), **columns}
+
+
+def test_local_ordering_candidates_precede_random_batches_and_keep_the_judge(monkeypatch):
+    net = FakeNet()
+    fn = _near_miss(net, STORES)
+    jobs = batches(monkeypatch, ["unrelated random candidate"])
+    p = ScriptedPermuter(net, {SWAPPED: 0})
+    st = State()
+    p._permute(AGENT, net.project_row("game"), fn, st)
+    assert p.judged == [SWAPPED] and jobs == []
+    assert st.matched == 1 and st.variants == 1
+    assert net.store.one("SELECT 1 FROM claims") is None
+
+
+@pytest.mark.parametrize("verdict", [50, None, "refused"])
+def test_a_later_turn_doesnt_judge_the_same_ordering_candidates_again(monkeypatch, verdict):
+    """They only depend on the C: a turn that improved nothing had the next one compile the same few again, each a
+    second or more under wine. C that improved meanwhile has its own."""
+    from decompnet.network import NetworkError
+
+    net = FakeNet()
+    p = ScriptedPermuter(net, {SWAPPED: NetworkError("one function definition") if verdict == "refused" else verdict})
+    for turn in ("first", "second"):
+        batches(monkeypatch, [turn])
+        p._permute(AGENT, net.project_row("game"), _near_miss(net, STORES), State())
+    assert p.judged == [SWAPPED, "first", "second"]
+    batches(monkeypatch)
+    p._permute(AGENT, net.project_row("game"), _near_miss(net, STORES.replace("p->x", "p->z")), State())
+    assert p.judged[3:] == [SWAPPED.replace("p->x", "p->z")]
+
+
+def test_an_ordering_candidate_a_turn_didnt_reach_is_left_for_the_next(monkeypatch):
+    net = FakeNet()
+    p = ScriptedPermuter(net, {})
+    batches(monkeypatch)
+    monkeypatch.setattr(p, "_turn_deadline", lambda: 0)
+    p._permute(AGENT, net.project_row("game"), _near_miss(net, STORES), State())
+    assert p.judged == [] and [c for _, c in p.hypotheses(net.function(), STORES, "f")] == [SWAPPED]
+
+
+def test_the_ordering_candidates_of_a_project_are_found_by_its_cs_name(monkeypatch):
+    """A PC game's function is its mangled symbol, which no C spells: looked up by it, a method had no candidates."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    net = FakeNet()
+    source = STORES.replace("void f(", "void Item::Reset(")
+    net.fork_slug = lambda slug: slug
+    net.forks = SimpleNamespace(trial_run=lambda proj, unit: nullcontext(), permuter_header=lambda fork, name: HEADER,
+                                permuter_name=lambda fork, name, source: "Item::Reset")
+    p = ScriptedPermuter(net, {})
+    batches(monkeypatch)
+    p._permute(AGENT, net.project_row("game"), _near_miss(net, source, name="?Reset@Item@@QAEXPAU1@@Z"), State())
+    assert p.judged == [SWAPPED.replace("void f(", "void Item::Reset(")]
+
+
+def test_a_store_to_a_global_isnt_read_as_a_declaration():
+    """`D_80102ED4 = 0;` was read as the type `D_80102ED` and the name `4`: it became `register D_80102ED4 = 0;`, a
+    new local, and the C that lost its store was kept when its bytes scored closer."""
+    source = "void f(void)\n{\n    D_80102ED4 = 0;\n    return;\n}"
+    variants = {permute.mutate(source, random.Random(seed)) for seed in range(200)} - {None}
+    assert not [v for v in variants if "register" in v]
+    declared = "void f(void)\n{\n    s32 a;\n    Item *p;\n    unsigned int n = 1;\n    char*q;\n}"
+    variants = {permute.mutate(declared, random.Random(seed)) for seed in range(400)} - {None}
+    for line in ("register s32 a;", "register Item *p;", "register unsigned int n = 1;", "register char*q;"):
+        assert any(line in v for v in variants), line

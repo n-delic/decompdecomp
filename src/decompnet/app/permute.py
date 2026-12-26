@@ -7,9 +7,10 @@ own, on spare CPU, on the near misses agents left (or autopilot's drafts reached
 turn of a minute, so an agent that wants it gets it next, records every improvement as the function's best attempt
 (agents start from it), and a match as a match. What matches is still judged byte for byte, like everything else.
 
-Variants come from decomp-permuter (MIT, a pinned tool: Compilers & tools, or `decomp setup`): permuter_gen.py, run
-in the tool's own environment, rewrites the function's C on its parse tree, BATCH variants at a time, with the
-weights decomp-permuter tuned for the function's compiler. Our own judge scores each one (`_score`): a variant that
+A turn starts with the few ordering hypotheses of permuter_local.py (two adjacent constant stores the other way round,
+a sum's operands turned), each judged once per C. The other variants come from decomp-permuter (MIT, a pinned tool:
+Compilers & tools, or `decomp setup`): permuter_gen.py, run in the tool's own environment, rewrites the function's C
+on its parse tree, BATCH variants at a time, with the weights decomp-permuter tuned for the function's compiler. Our own judge scores each one (`_score`): a variant that
 doesn't compile is skipped. Its rewrites don't all keep the meaning (it moves statements, retypes, deletes code), so
 only what the judge says settles anything: a match is the same machine code as the game's, and an improvement is
 only closer code for an agent to start from. Without the tool, or for C it can't read (a macro call of the source's
@@ -21,6 +22,7 @@ to four), each at a lower CPU priority that the compilers it runs inherit: the a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import queue
@@ -29,6 +31,7 @@ import re
 import subprocess
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import wait
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -39,7 +42,7 @@ from ..hostenv import NO_WINDOW
 from ..network import NetworkError
 from ..permuter import mutate
 from ..project import compiler_for
-from . import workers
+from . import permuter_local, workers
 
 log = logging.getLogger("decompdecomp")
 NEAR = 0.06  # a near miss: at most this much of the function differs (best_score <= 6% of n_insns * 100)
@@ -51,6 +54,7 @@ GENERATOR = Path(__file__).resolve().parent.parent / "permuter_gen.py"
 BATCH = 64  # variants per run of the generator: about 0.15 s to write, a few seconds to judge
 GENERATOR_SECONDS = 30  # a batch that takes longer is stuck: its randomizer retries until a rewrite applies
 READ_BYTES = 1 << 16
+JUDGED_LOCAL = 4096  # ordering hypotheses remembered as judged: 8 at most per C a turn starts from
 MAX_SEED = 2**31  # seeds of the generator's runs: the same function and turn write the same variants
 REWRITE_MISSES = 200  # simple rewrites in a row that change nothing: none applies to the C
 MAX_INSNS = 400  # bigger near misses are left to agents: one variant takes too long to judge
@@ -197,6 +201,8 @@ class Permuter:
     def __init__(self, net):
         self.net = net
         self.jobs: dict[str, State] = {}
+        # (function id, C) pairs of permuter_local's hypotheses already judged, oldest dropped first (hypotheses())
+        self._judged_local: OrderedDict[tuple[int, bytes], None] = OrderedDict()
 
     def status(self, slug: str) -> dict | None:
         st = self.jobs.get(slug)
@@ -283,6 +289,31 @@ class Permuter:
         with self.net.store.tx() as db:
             db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (fn["id"], agent.id))
 
+    def _c_name(self, fork: str | None, fn) -> str:
+        """What the function is called in its own C, which its readers look it up by (ForkEngine.permuter_name)."""
+        return self.net.forks.permuter_name(fork, fn["name"], fn["best_source"]) if fork else fn["name"]
+
+    def hypotheses(self, fn, source: str, name: str) -> list[tuple[str, str]]:
+        """permuter_local's (family, C) rewrites of `source` that this permuter hasn't judged yet. They're the same few
+        for the same C, so a function's next turn, when nothing had improved, compiled all of them again (each a
+        second or more for a compiler that runs under wine). shortcut: a header edited meanwhile doesn't bring them back,
+        until the app restarts."""
+        return [(family, c) for family, c in permuter_local.variants(source, name)
+                if self._local_key(fn, c) not in self._judged_local]
+
+    def mark_judged(self, fn, candidate: str) -> None:
+        """`candidate` (one of `hypotheses`) got its verdict: not offered again."""
+        self._judged_local[self._local_key(fn, candidate)] = None
+        if len(self._judged_local) > JUDGED_LOCAL:
+            try:
+                self._judged_local.popitem(last=False)
+            except KeyError:  # (another worker emptied it first)
+                pass
+
+    @staticmethod
+    def _local_key(fn, candidate: str) -> tuple[int, bytes]:
+        return fn["id"], hashlib.sha256(candidate.encode()).digest()
+
     def _permute(self, agent, proj, fn, st: State) -> None:
         if st.stop.is_set() or not self._hold(agent, fn):
             return
@@ -299,6 +330,7 @@ class Permuter:
                 # that ran out meanwhile, the function an agent's now, ends the turn)
                 if not self._renew(agent, fn):
                     return
+            name = self._c_name(fork, fn)
             if available():
                 # (a C function's as m2c reads it: what's only for C++ made pycparser refuse a PC game's whole
                 # header; a C++ function's with its C++ branch, where its classes are)
@@ -306,7 +338,6 @@ class Permuter:
                                                       self.net._context(proj["id"], fn["unit"])["header"],
                                                       cxx=is_cxx(fn["best_source"])), fn["best_source"])
                 family = weight_family(self.net.cfg(proj), fn["vram"], bool(fork))
-                name = self.net.forks.permuter_name(fork, fn["name"], fn["best_source"]) if fork else fn["name"]
                 try:
                     gen = Generator()
                 except OSError as e:  # its environment is broken: the simple rewrites still work
@@ -314,10 +345,16 @@ class Permuter:
             start_src = best_src = cur_src = fn["best_source"]
             best = cur = fn["best_score"]
             deadline = self._turn_deadline()
+            # The few ordering hypotheses of permuter_local.py go before the random walk: two adjacent stores the wrong
+            # way round otherwise waited for the randomizer to pick exactly those two.
+            local = [candidate for _, candidate in self.hypotheses(fn, best_src, name)]
             batches = misses = 0
             refused, taken = None, 0  # the last refusal of a variant (NetworkError), variants the project took
             while time.monotonic() < deadline and best > 0 and not st.stop.is_set():
-                if gen is not None:
+                hypothesis = local.pop(0) if local else None
+                if hypothesis is not None:
+                    batch = [hypothesis]
+                elif gen is not None:
                     # a batch of decomp-permuter's variants, of the C the turn started from and of the best so far in
                     # turn: from the best alone, rewrites piled on rewrites and got stuck on one of nine near misses of
                     # the demo ROM (at 45); taking turns, every one matched within 12 s
@@ -349,8 +386,12 @@ class Permuter:
                         # doesn't compile; the refusal used to end the function's permuting for good (_turn) within
                         # seconds of its first turn: 2 of 3 of an Xbox game's near misses
                         refused = e
+                        if hypothesis is not None:
+                            self.mark_judged(fn, cand)
                         continue
                     taken += 1
+                    if hypothesis is not None:
+                        self.mark_judged(fn, cand)
                     if score is None:
                         continue
                     if score < best:
